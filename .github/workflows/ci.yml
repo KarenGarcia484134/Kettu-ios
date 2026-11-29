@@ -1,0 +1,31 @@
+name: CI
+
+# Pull requests only: a merge to main is the commit its pull request already checked.
+on:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: CI
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Show the toolchain
+        run: xcodebuild -version && swift --version
+      - name: Test KettuKit
+        run: swift test --package-path Packages/KettuKit
+      # SwiftTerm ships a Metal shader, and Xcode 26 and later install the Metal toolchain separately.
+      - name: Install the Metal toolchain
+        run: >-
+          xcodebuild -showComponent MetalToolchain | grep -q 'Status: installed'
+          || xcodebuild -downloadComponent MetalToolchain
+      - name: Build the app
+        run: >-
+          xcodebuild -project Kettu.xcodeproj -scheme Kettu
+          -destination 'generic/platform=iOS Simulator'
+          CODE_SIGNING_ALLOWED=NO build

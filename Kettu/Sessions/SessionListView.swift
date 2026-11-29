@@ -1,0 +1,195 @@
+import KettuKit
+import SwiftUI
+
+/// Sessions by state and then by day. Pushed from a computer's page it lists that computer's;
+/// on iPad it is the sidebar, with the sections above the sessions of the computers shown.
+struct SessionListView: View {
+  /// The sidebar's selection on iPad; nil for the pushed page, where a row opens its session.
+  var sidebar: Binding<SidebarItem?>?
+  /// One computer's sessions, from its page; nil for the sidebar, which follows the computer filter.
+  var hostId: String?
+  var filter = HostSessionFilter.all
+  @Environment(AppModel.self) private var app
+  @State private var projectFilter: String?
+
+  private typealias Entry = (host: HostModel, summary: SessionSummary)
+  private typealias Group = (id: String, title: LocalizedStringResource, rows: [Entry])
+
+  private var hosts: [HostModel] {
+    guard let chosen = (hostId ?? app.hostFilter).flatMap(app.host) else { return app.hosts }
+    return [chosen]
+  }
+
+  private var rows: [Entry] {
+    hosts.flatMap { host in host.visibleSessions.map { (host, $0) } }
+      .filter { projectFilter == nil || $0.summary.projectPath == projectFilter }
+      .filter { filter.includes($0.summary) }
+      .sorted { $0.summary.updatedAt > $1.summary.updatedAt }
+  }
+
+  var body: some View {
+    SwiftUI.Group {
+      if let sidebar { sidebarList(sidebar) } else { page }
+    }
+    .onChange(of: app.hostFilter) { projectFilter = nil }
+  }
+
+  // MARK: Sidebar
+
+  private func sidebarList(_ selection: Binding<SidebarItem?>) -> some View {
+    List(selection: selection) {
+      Section {
+        sectionRow(.sessions, "Sessions", .sessions, badge: app.waitingCount)
+        sectionRow(.bots, "Bots", .bot, badge: app.botNeedsYouCount)
+        sectionRow(.artifacts, "Artifacts", .artifacts)
+        sectionRow(.usage, "Usage", .usage)
+      }
+      Section {
+        HostFilterChips()
+        if projects.count > 1 { projectMenu }
+      }
+      .listRowSeparator(.hidden)
+      .listRowBackground(Color.clear)
+      .selectionDisabled()
+      let groups = groups
+      if groups.isEmpty {
+        Text("No sessions yet").foregroundStyle(.secondary).selectionDisabled()
+      }
+      ForEach(groups, id: \.id) { group in
+        Section {
+          ForEach(group.rows, id: \.summary.id) { row in
+            SessionRow(host: row.host, summary: row.summary, compact: true)
+              .contextMenu { SessionMenuItems(host: row.host, summary: row.summary) }
+              .sessionSwipeActions(app: app, host: row.host, summary: row.summary)
+              .tag(SidebarItem.session(SessionRef(hostId: row.host.id, sessionId: row.summary.id)))
+          }
+        } header: {
+          Text(group.title.shown)
+        }
+      }
+    }
+    .listStyle(.sidebar)
+    .navigationTitle("")
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      AccountToolbarItem()
+      ToolbarItem(placement: .topBarTrailing) { SearchButton() }
+      KettuToolbarSpacer(placement: .topBarTrailing)
+      ToolbarItem(placement: .topBarTrailing) { NewSessionButton() }
+    }
+  }
+
+  private func sectionRow(
+    _ section: AppSection, _ title: LocalizedStringKey, _ icon: ImageResource, badge: Int = 0
+  ) -> some View {
+    // Keep `.tag` outermost so SwiftUI `List(selection:)` preserves the row's selection tag
+    // when a badge modifier is attached.
+    Label(title, image: icon)
+      .badge(badge)
+      .tag(SidebarItem.section(section))
+  }
+
+  // MARK: Page
+
+  private var page: some View {
+    List {
+      SwiftUI.Group {
+        if projects.count > 1 {
+          projectMenu.padding(.horizontal, 24).padding(.top, 14)
+        }
+        let groups = groups
+        if groups.isEmpty {
+          empty.font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 24).padding(.top, 22)
+        }
+        ForEach(groups, id: \.id) { group in
+          SectionTitle(text: Text(group.title.shown), count: group.rows.count) { EmptyView() }
+          ForEach(group.rows, id: \.summary.id) { row in
+            SessionLinkRow(host: row.host, summary: row.summary)
+          }
+        }
+      }
+      .plainRow()
+    }
+    .plainList()
+    .contentMargins(.bottom, 24, for: .scrollContent)
+    .navigationTitle(title)
+    .navigationBarTitleDisplayMode(.inline)
+  }
+
+  private var title: String {
+    let name = hostId.flatMap(app.host)?.displayName ?? ""
+    switch filter {
+    case .all: return name
+    case .running: return String(localized: "Running on \(name)")
+    case .waiting: return String(localized: "Waiting on \(name)")
+    }
+  }
+
+  private var empty: Text {
+    if filter == .all, let host = hostId.flatMap(app.host) { return Text("No sessions on \(host.displayName) yet.") }
+    return Text("No sessions yet")
+  }
+
+  // MARK: Project filter
+
+  private var projectMenu: some View {
+    Menu {
+      Picker("Project", selection: $projectFilter) {
+        Text("All projects").tag(String?.none)
+        ForEach(projects, id: \.path) { project in
+          Text(project.name).tag(Optional(project.path))
+        }
+      }
+    } label: {
+      HStack(spacing: 3) {
+        Text(projects.first { $0.path == projectFilter }?.name ?? String(localized: "All projects")).lineLimit(1)
+        Image(icon: .chevronDown).font(.caption2.weight(.semibold))
+      }
+      .font(.subheadline)
+      .foregroundStyle(.secondary)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
+
+  /// The projects that have sessions on the computers shown.
+  private var projects: [(path: String, name: String)] {
+    var seen: Set<String> = []
+    var list: [(path: String, name: String)] = []
+    for host in hosts {
+      for summary in host.visibleSessions where seen.insert(summary.projectPath).inserted {
+        list.append((summary.projectPath, host.projectName(summary.projectPath)))
+      }
+    }
+    return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+  }
+
+  // MARK: Groups
+
+  private var groups: [Group] {
+    let rows = rows
+    let needsYou = rows.filter { $0.summary.attention == .permission || $0.summary.attention == .error }
+    let rest1 = rows.filter { $0.summary.attention != .permission && $0.summary.attention != .error }
+    let pinned = rest1.filter { $0.summary.pinnedAt != nil }
+      .sorted { ($0.summary.pinnedAt ?? 0) < ($1.summary.pinnedAt ?? 0) }
+    let rest2 = rest1.filter { $0.summary.pinnedAt == nil }
+    let running = rest2.filter { $0.summary.status.isRunning }
+    let rest3 = rest2.filter { !$0.summary.status.isRunning }
+    let unread = rest3.filter { $0.summary.attention == .unread }
+    let rest4 = rest3.filter { $0.summary.attention != .unread }
+    let calendar = Calendar.current
+    let today = rest4.filter { calendar.isDateInToday(Self.date($0.summary)) }
+    let yesterday = rest4.filter { calendar.isDateInYesterday(Self.date($0.summary)) }
+    let earlier = rest4.filter {
+      !calendar.isDateInToday(Self.date($0.summary)) && !calendar.isDateInYesterday(Self.date($0.summary))
+    }
+    let all: [Group] = [
+      ("needsYou", "Needs you", needsYou), ("pinned", "Pinned", pinned), ("running", "Running", running),
+      ("unread", "Unread", unread), ("today", "Today", today), ("yesterday", "Yesterday", yesterday),
+      ("earlier", "Earlier", earlier),
+    ]
+    return all.filter { !$0.rows.isEmpty }
+  }
+
+  private static func date(_ summary: SessionSummary) -> Date { Date(timeIntervalSince1970: summary.updatedAt / 1000) }
+}

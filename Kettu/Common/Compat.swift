@@ -1,0 +1,230 @@
+import SwiftUI
+
+/// 液态玻璃在 iOS 18 上的回退外观材质分类。
+enum GlassFallback {
+  /// 常规页面上的悬浮按钮、胶囊与菜单卡片：半透明磨砂叠加微浮起提亮、细边框与轻阴影。
+  case surface
+  /// 底部输入托盘、回答区与操作栏：贴合桌面托盘质感的磨砂微灰底色，衬托内部白卡或大按钮。
+  case tray
+  /// 深色全屏覆盖层（相机扫码、媒体大图、深色终端底栏）：暗色磨砂与细白高光描边。
+  case darkOverlay
+}
+
+extension View {
+  /// iOS 26+ 使用原生液态玻璃，iOS 18 回退到贴合 Kettu 设计语言的磨砂浮起表面。
+  @ViewBuilder
+  func kettuGlass<S: InsettableShape>(
+    in shape: S,
+    interactive: Bool = false,
+    tint: Color? = nil,
+    fallback: GlassFallback = .surface
+  ) -> some View {
+    if #available(iOS 26.0, *) {
+      let base: Glass = tint.map { Glass.regular.tint($0) } ?? .regular
+      glassEffect(interactive ? base.interactive() : base, in: shape)
+    } else {
+      background {
+        GlassFallbackBackdrop(shape: shape, tint: tint, fallback: fallback)
+      }
+      .contentShape(shape)
+    }
+  }
+
+  /// 兼容导航栏标题与文本副标题：iOS 26+ 使用原生 `navigationSubtitle`，iOS 18 回退为双行居中标题栏。
+  @ViewBuilder
+  func kettuNavigationTitle(_ title: Text, subtitle: Text?) -> some View {
+    if #available(iOS 26.0, *) {
+      if let subtitle {
+        navigationTitle(title)
+          .navigationSubtitle(subtitle)
+      } else {
+        navigationTitle(title)
+      }
+    } else {
+      navigationTitle(title)
+        .toolbar {
+          if let subtitle {
+            ToolbarItem(placement: .principal) {
+              NavTitleStack(title: title) {
+                subtitle
+                  .font(Typography.scaled(12.5, relativeTo: .caption))
+                  .foregroundStyle(Palette.ink3)
+                  .lineLimit(1)
+                  .truncationMode(.middle)
+              }
+            }
+          }
+        }
+    }
+  }
+
+  /// 兼容导航栏标题与字符串副标题，空字符串时仅展示单行主标题。
+  @ViewBuilder
+  func kettuNavigationTitle(_ title: Text, subtitle: String?) -> some View {
+    let trimmed = subtitle?.isEmpty == false ? subtitle : nil
+    kettuNavigationTitle(title, subtitle: trimmed.map { Text(verbatim: $0) })
+  }
+
+  /// 兼容导航栏标题与自定义副标题视图：iOS 26+ 放入 `.subtitle` 槽位，iOS 18 合并进 `.principal` 双行展示。
+  @ViewBuilder
+  func kettuNavigationTitle<Subtitle: View>(
+    _ title: Text,
+    @ViewBuilder subtitle: @escaping () -> Subtitle
+  ) -> some View {
+    if #available(iOS 26.0, *) {
+      navigationTitle(title)
+        .toolbar {
+          ToolbarItem(placement: .subtitle) {
+            subtitle()
+          }
+        }
+    } else {
+      navigationTitle(title)
+        .toolbar {
+          ToolbarItem(placement: .principal) {
+            NavTitleStack(title: title, subtitle: subtitle)
+          }
+        }
+    }
+  }
+
+  /// 兼容 iOS 26 顶部硬边缘滚动过渡效果；iOS 18 导航栏滚动时系统默认自动磨砂遮挡，直接透传即可。
+  @ViewBuilder
+  func kettuScrollEdgeHardTop() -> some View {
+    if #available(iOS 26.0, *) {
+      scrollEdgeEffectStyle(.hard, for: .top)
+    } else {
+      self
+    }
+  }
+
+  /// 兼容 iOS 26 `safeAreaBar`：iOS 18 回退为无间距 `safeAreaInset`。
+  @ViewBuilder
+  func kettuSafeAreaBar<Content: View>(
+    edge: VerticalEdge = .top,
+    @ViewBuilder content: @escaping () -> Content
+  ) -> some View {
+    if #available(iOS 26.0, *) {
+      safeAreaBar(edge: edge, content: content)
+    } else {
+      safeAreaInset(edge: edge, spacing: 0, content: content)
+    }
+  }
+
+  /// 兼容 iOS 26 向下滚动收起底栏；iOS 18 不支持该行为，保持原样。
+  @ViewBuilder
+  func kettuTabBarMinimizeOnScrollDown() -> some View {
+    if #available(iOS 26.0, *) {
+      tabBarMinimizeBehavior(.onScrollDown)
+    } else {
+      self
+    }
+  }
+}
+
+extension ToolbarContent {
+  /// 兼容 iOS 26 隐藏工具栏共享玻璃底板；iOS 18 无共享玻璃底板，直接透传。
+  @ToolbarContentBuilder
+  func kettuSharedBackgroundHidden() -> some ToolbarContent {
+    if #available(iOS 26.0, *) {
+      sharedBackgroundVisibility(.hidden)
+    } else {
+      self
+    }
+  }
+}
+
+/// 兼容 iOS 26 `ToolbarSpacer(.fixed, ...)`；iOS 18 下由系统自带按钮间距处理。
+struct KettuToolbarSpacer: ToolbarContent {
+  var placement: ToolbarItemPlacement = .topBarTrailing
+
+  var body: some ToolbarContent {
+    if #available(iOS 26.0, *) {
+      ToolbarSpacer(.fixed, placement: placement)
+    }
+  }
+}
+
+/// iOS 18 双行导航栏居中标题容器。
+private struct NavTitleStack<Subtitle: View>: View {
+  let title: Text
+  @ViewBuilder let subtitle: () -> Subtitle
+
+  var body: some View {
+    VStack(spacing: 1) {
+      title
+        .font(Typography.navTitle)
+        .foregroundStyle(Palette.ink)
+        .lineLimit(1)
+        .truncationMode(.middle)
+      subtitle()
+    }
+    .accessibilityElement(children: .combine)
+  }
+}
+
+/// iOS 18 液态玻璃回退背景，将材质、边框与阴影绘制在形状层而非内容层，避免文字投影与重绘开销。
+private struct GlassFallbackBackdrop<S: InsettableShape>: View {
+  let shape: S
+  let tint: Color?
+  let fallback: GlassFallback
+  @Environment(\.colorScheme) private var scheme
+
+  var body: some View {
+    let dark = scheme == .dark
+    ZStack {
+      switch fallback {
+      case .surface:
+        shape.fill(.regularMaterial)
+        shape.fill(dark ? Color.white.opacity(0.06) : Color.white.opacity(0.62))
+      case .tray:
+        shape.fill(.regularMaterial)
+        shape.fill(Palette.tray.opacity(dark ? 0.72 : 0.78))
+      case .darkOverlay:
+        shape.fill(.ultraThinMaterial)
+        shape.fill(Color.black.opacity(0.28))
+      }
+      if let tint {
+        shape.fill(tint)
+      }
+    }
+    .shadow(color: shadowColor(dark), radius: shadowRadius, y: shadowY)
+    .overlay(shape.strokeBorder(borderColor(dark), lineWidth: 0.5))
+  }
+
+  private func borderColor(_ dark: Bool) -> Color {
+    switch fallback {
+    case .surface:
+      dark ? .white.opacity(0.15) : .black.opacity(0.08)
+    case .tray:
+      Palette.line
+    case .darkOverlay:
+      .white.opacity(0.20)
+    }
+  }
+
+  private func shadowColor(_ dark: Bool) -> Color {
+    switch fallback {
+    case .surface:
+      .black.opacity(dark ? 0.42 : 0.08)
+    case .tray:
+      .black.opacity(dark ? 0.46 : 0.09)
+    case .darkOverlay:
+      .black.opacity(0.35)
+    }
+  }
+
+  private var shadowRadius: CGFloat {
+    switch fallback {
+    case .surface, .darkOverlay: 8
+    case .tray: 10
+    }
+  }
+
+  private var shadowY: CGFloat {
+    switch fallback {
+    case .surface, .darkOverlay: 3
+    case .tray: 4
+    }
+  }
+}

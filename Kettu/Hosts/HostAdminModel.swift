@@ -1,0 +1,333 @@
+import KettuKit
+import Observation
+import SwiftUI
+
+/// What the owner manages on one host, as the host last said it: its settings, remote access and
+/// devices, its facts and its updates. It is read at each connection and kept current by the
+/// host's events, so a change made on any device of the owner's shows here at once.
+@Observable
+final class HostAdminModel {
+  private(set) var settings: HostSettings?
+  private(set) var remote: RemoteAccessStatus?
+  private(set) var details: HostDetails?
+  /// 追踪远程更新的全生命周期状态、点击瞬时态以及重启安装期间的断连重连和解。
+  private(set) var updateTracker = HostUpdateTracker()
+  /// 主机当前最新的更新状态快照。
+  var updates: HostUpdateStatus? { updateTracker.status }
+  /// 正在提交中的远程更新动作，用于点击后立即提供视觉反馈。
+  var pendingUpdateAction: HostUpdateTracker.PendingAction? { updateTracker.pendingAction }
+  /// 主机因安装更新重启期间的跨断连会话。
+  var updateRestartSession: HostUpdateTracker.RestartSession? { updateTracker.restartSession }
+  /// 重启升级成功后的一次性完成提示。
+  var completedUpdate: HostUpdateTracker.CompletedUpdate? { updateTracker.completedUpdate }
+  /// 当前是否正处于更新重启安装与重连等待期。
+  var isRestartingForUpdate: Bool { updateTracker.isRestarting }
+  /// 主机是否支持新版远程更新生命周期与时机确认协议（旧版主机回退本地兼容逻辑）。
+  var supportsRemoteUpdateFlow: Bool {
+    details?.remoteUpdateFlow == true || updates?.phase != nil
+  }
+  /// What the host publishes and with which accounts; nil until read, and on a host that
+  /// publishes nothing.
+  private(set) var sharing: SharingStatus?
+  /// Whether the host hands its agents memory; nil until read, and from hosts without memory.
+  private(set) var memoryOn: Bool?
+  /// Why the last read failed, as when the host is older than these requests.
+  private(set) var readError: String?
+  /// The code this device opened under Add device.
+  private(set) var pairingCode: Int?
+  /// How that code is going; nil until the host first says.
+  private(set) var pairing: HostPairing?
+
+  @ObservationIgnored private weak var host: HostModel?
+  @ObservationIgnored private var following: Task<Void, Never>?
+  @ObservationIgnored private var reading: Task<Void, Never>?
+  /// A code's progress may come before the answer that names the code.
+  @ObservationIgnored private var heard: [Int: HostPairing] = [:]
+
+  init(host: HostModel) {
+    self.host = host
+  }
+
+  private var client: HostClient? { host?.client }
+
+  /// Starts reading and following the host, once.
+  func start() {
+    guard following == nil, let host else { return }
+    let updates = host.updates()
+    following = Task { [weak self] in
+      for await update in updates {
+        guard let self else { return }
+        switch update {
+        case .connected: self.read()
+        case .foreground:
+          self.refreshRemote()
+          self.refreshUpdatesIfNeeded()
+        case .resumed:
+          self.refreshUpdatesIfNeeded()
+        case .event(let json):
+          if let event = HostAdminEvent(json: json) { self.apply(event) }
+          if json["type"]?.stringValue == "memory.changed" { self.readMemory() }
+        }
+      }
+    }
+    if host.state.isConnected { read() }
+  }
+
+  /// 连接状态变更时同步给更新跟踪器，确保重启断连期间保留状态并标记预期断开。
+  func connectionChanged(connected: Bool) {
+    updateTracker.connectionChanged(connected: connected)
+  }
+
+  /// Reads everything again, as at a connection.
+  func read() {
+    guard let client else { return }
+    reading?.cancel()
+    reading = Task {
+      do {
+        async let settings = client.hostSettings()
+        async let remote = client.remoteStatus()
+        async let details = client.hostDetails()
+        let (readSettings, readRemote, readDetails) = try await (settings, remote, details)
+        self.settings = readSettings
+        self.remote = readRemote
+        self.details = readDetails
+        readError = nil
+        if readDetails.updates {
+          let latest = try? await client.updateStatus()
+          updateTracker.reconciledAfterReconnect(detailsVersion: readDetails.version, status: latest)
+        } else {
+          updateTracker.reconciledAfterReconnect(detailsVersion: readDetails.version, status: nil)
+        }
+        if readDetails.sharing { self.sharing = try? await client.sharingStatus() }
+        self.memoryOn = (try? await client.memoryOverview())?.enabled
+      } catch is CancellationError {
+      } catch {
+        readError = error.localizedDescription
+      }
+    }
+  }
+
+  private func readMemory() {
+    guard let client else { return }
+    Task { if let overview = try? await client.memoryOverview() { memoryOn = overview.enabled } }
+  }
+
+  private func refreshRemote() {
+    guard let client, host?.state.isConnected == true else { return }
+    Task { if let status = try? await client.remoteStatus() { remote = status } }
+  }
+
+  private func refreshUpdatesIfNeeded() {
+    guard let client, host?.state.isConnected == true, details?.updates != false else { return }
+    Task {
+      if let latest = try? await client.updateStatus() {
+        updateTracker.apply(status: latest)
+      }
+    }
+  }
+
+  private func apply(_ event: HostAdminEvent) {
+    switch event {
+    case .settingsChanged(let settings): self.settings = settings
+    case .remoteChanged(let status): remote = status
+    case .sharingChanged(let status): sharing = status
+    case .updatesChanged(let status): updateTracker.apply(status: status)
+    case .pairing(let codeId, let state):
+      heard[codeId] = state
+      if pairingCode == codeId { pairing = state }
+    // The app's pairing requests answer these, wherever the user is.
+    case .discovery, .deviceJoined: break
+    }
+  }
+
+  // MARK: 远程更新控制
+
+  /// 主动检查 Kettu 新版本并同步最新状态。
+  @discardableResult
+  func checkForUpdate() async throws -> HostUpdateStatus? {
+    guard let client else { return nil }
+    updateTracker.dismissCompletedUpdate()
+    let status = try await client.checkForUpdate()
+    updateTracker.apply(status: status)
+    return status
+  }
+
+  /// 触发下载更新，立即进入提交反馈态并在返回时同步主机最新状态（兼容旧版主机返回 nil）。
+  func downloadUpdate() async throws {
+    guard let client else { return }
+    updateTracker.beginAction(.downloading)
+    do {
+      let returned = try await client.downloadUpdate()
+      updateTracker.finishAction(returnedStatus: returned)
+    } catch {
+      updateTracker.failAction()
+      throw error
+    }
+  }
+
+  /// 触发重启安装更新；若主机在应答前直接退出以安装更新，自动转入重启重连等待而非报错。
+  func restartToUpdate() async throws {
+    guard let client else { return }
+    let expectLegacyRestart = !supportsRemoteUpdateFlow
+    updateTracker.beginAction(.restarting)
+    do {
+      let returned = try await client.restartToUpdate()
+      updateTracker.finishAction(returnedStatus: returned, expectedRestart: expectLegacyRestart)
+    } catch let error as HostRequestError where Self.isExpectedRestartDisconnect(error) {
+      updateTracker.finishAction(returnedStatus: nil, expectedRestart: true)
+      updateTracker.connectionChanged(connected: false)
+    } catch {
+      updateTracker.failAction()
+      throw error
+    }
+  }
+
+  /// 回答主机的更新时机确认（立即重启 / 空闲后重启 / 取消），并在并发冲突时自动拉取最新状态同步。
+  func confirmUpdate(requestId: String, action: UpdateConfirmationAction) async throws {
+    guard let client else { return }
+    updateTracker.beginAction(.confirming(action))
+    do {
+      let returned = try await client.confirmUpdate(requestId: requestId, action: action)
+      updateTracker.finishAction(returnedStatus: returned, expectedRestart: action == .now)
+    } catch let error as HostRequestError where error.code == "conflict" {
+      // 另一端（如桌面弹窗）刚先回答了同一条确认请求：静默刷新状态以与主机对齐，不卡在过期卡片上。
+      updateTracker.failAction()
+      if let latest = try? await client.updateStatus() {
+        updateTracker.apply(status: latest)
+      }
+    } catch let error as HostRequestError where action == .now && Self.isExpectedRestartDisconnect(error) {
+      updateTracker.finishAction(returnedStatus: nil, expectedRestart: true)
+      updateTracker.connectionChanged(connected: false)
+    } catch {
+      updateTracker.failAction()
+      throw error
+    }
+  }
+
+  /// 取消当前下载、待确认请求或空闲等待重启，并同步返回的最新状态。
+  func cancelUpdate() async throws {
+    guard let client else { return }
+    updateTracker.beginAction(.cancelling)
+    do {
+      let returned = try await client.cancelUpdate()
+      updateTracker.finishAction(returnedStatus: returned)
+    } catch {
+      updateTracker.failAction()
+      throw error
+    }
+  }
+
+  /// 推迟当前版本的更新提醒。
+  func dismissUpdate() async throws {
+    guard let client else { return }
+    try await client.dismissUpdate()
+  }
+
+  /// 关闭升级成功的一次性提示横幅。
+  func dismissCompletedUpdate() {
+    updateTracker.dismissCompletedUpdate()
+  }
+
+  /// 手动刷新一次主机更新状态。
+  func refreshUpdateStatus() async {
+    guard let client, host?.state.isConnected == true else { return }
+    if let latest = try? await client.updateStatus() {
+      updateTracker.apply(status: latest)
+    }
+  }
+
+  private static func isExpectedRestartDisconnect(_ error: HostRequestError) -> Bool {
+    ["offline", "host_restarted"].contains(error.code)
+  }
+
+  // MARK: Changes, each checked on the host
+
+  /// Writes the host's settings; the host's answer is what is shown.
+  func update(_ patch: HostSettingsPatch) async throws {
+    guard let client else { return }
+    settings = try await client.updateHostSettings(patch)
+  }
+
+  /// Hands the owner's own relay to the host, which checks it and switches to it once it passes;
+  /// the key goes to the host alone. The settings and status are read again after a pass.
+  func useOwnRelay(url: String, key: String?, pin: String?) async throws -> OwnRelayCheck {
+    guard let client else { return .failed(.other) }
+    let check = try await client.useOwnRelay(url: url, key: key, pin: pin)
+    if case .ok = check {
+      if let read = try? await client.hostSettings() { settings = read }
+      if let status = try? await client.remoteStatus() { remote = status }
+    }
+    return check
+  }
+
+  func setAgentBinary(harnessId: String, path: String) async throws {
+    guard let client else { return }
+    settings = try await client.setAgentBinary(harnessId: harnessId, path: path)
+  }
+
+  func setShellPath(_ path: String) async throws {
+    guard let client else { return }
+    settings = try await client.setShellPath(path)
+  }
+
+  func setAutoPublish(_ enabled: Bool) async throws {
+    guard let client else { return }
+    sharing = try await client.setAutoPublish(enabled)
+  }
+
+  /// Reads the Kettu account's storage and pages again.
+  func refreshSharing() async {
+    guard let client, details?.sharing == true, let status = try? await client.refreshSharing() else { return }
+    sharing = status
+  }
+
+  /// The accounts to choose from when the token reaches several; nil once one is connected.
+  func connectCloudflare(token: String, accountId: String?) async throws -> [CloudflareAccountChoice]? {
+    guard let client else { return nil }
+    switch try await client.connectCloudflare(token: token, accountId: accountId) {
+    case .connected(let status):
+      sharing = status
+      return nil
+    case .choose(let accounts):
+      return accounts
+    }
+  }
+
+  func removeCloudflare() async throws {
+    guard let client else { return }
+    sharing = try await client.removeCloudflare()
+  }
+
+  func unpublish(_ artifactId: String) async throws {
+    guard let client else { return }
+    sharing = try await client.unpublish(artifactId)
+  }
+
+  // MARK: Pairing a device from here
+
+  /// Opens a code for one device, which voids the one opened before; false while remote access
+  /// is off.
+  func openPairing() async throws -> Bool {
+    guard let client else { return false }
+    pairingCode = nil
+    pairing = nil
+    guard let codeId = try await client.openPairing() else { return false }
+    pairingCode = codeId
+    pairing = heard[codeId]
+    return true
+  }
+
+  func answerPairing(add: Bool, name: String) async throws {
+    guard let client, let codeId = pairingCode else { return }
+    try await client.answerPairing(codeId, add: add, name: name)
+  }
+
+  /// Leaving Add device voids its code.
+  func closePairing() {
+    guard let client, let codeId = pairingCode else { return }
+    pairingCode = nil
+    pairing = nil
+    heard = [:]
+    Task { try? await client.closePairing(codeId) }
+  }
+}

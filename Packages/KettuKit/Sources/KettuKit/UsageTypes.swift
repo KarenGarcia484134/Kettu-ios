@@ -1,0 +1,1248 @@
+import Foundation
+
+// The usage page's data as the host serves it, and the arithmetic the page does on it: local
+// days, the chosen range, and the figures, trend, heatmap and breakdowns summed from the host's
+// per-day rows. Times are milliseconds since 1970.
+
+/// Which numbers the page counts: the logs where they are on, or Kettu's record alone.
+public enum UsageScope: String, Codable, Sendable {
+  case computer, kettu
+}
+
+/// Where an agent's numbers come from.
+public enum UsageSource: Hashable, Sendable, Codable {
+  case kettu, log
+  case other(String)
+
+  public init(from decoder: any Decoder) throws {
+    let value = try decoder.singleValueContainer().decode(String.self)
+    switch value {
+    case "kettu": self = .kettu
+    case "log": self = .log
+    default: self = .other(value)
+    }
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.singleValueContainer()
+    switch self {
+    case .kettu: try container.encode("kettu")
+    case .log: try container.encode("log")
+    case .other(let value): try container.encode(value)
+    }
+  }
+}
+
+/// Token counts and what a sum carries beside them; `reasoning` is 0 for agents whose output
+/// already includes it.
+public struct TokenParts: Codable, Hashable, Sendable {
+  public var input = 0
+  public var output = 0
+  public var reasoning = 0
+  public var cacheRead = 0
+  public var cacheWrite = 0
+  /// The rows summed: one per request in an agent's log, or Kettu's rows.
+  public var requests = 0
+  /// Kettu's turns; 0 for imported logs.
+  public var turns = 0
+  /// Dollars over the models with a price; nil when none of them is priced.
+  public var cost: Double?
+  /// Tokens of the models without a price, which no cost counts.
+  public var unpricedTokens = 0
+  /// Dollars the cache reads saved.
+  public var cacheSaved = 0.0
+
+  public init() {}
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    input = try c.decodeIfPresent(Int.self, forKey: .input) ?? 0
+    output = try c.decodeIfPresent(Int.self, forKey: .output) ?? 0
+    reasoning = try c.decodeIfPresent(Int.self, forKey: .reasoning) ?? 0
+    cacheRead = try c.decodeIfPresent(Int.self, forKey: .cacheRead) ?? 0
+    cacheWrite = try c.decodeIfPresent(Int.self, forKey: .cacheWrite) ?? 0
+    requests = try c.decodeIfPresent(Int.self, forKey: .requests) ?? 0
+    turns = try c.decodeIfPresent(Int.self, forKey: .turns) ?? 0
+    cost = try c.decodeIfPresent(Double.self, forKey: .cost)
+    unpricedTokens = try c.decodeIfPresent(Int.self, forKey: .unpricedTokens) ?? 0
+    cacheSaved = try c.decodeIfPresent(Double.self, forKey: .cacheSaved) ?? 0
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(input, forKey: .input)
+    try c.encode(output, forKey: .output)
+    try c.encode(reasoning, forKey: .reasoning)
+    try c.encode(cacheRead, forKey: .cacheRead)
+    try c.encode(cacheWrite, forKey: .cacheWrite)
+    try c.encode(requests, forKey: .requests)
+    try c.encode(turns, forKey: .turns)
+    try c.encode(cost, forKey: .cost)
+    try c.encode(unpricedTokens, forKey: .unpricedTokens)
+    try c.encode(cacheSaved, forKey: .cacheSaved)
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case input, output, reasoning, cacheRead, cacheWrite, requests, turns, cost, unpricedTokens, cacheSaved
+  }
+
+  /// The row's total, counting reasoning only where it is reported apart from output.
+  public var total: Int { input + output + reasoning + cacheRead + cacheWrite }
+
+  public mutating func add(_ other: TokenParts) {
+    input += other.input
+    output += other.output
+    reasoning += other.reasoning
+    cacheRead += other.cacheRead
+    cacheWrite += other.cacheWrite
+    requests += other.requests
+    turns += other.turns
+    unpricedTokens += other.unpricedTokens
+    cacheSaved += other.cacheSaved
+    if let cost = other.cost { self.cost = (self.cost ?? 0) + cost }
+  }
+}
+
+public struct DayUsage: Codable, Hashable, Sendable {
+  /// Index into the request's day starts.
+  public var day: Int
+  public var agentId: String
+  public var parts: TokenParts
+
+  enum CodingKeys: String, CodingKey { case day, agentId }
+
+  public init(day: Int, agentId: String, parts: TokenParts) {
+    self.day = day
+    self.agentId = agentId
+    self.parts = parts
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    day = try c.decode(Int.self, forKey: .day)
+    agentId = try c.decode(String.self, forKey: .agentId)
+    parts = try TokenParts(from: decoder)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    try parts.encode(to: encoder)
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(day, forKey: .day)
+    try c.encode(agentId, forKey: .agentId)
+  }
+}
+
+public struct ModelUsage: Codable, Hashable, Sendable {
+  public var agentId: String
+  public var model: String
+  public var parts: TokenParts
+
+  enum CodingKeys: String, CodingKey { case agentId, model }
+
+  public init(agentId: String, model: String, parts: TokenParts) {
+    self.agentId = agentId
+    self.model = model
+    self.parts = parts
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    agentId = try c.decode(String.self, forKey: .agentId)
+    model = try c.decode(String.self, forKey: .model)
+    parts = try TokenParts(from: decoder)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    try parts.encode(to: encoder)
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(agentId, forKey: .agentId)
+    try c.encode(model, forKey: .model)
+  }
+}
+
+public struct ProjectUsage: Codable, Hashable, Sendable {
+  public var agentId: String
+  /// The working folder, or nil when the agent recorded none.
+  public var project: String?
+  /// The folder is one of Kettu's No project folders.
+  public var scratch: Bool
+  public var parts: TokenParts
+
+  enum CodingKeys: String, CodingKey { case agentId, project, scratch }
+
+  public init(agentId: String, project: String?, scratch: Bool, parts: TokenParts) {
+    self.agentId = agentId
+    self.project = project
+    self.scratch = scratch
+    self.parts = parts
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    agentId = try c.decode(String.self, forKey: .agentId)
+    project = try c.decodeIfPresent(String.self, forKey: .project)
+    scratch = try c.decodeIfPresent(Bool.self, forKey: .scratch) ?? false
+    parts = try TokenParts(from: decoder)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    try parts.encode(to: encoder)
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(agentId, forKey: .agentId)
+    try c.encode(project, forKey: .project)
+    try c.encode(scratch, forKey: .scratch)
+  }
+}
+
+/// A stretch of the asking device's clocks on one UTC offset, until the next zone starts.
+public struct ClockZone: Codable, Hashable, Sendable {
+  public var from: Double
+  /// Minutes east of UTC, a multiple of 15.
+  public var offset: Int
+
+  public init(from: Double, offset: Int) {
+    self.from = from
+    self.offset = offset
+  }
+}
+
+/// The range to sum by hour of the day, and the device's zones over it, the first from at or
+/// before `from`, so each quarter hour counts into the local hour it began in.
+public struct ClockRequest: Codable, Hashable, Sendable {
+  public var from: Double
+  public var to: Double
+  public var zones: [ClockZone]
+
+  public init(from: Double, to: Double, zones: [ClockZone]) {
+    self.from = from
+    self.to = to
+    self.zones = zones
+  }
+}
+
+/// One agent's use in one local hour of the day, 0 to 23, over the clock request's range.
+public struct HourUsage: Codable, Hashable, Sendable {
+  public var hour: Int
+  public var agentId: String
+  public var parts: TokenParts
+
+  enum CodingKeys: String, CodingKey { case hour, agentId }
+
+  public init(hour: Int, agentId: String, parts: TokenParts) {
+    self.hour = hour
+    self.agentId = agentId
+    self.parts = parts
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    hour = try c.decode(Int.self, forKey: .hour)
+    agentId = try c.decode(String.self, forKey: .agentId)
+    parts = try TokenParts(from: decoder)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    try parts.encode(to: encoder)
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(hour, forKey: .hour)
+    try c.encode(agentId, forKey: .agentId)
+  }
+}
+
+/// `usage.summary`: the per-day rows for the asked days, and the range's models and projects.
+public struct UsageSummary: Codable, Hashable, Sendable {
+  public var days: [DayUsage]
+  /// The clock request's range by hour of the day; empty when none was asked, or from a host
+  /// that predates it.
+  public var clock: [HourUsage]
+  public var models: [ModelUsage]
+  public var projects: [ProjectUsage]
+  /// The source each agent counted from; an agent left out has nothing to count.
+  public var sources: [String: UsageSource]
+  /// The first quarter hour with usage under those sources, or nil with none.
+  public var first: Double?
+  /// The agents with usage under either scope, at any time.
+  public var agents: [String]
+  /// The date of the price list the cost was computed with.
+  public var pricesAsOf: String
+
+  enum CodingKeys: String, CodingKey { case days, clock, models, projects, sources, first, agents, pricesAsOf }
+
+  public init(
+    days: [DayUsage], clock: [HourUsage] = [], models: [ModelUsage], projects: [ProjectUsage],
+    sources: [String: UsageSource], first: Double?, agents: [String], pricesAsOf: String
+  ) {
+    self.days = days
+    self.clock = clock
+    self.models = models
+    self.projects = projects
+    self.sources = sources
+    self.first = first
+    self.agents = agents
+    self.pricesAsOf = pricesAsOf
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    days = try c.decode([DayUsage].self, forKey: .days)
+    clock = try c.decodeIfPresent([HourUsage].self, forKey: .clock) ?? []
+    models = try c.decode([ModelUsage].self, forKey: .models)
+    projects = try c.decode([ProjectUsage].self, forKey: .projects)
+    sources = try c.decode([String: UsageSource].self, forKey: .sources)
+    first = try c.decodeIfPresent(Double.self, forKey: .first)
+    agents = try c.decode([String].self, forKey: .agents)
+    pricesAsOf = try c.decode(String.self, forKey: .pricesAsOf)
+  }
+}
+
+/// `usage.total`: a span's tokens, in all and by agent, with what they carry beside them.
+public struct UsageTotal: Codable, Hashable, Sendable {
+  public var total: Int
+  public var byAgent: [String: Int]
+  public var requests: Int
+  public var turns: Int
+  public var cost: Double?
+  public var unpricedTokens: Int
+  public var cacheSaved: Double
+
+  public init(
+    total: Int, byAgent: [String: Int], requests: Int, turns: Int, cost: Double?, unpricedTokens: Int,
+    cacheSaved: Double
+  ) {
+    self.total = total
+    self.byAgent = byAgent
+    self.requests = requests
+    self.turns = turns
+    self.cost = cost
+    self.unpricedTokens = unpricedTokens
+    self.cacheSaved = cacheSaved
+  }
+}
+
+public struct ScanProgress: Codable, Hashable, Sendable {
+  public var files: Int
+  public var bytes: Int
+  public var doneFiles: Int
+  public var doneBytes: Int
+}
+
+/// One agent's logs.
+public struct UsageLogStatus: Codable, Hashable, Sendable {
+  public var agentId: String
+  public var locations: [String]
+  /// nil until a scan this run has looked.
+  public var found: Bool?
+  public var rows: Int
+  public var first: Double?
+  public var last: Double?
+  public var syncedAt: Double?
+  public var error: String?
+
+  public init(
+    agentId: String, locations: [String], found: Bool?, rows: Int, first: Double?, last: Double?, syncedAt: Double?,
+    error: String?
+  ) {
+    self.agentId = agentId
+    self.locations = locations
+    self.found = found
+    self.rows = rows
+    self.first = first
+    self.last = last
+    self.syncedAt = syncedAt
+    self.error = error
+  }
+}
+
+public struct UsageStatus: Codable, Hashable, Sendable {
+  public var fromComputer: Bool
+  /// The scan running now, or nil.
+  public var scanning: ScanProgress?
+  /// When Kettu's own record starts, or nil while it is empty.
+  public var recordSince: Double?
+  public var logs: [UsageLogStatus]
+  /// The database could not be opened, or a newer app wrote it.
+  public var unavailable: Bool
+
+  public init(
+    fromComputer: Bool, scanning: ScanProgress?, recordSince: Double?, logs: [UsageLogStatus], unavailable: Bool
+  ) {
+    self.fromComputer = fromComputer
+    self.scanning = scanning
+    self.recordSince = recordSince
+    self.logs = logs
+    self.unavailable = unavailable
+  }
+
+  /// When the logs were last read, the latest of any agent's.
+  public var syncedAt: Double? { logs.compactMap(\.syncedAt).max() }
+}
+
+/// What fills a session's context, as the agent's own report breaks it down.
+public struct ContextBreakdown: Codable, Hashable, Sendable {
+  public struct Category: Codable, Hashable, Sendable {
+    public var name: String
+    public var tokens: Int
+    public var share: Double?
+
+    public init(name: String, tokens: Int, share: Double?) {
+      self.name = name
+      self.tokens = tokens
+      self.share = share
+    }
+  }
+
+  public var model: String?
+  public var used: Int
+  public var size: Int
+  /// In the report's order, free space and the autocompact buffer included.
+  public var categories: [Category]
+  /// The itemised lists that follow, such as MCP tools, memory files and skills.
+  public var lists: [ContextList]
+  public var observedAt: Double
+
+  public init(model: String?, used: Int, size: Int, categories: [Category], lists: [ContextList], observedAt: Double) {
+    self.model = model
+    self.used = used
+    self.size = size
+    self.categories = categories
+    self.lists = lists
+    self.observedAt = observedAt
+  }
+
+  /// The sources that fill the context, in the report's order: free space and the autocompact
+  /// buffer left out.
+  public var sources: [Category] {
+    categories.filter {
+      let name = $0.name.lowercased()
+      return name != "free space" && name != "autocompact buffer"
+    }
+  }
+
+  /// The autocompact buffer's tokens, which the context keeps free.
+  public var buffer: Int {
+    categories.first { $0.name.lowercased() == "autocompact buffer" }?.tokens ?? 0
+  }
+
+  /// The itemised list a category opens into, matched by name as the report writes both.
+  public func list(for category: Category) -> ContextList? {
+    lists.first { $0.name.caseInsensitiveCompare(category.name) == .orderedSame && !$0.items.isEmpty }
+  }
+}
+
+public struct ContextList: Codable, Hashable, Sendable {
+  public struct Item: Codable, Hashable, Sendable {
+    public var name: String
+    public var detail: String?
+    /// As reported: "~310".
+    public var tokens: String
+
+    public init(name: String, detail: String?, tokens: String) {
+      self.name = name
+      self.detail = detail
+      self.tokens = tokens
+    }
+  }
+
+  public var name: String
+  public var items: [Item]
+
+  public init(name: String, items: [Item]) {
+    self.name = name
+    self.items = items
+  }
+}
+
+// MARK: Plan limits
+
+extension PlanLimit {
+  /// How full a window is, as the desktop colors it everywhere: under 70% used, 70 to 89%, or 90%
+  /// and over or reached. It goes by the whole percentage shown beside it.
+  public enum Level: Sendable { case ok, warn, bad }
+
+  public var level: Level {
+    if state == .reached { return .bad }
+    let used = (usedPercent ?? 0).rounded()
+    return used >= 90 ? .bad : used >= 70 ? .warn : .ok
+  }
+
+  /// Whether its reset reads as the time left, within a day, rather than when it is.
+  public func resetsSoon(now: Double) -> Bool {
+    guard let resetsAt else { return false }
+    let left = resetsAt - now
+    return left > 0 && left < 86_400_000
+  }
+
+  /// Its reset has passed, so the window has started again.
+  public func isStale(now: Double) -> Bool { resetsAt.map { $0 <= now } ?? false }
+
+  /// Used up and not yet reset.
+  public func isReached(now: Double) -> Bool {
+    guard resetsAt != nil, !isStale(now: now) else { return false }
+    return state == .reached || (usedPercent ?? 0).rounded() >= 100
+  }
+
+  /// How long the window runs in milliseconds, which orders a card's windows; nil when its id
+  /// does not say.
+  public var length: Double? {
+    let minute = 60_000.0
+    let hour = 60 * minute
+    let day = 24 * hour
+    switch window {
+    case "five_hour", "rolling": return 5 * hour
+    case "seven_day", "weekly": return 7 * day
+    case "monthly": return 30 * day
+    case "annual": return 365 * day
+    default:
+      if window.hasPrefix("seven_day_") { return 7 * day }
+      if window.hasPrefix("five_hour_") { return 5 * hour }
+      let parts = window.split(separator: "_")
+      guard parts.count == 2, let n = Double(parts[0]) else { return nil }
+      switch parts[1] {
+      case "minute": return n * minute
+      case "hour": return n * hour
+      case "day": return n * day
+      default: return nil
+      }
+    }
+  }
+
+  /// A window for one model or model group, such as Claude Code's weekly Opus window or
+  /// Antigravity's 5-hour window for its Gemini models, by its id's end.
+  public var model: String? {
+    for prefix in ["seven_day_", "five_hour_"] where window.hasPrefix(prefix) {
+      return String(window.dropFirst(prefix.count))
+    }
+    return nil
+  }
+
+  /// The model or model group a window counts only, as its agent names it after the length in
+  /// its label, "Weekly · Fable", without a closing "models": "Fable", "Gemini"; nil for a window
+  /// over the whole plan.
+  public var scope: String? {
+    guard let model else { return nil }
+    let parts = label.components(separatedBy: " · ")
+    var name =
+      parts.count > 1 ? parts.dropFirst().joined(separator: " · ") : model.replacingOccurrences(of: "_", with: " ")
+    if let range = name.range(of: " models", options: [.caseInsensitive, .anchored, .backwards]) {
+      name.removeSubrange(range)
+    }
+    // A model's limit counts every version of it, as its vendor names it: "Fable", not "Fable 5.2".
+    name.replace(#/\s+\d+(?:\.\d+)*$/#, with: "")
+    return name.prefix(1).uppercased() + name.dropFirst()
+  }
+}
+
+/// A card's windows that count the same models: the whole plan's, or one model's or group's.
+public struct CardGroup: Hashable, Sendable {
+  /// The model or group, nil for the whole plan's windows.
+  public var scope: String?
+  public var windows: [CardWindow]
+}
+
+/// A window as a card shows it: its whole percentage, 0 once its reset has passed.
+public struct CardWindow: Hashable, Sendable {
+  public var limit: PlanLimit
+  public var percent: Int
+  public var level: PlanLimit.Level
+  /// Used up: it shows when it comes back instead of its percentage.
+  public var reached: Bool
+}
+
+extension [PlanLimit] {
+  /// The windows with a percentage, the longest first; a window for one model after the window
+  /// it narrows, and one of unknown length last.
+  public func cardWindows(now: Double) -> [CardWindow] {
+    let ordered = enumerated().filter { $0.element.usedPercent != nil }.sorted { a, b in
+      let (la, lb) = (a.element.length ?? -1, b.element.length ?? -1)
+      if la != lb { return la > lb }
+      let (ma, mb) = (a.element.model != nil, b.element.model != nil)
+      if ma != mb { return !ma }
+      return a.offset < b.offset
+    }
+    return ordered.map { _, limit in
+      let stale = limit.isStale(now: now)
+      return CardWindow(
+        limit: limit, percent: stale ? 0 : Int((limit.usedPercent ?? 0).rounded()), level: stale ? .ok : limit.level,
+        reached: limit.isReached(now: now))
+    }
+  }
+
+  /// The windows as a card lists them: the whole plan's first, then each model's or group's in the
+  /// order the agent first names them, each the longest first.
+  public func cardGroups(now: Double) -> [CardGroup] {
+    let windows = cardWindows(now: now)
+    var groups: [CardGroup] = []
+    for window in windows.filter({ $0.limit.model == nil }) + windows.filter({ $0.limit.model != nil }) {
+      let scope = window.limit.scope
+      if let index = groups.firstIndex(where: { $0.scope == scope }) {
+        groups[index].windows.append(window)
+      } else {
+        groups.append(CardGroup(scope: scope, windows: [window]))
+      }
+    }
+    return groups
+  }
+
+  /// The fullest window, a used-up one first; the card's headline.
+  public func tightest(now: Double) -> CardWindow? {
+    cardWindows(now: now).max { a, b in
+      a.reached != b.reached ? !a.reached : a.percent < b.percent
+    }
+  }
+
+  /// The fullest window that runs `length` milliseconds, such as a week, a used-up one first.
+  public func tightest(now: Double, length: Double) -> CardWindow? {
+    cardWindows(now: now).filter { $0.limit.length == length }.max { a, b in
+      a.reached != b.reached ? !a.reached : a.percent < b.percent
+    }
+  }
+
+  /// The windows that hold back a session on the model `option` has chosen. A per-model weekly
+  /// window, such as the Fable one, counts only on a model that names it, so a used-up Fable week
+  /// does not stop Opus; a window naming none of the menu's models counts for all of them.
+  public func holding(_ option: ConfigOption?) -> [PlanLimit] {
+    guard let option, let choices = option.choices, case .string(let value) = option.value,
+      let current = choices.first(where: { $0.value == value })
+    else { return self }
+    let known = Self.words(choices.flatMap { [$0.value, $0.name] })
+    let own = Self.words([current.value, current.name, current.description ?? ""])
+    return filter { limit in
+      guard let names = limit.model?.split(separator: "_").map(String.init), !names.isEmpty,
+        names.allSatisfy(known.contains)
+      else { return true }
+      return names.allSatisfy(own.contains)
+    }
+  }
+
+  private static func words(_ texts: [String]) -> Set<String> {
+    Set(
+      texts.joined(separator: " ").lowercased().split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.map(String.init)
+    )
+  }
+}
+
+/// What a card writes for an account's money: the wallets in the first wallet's currency, summed,
+/// so an account that holds a balance and a bonus in yuan shows one amount.
+public struct BalanceTotal: Hashable, Sendable {
+  public var amount: Double
+  public var currency: String
+  /// Every wallet, each in its own currency, for what is read out beside the amount.
+  public var wallets: [ProviderBalance]
+}
+
+extension [ProviderBalance] {
+  /// Nil without any wallet.
+  public var total: BalanceTotal? {
+    guard let first else { return nil }
+    let amount = filter { $0.currency == first.currency }.reduce(0) { $0 + $1.amount }
+    return BalanceTotal(amount: amount, currency: first.currency, wallets: self)
+  }
+}
+
+/// An account's rate-limit reset credits as its card shows them, from whichever of its agents read
+/// them last, since the credits are the account's wherever it is signed in.
+public struct AccountResets: Hashable, Sendable {
+  /// How many it holds; 0 when only why they could not be read is known.
+  public var count: Int
+  /// The soonest to run out first; nil while their expiries are unknown.
+  public var each: [PlanResets.Credit]?
+  /// `sign-in-expired`, `details` or `failed`, as the host words why the last read fell short.
+  public var error: String?
+  public var observedAt: Double
+  /// The computer and agent that read them, which a credit is spent through.
+  public var hostId: String
+  public var agentId: String
+
+  /// What `agent` read; nil when it holds none and reports nothing wrong.
+  public init?(_ agent: AgentStatus, hostId: String) {
+    let held = agent.resets.flatMap { $0.count > 0 ? $0 : nil }
+    guard held != nil || agent.resetsError != nil else { return nil }
+    count = held?.count ?? 0
+    each = held?.each
+    error = agent.resetsError
+    observedAt = held?.observedAt ?? 0
+    self.hostId = hostId
+    self.agentId = agent.id
+  }
+
+  /// The later of two readings of one account's credits.
+  public static func newer(_ a: AccountResets?, _ b: AccountResets?) -> AccountResets? {
+    guard let a, let b else { return a ?? b }
+    return b.observedAt > a.observedAt ? b : a
+  }
+
+  /// A credit can be named, so one can be spent: never while their expiries are unknown, since
+  /// the confirmation could not say which one goes.
+  public var spendable: Bool { count > 0 && each?.isEmpty == false }
+}
+
+extension AgentAccount {
+  /// The plan for a badge, without the brand the agent's mark shows: "Max" of "Claude Max",
+  /// "Plus" of "ChatGPT Plus"; nil when the account is not a subscription.
+  public var planTier: String? {
+    guard kind == "account" else { return nil }
+    let plan = label.trimmingCharacters(in: .whitespaces).split(separator: " ").dropFirst().joined(separator: " ")
+    guard !plan.isEmpty else { return nil }
+    return Self.joining(plan, tier)
+  }
+
+  /// The whole plan, brand and tier, as a plan card is titled: "Claude Max", "ChatGPT Pro"; nil
+  /// when the account is not a subscription or names no plan beyond its brand.
+  public var planName: String? {
+    guard let planTier, let brand = label.trimmingCharacters(in: .whitespaces).split(separator: " ").first else {
+      return nil
+    }
+    return "\(brand) \(planTier)"
+  }
+
+  /// A plan with its tier once. Claude's Max is named by its tier: 5x is Max, and 10x and 20x
+  /// are Ultra.
+  static func joining(_ plan: String, _ tier: String?) -> String {
+    let extra = tier?.trimmingCharacters(in: .whitespaces)
+    let names = ["5x": "Max", "10x": "Ultra", "20x": "Ultra"]
+    if let match = plan.wholeMatch(of: #/(?i)(.*\b)max(?:\s+(\d+x))?/#),
+      let named = names[(match.2.map(String.init) ?? extra ?? "").lowercased()]
+    {
+      return "\(match.1)\(named)"
+    }
+    guard let extra, !extra.isEmpty, !plan.lowercased().contains(extra.lowercased()),
+      plan.wholeMatch(of: #/(?i).*\bultra/#) == nil
+    else { return plan }
+    return "\(plan) \(extra)"
+  }
+}
+
+extension [AgentStatus] {
+  /// The agents whose plans the page lists: each with plan limits, and each other with usage.
+  public func planAgents(used: [String]) -> [AgentStatus] {
+    filter { !$0.limits.isEmpty || used.contains($0.id) }
+  }
+}
+
+// MARK: Ranges and days
+
+/// The range the page shows: the last n days counted back from today, all time, or two days.
+public enum UsageRange: Hashable, Sendable {
+  case days(Int)
+  case all
+  /// Local day starts, both ends included.
+  case custom(from: Double, to: Double)
+
+  public static let presets: [UsageRange] = [.days(1), .days(7), .days(30), .days(90), .days(365), .all]
+  /// The ranges a phone's segmented control has room for; the rest are in the calendar's sheet.
+  public static let segments: [UsageRange] = [.days(1), .days(7), .days(30), .days(90), .days(365)]
+}
+
+/// Local days as [from, to): day starts, `to` the day after the last.
+public struct DayRange: Hashable, Sendable {
+  public var from: Double
+  public var to: Double
+
+  public init(from: Double, to: Double) {
+    self.from = from
+    self.to = to
+  }
+}
+
+/// What the figures, the trend and the breakdowns count.
+public enum UsageMetric: String, CaseIterable, Sendable {
+  case tokens, requests, cost
+
+  /// What it counts under the scope: Kettu's turns stand in for requests there.
+  public func kind(_ scope: UsageScope) -> Kind {
+    switch self {
+    case .tokens: .tokens
+    case .requests: scope == .kettu ? .turns : .requests
+    case .cost: .cost
+    }
+  }
+
+  public enum Kind: Sendable { case tokens, requests, turns, cost }
+
+  /// A sum in the metric; cost is nil when nothing in it had a price.
+  public func value(_ parts: TokenParts, _ scope: UsageScope) -> Double? {
+    switch kind(scope) {
+    case .tokens: Double(parts.total)
+    case .requests: Double(parts.requests)
+    case .turns: Double(parts.turns)
+    case .cost: parts.cost
+    }
+  }
+}
+
+/// A calendar range picker preset: a period that starts where the calendar's does.
+public struct UsagePreset: Hashable, Sendable {
+  public enum Period: Sendable, CaseIterable { case yesterday, thisWeek, lastWeek, thisMonth, lastMonth, thisYear }
+
+  public var period: Period
+  /// Local day starts, both ends included.
+  public var from: Double
+  public var to: Double
+}
+
+/// One local day's sums, or one hour's when summed over hour starts.
+public struct DayTotal: Hashable, Sendable {
+  public var day: Double
+  public var total = 0
+  public var parts = TokenParts()
+  public var byAgent: [String: Int] = [:]
+  public var agentParts: [String: TokenParts] = [:]
+}
+
+/// The range's figures in the chosen metric.
+public struct UsageFigures: Hashable, Sendable {
+  public var total = 0.0
+  /// The range's tokens, whatever the metric.
+  public var tokens = 0
+  public var parts = TokenParts()
+  public var days = 0
+  public var activeDays = 0
+  /// Over the active days; nil with none.
+  public var average: Double?
+  /// The day with the most of the metric, the first of equals.
+  public var peak: Peak?
+  /// Cache reads over the whole input side; nil with no input.
+  public var cacheShare: Double?
+  public var priced = false
+
+  public struct Peak: Hashable, Sendable {
+    public var day: Double
+    public var total: Double
+  }
+}
+
+/// A bar of the trend: its first day and the day after its last.
+public struct TrendBar: Hashable, Sendable {
+  public var from: Double
+  public var to: Double
+  public var total = 0.0
+  public var byAgent: [String: Double] = [:]
+}
+
+public enum TrendUnit: Sendable { case hour, day, week, month }
+
+/// A breakdown row: an agent by its id, a model, or a project folder.
+public struct BreakdownRow: Hashable, Sendable, Identifiable {
+  public var key: String
+  /// The model, or the project's folder name; nil for an agent, an unknown model, or a scratch
+  /// or unknown project.
+  public var name: String?
+  public var path: String?
+  /// The row's tokens, which rank rows a metric cannot price.
+  public var total = 0
+  /// The row's value in the metric; nil for a row no price covers.
+  public var value: Double?
+
+  public var id: String { key }
+}
+
+/// What the breakdown's rows past the first few add up to, folded into one.
+public struct RestRow: Hashable, Sendable {
+  public var count: Int
+  public var total: Int
+  /// Nil when no price covers any of them.
+  public var value: Double?
+}
+
+/// Runs of days with usage: the one up to today and the longest, both ends included.
+public struct Streaks: Hashable, Sendable {
+  public struct Run: Hashable, Sendable {
+    public var days: Int
+    public var from: Double
+    public var to: Double
+  }
+
+  public var current = 0
+  public var longest: Run?
+}
+
+/// The page's arithmetic on local days, in one calendar.
+public struct UsageCalendar: Sendable {
+  public var calendar: Calendar
+
+  public static let heatmapWeeks = 53
+  /// Up to this many days the trend has a bar per day, beyond it one per week.
+  public static let dailyBars = 92
+  /// Up to this many days, two years, a bar per week, beyond it one per month.
+  public static let weeklyDays = 731
+  public static let breakdownRows = 5
+  /// Days the hours of the day cover when the range is one day, whose trend is by hour already.
+  public static let clockDays = 30
+
+  public init(_ calendar: Calendar = .current) {
+    self.calendar = calendar
+  }
+
+  private func date(_ at: Double) -> Date { Date(timeIntervalSince1970: at / 1000) }
+  private func millis(_ date: Date) -> Double { (date.timeIntervalSince1970 * 1000).rounded() }
+
+  /// The locale's first day of the week, 0 for Sunday.
+  public var firstWeekday: Int { (calendar.firstWeekday - 1) % 7 }
+
+  /// The start of the local day `at` falls in.
+  public func day(of at: Double) -> Double { millis(calendar.startOfDay(for: date(at))) }
+
+  /// `n` local days after `day`, through daylight saving changes.
+  public func add(days n: Int, to day: Double) -> Double {
+    millis(calendar.date(byAdding: .day, value: n, to: date(day)) ?? date(day))
+  }
+
+  public func weekStart(of day: Double) -> Double {
+    let weekday = calendar.component(.weekday, from: date(day)) - 1
+    return add(days: -((weekday - firstWeekday + 7) % 7), to: day)
+  }
+
+  public func monthStart(of day: Double) -> Double {
+    let parts = calendar.dateComponents([.year, .month], from: date(day))
+    return millis(calendar.date(from: parts) ?? date(day))
+  }
+
+  public func yearStart(of day: Double) -> Double {
+    let parts = calendar.dateComponents([.year], from: date(day))
+    return millis(calendar.date(from: parts) ?? date(day))
+  }
+
+  /// Whole local days from `from` to `to`.
+  public func days(from: Double, to: Double) -> Int { Int(((to - from) / 86_400_000).rounded()) }
+
+  public func range(_ choice: UsageRange, today: Double, first: Double?) -> DayRange {
+    let to = add(days: 1, to: today)
+    switch choice {
+    case .custom(let from, let last): return DayRange(from: from, to: add(days: 1, to: last))
+    case .all: return DayRange(from: first.map { min(day(of: $0), today) } ?? today, to: to)
+    case .days(let n): return DayRange(from: add(days: 1 - n, to: today), to: to)
+    }
+  }
+
+  /// The heatmap's days: 53 week columns, the last one this week's.
+  public func heatmapRange(today: Double) -> DayRange {
+    DayRange(from: add(days: -(Self.heatmapWeeks - 1) * 7, to: weekStart(of: today)), to: add(days: 1, to: today))
+  }
+
+  /// The day starts of [from, to), and `to` itself: n days take n + 1 values.
+  public func dayStarts(_ range: DayRange) -> [Double] {
+    var starts: [Double] = []
+    var day = range.from
+    while day < range.to {
+      starts.append(day)
+      day = add(days: 1, to: day)
+    }
+    starts.append(range.to)
+    return starts
+  }
+
+  /// Whether the range is one local day, which the trend shows by the hour.
+  public func isOneDay(_ range: DayRange) -> Bool { add(days: 1, to: range.from) == range.to }
+
+  /// The local hour starts of [from, to), and `to` itself, ascending; a day the clocks change
+  /// on has 23 or 25.
+  public func hourStarts(_ range: DayRange) -> [Double] {
+    let hour = 3_600_000.0
+    let day = calendar.dateComponents([.year, .month, .day], from: date(range.from))
+    var starts = [range.from]
+    var last = range.from
+    var n = 1
+    while last < range.to {
+      var wall = day
+      wall.hour = n
+      // A skipped hour lands on the next one; a repeated one leaves a gap of two, filled below.
+      let next = min(calendar.date(from: wall).map(millis) ?? range.to, range.to)
+      while next - last > hour {
+        last += hour
+        starts.append(last)
+      }
+      if next > last {
+        starts.append(next)
+        last = next
+      }
+      n += 1
+    }
+    return starts
+  }
+
+  /// Each requested day's totals for the agent the filter keeps (nil for all); days with
+  /// nothing are zero.
+  public func dayTotals(_ summary: UsageSummary, starts: [Double], agent: String?) -> [DayTotal] {
+    var days = starts.dropLast().map { DayTotal(day: $0) }
+    for row in summary.days where agent == nil || row.agentId == agent {
+      guard days.indices.contains(row.day) else { continue }
+      let total = row.parts.total
+      days[row.day].total += total
+      days[row.day].byAgent[row.agentId, default: 0] += total
+      days[row.day].agentParts[row.agentId, default: TokenParts()].add(row.parts)
+      days[row.day].parts.add(row.parts)
+    }
+    return days
+  }
+
+  public func figures(
+    _ days: [DayTotal], range: DayRange, metric: UsageMetric = .tokens, scope: UsageScope = .computer
+  ) -> UsageFigures {
+    var facts = UsageFigures()
+    for day in days where day.day >= range.from && day.day < range.to {
+      facts.days += 1
+      guard day.total > 0 else { continue }
+      facts.activeDays += 1
+      facts.tokens += day.total
+      facts.parts.add(day.parts)
+      if day.parts.cost != nil { facts.priced = true }
+      let value = metric.value(day.parts, scope) ?? 0
+      facts.total += value
+      if value > 0, value > (facts.peak?.total ?? 0) { facts.peak = UsageFigures.Peak(day: day.day, total: value) }
+    }
+    let inputSide = facts.parts.input + facts.parts.cacheRead + facts.parts.cacheWrite
+    facts.average = facts.activeDays > 0 ? facts.total / Double(facts.activeDays) : nil
+    facts.cacheShare = inputSide > 0 ? Double(facts.parts.cacheRead) / Double(inputSide) : nil
+    return facts
+  }
+
+  /// A bar per day for a range up to `dailyBars` days, per week up to `weeklyDays`, else per
+  /// month, clipped to the range, in the chosen metric.
+  public func trend(
+    _ days: [DayTotal], range: DayRange, metric: UsageMetric = .tokens, scope: UsageScope = .computer
+  ) -> (unit: TrendUnit, bars: [TrendBar]) {
+    let inRange = days.filter { $0.day >= range.from && $0.day < range.to }
+    let unit: TrendUnit =
+      inRange.count > Self.weeklyDays ? .month : inRange.count > Self.dailyBars ? .week : .day
+    var bars: [TrendBar] = []
+    for day in inRange {
+      let start: Double
+      switch unit {
+      case .week: start = max(weekStart(of: day.day), range.from)
+      case .month: start = max(monthStart(of: day.day), range.from)
+      default: start = day.day
+      }
+      if bars.last?.from != start { bars.append(TrendBar(from: start, to: start)) }
+      bars[bars.count - 1].to = add(days: 1, to: day.day)
+      bars[bars.count - 1].total += metric.value(day.parts, scope) ?? 0
+      for (agentId, parts) in day.agentParts {
+        bars[bars.count - 1].byAgent[agentId, default: 0] += metric.value(parts, scope) ?? 0
+      }
+    }
+    return (unit, bars)
+  }
+
+  /// A bar per hour, from the totals `dayTotals` sums over `hourStarts`.
+  public func hourBars(
+    _ hours: [DayTotal], starts: [Double], metric: UsageMetric = .tokens, scope: UsageScope = .computer
+  ) -> [TrendBar] {
+    hours.enumerated().map { index, hour in
+      TrendBar(
+        from: hour.day, to: starts[index + 1], total: metric.value(hour.parts, scope) ?? 0,
+        byAgent: hour.agentParts.mapValues { metric.value($0, scope) ?? 0 })
+    }
+  }
+
+  /// The days the time of day covers: the range, or the last 30 days for a one-day range.
+  public func clockRange(_ range: DayRange) -> DayRange {
+    isOneDay(range) ? DayRange(from: add(days: -Self.clockDays, to: range.to), to: range.to) : range
+  }
+
+  /// The calendar's time zones over [from, to), each from the quarter hour its offset starts, for
+  /// the host to sum the hours of the day by. A change is looked for a day at a time and found
+  /// to the quarter hour.
+  public func clockZones(from: Double, to: Double) -> [ClockZone] {
+    let quarter = 900_000.0
+    let zone = calendar.timeZone
+    func offset(_ at: Double) -> Int { zone.secondsFromGMT(for: date(at)) / 60 }
+    let start = (from / quarter).rounded(.down) * quarter
+    var zones = [ClockZone(from: start, offset: offset(start))]
+    var at = from
+    while at < to {
+      let next = min(at + 86_400_000, to)
+      let current = zones[zones.count - 1].offset
+      if offset(next) != current {
+        var low = (at / quarter).rounded(.down)
+        var high = (next / quarter).rounded(.up)
+        while high - low > 1 {
+          let middle = ((low + high) / 2).rounded(.down)
+          if offset(middle * quarter) == current { low = middle } else { high = middle }
+        }
+        zones.append(ClockZone(from: high * quarter, offset: offset(high * quarter)))
+      }
+      at = next
+    }
+    return zones
+  }
+
+  /// The hours of a one-day range begun by `now`, as the range its figures cover.
+  public func hoursSoFar(_ starts: [Double], now: Double) -> DayRange {
+    let end = starts.dropFirst().first { $0 > now } ?? starts[starts.count - 1]
+    return DayRange(from: starts[0], to: end)
+  }
+
+  /// Runs of days with usage in the range. Today may still bring usage, so a run through
+  /// yesterday holds until it ends.
+  public func streaks(_ days: [DayTotal], range: DayRange, today: Double) -> Streaks {
+    let inRange = days.filter { $0.day >= range.from && $0.day < range.to }
+    var result = Streaks()
+    var run = 0
+    var start = 0.0
+    for day in inRange {
+      guard day.total > 0 else {
+        run = 0
+        continue
+      }
+      if run == 0 { start = day.day }
+      run += 1
+      if run > (result.longest?.days ?? 0) { result.longest = Streaks.Run(days: run, from: start, to: day.day) }
+    }
+    var last = inRange.count - 1
+    if last >= 0, inRange[last].day == today, inRange[last].total <= 0 { last -= 1 }
+    while last >= 0, inRange[last].total > 0 {
+      result.current += 1
+      last -= 1
+    }
+    return result
+  }
+
+  /// The weekday with the most of the metric in the range, 0 for Sunday, and its share; among
+  /// equals the first from the week's first day. Nil when no day has any.
+  public func busiestWeekday(
+    _ days: [DayTotal], range: DayRange, metric: UsageMetric = .tokens, scope: UsageScope = .computer
+  ) -> (weekday: Int, share: Double)? {
+    var sums = [Double](repeating: 0, count: 7)
+    var total = 0.0
+    for day in days where day.day >= range.from && day.day < range.to {
+      let value = metric.value(day.parts, scope) ?? 0
+      sums[calendar.component(.weekday, from: date(day.day)) - 1] += value
+      total += value
+    }
+    guard total > 0 else { return nil }
+    var best = firstWeekday
+    for i in 1..<7 {
+      let weekday = (firstWeekday + i) % 7
+      if sums[weekday] > sums[best] { best = weekday }
+    }
+    return (best, sums[best] / total)
+  }
+
+  /// The picker's presets for `today`.
+  public func presets(today: Double) -> [UsagePreset] {
+    let week = weekStart(of: today)
+    let month = monthStart(of: today)
+    let lastMonth = monthStart(of: add(days: -1, to: month))
+    return [
+      UsagePreset(period: .yesterday, from: add(days: -1, to: today), to: add(days: -1, to: today)),
+      UsagePreset(period: .thisWeek, from: week, to: today),
+      UsagePreset(period: .lastWeek, from: add(days: -7, to: week), to: add(days: -1, to: week)),
+      UsagePreset(period: .thisMonth, from: month, to: today),
+      UsagePreset(period: .lastMonth, from: lastMonth, to: add(days: -1, to: month)),
+      UsagePreset(period: .thisYear, from: yearStart(of: today), to: today),
+    ]
+  }
+}
+
+extension UsageCalendar {
+  /// A day's shade, 0 for none and 1 to 4 for its quartile among the days with usage, so a few
+  /// peak days do not wash out the rest.
+  public static func heatLevels(_ totals: [Double]) -> [Int] {
+    let used = totals.filter { $0 > 0 }.sorted()
+    guard !used.isEmpty else { return totals.map { _ in 0 } }
+    func at(_ share: Double) -> Double { used[min(used.count - 1, Int((Double(used.count) * share).rounded(.down)))] }
+    let (q1, q2, q3) = (at(0.25), at(0.5), at(0.75))
+    return totals.map { $0 <= 0 ? 0 : $0 <= q1 ? 1 : $0 <= q2 ? 2 : $0 <= q3 ? 3 : 4 }
+  }
+
+  /// The range's amounts in the metric for each local hour of the day, 0 to 23.
+  public static func hourValues(
+    _ clock: [HourUsage], agent: String?, metric: UsageMetric = .tokens, scope: UsageScope = .computer
+  ) -> [Double] {
+    var values = [Double](repeating: 0, count: 24)
+    for row in clock where (agent == nil || row.agentId == agent) && values.indices.contains(row.hour) {
+      values[row.hour] += metric.value(row.parts, scope) ?? 0
+    }
+    return values
+  }
+
+  /// The `length` hours in a row, across midnight too, that hold the most, and their share of
+  /// the day; nil when nothing was used. Ties go to the earliest start.
+  public static func busiestHours(_ values: [Double], length: Int = 9) -> (from: Int, share: Double)? {
+    let total = values.reduce(0, +)
+    guard total > 0, !values.isEmpty else { return nil }
+    var best = (from: 0, sum: -1.0)
+    for from in values.indices {
+      let sum = (0..<length).reduce(0) { $0 + values[(from + $1) % values.count] }
+      if sum > best.sum { best = (from, sum) }
+    }
+    return (best.from, best.sum / total)
+  }
+
+  /// The agents with usage in the bars, in the host's order, those it does not list after them:
+  /// the trend's series, bottom first.
+  public static func series(_ bars: [TrendBar], order: [String]) -> [String] {
+    let used = Set(bars.flatMap { $0.byAgent.filter { $0.value > 0 }.keys })
+    return order.filter(used.contains) + used.subtracting(order).sorted()
+  }
+
+  /// A row per agent, keyed by its id, largest first.
+  public static func agentRows(
+    _ summary: UsageSummary, agent: String?, metric: UsageMetric = .tokens, scope: UsageScope = .computer
+  ) -> [BreakdownRow] {
+    var rows: [String: BreakdownRow] = [:]
+    for row in summary.models where agent == nil || row.agentId == agent {
+      add(&rows, key: row.agentId, name: nil, path: nil, row.parts, metric, scope)
+    }
+    return ranked(rows)
+  }
+
+  /// The first `shown` rows, and the rest folded into one while it holds more than one row.
+  public static func fold(_ rows: [BreakdownRow], shown: Int = breakdownRows) -> (rows: [BreakdownRow], rest: RestRow?)
+  {
+    guard rows.count > shown + 1 else { return (rows, nil) }
+    let others = rows[shown...]
+    let priced = others.compactMap(\.value)
+    return (
+      Array(rows.prefix(shown)),
+      RestRow(
+        count: others.count, total: others.reduce(0) { $0 + $1.total },
+        value: priced.isEmpty ? nil : priced.reduce(0, +))
+    )
+  }
+
+  /// The models, largest first.
+  public static func modelRows(
+    _ summary: UsageSummary, agent: String?, metric: UsageMetric = .tokens, scope: UsageScope = .computer
+  ) -> [BreakdownRow] {
+    var rows: [String: BreakdownRow] = [:]
+    for row in summary.models where agent == nil || row.agentId == agent {
+      add(&rows, key: row.model, name: row.model.isEmpty ? nil : row.model, path: nil, row.parts, metric, scope)
+    }
+    return ranked(rows)
+  }
+
+  /// Projects by folder; No project folders and unknown ones are one row with no name.
+  public static func projectRows(
+    _ summary: UsageSummary, agent: String?, metric: UsageMetric = .tokens, scope: UsageScope = .computer
+  ) -> [BreakdownRow] {
+    var rows: [String: BreakdownRow] = [:]
+    for row in summary.projects where agent == nil || row.agentId == agent {
+      let named = row.project != nil && !row.scratch
+      let path = named ? row.project : nil
+      add(
+        &rows, key: path ?? "", name: path.map { ($0 as NSString).lastPathComponent }, path: path, row.parts, metric,
+        scope)
+    }
+    return ranked(rows)
+  }
+
+  private static func add(
+    _ rows: inout [String: BreakdownRow], key: String, name: String?, path: String?, _ parts: TokenParts,
+    _ metric: UsageMetric, _ scope: UsageScope
+  ) {
+    let isCost = metric.kind(scope) == .cost
+    var sum = rows[key] ?? BreakdownRow(key: key, name: name, path: path, value: isCost ? nil : 0)
+    sum.total += parts.total
+    if isCost {
+      if let cost = parts.cost { sum.value = (sum.value ?? 0) + cost }
+    } else {
+      sum.value = (sum.value ?? 0) + (metric.value(parts, scope) ?? 0)
+    }
+    rows[key] = sum
+  }
+
+  private static func ranked(_ rows: [String: BreakdownRow]) -> [BreakdownRow] {
+    rows.values.filter { $0.total > 0 }
+      .sorted { ($0.value ?? -1, $0.total, $1.key) > ($1.value ?? -1, $1.total, $0.key) }
+  }
+}

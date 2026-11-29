@@ -1,0 +1,1177 @@
+import KettuKit
+import SwiftUI
+
+/// The bottom of a session, floating over the end of the thread: the slash menu or a tab on the
+/// upper edge, then the composer, a card inset in a glass tray. The card holds the field over +
+/// and the mode on the left and the model and send on the right; the tray names the computer, the
+/// project, the tightest plan limit and the context. A passage being answered swaps the whole for
+/// the small reply box. The mode and model buttons open their menus right at them.
+struct ComposerArea: View {
+  @Bindable var model: SessionModel
+  let session: SessionView
+  /// Bot coordinator context forwarded by `BotChatView` when presenting a Bot main session.
+  var botContext: BotChatHeaderContext? = nil
+  @State private var focused = false
+  @State private var highlighted = 0
+  @State private var choosingPhotos = false
+  @State private var takingPhoto = false
+  @State private var choosingFiles = false
+  @State private var card: ComposerCard?
+  @State private var queueOpen = false
+  @State private var area: CGRect = .zero
+  @State private var controlTop: CGFloat = 0
+  @State private var caret = 0
+  @State private var moveCaret: Int?
+  @State private var files = MentionFiles()
+  @State private var pluginMentions = PluginMentionSearch()
+  @State private var history: InputHistory?
+  /// The expired cache's pop was closed, or the message it warned about went.
+  @State private var cachePopDismissed = false
+  @State private var historyOpen = false
+  /// The model button's press that slides onto a row of the model menu.
+  @State private var slide = ModelSlide()
+  @State private var sliding = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var running: Bool { session.status.isRunning }
+  private var connected: Bool { model.host.state.isConnected }
+  private var reconnecting: Bool { model.host.state == .reconnecting || model.host.state == .connecting }
+  private var offline: Bool { !connected && !reconnecting }
+
+  /// Whether this composer belongs to a Bot coordinator main session.
+  private var isBotMainComposer: Bool {
+    session.origin == .botMain
+  }
+
+  /// Live `BotView` for the Bot main session, preferring the forwarded context and falling back to host cache.
+  private var currentBot: BotView? {
+    if let botContext { return botContext.bot }
+    guard let botId = session.bot?.botId else { return nil }
+    return model.host.bot(botId)
+  }
+
+  /// Active background `bot_work` request rendered as a single-line live strip above the composer tray.
+  private var activeBotWorkRequest: BotRequest? {
+    if let req = botContext?.activeWorkRequest { return req }
+    guard let bot = currentBot else { return nil }
+    return model.host.requests(forBot: bot.id)
+      .filter { $0.archivedAt == nil && ($0.status == .running || $0.status == .queued || $0.status == .received) }
+      .sorted { $0.updatedAt > $1.updatedAt }
+      .first
+  }
+
+  /// The agent the next message goes to: the one picked to take over, or the session's own.
+  private var agentId: String { model.switchingTo ?? session.agentId }
+  private var agentName: String { model.host.agentName(agentId) }
+
+  /// The options the controls show: the picked agent's as they will start, or the session's.
+  private var options: [ConfigOption] {
+    guard let picked = model.switchingTo else { return model.config }
+    return model.host.agentOptions.first { $0.agentId == picked }?.startConfig(picks: model.switchOptions) ?? []
+  }
+
+  private func setOption(_ id: String, _ value: ConfigValue) {
+    if model.switchingTo != nil {
+      model.switchOptions[id] = value
+    } else {
+      model.setOption(id, value)
+    }
+  }
+
+  /// The permission request a typed reply answers: it is denied with the words as what to do instead.
+  private var waiting: ToolEntry? {
+    if case .permission(let tool) = model.dockRequest { tool } else { nil }
+  }
+
+  /// The draft's GitHub links, with the reference each names.
+  private var draftReferences: [(link: String, reference: GitHubReference)] {
+    ComposerChip.links(in: model.draft).compactMap { link in
+      URL(string: link).flatMap(GitHubReference.init(link:)).map { (link, $0) }
+    }
+  }
+
+  /// The titles of the pull requests and issues the draft links to, once the host has read them.
+  private var chipTitles: [String: String] {
+    var titles: [String: String] = [:]
+    for (link, reference) in draftReferences {
+      if let title = model.host.references.found[reference.url]?.title { titles[link] = title }
+    }
+    return titles
+  }
+
+  /// The agent's commands with Kettu's, those of plugins and of the user's own folder.
+  private var commands: [SlashCommand] {
+    session.commands.merged(withKettu: HostPlugins.of(model.host).commands)
+  }
+
+  /// The command the draft starts with, drawn in blue like the desktop's.
+  private var leadingCommand: [String] {
+    guard model.draft.hasPrefix("/") else { return [] }
+    let word = String(model.draft.dropFirst().prefix { !$0.isWhitespace })
+    return commands.contains { $0.name == word } && model.draft.count > word.count + 1 ? ["/" + word] : []
+  }
+
+  /// Commands matching a draft that is only a slash and part of a name, prefix matches first.
+  private var slashMatches: [SlashCommand] {
+    let draft = model.draft
+    guard draft.hasPrefix("/"), !draft.contains(where: \.isWhitespace) else { return [] }
+    let query = draft.dropFirst().lowercased()
+    let all = commands
+    let prefix = all.filter { $0.name.lowercased().hasPrefix(query) }
+    let inside = all.filter {
+      !$0.name.lowercased().hasPrefix(query) && $0.name.lowercased().contains(query)
+    }
+    return prefix + inside
+  }
+
+  /// The `@` word being typed, while the session's folder can be read and the draft has room.
+  private var mention: MentionQuery? {
+    guard focused, model.folder != nil, model.attachments.canMention else { return nil }
+    return MentionQuery.at(model.draft, caret: caret)
+  }
+
+  /// The folder whose files the active `@` mention lists, or nil when no `@` mention is open.
+  private var mentionFolder: String? {
+    mention != nil ? model.folder : nil
+  }
+
+  /// The session's prompt cache, when its lifetime is known or estimated.
+  private var cacheExpiry: CacheExpiry? {
+    CacheExpiry(session: session, account: model.host.agents.first { $0.id == session.agentId }?.account)
+  }
+
+  /// A paste longer than this goes with the message as a "Pasted text" attachment, as on the desktop.
+  private static let pastedTextChars = 10_000
+
+  var body: some View {
+    Group {
+      if let quote = model.replyQuote {
+        ReplyBox(model: model, quote: quote, agentName: model.host.agentName(session.agentId))
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      } else {
+        stack
+      }
+    }
+    .animation(.easeOut(duration: 0.22), value: model.replyQuote == nil)
+    .attachmentPickers(model.attachments, photos: $choosingPhotos, camera: $takingPhoto, files: $choosingFiles)
+    .onChange(of: model.choosingAgent) { _, asked in
+      if asked { openModelMenu() }
+    }
+  }
+
+  private var stack: some View {
+    let matches = slashMatches
+    let mention = matches.isEmpty ? self.mention : nil
+    return VStack(spacing: 0) {
+      if !matches.isEmpty {
+        SlashMenu(
+          commands: matches, query: String(model.draft.dropFirst()), highlighted: min(highlighted, matches.count - 1),
+          agentId: agentId, pick: pick
+        )
+        .padding(.horizontal, 8)
+        .padding(.bottom, 8)
+      } else if let mention, let folder = model.folder {
+        MentionList(
+          rows: files.rows(mention.query, used: MentionFiles.used(in: model.entries, folder: folder)),
+          loading: files.paths == nil, resources: SessionResource.of(model, matching: mention.query),
+          plugins: pluginMentions.groups
+        ) {
+          pickMention($0, at: mention, in: folder)
+        } pickResource: { resource in
+          let (text, at) = mention.replaced(in: model.draft, with: String(resource.token.dropFirst()))
+          model.attachments.attachSurface(resource.ref, token: resource.token)
+          model.draft = text
+          moveCaret = at
+        } pickPlugin: { group, item in
+          let ref = group.ref(item)
+          let (text, at) = mention.replaced(in: model.draft, with: ref.word)
+          model.attachments.attachSurface(.plugin(ref), token: "@" + ref.word)
+          model.draft = text
+          moveCaret = at
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 8)
+      } else if model.replyingInstead, model.dockRequest != nil {
+        ComposerTab {
+          WaitDot(size: 7)
+          Text(
+            "\(Text(verbatim: agentName).fontWeight(.medium).foregroundStyle(Palette.ink)) is waiting for your answer"
+          )
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          Spacer(minLength: 4)
+          Button("Answer") {
+            withAnimation(.easeOut(duration: 0.22)) { model.replyingInstead = false }
+          }
+          .fontWeight(.medium)
+          .foregroundStyle(Palette.control)
+          .buttonStyle(.plain)
+          .padding(.trailing, 6)
+          .frame(minHeight: 36)
+          .contentShape(Rectangle())
+        }
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      } else if let computer = session.computer, computer.app != nil {
+        ComputerTab(model: model, agentId: session.agentId, computer: computer)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      } else if let agent = model.switchingTo {
+        SwitchTab(
+          agentId: agent, name: model.host.agentName(agent), summarize: $model.switchSummarize,
+          undo: model.cancelSwitch
+        )
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      } else if !running, LimitReachedNotice.limit(model, session) != nil {
+        ComposerTab {
+          LimitRing(percent: 100, size: 14)
+          Text("Carry on with \(Text("another model or agent").fontWeight(.medium).foregroundStyle(Palette.ink))")
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+          Spacer(minLength: 4)
+          Button("Switch…") { openModelMenu() }
+            .buttonStyle(.primary(.small, pill: true))
+            .padding(.trailing, 2)
+        }
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      } else if !session.queue.isEmpty {
+        ComposerQueue(
+          model: model, queue: session.queue, paused: session.queuePaused, running: running, open: $queueOpen)
+      }
+      if !model.held.isEmpty {
+        HeldMessages(model: model).transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+      if isBotMainComposer, let activeReq = activeBotWorkRequest {
+        BotLiveWorkStrip(request: activeReq) {
+          botContext?.onOpenActiveWork()
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 7)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+      ComposerTray(dimmed: !connected && !reconnecting, folded: focused) {
+        if historyOpen {
+          HistoryList(
+            project: isBotMainComposer
+              ? (currentBot?.name ?? model.host.displayName)
+              : model.host.projectName(session.projectPath),
+            messages: InputHistory.timed(model.entries), hasOlder: model.older != nil,
+            loadOlder: { Task { _ = await model.loadOlder() } },
+            pick: { text in
+              model.draft = text
+              moveCaret = (text as NSString).length
+              focused = true
+              historyOpen = false
+            },
+            close: { historyOpen = false }
+          )
+        } else {
+          field
+        }
+      } row: {
+        trayRow
+      }
+      .zIndex(1)
+    }
+    .animation(.easeOut(duration: 0.22), value: model.switchingTo)
+    .animation(.easeOut(duration: 0.22), value: historyOpen)
+    .animation(.easeOut(duration: 0.22), value: session.computer)
+    .animation(.easeOut(duration: 0.22), value: activeBotWorkRequest?.id)
+    .task(id: mentionFolder) {
+      guard let folder = mentionFolder else {
+        files.forget()
+        return
+      }
+      await files.follow(model.host.client, folder: folder, updates: model.host.updates())
+    }
+    .onChange(of: mention?.query) { previous, query in
+      if let query {
+        pluginMentions.search(query, host: model.host)
+        if previous != nil, let folder = model.folder {
+          files.queryChanged(model.host.client, folder: folder)
+        }
+      } else {
+        pluginMentions.clear()
+      }
+    }
+    .task { await HostPlugins.of(model.host).follow() }
+    .onChange(of: model.focusComposer, initial: true) { _, asked in
+      // Initial too: the composer may only now replace the dock that asked.
+      guard asked else { return }
+      model.focusComposer = false
+      moveCaret = (model.draft as NSString).length
+      focused = true
+    }
+    .onChange(of: model.draft) {
+      for (_, reference) in draftReferences { model.host.references.read(reference) }
+      if let history, model.draft != history.text { self.history = nil }
+      if history == nil { model.attachments.keepMentions(in: model.draft) }
+    }
+    .overlay(alignment: .top) {
+      if cachePopShown {
+        CacheExpiredPop(tokens: session.usage?.used ?? 0) {
+          withAnimation(.easeOut(duration: 0.18)) { cachePopDismissed = true }
+        }
+        .alignmentGuide(.top) { $0[.bottom] + 8 }
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+      }
+    }
+    .animation(.easeOut(duration: 0.2), value: cachePopShown)
+    .onChange(of: session.usage?.cache) { cachePopDismissed = false }
+    .coordinateSpace(.named(ComposerCard.space))
+    .onGeometryChange(for: CGRect.self) {
+      $0.frame(in: .global)
+    } action: {
+      area = $0
+    }
+    .overlay(alignment: .bottom) { cardLayer }
+    .keyboardAway(while: card == .model, focused: $focused)
+  }
+
+  // MARK: The card
+
+  private var field: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      if let history {
+        let messages = InputHistory.messages(model.entries)
+        HistoryHeader(
+          index: (messages.firstIndex { $0.id == history.entryId } ?? 0) + 1, count: messages.count,
+          hasOlder: model.older != nil, older: { browse(older: true) }, newer: { browse(older: false) },
+          close: leaveHistory)
+      }
+      if !model.comments.isEmpty {
+        CommentsCard(model: model).padding(.horizontal, 6)
+      }
+      if AttachmentTray.shows(model.attachments) {
+        AttachmentTray(attachments: model.attachments, pasteAsText: insertAtCaret).padding(.horizontal, 8)
+      }
+      Group {
+        if connected || reconnecting {
+          // A hardware keyboard moves through the slash menu and picks with Return or Tab.
+          PlainTextEditor(
+            placeholder: placeholder, text: $model.draft, lines: 2...6, isFocused: $focused,
+            onKey: { key in
+              let matches = slashMatches
+              guard !matches.isEmpty else { return false }
+              switch key {
+              case .keyboardUpArrow: highlighted = max(0, min(highlighted, matches.count - 1) - 1)
+              case .keyboardDownArrow: highlighted = min(matches.count - 1, highlighted + 1)
+              case .keyboardReturnOrEnter, .keyboardTab: pick(matches[min(highlighted, matches.count - 1)])
+              default: return false
+              }
+              return true
+            },
+            style: .callout,
+            references: leadingCommand, chips: model.attachments.mentionTokens,
+            chipTitles: chipTitles,
+            tinted: slashMatches.isEmpty
+              ? mention.map { NSRange(location: $0.start, length: 1 + ($0.query as NSString).length) }
+              : NSRange(location: 0, length: (model.draft as NSString).length),
+            caret: $caret, moveCaret: $moveCaret,
+            onPaste: { text in
+              (text as NSString).length > Self.pastedTextChars && model.attachments.attachPastedText(text)
+            }
+          )
+          .onChange(of: model.draft) { highlighted = 0 }
+        } else {
+          // Nothing can be typed while the computer is away; the line says when it can.
+          Text(placeholder)
+            .font(.callout)
+            .foregroundStyle(Palette.faint)
+            .lineLimit(2, reservesSpace: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
+      .padding(.horizontal, 8)
+      controlRow
+        .onGeometryChange(for: CGFloat.self) {
+          $0.frame(in: .named(ComposerCard.space)).minY
+        } action: {
+          controlTop = $0
+        }
+    }
+  }
+
+  private var controlRow: some View {
+    let mode = options.first { $0.category == .mode }
+    return HStack(spacing: 6) {
+      AttachMenu(
+        attachments: model.attachments, commands: commands,
+        addCommand: { model.draft = "/\($0.name) " + model.draft }, choosePhotos: { choosingPhotos = true },
+        takePhoto: { takingPhoto = true }, chooseFiles: { choosingFiles = true }, mention: mentionAction,
+        history: historyAction, command: commandAction,
+        sideChat: session.sideChat == nil ? nil : { model.sideChatOpen = true }
+      )
+      .offline(!connected)
+      if let mode {
+        Button {
+          toggle(.mode)
+        } label: {
+          // The mode gives way to its icon before the model's name is cut.
+          ViewThatFits(in: .horizontal) {
+            ModeChipLabel(mode: mode)
+            ModeChipLabel(mode: mode, compact: true)
+          }
+        }
+        .buttonStyle(ComposerChipStyle(filled: true, open: card == .mode))
+        .layoutPriority(1)
+        .offline(!connected)
+        .accessibilityLabel(Text("Mode, \(mode.valueName)"))
+      }
+      Spacer(minLength: 0)
+      Button {
+        toggle(.model)
+      } label: {
+        ModelChipLabel(agentId: agentId, options: options, fallback: agentName, online: connected)
+      }
+      .buttonStyle(ComposerChipStyle(open: card == .model, inset: 10))
+      .simultaneousGesture(modelSlide, isEnabled: connected)
+      .layoutPriority(2)
+      .offline(!connected)
+      .accessibilityLabel(ComposerOptions.modelLabel(options, fallback: agentName))
+      // While the computer is reached again only Send works, and what it sends is held here.
+      actionControls
+    }
+  }
+
+  /// 当前输入框右侧主按钮与独立停止按钮的解析状态。
+  private var controlsState: ComposerControlsState {
+    ComposerControlsState.resolve(
+      ComposerControlsInput(
+        status: session.status,
+        queue: session.queue,
+        queuePaused: session.queuePaused,
+        hasDraftContent: model.hasDraftContent,
+        canSendDraft: model.canSend,
+        hasWaitingPermission: waiting != nil,
+        isSwitchingAgent: model.switchingTo != nil,
+        isConnected: connected,
+        isLiveThread: model.cachedAt == nil,
+        isSendingQueuedNow: model.isSendingQueuedNow
+      )
+    )
+  }
+
+  /// 输入框右侧操作区：主按钮固定位于最右端；运行中主按钮切换为发送（草稿或队首）时，在其左侧展示独立停止按钮。
+  @ViewBuilder private var actionControls: some View {
+    let state = controlsState
+    let reachable = connected || reconnecting
+    HStack(spacing: 8) {
+      if state.showsSeparateStop {
+        Button(action: model.stop) {
+          SendFace(face: .stop, compactHitArea: true)
+        }
+        .buttonStyle(.plain)
+        .disabled(!state.stopEnabled)
+        .opacity(state.stopEnabled ? 1 : 0.38)
+        .accessibilityLabel("Stop")
+        .transition(reduceMotion ? .opacity : .scale(scale: 0.85).combined(with: .opacity))
+      }
+      primarySendControl(state: state, compactHitArea: state.showsSeparateStop)
+        .disabled(!reachable || !state.primaryEnabled)
+        .opacity(primaryOpacity(state: state, reachable: reachable))
+    }
+    .animation(.easeOut(duration: 0.16), value: state.showsSeparateStop)
+  }
+
+  /// 计算主按钮的不透明度，避免离线或禁用空发送态重复叠加变淡效果。
+  private func primaryOpacity(state: ComposerControlsState, reachable: Bool) -> Double {
+    guard reachable else { return 0.38 }
+    switch state.primary {
+    case .stop:
+      return state.primaryEnabled ? 1 : 0.38
+    case .sendQueuedHead:
+      return state.primaryEnabled ? 1 : 0.55
+    case .sendDraft, .queueDraft, .denyAndSend:
+      return 1
+    }
+  }
+
+  /// 右下角主按钮：有草稿时发送/排队或拒绝权限；运行中输入框为空且队列含可发送消息时显示发送并立即发送队首；
+  /// 其余运行态显示停止；空闲态按草稿是否就绪显示蓝色或灰色发送按钮。
+  @ViewBuilder private func primarySendControl(state: ComposerControlsState, compactHitArea: Bool) -> some View {
+    switch state.primary {
+    case .denyAndSend:
+      if let waiting {
+        Menu {
+          Button {
+            model.send()
+          } label: {
+            Label("Queue it", image: .queue)
+          }
+        } label: {
+          SendFace(face: .send, compactHitArea: compactHitArea)
+        } primaryAction: {
+          model.deny(waiting)
+        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Deny and send")
+        .accessibilityHint("Hold to queue instead")
+      }
+    case .queueDraft:
+      Menu {
+        Button {
+          model.send()
+        } label: {
+          Label {
+            Text("Queue it")
+          } icon: {
+            Image(icon: .queue)
+          }
+          Text("Sends when this turn ends")
+        }
+        Button {
+          model.sendIntoTurn()
+        } label: {
+          Label {
+            Text("Send now")
+          } icon: {
+            Image(icon: .bolt)
+          }
+          Text("Sends it into this turn straight away")
+        }
+      } label: {
+        SendFace(face: .send, compactHitArea: compactHitArea)
+      } primaryAction: {
+        model.send()
+      }
+      .menuOrder(.fixed)
+      .tint(Palette.ink)
+      .menuIndicator(.hidden)
+      .buttonStyle(.plain)
+      .accessibilityLabel("Queue it")
+      .accessibilityHint("Hold for Send now")
+    case .sendQueuedHead(let itemId):
+      Button {
+        model.sendNow(itemId)
+      } label: {
+        SendFace(face: .send, compactHitArea: compactHitArea)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Send now")
+    case .stop:
+      Button(action: model.stop) {
+        SendFace(face: .stop, compactHitArea: compactHitArea)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Stop")
+    case .sendDraft(let enabled):
+      Button(action: model.send) {
+        SendFace(face: enabled ? .send : .idle, compactHitArea: compactHitArea)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Send")
+    }
+  }
+
+  // MARK: The tray
+
+  @ViewBuilder private var trayRow: some View {
+    if WorktreeStateCard.waits(model.summary?.worktree) {
+      Image(icon: .clock)
+      Text("Your first message waits until the worktree is ready.").lineLimit(1).minimumScaleFactor(0.85)
+      Spacer(minLength: 0)
+    } else {
+      placeRow
+    }
+  }
+
+  @ViewBuilder private var placeRow: some View {
+    HostIcon(model.host.info, size: 14, relativeTo: .footnote)
+      .overlay(alignment: .topTrailing) { ConnectionMark(signal: model.host.signal, size: 5).offset(x: 5, y: -3) }
+      .padding(.trailing, 3)
+    Text(model.host.displayName)
+      .lineLimit(1)
+      .truncationMode(.tail)
+    if !connected && !reconnecting {
+      Text(verbatim: model.host.signal.name)
+        .foregroundStyle(
+          model.host.signal == .offline ? AnyShapeStyle(.tertiary) : AnyShapeStyle(model.host.signal.color)
+        )
+        .lineLimit(1)
+        .layoutPriority(1)
+    }
+    if isBotMainComposer {
+      if let bot = currentBot {
+        let label = BotDisplay.projectsChipText(for: bot)
+        Button {
+          botContext?.onOpenProjects()
+        } label: {
+          TrayItem(title: label, picks: botContext != nil) {
+            ProjectFolderMark(size: 15).opacity(connected || reconnecting ? 1 : 0.5)
+          }
+          .frame(minHeight: 34)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!connected || botContext == nil)
+        .padding(.leading, 8)
+        .accessibilityLabel(Text("Managed projects, \(label)"))
+      }
+    } else {
+      ProjectFolderMark(size: 15).opacity(connected || reconnecting ? 1 : 0.5).padding(.leading, 8)
+      Text(model.host.projectName(session.projectPath))
+        .lineLimit(1)
+        .truncationMode(.tail)
+    }
+    Spacer(minLength: 4)
+      .layoutPriority(-1)
+    if reconnecting {
+      Text("Sends when it is back")
+        .lineLimit(1)
+        .layoutPriority(1)
+    } else {
+      if connected, let expiry = cacheExpiry {
+        CacheTrayTimer(expiry: expiry)
+          .layoutPriority(2)
+      }
+      // Two gauges of one kind: the plan's tightest window for the model in use as a ring, the
+      // context as a pie. The ring gives its place to the connection's state while the computer is away.
+      Group {
+        if connected, let agent = model.host.agents.first(where: { $0.id == agentId }),
+          let window = model.host.planLimits(of: agent).holding(options.first { $0.category == .model })
+            .tightest(now: Date.now.timeIntervalSince1970 * 1000)
+        {
+          LimitGauge(window: window)
+            .padding(.trailing, 8)
+        }
+        if let usage = session.usage, usage.size > 0 {
+          let share = Double(usage.used) / Double(usage.size)
+          Button {
+            model.infoOpen = true
+          } label: {
+            HStack(spacing: 5) {
+              ContextPie(share: share)
+              Text(verbatim: "\(Int((share * 100).rounded()))%")
+                .monospacedDigit()
+                .lineLimit(1)
+            }
+            .frame(minHeight: 34)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .layoutPriority(2)
+          .accessibilityLabel(Text("Context \(Int((share * 100).rounded()))% used"))
+          .accessibilityHint("Opens what fills the context")
+        }
+      }
+      .opacity(connected ? 1 : 0.45)
+    }
+  }
+
+  // MARK: Menus
+
+  private func openModelMenu() {
+    guard card != .model else { return }
+    model.refreshModels()
+    withAnimation(cardAnimation(opening: true)) { card = .model }
+  }
+
+  /// A press on the model button that slides up opens the menu, lights the row under the finger,
+  /// and chooses it on release, as a system menu does.
+  private var modelSlide: some Gesture {
+    DragGesture(minimumDistance: 10, coordinateSpace: .global)
+      .onChanged { drag in
+        if !sliding {
+          sliding = true
+          openModelMenu()
+        }
+        slide.pressed = slide.row(at: drag.location)
+      }
+      .onEnded { drag in
+        sliding = false
+        slide.pressed = nil
+        guard let value = slide.row(at: drag.location),
+          let option = options.first(where: { $0.category == .model }),
+          option.idleOnly != true || !running
+        else { return }
+        setOption(option.id, .string(value))
+        closeCard()
+      }
+  }
+
+  private func toggle(_ next: ComposerCard) {
+    if card == next { model.choosingAgent = false }
+    if next == .model && card != next { model.refreshModels() }
+    withAnimation(cardAnimation(opening: card != next)) { card = card == next ? nil : next }
+  }
+
+  private func closeCard() {
+    model.choosingAgent = false
+    withAnimation(cardAnimation(opening: false)) { card = nil }
+  }
+
+  private func cardAnimation(opening: Bool) -> Animation {
+    if reduceMotion { return .easeOut(duration: 0.15) }
+    return opening ? .spring(response: 0.3, dampingFraction: 0.82) : .easeOut(duration: 0.15)
+  }
+
+  /// The open menu over the thread, right above its button, and under it a layer that closes the
+  /// menu on a tap without passing the tap on.
+  private var cardLayer: some View {
+    let above = max(0, area.minY)
+    let bottom = max(0, area.height - controlTop + 7)
+    // What the menu may take: up to under the top bar, so the keyboard takes height from it.
+    let room = max(220, above + controlTop - 7 - 110)
+    return ZStack(alignment: card == .mode ? .bottomLeading : .bottomTrailing) {
+      if card == .model {
+        // The model menu dims what is above the composer; the composer stays clear, so the card
+        // reads as its button's.
+        ModelMenuScrim()
+          .frame(height: above)
+          .frame(maxHeight: .infinity, alignment: .top)
+          .transition(.opacity)
+      }
+      if card != nil {
+        Color.clear
+          .contentShape(Rectangle())
+          .onTapGesture(perform: closeCard)
+          .accessibilityHidden(true)
+      }
+      if card == .model {
+        ComposerModelMenu(
+          model: model, agentId: agentId, options: options, running: running,
+          startsOnAgents: model.choosingAgent, maxHeight: room, slide: slide, set: setOption, close: closeCard
+        )
+        .equatable()
+        .frame(maxWidth: ModelMenuScrim.cardWidth)
+        .padding(.horizontal, 12)
+        .padding(.bottom, bottom)
+        .transition(cardTransition(anchor: .bottomTrailing, scale: 0.96))
+      } else if card == .mode, let mode = options.first(where: { $0.category == .mode }) {
+        ModeMenu(option: mode, running: running) { value in
+          setOption(mode.id, .string(value))
+          closeCard()
+        }
+        .padding(.leading, 44)
+        .padding(.trailing, 12)
+        .padding(.bottom, bottom)
+        .transition(cardTransition(anchor: .bottomLeading))
+      }
+    }
+    .frame(height: area.height + above, alignment: .bottom)
+    .frame(maxWidth: .infinity)
+  }
+
+  /// Grows from its button.
+  private func cardTransition(anchor: UnitPoint, scale: CGFloat = 0.9) -> AnyTransition {
+    reduceMotion ? .opacity : .scale(scale: scale, anchor: anchor).combined(with: .opacity)
+  }
+
+  private func pick(_ command: SlashCommand) {
+    model.draft = "/\(command.name) "
+  }
+
+  // MARK: Mentions and history
+
+  private var mentionAction: (() -> Void)? {
+    guard model.folder != nil, model.attachments.canMention else { return nil }
+    return startMention
+  }
+
+  private var historyAction: (() -> Void)? {
+    guard model.older != nil || model.hasSentMessages else { return nil }
+    return { historyOpen = true }
+  }
+
+  private var commandAction: (() -> Void)? {
+    commands.isEmpty ? nil : { startCommand() }
+  }
+
+  /// Commands in the + menu: a slash in the box, which opens their list.
+  private func startCommand() {
+    if !model.draft.hasPrefix("/") { model.draft = "/" + model.draft }
+    moveCaret = 1
+    focused = true
+  }
+
+  /// Mention a file in the + menu: an `@` at the caret, which opens the list.
+  private func startMention() {
+    let (text, at) = MentionQuery.insert(in: model.draft, at: caret)
+    model.draft = text
+    moveCaret = at
+    focused = true
+  }
+
+  private func pickMention(_ row: MentionRow, at query: MentionQuery, in folder: String) {
+    let (text, at) = query.replaced(in: model.draft, with: row.name)
+    model.attachments.attachMention(projectPath: folder, path: row.path, folder: row.folder, token: "@" + row.name)
+    model.draft = text
+    moveCaret = at
+  }
+
+  private func insertAtCaret(_ text: String) {
+    let draft = model.draft as NSString
+    let at = min(caret, draft.length)
+    model.draft = draft.replacingCharacters(in: NSRange(location: at, length: 0), with: text)
+    moveCaret = at + (text as NSString).length
+  }
+
+  /// Brings the next older or newer sent message into the box, reading the host's earlier page
+  /// past the oldest one here; past the newest, the draft comes back.
+  private func browse(older: Bool) {
+    let messages = InputHistory.messages(model.entries)
+    let at = history.flatMap { current in messages.firstIndex { $0.id == current.entryId } } ?? messages.count
+    let next = older ? at - 1 : at + 1
+    if messages.indices.contains(next) {
+      let message = messages[next]
+      history = InputHistory(draft: history?.draft ?? model.draft, entryId: message.id, text: message.text)
+      model.draft = message.text
+      moveCaret = (message.text as NSString).length
+    } else if older {
+      Task { if await model.loadOlder() { browse(older: true) } }
+    } else {
+      leaveHistory()
+    }
+  }
+
+  private func leaveHistory() {
+    guard let history else { return }
+    self.history = nil
+    model.draft = history.draft
+    moveCaret = (history.draft as NSString).length
+  }
+
+  /// Once the prompt cache has expired, typing a message brings a pop over the composer that says
+  /// what the next message costs; it never stands in the way of Send.
+  private var cachePopShown: Bool {
+    // A failure says its own pop in the same place.
+    guard !cachePopDismissed, !running, !model.draft.isEmpty, model.actionFailure == nil, let expiry = cacheExpiry,
+      !expiry.estimate
+    else {
+      return false
+    }
+    return expiry.phase(now: Date.now.timeIntervalSince1970 * 1000) == .expired
+  }
+
+  private var placeholder: LocalizedStringResource {
+    if offline { return "You can send when \(model.host.displayName) is back" }
+    if reconnecting { return "Reply…" }
+    if session.status == .starting { return "Starting \(agentName)…" }
+    if waiting != nil { return "Tell \(agentName) what to do instead" }
+    if session.status == .awaitingPermission { return "Reply…" }
+    if model.switchingTo == nil, let resetsAt = LimitReachedNotice.limit(model, session)?.resetsAt {
+      return "Limit resets at \(UsageFormat.reset(resetsAt))"
+    }
+    if session.origin == .botMain, let bot = currentBot {
+      return bot.handle.isEmpty ? "Message \(bot.name)…" : "Message \(bot.name) (@\(bot.handle))…"
+    }
+    if session.origin == .task { return "Reply… the flow moves on when it reports" }
+    if running { return "Queue a message" }
+    // A task this session's workflow card started runs on its own.
+    if SuggestionCards.of(model.host, session: model.id).runningTask != nil {
+      return "Keep chatting; this doesn’t change the task"
+    }
+    return "Reply…"
+  }
+}
+
+/// Which of the composer's menus is open over the thread.
+enum ComposerCard: Equatable {
+  case model, mode
+
+  nonisolated static let space = "composer"
+}
+
+/// The model menu over a session's composer, redrawn only when what it shows changes: the composer
+/// redraws on every batch of a running turn, and the menu's actions only call into the session and
+/// the composer's state, so skipping a redraw with the same values never leaves a stale action.
+private struct ComposerModelMenu: View, Equatable {
+  let model: SessionModel
+  let agentId: String
+  let options: [ConfigOption]
+  let running: Bool
+  let startsOnAgents: Bool
+  let maxHeight: CGFloat
+  let slide: ModelSlide
+  let set: (String, ConfigValue) -> Void
+  let close: () -> Void
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.model === rhs.model && lhs.agentId == rhs.agentId && lhs.options == rhs.options
+      && lhs.running == rhs.running && lhs.startsOnAgents == rhs.startsOnAgents && lhs.maxHeight == rhs.maxHeight
+      && lhs.slide === rhs.slide
+  }
+
+  var body: some View {
+    ModelMenu(
+      agentId: agentId, host: model.host, options: options, running: running, set: set,
+      agentNote: "Takes over from your next message", startsOnAgents: startsOnAgents,
+      choose: { agent, values in model.switchTo(agent, options: values) }, close: close,
+      maxHeight: maxHeight, slide: slide
+    )
+  }
+}
+
+/// A card over the composer once another agent is picked: from the next message it takes over
+/// with the earlier conversation, whether it sums that up first, and Undo. It goes once the message
+/// is sent.
+struct SwitchTab: View {
+  let agentId: String
+  let name: String
+  @Binding var summarize: Bool
+  let undo: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(alignment: .top, spacing: 9) {
+        AgentMark(agentId, size: 16).padding(.top, 1)
+        Text(
+          "From your next message, \(Text(name).fontWeight(.semibold).foregroundStyle(Palette.ink)) takes over with the earlier conversation."
+        )
+        .foregroundStyle(Palette.ink2)
+        .fixedSize(horizontal: false, vertical: true)
+      }
+      HStack(spacing: 10) {
+        HStack(spacing: 10) {
+          Text("Summarize first").foregroundStyle(Palette.ink).lineLimit(1)
+          Toggle("Summarize first", isOn: $summarize)
+            .labelsHidden()
+            .toggleStyle(.soft)
+        }
+        Spacer(minLength: 4)
+        Button(action: undo) {
+          Label {
+            Text("Undo").lineLimit(1)
+          } icon: {
+            Image(icon: .undo)
+          }
+          .foregroundStyle(Palette.ink2)
+          .frame(minHeight: 36)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(1)
+      }
+    }
+    .font(.system(size: 14))
+    .padding(.horizontal, 14)
+    .padding(.vertical, 12)
+    .raised(.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    .padding(.horizontal, 10)
+    .padding(.bottom, 8)
+    .accessibilityElement(children: .contain)
+  }
+}
+
+/// The commands matching what is typed after a slash, above the composer.
+struct SlashMenu: View {
+  let commands: [SlashCommand]
+  let query: String
+  let highlighted: Int
+  /// The agent whose commands are the ones with no source.
+  let agentId: String
+  let pick: (SlashCommand) -> Void
+
+  var body: some View {
+    ScrollView {
+      VStack(spacing: 2) {
+        ForEach(Array(commands.enumerated()), id: \.element.name) { index, command in
+          Button {
+            pick(command)
+          } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+              name(command.name)
+                .lineLimit(1)
+                .frame(width: nameWidth, alignment: .leading)
+              Text(command.description)
+                .font(.footnote)
+                .foregroundStyle(Palette.ink2)
+                .lineLimit(1)
+              Spacer(minLength: 0)
+              source(command)
+            }
+            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+            .padding(.horizontal, 12)
+            .background(
+              index == highlighted ? Palette.subtle : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(Text(verbatim: "/\(command.name)"))
+          .accessibilityHint(Text(command.description))
+        }
+      }
+      .padding(6)
+    }
+    .scrollBounceBehavior(.basedOnSize)
+    .frame(maxHeight: 280)
+    .fixedSize(horizontal: false, vertical: true)
+    .background(Palette.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+    .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+  }
+
+  /// Where a command comes from, at the row's end: its plugin, Yours for the user's own folder, or
+  /// the agent's mark.
+  @ViewBuilder private func source(_ command: SlashCommand) -> some View {
+    switch command.source {
+    case .plugin(_, _, let title)?:
+      Text(verbatim: title).font(.caption).foregroundStyle(Palette.ink3).lineLimit(1).frame(
+        maxWidth: 96, alignment: .trailing)
+    case .user?: Text("Yours").font(.caption).foregroundStyle(Palette.ink3).lineLimit(1)
+    case .kettu?:
+      Image(.appIconPreviewKettu).resizable().frame(width: 15, height: 15).clipShape(
+        RoundedRectangle(cornerRadius: 4, style: .continuous))
+    case nil: AgentMark(agentId, size: 14)
+    }
+  }
+
+  /// The names' column: as wide as the longest name, within a third of the list or so.
+  private var nameWidth: CGFloat {
+    let longest = commands.map { $0.name.count + 1 }.max() ?? 8
+    return min(170, max(80, CGFloat(longest) * 8.6))
+  }
+
+  /// The name in mono after a gray slash, the typed part in the accent color where it is a prefix.
+  private func name(_ name: String) -> Text {
+    let matched = name.lowercased().hasPrefix(query.lowercased()) ? query.count : 0
+    let font = Typography.mono(13.5, relativeTo: .callout)
+    var slash = AttributedString("/")
+    slash.foregroundColor = Palette.ink3
+    var typed = AttributedString(name.prefix(matched))
+    typed.foregroundColor = Palette.control
+    var rest = AttributedString(name.dropFirst(matched))
+    rest.foregroundColor = Palette.ink
+    var whole = slash + typed + rest
+    whole.font = font
+    return Text(whole)
+  }
+}
+
+/// The + menu: what a phone can add to a message, each item's icon first. Pictures and files go
+/// to the host as uploads, so they wait for a host that takes them; slash commands come from the
+/// session, so New session has none. New session's has Workflow last, which opens its sheet.
+struct AttachMenu: View {
+  let attachments: DraftAttachments?
+  let commands: [SlashCommand]
+  let addCommand: (SlashCommand) -> Void
+  let choosePhotos: () -> Void
+  let takePhoto: () -> Void
+  let chooseFiles: () -> Void
+  /// Puts an `@` at the caret; nil where no folder can be read.
+  var mention: (() -> Void)?
+  /// Opens the messages sent before; nil without one.
+  var history: (() -> Void)?
+  /// Starts a slash command in the box, whose list then opens; nil where the menu lists them.
+  var command: (() -> Void)?
+  /// Opens the side chat; nil where it can't be had.
+  var sideChat: (() -> Void)?
+  /// Opens New session's Workflow sheet; nil elsewhere.
+  var workflow: (() -> Void)?
+
+  var body: some View {
+    Menu {
+      Section {
+        Button(action: choosePhotos) {
+          Label {
+            Text("Photos")
+          } icon: {
+            Image(icon: .image)
+          }
+        }.disabled(!canAttach)
+        Button(action: takePhoto) {
+          Label {
+            Text("Take photo")
+          } icon: {
+            Image(icon: .camera)
+          }
+        }.disabled(!canAttach || !CameraPicker.isAvailable)
+        Button(action: chooseFiles) {
+          Label {
+            Text("Choose files")
+          } icon: {
+            Image(icon: .folder)
+          }
+        }.disabled(!canAttach)
+      }
+      Section {
+        Button {
+          mention?()
+        } label: {
+          Label {
+            Text("Mention")
+          } icon: {
+            Image(icon: .at)
+          }
+        }.disabled(mention == nil)
+        if let command {
+          Button(action: command) {
+            Label {
+              Text("Commands")
+            } icon: {
+              Image(icon: .slash)
+            }
+          }
+        } else {
+          Menu {
+            ForEach(commands, id: \.name) { command in
+              Button {
+                addCommand(command)
+              } label: {
+                Text("/\(command.name)")
+                Text(command.description)
+              }
+            }
+          } label: {
+            Label {
+              Text("Slash commands")
+            } icon: {
+              Image(icon: .slash)
+            }
+          }
+          .disabled(commands.isEmpty)
+        }
+        if history != nil {
+          Button {
+            history?()
+          } label: {
+            Label {
+              Text("History")
+            } icon: {
+              Image(icon: .history)
+            }
+          }
+        }
+      }
+      if let sideChat {
+        Section {
+          Button(action: sideChat) {
+            Label {
+              Text("Side chat")
+            } icon: {
+              Image(icon: .sideChat)
+            }
+          }
+        }
+      }
+      if let workflow {
+        Section {
+          Button(action: workflow) {
+            Label {
+              Text("Workflow")
+            } icon: {
+              Image(icon: .flowchart)
+            }
+          }
+        }
+      }
+    } label: {
+      PlusLabel()
+    }
+    .menuOrder(.fixed)
+    // The rows' icons in ink, as the composer's other menus draw them.
+    .tint(Palette.ink)
+    .buttonStyle(.plain)
+    .accessibilityLabel("Add")
+  }
+
+  private var canAttach: Bool { attachments?.canAttach ?? false }
+}
+
+extension View {
+  /// A composer control that waits for the computer: disabled and faded while it is away.
+  fileprivate func offline(_ away: Bool) -> some View {
+    disabled(away).opacity(away ? 0.38 : 1)
+  }
+}

@@ -1,0 +1,698 @@
+import Foundation
+
+/// One item of a session's conversation. A kind this version cannot draw, or one that does not
+/// decode, becomes `unsupported`, shown as a card that says it is only shown on the host.
+public enum ThreadEntry: Hashable, Sendable, Identifiable {
+  case user(UserEntry)
+  case agent(AgentEntry)
+  case thought(ThoughtEntry)
+  case tool(ToolEntry)
+  case subagent(SubagentEntry)
+  case plan(PlanEntry)
+  case notice(NoticeEntry)
+  case compaction(CompactionEntry)
+  case turnEnd(TurnEndEntry)
+  case git(GitEntry)
+  case artifact(ArtifactEntry)
+  case deviceAccess(DeviceAccessEntry)
+  case projectMcp(ProjectMcpEntry)
+  case takeover(TakeoverEntry)
+  case hostRequest(HostRequestEntry)
+  case memory(MemoryWriteEntry)
+  case controlAsk(ControlAskEntry)
+  case controlNote(ControlNoteEntry)
+  case projectHooks(ProjectHooksEntry)
+  case problemReport(ProblemReportEntry)
+  case marketPublish(MarketPublishEntry)
+  case settingsChange(SettingsChangeEntry)
+  case surfaceAccess(SurfaceAccessEntry)
+  case taskDelivery(TaskDeliveryEntry)
+  case pluginDenial(PluginDenialEntry)
+  case mcpChange(McpChangeEntry)
+  case botDispatch(BotDispatchEntry)
+  case botHandoff(BotHandoffEntry)
+  case botChange(BotChangeEntry)
+  case genui(GenUiEntry)
+  case unsupported(id: String, kind: String)
+
+  public var id: String {
+    switch self {
+    case .user(let e): e.id
+    case .agent(let e): e.id
+    case .thought(let e): e.id
+    case .tool(let e): e.id
+    case .subagent(let e): e.id
+    case .plan(let e): e.id
+    case .notice(let e): e.id
+    case .compaction(let e): e.id
+    case .turnEnd(let e): e.id
+    case .git(let e): e.id
+    case .artifact(let e): e.id
+    case .deviceAccess(let e): e.id
+    case .projectMcp(let e): e.id
+    case .takeover(let e): e.id
+    case .hostRequest(let e): e.id
+    case .memory(let e): e.id
+    case .controlAsk(let e): e.id
+    case .controlNote(let e): e.id
+    case .projectHooks(let e): e.id
+    case .problemReport(let e): e.id
+    case .marketPublish(let e): e.id
+    case .settingsChange(let e): e.id
+    case .surfaceAccess(let e): e.id
+    case .taskDelivery(let e): e.id
+    case .pluginDenial(let e): e.id
+    case .mcpChange(let e): e.id
+    case .botDispatch(let e): e.id
+    case .botHandoff(let e): e.id
+    case .botChange(let e): e.id
+    case .genui(let e): e.id
+    case .unsupported(let id, _): id
+    }
+  }
+
+  public init(json: JSONObject) {
+    let value = JSONValue.object(json)
+    let id = json["id"]?.stringValue ?? ""
+    let kind = json["kind"]?.stringValue ?? ""
+    func decode<T: Decodable>(_ make: (T) -> ThreadEntry) -> ThreadEntry {
+      (try? value.decode(as: T.self)).map(make) ?? .unsupported(id: id, kind: kind)
+    }
+    switch kind {
+    case "user": self = decode(ThreadEntry.user)
+    case "agent": self = decode(ThreadEntry.agent)
+    case "thought": self = decode(ThreadEntry.thought)
+    case "tool": self = decode(ThreadEntry.tool)
+    case "subagent": self = decode(ThreadEntry.subagent)
+    case "plan": self = decode(ThreadEntry.plan)
+    case "notice": self = decode(ThreadEntry.notice)
+    case "compaction": self = decode(ThreadEntry.compaction)
+    case "turn_end": self = decode(ThreadEntry.turnEnd)
+    case "git": self = decode(ThreadEntry.git)
+    case "artifact": self = decode(ThreadEntry.artifact)
+    case "device_access": self = decode(ThreadEntry.deviceAccess)
+    case "project_mcp": self = decode(ThreadEntry.projectMcp)
+    case "takeover": self = decode(ThreadEntry.takeover)
+    case "memory": self = decode(ThreadEntry.memory)
+    case "control_ask": self = decode(ThreadEntry.controlAsk)
+    case "control_note": self = decode(ThreadEntry.controlNote)
+    case "project_hooks": self = decode(ThreadEntry.projectHooks)
+    case "problem_report": self = decode(ThreadEntry.problemReport)
+    case "market_publish": self = decode(ThreadEntry.marketPublish)
+    case "settings_change": self = decode(ThreadEntry.settingsChange)
+    case "surface_access": self = decode(ThreadEntry.surfaceAccess)
+    case "task_delivery": self = decode(ThreadEntry.taskDelivery)
+    case "plugin_denial": self = decode(ThreadEntry.pluginDenial)
+    case "mcp_change": self = decode(ThreadEntry.mcpChange)
+    case "bot_dispatch": self = decode(ThreadEntry.botDispatch)
+    case "bot_handoff": self = decode(ThreadEntry.botHandoff)
+    case "bot_change": self = decode(ThreadEntry.botChange)
+    case "genui": self = decode(ThreadEntry.genui)
+    // A session the agent started draws as one of its sub-sessions does.
+    case "session_started": self = decode(ThreadEntry.subagent)
+    case "session_message":
+      self = decode { (message: SessionMessage) in
+        .user(UserEntry(id: message.id, content: message.content, from: message.sender))
+      }
+    case "browser_origin", "computer_app", "computer_setup":
+      self = HostRequestEntry(kind: kind, json: json).map(ThreadEntry.hostRequest) ?? .unsupported(id: id, kind: kind)
+    default: self = .unsupported(id: id, kind: kind)
+    }
+  }
+}
+
+public struct UserEntry: Codable, Hashable, Sendable {
+  public var id: String
+  public var content: [UserContent]
+  /// When it was sent, for live messages only; a replay carries no times.
+  public var at: Double?
+  /// Sent into a running turn rather than as a turn of its own.
+  public var steered: Bool?
+  public var from: FromSession?
+  /// The paired device that sent it; the host's own windows send none.
+  public var device: FromDevice?
+  /// A message Kettu sent as the answer a card already shows, such as a plan's approval: the agent
+  /// got it, but it is no message of the user's own. Hosts before 0.1.7 send none.
+  public var approval: Bool?
+  /// A message Kettu itself wrote to the agent, such as a workflow step's prompt or reminder,
+  /// drawn as Kettu's; hosts before 0.1.15 send none.
+  public var kettu: Bool?
+  /// What plugins attached to the message before it went to the agent; the text stays as written.
+  /// Hosts before plugins send none.
+  public var attached: [PluginAttached]?
+
+  public init(
+    id: String, content: [UserContent], at: Double? = nil, steered: Bool? = nil, from: FromSession? = nil,
+    device: FromDevice? = nil, approval: Bool? = nil, kettu: Bool? = nil, attached: [PluginAttached]? = nil
+  ) {
+    self.id = id
+    self.content = content
+    self.at = at
+    self.steered = steered
+    self.from = from
+    self.device = device
+    self.approval = approval
+    self.kettu = kettu
+    self.attached = attached
+  }
+}
+
+public struct AgentEntry: Codable, Hashable, Sendable {
+  public var id: String
+  public var markdown: String
+  public var attachments: [ContentRef]
+  public var streaming: Bool
+  public var at: Double?
+}
+
+public struct ThoughtEntry: Codable, Hashable, Sendable {
+  public var id: String
+  public var markdown: String
+  public var streaming: Bool
+  public var durationMs: Double?
+}
+
+public struct ToolEntry: Codable, Hashable, Sendable {
+  public enum Kind: String, Codable, Sendable {
+    case read, edit, delete, move, search, execute, think, fetch
+    case switchMode = "switch_mode"
+    case other
+
+    public init(from decoder: any Decoder) throws {
+      self = Kind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
+    }
+  }
+
+  public enum Status: String, Codable, Sendable {
+    case pending
+    case inProgress = "in_progress"
+    case completed, failed, cancelled
+  }
+
+  public struct Location: Codable, Hashable, Sendable {
+    public var path: String
+    public var line: Int?
+  }
+
+  public var id: String
+  public var title: String
+  public var toolKind: Kind
+  public var status: Status
+  public var content: [ToolContent]
+  public var locations: [Location]
+  public var permission: PendingPermission?
+  public var permissionResult: PermissionResult?
+  public var rawInput: String?
+  /// Stands for an input too long for the host to send with the thread, while `rawInput` is nil.
+  public var rawInputDigest: InputDigest?
+  public var description: String?
+  /// The agent's own name for the work this call is part of.
+  public var label: String?
+  /// The agent's question, when the call asks the user to pick an answer rather than to allow it.
+  public var question: String?
+  /// A plan to approve: its number since the last approved plan, from 1.
+  public var planVersion: Int?
+  /// What a call of one of Kettu's workflow tools returned beside its text, which its card draws;
+  /// absent where the harness did not pass it on.
+  public var structured: JSONValue?
+  /// An MCP server's request, kept once answered: what it asked, without a form's fields.
+  public var elicitation: AskedElicitation?
+}
+
+extension ToolEntry {
+  public struct InputDigest: Codable, Hashable, Sendable {
+    public var size: Int
+    public var lines: Int
+  }
+
+  /// The host left long parts out, which `sessions.entry` reads whole.
+  public var isDigested: Bool {
+    (rawInput == nil && rawInputDigest != nil) || content.contains { if case .digest = $0 { true } else { false } }
+  }
+}
+
+/// What stands for a tool's output or change too long for the host to send with the thread: its
+/// size, and its lines or the lines a change adds and removes. Nil counts are too costly to work out.
+public struct ContentDigest: Codable, Hashable, Sendable {
+  public enum Of: String, Codable, Sendable {
+    case markdown, diff, other
+
+    public init(from decoder: any Decoder) throws {
+      self = Of(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
+    }
+  }
+
+  public var of: Of
+  public var size: Int
+  public var lines: Int?
+  public var path: String?
+  public var added: Int?
+  public var removed: Int?
+}
+
+public enum ToolContent: Codable, Hashable, Sendable {
+  /// 工具的 Markdown/围栏输出块；`trailingNewline` 为内部拼接元数据，避免多段 `entry.appendOutput` 丢失末尾换行。
+  case markdown(String, trailingNewline: Bool? = nil)
+  case diff(path: String, oldText: String?, newText: String)
+  case ref(ContentRef)
+  case digest(ContentDigest)
+
+  enum CodingKeys: String, CodingKey { case type, markdown, trailingNewline, path, oldText, newText, ref }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    switch try c.decode(String.self, forKey: .type) {
+    case "diff":
+      self = .diff(
+        path: try c.decode(String.self, forKey: .path), oldText: try c.decodeIfPresent(String.self, forKey: .oldText),
+        newText: try c.decode(String.self, forKey: .newText))
+    case "ref": self = .ref(try c.decode(ContentRef.self, forKey: .ref))
+    case "digest": self = .digest(try ContentDigest(from: decoder))
+    default:
+      self = .markdown(
+        try c.decode(String.self, forKey: .markdown),
+        trailingNewline: try c.decodeIfPresent(Bool.self, forKey: .trailingNewline))
+    }
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    switch self {
+    case .markdown(let markdown, let trailingNewline):
+      try c.encode("markdown", forKey: .type)
+      try c.encode(markdown, forKey: .markdown)
+      try c.encodeIfPresent(trailingNewline, forKey: .trailingNewline)
+    case .diff(let path, let oldText, let newText):
+      try c.encode("diff", forKey: .type)
+      try c.encode(path, forKey: .path)
+      try c.encode(oldText, forKey: .oldText)
+      try c.encode(newText, forKey: .newText)
+    case .ref(let ref):
+      try c.encode("ref", forKey: .type)
+      try c.encode(ref, forKey: .ref)
+    case .digest(let digest):
+      try c.encode("digest", forKey: .type)
+      try digest.encode(to: encoder)
+    }
+  }
+}
+
+public struct PendingPermission: Codable, Hashable, Sendable {
+  public struct Option: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var kind: PermissionKind
+    /// What the option does, or what a question's answer means, in the agent's words.
+    public var description: String?
+    /// The option a card that confirms starts with chosen, such as the mode a plan builds in.
+    public var preferred: Bool?
+    /// The option goes with a note the user writes, such as what to change in a plan.
+    public var note: Bool?
+  }
+
+  /// A plan to approve: the agent's plan, and the one it revises when the user sent that back.
+  public struct Plan: Codable, Hashable, Sendable {
+    public var markdown: String
+    public var previous: String?
+  }
+
+  public var requestId: String
+  public var options: [Option]
+  /// An ask's questions, answered together; `options` then holds the first question's choices for
+  /// a client that does not know them.
+  public var questions: [PendingQuestion]?
+  public var plan: Plan?
+  /// An MCP server's request: a form to fill in, or a page to open.
+  public var elicitation: PendingElicitation?
+}
+
+/// One question of an agent's ask.
+public struct PendingQuestion: Codable, Hashable, Sendable {
+  public struct Choice: Codable, Hashable, Sendable {
+    public var label: String
+    public var description: String?
+  }
+
+  public var header: String
+  public var question: String
+  public var multiSelect: Bool
+  public var options: [Choice]
+  /// Whether the user may write an answer of their own.
+  public var allowsText: Bool
+  /// Typed as dots, never kept.
+  public var secret: Bool
+}
+
+/// What the user gave one question: the choices' indexes, and the text they wrote instead or as
+/// well. `question` is its position in the ask.
+public struct QuestionAnswer: Codable, Hashable, Sendable {
+  public var question: Int
+  public var choices: [Int]
+  public var text: String?
+
+  public init(question: Int, choices: [Int], text: String? = nil) {
+    self.question = question
+    self.choices = choices
+    self.text = text
+  }
+}
+
+/// What a card keeps of one question once the ask is answered; no answer for a secret one.
+public struct AnsweredQuestion: Codable, Hashable, Sendable {
+  public var question: String
+  public var answered: Bool
+  public var answer: String?
+}
+
+/// How a permission request ended: an answer, or `cancelled` / `withdrawn`.
+public enum PermissionResult: Codable, Hashable, Sendable {
+  case answered(optionId: String, kind: PermissionKind, details: AnswerDetails? = nil)
+  case cancelled
+  case withdrawn
+
+  /// What an answer carried besides its option: a question's answer, each question's answer of
+  /// an ask, or the note sent with it.
+  public struct AnswerDetails: Codable, Hashable, Sendable {
+    public var name: String?
+    public var questions: [AnsweredQuestion]?
+    public var note: String?
+    /// The paired device that gave the answer; the host's own windows give none.
+    public var device: FromDevice?
+    /// What a form sent: each field's title and its value as it read.
+    public var fields: [AnsweredField]?
+
+    public init(
+      name: String?, questions: [AnsweredQuestion]?, note: String?, device: FromDevice? = nil,
+      fields: [AnsweredField]? = nil
+    ) {
+      self.name = name
+      self.questions = questions
+      self.note = note
+      self.device = device
+      self.fields = fields
+    }
+  }
+
+  enum CodingKeys: String, CodingKey { case optionId, kind, name, questions, note, device, fields }
+
+  public init(from decoder: any Decoder) throws {
+    if let single = try? decoder.singleValueContainer(), let word = try? single.decode(String.self) {
+      self = word == "withdrawn" ? .withdrawn : .cancelled
+      return
+    }
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let details = AnswerDetails(
+      name: try c.decodeIfPresent(String.self, forKey: .name),
+      questions: try c.decodeIfPresent([AnsweredQuestion].self, forKey: .questions),
+      note: try c.decodeIfPresent(String.self, forKey: .note),
+      device: try c.decodeIfPresent(FromDevice.self, forKey: .device),
+      fields: try c.decodeIfPresent([AnsweredField].self, forKey: .fields))
+    let given =
+      details.name != nil || details.questions != nil || details.note != nil || details.device != nil
+      || details.fields != nil
+    self = .answered(
+      optionId: try c.decode(String.self, forKey: .optionId), kind: try c.decode(PermissionKind.self, forKey: .kind),
+      details: given ? details : nil)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    switch self {
+    case .answered(let optionId, let kind, let details):
+      var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encode(optionId, forKey: .optionId)
+      try c.encode(kind, forKey: .kind)
+      try c.encodeIfPresent(details?.name, forKey: .name)
+      try c.encodeIfPresent(details?.questions, forKey: .questions)
+      try c.encodeIfPresent(details?.note, forKey: .note)
+      try c.encodeIfPresent(details?.device, forKey: .device)
+      try c.encodeIfPresent(details?.fields, forKey: .fields)
+    case .cancelled:
+      var c = encoder.singleValueContainer()
+      try c.encode("cancelled")
+    case .withdrawn:
+      var c = encoder.singleValueContainer()
+      try c.encode("withdrawn")
+    }
+  }
+}
+
+public struct SubagentEntry: Codable, Hashable, Sendable {
+  public var id: String
+  public var sessionId: String
+  /// `session_started` for a session the agent started with the session tools, `subagent` for one
+  /// of its harness's own sub-agents.
+  public var kind: String?
+
+  /// A session the agent started with the session tools, rather than one of its sub-agents.
+  public var startedSession: Bool { kind == "session_started" }
+}
+
+public struct PlanEntry: Codable, Hashable, Sendable {
+  public var id: String
+  public var items: [PlanItem]
+}
+
+public struct NoticeEntry: Codable, Hashable, Sendable {
+  public enum Severity: String, Codable, Sendable { case info, warning, error }
+
+  public var id: String
+  public var severity: Severity
+  public var title: String
+  public var description: String?
+  public var cause: String?
+}
+
+public struct CompactionEntry: Codable, Hashable, Sendable {
+  public var id: String
+  public var status: String
+  public var summary: String
+}
+
+public struct TurnEndEntry: Codable, Hashable, Sendable {
+  public var id: String
+  public var stopReason: StopReason
+  public var durationMs: Double
+}
+
+public struct GitEntry: Codable, Hashable, Sendable {
+  public struct Commit: Codable, Hashable, Sendable {
+    public var oid: String
+    public var subject: String
+  }
+
+  public var id: String
+  public var event: String
+  public var commits: [Commit]?
+  public var more: Int?
+  public var upstream: String?
+  public var count: Int?
+  public var branch: String?
+  public var url: String?
+}
+
+public struct ArtifactEntry: Codable, Hashable, Sendable {
+  public var id: String
+  public var artifactId: String
+  public var title: String
+  public var action: String
+  public var version: Int?
+  public var writes: Int
+}
+
+/// An agent asked to read or operate a mobile device for the first time in its session. The
+/// session waits until a client answers or the host gives up; the first answer counts.
+public struct DeviceAccessEntry: Codable, Hashable, Sendable {
+  /// What a client may answer.
+  public enum Choice: String, Codable, Hashable, Sendable, CaseIterable {
+    case session, always, deny
+  }
+
+  /// How the request ended: a client's choice, or `timeout` when none came in time.
+  public enum Answer: String, Codable, Hashable, Sendable {
+    case session, always, deny, timeout
+  }
+
+  public var id: String
+  public var deviceId: String
+  public var deviceName: String
+  /// Nil while the request waits.
+  public var decision: Answer?
+  /// When an unanswered request counts as denied, in the host's milliseconds.
+  public var expiresAt: Double?
+  /// The user took the session's allow back, so the agent's next use of the device asks again.
+  public var revoked: Bool?
+  /// The paired device that answered; nil when one of the host's own windows did.
+  public var device: FromDevice?
+}
+
+/// The MCP servers a session's folder declares itself, or everything its own settings make the
+/// agent's harness run or change, held until the user answers; any client that shows the session
+/// can. For a harness nothing holds back, a notice that only names them.
+public struct ProjectMcpEntry: Codable, Hashable, Sendable {
+  public struct Server: Codable, Hashable, Sendable {
+    public var name: String
+    /// The command or URL it runs on.
+    public var target: String
+  }
+
+  /// What a client may answer: these servers, every one of the folder's, or none.
+  public enum Choice: String, Codable, Hashable, Sendable, CaseIterable {
+    case use, all, skip
+  }
+
+  /// How the request ended: a client's choice, or `timeout` when none came.
+  public enum Answer: String, Codable, Hashable, Sendable {
+    case use, all, skip, timeout
+  }
+
+  /// Something other than an MCP server that the folder's own settings make the agent's harness
+  /// run or change: a hook, plugin or command by what it runs, an environment variable by its name
+  /// alone, a provider by its address, or another setting by its key.
+  public struct Item: Codable, Hashable, Sendable {
+    public enum Kind: String, Codable, Hashable, Sendable {
+      case hook, plugin, command, env, provider, setting
+      /// A kind a newer host names.
+      case other
+
+      public init(from decoder: any Decoder) throws {
+        self = Kind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
+      }
+    }
+
+    public var kind: Kind
+    public var target: String
+
+    public init(kind: Kind, target: String) {
+      self.kind = kind
+      self.target = target
+    }
+  }
+
+  public var id: String
+  public var servers: [Server]
+  /// Set on a card that asks for the folder's settings as a whole, with `files`; one without them
+  /// asks for MCP servers alone, as hosts before every harness's card did.
+  public var items: [Item]?
+  /// The folder's files they come from, relative to it.
+  public var files: [String]?
+  /// The servers the harness runs itself once allowed, which Kettu neither runs nor watches.
+  public var selfRun: [String]?
+  /// Only names what the harness runs anyway, with nothing to answer: a muted line, not a card.
+  public var notice: Bool?
+  /// Nil while the request waits.
+  public var decision: Answer?
+  /// The paired device that answered; nil when one of the host's own windows did.
+  public var device: FromDevice?
+
+  /// It waits for an answer: not a notice, and not answered yet.
+  public var waits: Bool { notice != true && decision == nil }
+
+  /// The card asks for the folder's settings as a whole and names their files.
+  public var whole: Bool { files != nil }
+}
+
+/// Where another agent took the session over: from here on its turns are that agent's.
+public struct TakeoverEntry: Codable, Hashable, Sendable {
+  public var id: String
+  public var agentId: String
+  /// How many of the earlier turns it was given.
+  public var turns: Int
+  /// How many were left out, for it to read with the history tool; older hosts send none.
+  public var omitted: Int?
+  /// What it was given of the earlier conversation, as it was given it.
+  public var carried: String?
+  /// It was asked to summarize the earlier conversation before carrying on.
+  public var summarize: Bool?
+}
+
+/// A message another session sent to this one: a sub-agent's instructions from its parent.
+private struct SessionMessage: Decodable {
+  var id: String
+  var content: [UserContent]
+  var senderId: String?
+  var from: FromSession?
+
+  /// Who sent it: as the host names it, else the sender's id alone.
+  var sender: FromSession? { from ?? senderId.map { FromSession(sessionId: $0, title: nil) } }
+}
+
+/// A request about the host's own computer: opening a new site in its browser, a first use of a
+/// desktop app, or setting up computer use. Any client can answer the first two; the setup is
+/// done only on that computer, so a client can only put it off.
+public struct HostRequestEntry: Hashable, Sendable {
+  public enum Subject: Hashable, Sendable {
+    case site(origin: String)
+    case app(name: String)
+    case computerSetup
+  }
+
+  public enum Answer: String, Hashable, Sendable {
+    case session, project, always, deny, timeout, ready, declined
+  }
+
+  /// What a client may answer a new site: this session, this project from now on, or no.
+  public enum SiteChoice: String, Hashable, Sendable { case session, project, deny }
+
+  /// What a client may answer a first use of an app: this session, from now on, or no.
+  public enum AppChoice: String, Hashable, Sendable { case session, always, deny }
+
+  /// A step of computer use's setup: the switch, or a macOS permission.
+  public enum SetupStep: String, Hashable, Sendable {
+    case enable, accessibility
+    case screenRecording = "screen-recording"
+  }
+
+  public var id: String
+  public var subject: Subject
+  /// Nil while the request waits.
+  public var answer: Answer?
+  /// The paired device that answered; nil when one of the host's own windows did.
+  public var device: FromDevice?
+  /// When an unanswered request counts as denied, in the host's milliseconds, where it says.
+  public var expiresAt: Double?
+  /// The setup's steps missing when the call came, and those done since.
+  public var steps: [SetupStep] = []
+  public var done: [SetupStep] = []
+
+  init?(kind: String, json: JSONObject) {
+    guard let id = json["id"]?.stringValue else { return nil }
+    self.id = id
+    switch kind {
+    case "browser_origin":
+      guard let origin = json["origin"]?.stringValue else { return nil }
+      subject = .site(origin: origin)
+    case "computer_app":
+      guard let name = json["appName"]?.stringValue else { return nil }
+      subject = .app(name: name)
+    case "computer_setup": subject = .computerSetup
+    default: return nil
+    }
+    let raw = (kind == "computer_setup" ? json["outcome"] : json["decision"])?.stringValue
+    if let raw {
+      // An answer this version does not know leaves the entry to the host-only card.
+      guard let known = Answer(rawValue: raw) else { return nil }
+      answer = known
+    }
+    if let device = json["device"] { self.device = try? device.decode(as: FromDevice.self) }
+    expiresAt = try? json["expiresAt"]?.decode(as: Double.self)
+    steps = Self.steps(json["steps"])
+    done = Self.steps(json["done"])
+  }
+
+  /// The steps this version knows, in the host's order.
+  private static func steps(_ value: JSONValue?) -> [SetupStep] {
+    guard case .array(let items) = value else { return [] }
+    return items.compactMap { $0.stringValue.flatMap(SetupStep.init(rawValue:)) }
+  }
+}
+
+/// A paired device, as the host names it in what that device did.
+public struct FromDevice: Codable, Hashable, Sendable {
+  public var id: String
+  public var name: String
+
+  public init(id: String, name: String) {
+    self.id = id
+    self.name = name
+  }
+}
