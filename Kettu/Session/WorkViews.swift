@@ -1201,16 +1201,16 @@ private struct OutputSection: View {
           .padding(.bottom, 1)
         }
         ScrollView(.horizontal, showsIndicators: false) {
-          LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(lines.dropFirst(hidden).enumerated()), id: \.offset) { _, line in
-              Text(verbatim: line.isEmpty ? " " : line)
-                .foregroundStyle(color(line))
-                .frame(minHeight: 18.75, alignment: .leading)
+          let chunks = Self.chunkedOutput(lines.dropFirst(hidden))
+          VStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(chunks.enumerated()), id: \.offset) { _, chunk in
+              Text(chunk)
+                .lineSpacing(3)
+                .fixedSize(horizontal: true, vertical: false)
             }
           }
           .font(Typography.mono(12.5, relativeTo: .footnote))
           .tracking(-0.25)
-          .fixedSize()
         }
         if let exitCode {
           Text("Exit code \(exitCode)")
@@ -1220,6 +1220,28 @@ private struct OutputSection: View {
         }
       }
     }
+  }
+
+  /// Groups visible lines into bounded attributed chunks so a regular `VStack` measures the true
+  /// widest line (avoiding `LazyVStack.fixedSize()` collapsing to line 1's width) without building
+  /// one oversized `Text` layer for long outputs.
+  private static func chunkedOutput(_ lines: ArraySlice<String>, chunkSize: Int = 40) -> [AttributedString] {
+    var chunks: [AttributedString] = []
+    var index = lines.startIndex
+    while index < lines.endIndex {
+      let end = lines.index(index, offsetBy: chunkSize, limitedBy: lines.endIndex) ?? lines.endIndex
+      var block = AttributedString()
+      for pos in index..<end {
+        if pos > index { block += AttributedString("\n") }
+        let line = lines[pos]
+        var piece = AttributedString(line.isEmpty ? " " : line)
+        piece.foregroundColor = color(line)
+        block += piece
+      }
+      chunks.append(block)
+      index = end
+    }
+    return chunks
   }
 
   private static let exitCodeRegex = try? NSRegularExpression(pattern: #"[Ee]xit code:? (\d+)"#)
@@ -1233,7 +1255,7 @@ private struct OutputSection: View {
     return String(text[range])
   }
 
-  private func color(_ line: String) -> Color {
+  private static func color(_ line: String) -> Color {
     let trimmed = line.trimmingCharacters(in: .whitespaces)
     if trimmed.hasPrefix("✓") || trimmed.hasPrefix("✔") { return Palette.ok }
     if trimmed.hasPrefix("✗") || trimmed.hasPrefix("✘") || trimmed.hasPrefix("✕") { return Palette.dangerStrong }
