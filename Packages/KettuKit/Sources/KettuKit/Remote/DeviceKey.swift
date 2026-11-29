@@ -21,6 +21,9 @@ public struct KeychainError: Error, Hashable, Sendable {
 /// unlocked, so they never leave it in a backup.
 public struct KeychainStore: SecretStore {
   private static let discoveredGroups = Mutex<[String: String]>([:])
+  /// Serializes one-time shared access-group discovery so concurrent extension renders never
+  /// race on the transient Keychain probe item.
+  private static let discoveryLock = Mutex<Void>(())
 
   public var service: String
   /// Explicit Keychain access group override (for example `<TeamID>.sh.kettu.ios`), when known.
@@ -33,6 +36,12 @@ public struct KeychainStore: SecretStore {
     self.service = service
     self.accessGroup = accessGroup
     self.sharedAccessGroupSuffix = sharedAccessGroupSuffix
+  }
+
+  /// Whether a Keychain item's accessibility attribute needs upgrading to
+  /// `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` so extensions can read it on a locked phone.
+  static func needsAccessibilityUpgrade(_ currentAccessible: String?) -> Bool {
+    currentAccessible != (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
   }
 
   /// Extracts `<TeamID>.<suffix>` from a Keychain access group belonging to the app or one of its
@@ -58,9 +67,14 @@ public struct KeychainStore: SecretStore {
     if let cached = Self.discoveredGroups.withLock({ $0[suffix] }) {
       return cached
     }
-    guard let discovered = discoverSharedAccessGroup(account: account, suffix: suffix) else { return nil }
-    Self.discoveredGroups.withLock { $0[suffix] = discovered }
-    return discovered
+    return Self.discoveryLock.withLock { _ in
+      if let cached = Self.discoveredGroups.withLock({ $0[suffix] }) {
+        return cached
+      }
+      guard let discovered = discoverSharedAccessGroup(account: account, suffix: suffix) else { return nil }
+      Self.discoveredGroups.withLock { $0[suffix] = discovered }
+      return discovered
+    }
   }
 
   /// Discovers the signed process's shared `<TeamID>.<suffix>` Keychain access group at runtime
@@ -185,9 +199,13 @@ public struct KeychainStore: SecretStore {
 
   public func write(_ secret: Data, account: String) throws {
     let group = resolvedAccessGroup(account: account)
-    var status = SecItemUpdate(query(account, group: group) as CFDictionary, [kSecValueData: secret] as CFDictionary)
+    let updates: [CFString: Any] = [
+      kSecValueData: secret,
+      kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+    ]
+    var status = SecItemUpdate(query(account, group: group) as CFDictionary, updates as CFDictionary)
     if group != nil && status == errSecMissingEntitlement {
-      status = SecItemUpdate(query(account, group: nil) as CFDictionary, [kSecValueData: secret] as CFDictionary)
+      status = SecItemUpdate(query(account, group: nil) as CFDictionary, updates as CFDictionary)
     }
     if status == errSecItemNotFound {
       _ = try add(secret, account: account)
@@ -209,11 +227,33 @@ public struct KeychainStore: SecretStore {
     guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status: status) }
   }
 
-  /// Ensures an existing item stored outside the shared access group is also copied into it with
-  /// after-first-unlock accessibility so extensions can read it without regenerating the secret.
+  /// Ensures an existing item is stored in the shared access group with
+  /// `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` so extensions can read it on a locked
+  /// screen without regenerating the secret.
   public func ensureInAccessGroup(account: String) {
     guard let group = resolvedAccessGroup(account: account) else { return }
-    let (groupStatus, _) = copyMatching(account: account, group: group)
+    var attrQuery = query(account, group: group)
+    attrQuery[kSecReturnAttributes] = true
+    attrQuery[kSecMatchLimit] = kSecMatchLimitOne
+    var attrResult: CFTypeRef?
+    let groupStatus = SecItemCopyMatching(attrQuery as CFDictionary, &attrResult)
+    if groupStatus == errSecSuccess {
+      let attrs = attrResult as? [CFString: Any]
+      let currentAccessible = attrs?[kSecAttrAccessible] as? String
+      guard Self.needsAccessibilityUpgrade(currentAccessible) else { return }
+      let updateStatus = SecItemUpdate(
+        query(account, group: group) as CFDictionary,
+        [kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary)
+      if updateStatus != errSecSuccess {
+        // Only recreate the item when the existing secret bytes were safely read into memory first.
+        let (readStatus, existingData) = copyMatching(account: account, group: group)
+        if readStatus == errSecSuccess, let existingData {
+          _ = SecItemDelete(query(account, group: group) as CFDictionary)
+          _ = addItem(existingData, account: account, group: group)
+        }
+      }
+      return
+    }
     guard groupStatus == errSecItemNotFound else { return }
     let (legacyStatus, legacyData) = copyMatching(account: account, group: nil)
     guard legacyStatus == errSecSuccess, let legacyData else { return }
@@ -224,6 +264,10 @@ public struct KeychainStore: SecretStore {
 /// The device's X25519 key, which every host knows it by. It is made on first use and kept in
 /// `store`; the private key never leaves the device.
 public final class DeviceKeyStore: Sendable {
+  /// Process-wide shared key store so extensions and the app reuse the in-memory cached key
+  /// across repeated widget/activity renders instead of hitting the Keychain on every redraw.
+  public static let shared = DeviceKeyStore()
+
   private static let account = "device-key"
 
   private let store: any SecretStore
@@ -233,6 +277,14 @@ public final class DeviceKeyStore: Sendable {
     store: any SecretStore = KeychainStore(service: "sh.kettu.ios", sharedAccessGroupSuffix: "sh.kettu.ios")
   ) {
     self.store = store
+  }
+
+  /// Ensures an existing device key (if already created) is migrated into the shared Keychain
+  /// access group with after-first-unlock accessibility. Never generates a new key.
+  public func ensureSharedKeychain() {
+    if let keychain = store as? KeychainStore {
+      keychain.ensureInAccessGroup(account: Self.account)
+    }
   }
 
   public func key() throws -> NoiseKeyPair {

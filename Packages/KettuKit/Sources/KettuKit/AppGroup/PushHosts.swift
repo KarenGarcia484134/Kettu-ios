@@ -44,10 +44,11 @@ public struct PushHosts: Codable, Hashable, Sendable {
   public func host(_ id: String) -> Host? { hosts.first { $0.id == id } }
 
   /// What opens envelopes with this device's key.
-  public func opener(deviceKey: NoiseKeyPair) -> PushOpener {
+  public func opener(deviceKey: NoiseKeyPair, recordDiagnostics: Bool = false) -> PushOpener {
     PushOpener(
       deviceKey: deviceKey,
-      hostKeys: Dictionary(hosts.map { ($0.id, $0.key) }, uniquingKeysWith: { _, last in last }))
+      hostKeys: Dictionary(hosts.map { ($0.id, $0.key) }, uniquingKeysWith: { _, last in last }),
+      recordDiagnostics: recordDiagnostics)
   }
 }
 
@@ -61,28 +62,32 @@ extension AppGroupFile {
 
 extension PushOpener {
   /// What an extension opens envelopes with: the device's key once the app made it, read from the
-  /// keychain the app shares with its extensions, and the hosts the app kept. Nil without either,
-  /// as before the phone is first unlocked.
-  public static func shared(keys: DeviceKeyStore = DeviceKeyStore()) -> PushOpener? {
+  /// keychain the app shares with its extensions (reusing the process-wide `DeviceKeyStore.shared`
+  /// cache), and the hosts the app kept. Nil without either, as before the phone is first unlocked.
+  public static func shared(keys: DeviceKeyStore = .shared) -> PushOpener? {
     guard let folder = AppGroup.container else {
       Logger.push.error("PushOpener unavailable: missing App Group container")
       return nil
     }
     guard let hosts = AppGroupFile.pushHosts(in: folder).read() else {
       Logger.push.error("PushOpener unavailable: push-hosts.json missing or unreadable")
+      PushDiagnostics.record(code: "no-hosts", folder: folder)
       return nil
     }
     do {
       guard let key = try keys.existingKey() else {
         Logger.push.error("PushOpener unavailable: device key not found in shared keychain")
+        PushDiagnostics.record(code: "no-key", folder: folder)
         return nil
       }
-      return hosts.opener(deviceKey: key)
+      return hosts.opener(deviceKey: key, recordDiagnostics: true)
     } catch let error as KeychainError {
       Logger.push.error("PushOpener unavailable: keychain error status=\(error.status)")
+      PushDiagnostics.record(code: "keychain:\(error.status)", folder: folder)
       return nil
     } catch {
       Logger.push.error("PushOpener unavailable: failed to read device key")
+      PushDiagnostics.record(code: "key-invalid", folder: folder)
       return nil
     }
   }

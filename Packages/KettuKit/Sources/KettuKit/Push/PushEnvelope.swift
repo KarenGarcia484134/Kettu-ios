@@ -87,10 +87,18 @@ public struct PushOpener: Sendable {
   public let deviceKey: NoiseKeyPair
   /// The Ed25519 keys of the hosts this device knows, by their ids.
   public let hostKeys: [String: Data]
+  /// Whether failure reason codes are persisted to the App Group diagnostic log.
+  public let recordDiagnostics: Bool
 
-  public init(deviceKey: NoiseKeyPair, hostKeys: [String: Data]) {
+  public init(deviceKey: NoiseKeyPair, hostKeys: [String: Data], recordDiagnostics: Bool = false) {
     self.deviceKey = deviceKey
     self.hostKeys = hostKeys
+    self.recordDiagnostics = recordDiagnostics
+  }
+
+  private func recordFailure(_ code: String) {
+    guard recordDiagnostics else { return }
+    PushDiagnostics.record(code: code)
   }
 
   /// The content of an envelope in base64url, as a push carries it; nil when it is not sealed to
@@ -98,28 +106,34 @@ public struct PushOpener: Sendable {
   public func open(_ sealed: String) -> PushContent? {
     guard let envelope = Data(base64URL: sealed) else {
       Logger.push.error("PushOpener failed: invalid base64url envelope")
+      recordFailure("bad-base64")
       return nil
     }
     guard let opened = Push.open(envelope, device: deviceKey) else {
       Logger.push.error("PushOpener failed: AEAD decrypt failed for device key")
+      recordFailure("aead-fail")
       return nil
     }
     guard let json = try? JSONDecoder().decode(JSONValue.self, from: opened.body) else {
       Logger.push.error("PushOpener failed: decrypted payload is not valid JSON")
+      recordFailure("bad-json")
       return nil
     }
     guard let content = PushContent(json: json) else {
       let kind = json["kind"]?.stringValue ?? "missing"
       let version = json["v"]?.intValue ?? -1
       Logger.push.error("PushOpener failed: unsupported PushContent v=\(version) kind=\(kind, privacy: .public)")
+      recordFailure("bad-content:v=\(version)")
       return nil
     }
     guard let key = hostKeys[content.host] else {
       Logger.push.error("PushOpener failed: unknown host key (knownHosts=\(self.hostKeys.count))")
+      recordFailure("unknown-host:n=\(hostKeys.count)")
       return nil
     }
     guard Relay.hostId(publicKey: key) == content.host, Push.verify(opened, hostKey: key) else {
       Logger.push.error("PushOpener failed: host signature verification failed")
+      recordFailure("bad-sig")
       return nil
     }
     return content

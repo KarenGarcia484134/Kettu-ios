@@ -249,3 +249,47 @@ public struct LiveActivityTokenTracker: Equatable, Sendable {
     entries.values.contains { $0.hostId == hostId }
   }
 }
+
+/// Decision for whether a local Live Activity update should apply immediately, skip, or wait for
+/// the running-state cooldown to expire.
+public enum LiveActivityUpdateDecision: Equatable, Sendable {
+  case skip
+  case applyNow
+  case deferFor(TimeInterval)
+}
+
+/// Coalesces minor in-flight `running` local Live Activity updates (such as tool `body`, `phase`,
+/// or `activityKind` churn) so ActivityKit does not repeatedly bounce the Dynamic Island icon,
+/// while applying urgent state transitions immediately.
+public enum LiveActivityThrottle {
+  /// Minimum interval between minor local `running` refreshes.
+  public static let runningMinInterval: TimeInterval = 10
+
+  public static func decision(
+    previousFingerprint: JSONValue?,
+    previousUrgentFingerprint: JSONValue?,
+    previousAppliedAt: Date?,
+    activeMatchesCurrentEntry: Bool,
+    nextFingerprint: JSONValue,
+    nextUrgentFingerprint: JSONValue,
+    isRunning: Bool,
+    force: Bool,
+    now: Date,
+    minInterval: TimeInterval = runningMinInterval
+  ) -> LiveActivityUpdateDecision {
+    if activeMatchesCurrentEntry, previousFingerprint == nextFingerprint {
+      return .skip
+    }
+    guard !force, isRunning, activeMatchesCurrentEntry,
+      previousUrgentFingerprint == nextUrgentFingerprint,
+      let previousAppliedAt
+    else {
+      return .applyNow
+    }
+    let elapsed = now.timeIntervalSince(previousAppliedAt)
+    if elapsed >= minInterval {
+      return .applyNow
+    }
+    return .deferFor(max(0.25, minInterval - elapsed))
+  }
+}

@@ -251,6 +251,17 @@ enum LiveActivityPicker {
     fingerprint["host"] = .string(signingId)
     fingerprint["hostName"] = .string(hostName)
 
+    let isRunning = fields["kind"] == "running"
+    var urgent = fingerprint
+    if isRunning {
+      // Exclude high-frequency running progress text/phase churn from the urgent key so local
+      // updates coalesce smoothly instead of bouncing the Dynamic Island icon every 2 seconds.
+      urgent.removeValue(forKey: "body")
+      urgent.removeValue(forKey: "phase")
+      urgent.removeValue(forKey: "activityKind")
+      urgent.removeValue(forKey: "turnStartedAt")
+    }
+
     var payload = fingerprint
     payload["v"] = 1
     payload["at"] = .double(nowMs)
@@ -258,6 +269,7 @@ enum LiveActivityPicker {
 
     return LocalActivityDraft(
       appHostId: hostId, platform: platform, fingerprint: .object(fingerprint),
+      urgentFingerprint: .object(urgent), isRunning: isRunning,
       payload: .object(payload), staleDate: staleDate)
   }
 

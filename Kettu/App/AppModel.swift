@@ -94,7 +94,7 @@ final class AppModel {
 
   @ObservationIgnored private let defaults = UserDefaults.standard
   @ObservationIgnored let knownHosts = KnownHostStore()
-  @ObservationIgnored private let deviceKeys = DeviceKeyStore()
+  @ObservationIgnored private let deviceKeys = DeviceKeyStore.shared
   @ObservationIgnored let deviceCache = DeviceCache()
   @ObservationIgnored let draftStore = DraftStore()
   @ObservationIgnored private let network = NWPathMonitor()
@@ -459,19 +459,23 @@ final class AppModel {
     // Written before the app is suspended; back in front, what a locked phone refused is tried again.
     deviceCache.flush()
     draftStore.flush()
+    if !foreground {
+      // Synchronously flush host signing keys to the App Group container BEFORE informing hosts
+      // that the app entered the background so incoming APNs Live Activity updates can verify them.
+      NotificationsModel.shared.flushPushHosts()
+    }
     allHosts.forEach { $0.setForeground(foreground) }
     Task { [regions = account.regions] in await regions.setForeground(foreground) }
     if foreground {
       startHosts()
       receiveShares()
       if account.isSignedIn { Task { await account.refresh() } }
+      Task.detached(priority: .utility) { DeviceKeyStore.shared.ensureSharedKeychain() }
       Task { await NotificationsModel.shared.cameForward() }
-    } else {
-      // Flush host signing keys to the App Group container before background APNs updates arrive.
-      NotificationsModel.shared.flushPushHosts()
     }
-    // Refresh local Live Activities immediately across foreground/background transitions.
-    NotificationsModel.shared.syncLiveActivitiesNow()
+    // Refresh local Live Activities immediately across foreground/background transitions;
+    // force a fresh write when backgrounding so the latest state is visible before suspension.
+    NotificationsModel.shared.syncLiveActivitiesNow(force: !foreground)
   }
 
   private func holdBackgroundTask() {

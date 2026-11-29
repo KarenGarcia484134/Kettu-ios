@@ -11,7 +11,7 @@ import WidgetKit
 struct WaitingRequestsActivity: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: WaitingRequestsAttributes.self) { context in
-      let shown = LiveShown(context.state)
+      let shown = LiveShown(context.state, isStale: context.isStale)
       ActivityCard(shown: shown)
         .padding(EdgeInsets(top: 14, leading: 16, bottom: 15, trailing: 16))
         .environment(\.colorScheme, .dark)
@@ -19,7 +19,7 @@ struct WaitingRequestsActivity: Widget {
         .activitySystemActionForegroundColor(.white)
         .widgetURL(shown.url)
     } dynamicIsland: { context in
-      let shown = LiveShown(context.state)
+      let shown = LiveShown(context.state, isStale: context.isStale)
       return DynamicIsland {
         // 摄像头左侧区域：统一放置图标与短状态标签，所有状态结构对称
         DynamicIslandExpandedRegion(.leading) {
@@ -92,13 +92,18 @@ struct LiveShown {
   var url: URL?
   var host: PushHosts.Host?
   var localPlatform: String?
+  var isStale: Bool
 
-  init(_ state: WaitingRequestsAttributes.ContentState) {
+  init(_ state: WaitingRequestsAttributes.ContentState, isStale: Bool = false) {
+    self.isStale = isStale
     if let marker = LocalActivitySnapshot.parseStateMarker(state.sealed) {
       let matched = AppGroup.container.flatMap {
         AppGroupFile.liveActivity(in: $0).read()?.entry(hostId: marker.hostId, token: marker.token)
       }
       let content = matched.flatMap { PushContent(localJSON: $0.payload) }
+      if content == nil {
+        PushDiagnostics.record(code: "local-missing")
+      }
       shown = LiveActivityShown(content)
       host = nil
       localPlatform = matched?.platform
@@ -114,10 +119,11 @@ struct LiveShown {
     url = Self.link(shown, appId: host?.appId)
   }
 
-  init(shown: LiveActivityShown, host: PushHosts.Host? = nil) {
+  init(shown: LiveActivityShown, host: PushHosts.Host? = nil, isStale: Bool = false) {
     self.shown = shown
     self.host = host
     self.localPlatform = nil
+    self.isStale = isStale
     url = Self.link(shown, appId: host?.appId)
   }
 
@@ -149,8 +155,12 @@ struct LiveShown {
     return link.url
   }
 
-  /// Effective display kind: never renders a waiting-request UI unless count is strictly positive.
+  /// Effective display kind: never renders a waiting-request UI unless count is strictly positive,
+  /// and treats stale running/ended activities as unavailable so timed-out cards stop ticking.
   var effectiveKind: LiveActivityShown.Kind {
+    if isStale, shown.kind == .running || shown.kind == .ended {
+      return .unavailable
+    }
     if shown.kind == .requests {
       guard let count = shown.count, count > 0 else { return .unavailable }
     }
@@ -327,7 +337,8 @@ private struct ActivityCard: View {
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  /// Neutral fallback when a state cannot be opened or carries zero pending requests.
+  /// Minimal neutral fallback while a state is transitioning or dismissing; avoids displaying
+  /// placeholder "Open Kettu" prompts when no actionable content is available.
   @ViewBuilder private var unavailable: some View {
     HStack(spacing: 8) {
       LiveMark(agentId: nil, size: 20)
@@ -338,11 +349,6 @@ private struct ActivityCard: View {
       if let host = shown.shown.hostName {
         Text(verbatim: host)
           .font(.system(size: 12.5))
-          .foregroundStyle(LiveInk.tertiary)
-          .lineLimit(1)
-      } else {
-        Text("Open Kettu")
-          .font(.system(size: 12.5, weight: .medium))
           .foregroundStyle(LiveInk.tertiary)
           .lineLimit(1)
       }
@@ -679,10 +685,6 @@ private struct IslandExpandedTrailing: View {
           .font(.system(size: 12, weight: .medium))
           .foregroundStyle(LiveInk.tertiary)
           .lineLimit(1)
-      } else {
-        Image(icon: .external)
-          .font(.system(size: 12.5))
-          .foregroundStyle(LiveInk.tertiary)
       }
     }
   }
@@ -820,14 +822,7 @@ private struct IslandExpandedBottom: View {
           hostName: shown.shown.hostName, platform: shown.platform, sessionLast: true)
 
       case .unavailable:
-        HStack(spacing: 6) {
-          Image(icon: .external).font(.system(size: 13)).foregroundStyle(LiveInk.tertiary)
-          Text("Open Kettu")
-            .font(.system(size: 13))
-            .foregroundStyle(LiveInk.secondary)
-            .lineLimit(1)
-        }
-        .padding(.top, 2)
+        EmptyView()
       }
     }
     .foregroundStyle(LiveInk.primary)

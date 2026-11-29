@@ -31,7 +31,7 @@ final class NotificationsModel {
     }
     set {
       withMutation(keyPath: \.liveActivity) { UserDefaults.standard.set(newValue, forKey: Self.liveActivityKey) }
-      if !newValue { activities.endAll() } else { syncLiveActivitiesNow() }
+      if !newValue { activities.endAll() } else { syncLiveActivitiesNow(force: true) }
       syncAll()
     }
   }
@@ -44,7 +44,7 @@ final class NotificationsModel {
     }
     set {
       withMutation(keyPath: \.showDetails) { UserDefaults.standard.set(newValue, forKey: Self.detailsKey) }
-      syncLiveActivitiesNow()
+      syncLiveActivitiesNow(force: true)
       syncAll()
     }
   }
@@ -58,8 +58,8 @@ final class NotificationsModel {
   @ObservationIgnored private var sent: [String: NotificationsUpdate.Target] = [:]
   @ObservationIgnored private var followed: [String: Task<Void, Never>] = [:]
   @ObservationIgnored private var syncing: Task<Void, Never>?
-  /// Serializes `push-hosts.json` writes so earlier snapshots never overwrite newer host keys.
-  @ObservationIgnored private var pushHostsTask: Task<Void, Never>?
+  /// Serializes `push-hosts.json` writes and supports synchronous flushing before backgrounding.
+  @ObservationIgnored private let pushHostsQueue = DispatchQueue(label: "sh.kettu.ios.push-hosts", qos: .utility)
 
   private init() {}
 
@@ -103,8 +103,9 @@ final class NotificationsModel {
   }
 
   /// Back in front: iOS's permission may have changed in Settings, and what was delivered meanwhile
-  /// may no longer apply.
+  /// may no longer apply. Immediately sweep any empty, expired, or unreadable Live Activities.
   func cameForward() async {
+    activities.cleanupInvalidNow()
     await refreshAuthorization()
     await tidy()
   }
@@ -254,31 +255,45 @@ final class NotificationsModel {
   }
 
   /// Keeps the keys of the hosts this device knows where the extensions read them.
-  /// Serializes writes so concurrent refreshes cannot overwrite newer host keys with stale data.
-  private func keepPushHosts() {
+  /// Serializes writes on a dedicated queue; when `sync` is true (background transition), flushes
+  /// synchronously so `push-hosts.json` is atomically readable before APNs updates arrive.
+  private func keepPushHosts(sync: Bool = false) {
     #if DEBUG
       if SystemGallery.isOn { return }
     #endif
     guard let app, let folder = AppGroup.container else { return }
-    let ids = Set(app.hosts.map(\.id))
+    let visibleHosts = app.hosts
+    let known = app.knownHosts.hosts
+    let ids = Set(visibleHosts.map(\.id))
+    let preserveNonEmpty = visibleHosts.isEmpty && !app.allHosts.isEmpty
+    let filtered = preserveNonEmpty
+      ? known.filter { !$0.wasRemoved }
+      : known.filter { ids.contains($0.id) }
     let liveKeys = Dictionary(uniqueKeysWithValues: states.map { ($0.key, $0.value.hostKey) })
-    let hosts = PushHosts(known: app.knownHosts.hosts.filter { ids.contains($0.id) }, liveKeys: liveKeys)
+    let hosts = PushHosts(known: filtered, liveKeys: liveKeys)
     let file = AppGroupFile.pushHosts(in: folder)
-    let previous = pushHostsTask
-    pushHostsTask = Task.detached(priority: .utility) {
-      await previous?.value
-      guard file.read() != hosts else { return }
+    let work: @Sendable () -> Void = {
+      let existing = file.read()
+      if preserveNonEmpty, hosts.hosts.isEmpty, let existing, !existing.hosts.isEmpty {
+        return
+      }
+      guard existing != hosts else { return }
       do {
         try file.write(hosts)
       } catch {
         Logger.notifications.error("Could not keep the hosts' keys: \(error.localizedDescription)")
       }
     }
+    if sync {
+      pushHostsQueue.sync(execute: work)
+    } else {
+      pushHostsQueue.async(execute: work)
+    }
   }
 
-  /// Ensures `push-hosts.json` is flushed with all known host signing keys before backgrounding.
+  /// Synchronously flushes `push-hosts.json` with all known host signing keys before backgrounding.
   func flushPushHosts() {
-    keepPushHosts()
+    keepPushHosts(sync: true)
   }
 
   /// The host in the app that a notification's host id names.
@@ -345,8 +360,8 @@ final class NotificationsModel {
     }
   }
 
-  /// 使用当前主机实时列表同步本地实时活动（前台或刚退后台时立刻生效，不再误杀 running/error/limit 态）。
-  func syncLiveActivities(asks: PendingAsks) {
+  /// Reconciles local Live Activities from current live host states.
+  func syncLiveActivities(asks: PendingAsks, force: Bool = false) {
     lastAsks = asks
     guard let app else { return }
     let activeHosts = app.hosts.filter { !$0.wasRemoved }
@@ -366,12 +381,13 @@ final class NotificationsModel {
         }
       }
     }
-    activities.syncLocal(drafts: drafts, liveHostIds: liveIds, activeHostIds: activeIds, enabled: liveActivity)
+    activities.syncLocal(
+      drafts: drafts, liveHostIds: liveIds, activeHostIds: activeIds, enabled: liveActivity, force: force)
   }
 
-  /// 复用最近一次已拉取的 PendingAsks 立即同步实时活动（避免切后台时覆盖审批命令与操作按钮）。
-  func syncLiveActivitiesNow() {
-    syncLiveActivities(asks: lastAsks ?? PendingAsks())
+  /// Reuses the latest fetched PendingAsks to sync Live Activities immediately.
+  func syncLiveActivitiesNow(force: Bool = false) {
+    syncLiveActivities(asks: lastAsks ?? PendingAsks(), force: force)
   }
 
   /// A background push: a notification that no longer applies is withdrawn.
@@ -382,12 +398,13 @@ final class NotificationsModel {
     var clearedActivity = false
     if let host = host(signedAs: push.host) {
       if host.isLive {
-        syncLiveActivitiesNow()
+        syncLiveActivitiesNow(force: true)
       } else {
-        // 离线后台收到撤回推送时，同步核查并结束正展示该已解决请求的灵动岛。
+        // When offline in the background, end any active waiting Live Activity matching this withdrawal.
         clearedActivity = await activities.endWaitingActivityIfWithdrawn(hostId: host.id, sessionId: sessionId)
       }
     }
+    activities.cleanupInvalidNow()
     return removedNotice || clearedActivity
   }
 

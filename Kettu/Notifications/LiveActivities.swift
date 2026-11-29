@@ -4,12 +4,17 @@ import KettuKit
 import UIKit
 import os
 
-/// Desired local Live Activity state with a stable fingerprint to skip redundant disk/ActivityKit writes.
+/// Desired local Live Activity state with stable full and urgent fingerprints to skip redundant
+/// disk/ActivityKit writes and throttle minor in-flight running updates.
 struct LocalActivityDraft: Equatable {
   var appHostId: String
   var platform: String?
-  /// Stable payload fingerprint excluding volatile timestamps (`at`).
+  /// Stable full payload fingerprint excluding volatile timestamps (`at`).
   var fingerprint: JSONValue
+  /// High-priority semantic fingerprint used to bypass running-state throttling on key transitions.
+  var urgentFingerprint: JSONValue
+  /// Whether this draft represents an in-flight running state eligible for minor-churn throttling.
+  var isRunning: Bool
   /// Full v=1 payload JSON written to the App Group container for the Widget Extension.
   var payload: JSONValue
   /// Optional expiry date (for example, 2 minutes after a turn finishes).
@@ -17,13 +22,21 @@ struct LocalActivityDraft: Equatable {
 }
 
 /// Coordinates remote push-to-start and app-driven local Live Activities:
-/// - Observes `pushToStartTokenUpdates` and per-activity `pushTokenUpdates` so hosts can seamlessly
-///   take over updates and endings via APNs once the app is suspended in the background.
+/// - Observes `pushToStartTokenUpdates`, per-activity `pushTokenUpdates`, and `contentUpdates`
+///   so hosts can seamlessly take over updates and endings via APNs once the app is suspended,
+///   while empty or expired states are immediately dismissed instead of lingering on the island.
 /// - Reconciles local and remote activities across hosts, preserves recent local tokens across
-///   in-flight transitions, and ends stale/empty/orphaned activities before pruning local snapshots.
+///   in-flight transitions, throttles minor local running updates, and ends stale/empty/orphaned
+///   activities before pruning local snapshots.
 @MainActor
 final class LiveActivities {
   private typealias Waiting = Activity<WaitingRequestsAttributes>
+
+  private struct AppliedState {
+    var fingerprint: JSONValue
+    var urgentFingerprint: JSONValue
+    var appliedAt: Date
+  }
 
   private(set) var startToken: String?
   private var tokenTracker = LiveActivityTokenTracker()
@@ -32,22 +45,26 @@ final class LiveActivities {
   private var localActivityIds: Set<String> = []
   private var changed: () -> Void = {}
   private var onActivityUpdate: () -> Void = {}
-  /// Most recent fingerprint applied per host to avoid redundant ActivityKit updates.
-  private var lastFingerprints: [String: JSONValue] = [:]
+  /// Most recent local state applied per host to deduplicate and throttle ActivityKit updates.
+  private var lastApplied: [String: AppliedState] = [:]
   /// Serializes local sync and end operations so App Group writes and ActivityKit calls never race.
   private var syncTask: Task<Void, Never>?
   /// Wakes reconciliation when the earliest future `staleDate` passes.
   private var expiryTask: Task<Void, Never>?
+  /// Flushes trailing-edge throttled local `running` updates once the cooldown elapses.
+  private var throttleTask: Task<Void, Never>?
 
   /// Subscribes to push-to-start tokens and activity lifecycle updates.
   func start(changed: @escaping () -> Void, onActivityUpdate: @escaping () -> Void = {}) {
     self.changed = changed
     self.onActivityUpdate = onActivityUpdate
-    // 启动时先同步读取已有的 push-to-start 令牌与活跃实时活动，避免首次对账前误把主机端令牌清空。
+    // Synchronously read existing push-to-start token and active activities on launch so the first
+    // host sync does not transiently wipe tokens.
     if let token = Waiting.pushToStartToken {
       startToken = PushTarget.hex(token)
     }
     for activity in Waiting.activities { follow(activity) }
+    cleanupInvalidNow()
     Task { [weak self] in
       for await token in Waiting.pushToStartTokenUpdates {
         guard let self else { return }
@@ -76,13 +93,51 @@ final class LiveActivities {
   /// Immediately ends the Live Activity for a host, then prunes its local snapshot.
   func end(host: String) {
     enqueue {
-      self.lastFingerprints[host] = nil
+      self.lastApplied[host] = nil
       await Self.end { Self.owner(of: $0) == .host(host) }
       self.pruneLocalEntries(hostIds: [host])
     }
   }
 
-  /// 后台收到 `withdraw` 静默推送且主机未连线时，联动结束正展示该会话唯一待审批请求的过期灵动岛。
+  /// Immediately sweeps any active Live Activities that are unowned, expired, or carry empty /
+  /// undecodable content so stale placeholder islands never linger when the app wakes.
+  func cleanupInvalidNow() {
+    enqueue {
+      #if DEBUG
+        if SystemGallery.isOn { return }
+      #endif
+      let active = Waiting.activities
+      guard !active.isEmpty else { return }
+      let now = Date.now
+      let opener = PushOpener.shared()
+      let hosts = AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read() }
+      let snapshot = AppGroup.container.flatMap { AppGroupFile.liveActivity(in: $0).read() } ?? LocalActivitySnapshot()
+      var idsToEnd: Set<String> = []
+      var endedHosts: Set<String> = []
+      for activity in active {
+        let owner = Self.owner(of: activity, opener: opener, hosts: hosts)
+        let invalid =
+          owner == .nobody
+          || LiveActivityReconciler.hasValidContent(
+            stateSealed: activity.content.state.sealed, staleDate: activity.content.staleDate,
+            snapshot: snapshot, opener: opener, now: now) == false
+        if invalid {
+          idsToEnd.insert(activity.id)
+          if case .host(let hostId) = owner {
+            endedHosts.insert(hostId)
+          }
+        }
+      }
+      guard !idsToEnd.isEmpty else { return }
+      let ending = idsToEnd
+      await Self.end { ending.contains($0.id) }
+      for hostId in endedHosts {
+        self.lastApplied[hostId] = nil
+      }
+    }
+  }
+
+  /// Ends an active waiting Live Activity when a background withdrawal clears its last request.
   func endWaitingActivityIfWithdrawn(hostId: String, sessionId: String?) async -> Bool {
     #if DEBUG
       if SystemGallery.isOn { return false }
@@ -106,7 +161,7 @@ final class LiveActivities {
     guard !idsToEnd.isEmpty else { return false }
     let ending = idsToEnd
     await Self.end { ending.contains($0.id) }
-    lastFingerprints[hostId] = nil
+    lastApplied[hostId] = nil
     pruneLocalEntries(hostIds: [hostId])
     return true
   }
@@ -114,9 +169,11 @@ final class LiveActivities {
   /// Immediately ends all Live Activities, then clears local snapshots.
   func endAll() {
     enqueue {
-      self.lastFingerprints.removeAll()
+      self.lastApplied.removeAll()
       self.expiryTask?.cancel()
       self.expiryTask = nil
+      self.throttleTask?.cancel()
+      self.throttleTask = nil
       await Self.end { _ in true }
       self.clearLocalEntriesSync()
     }
@@ -125,11 +182,12 @@ final class LiveActivities {
   /// Reconciles active Live Activities against live hosts' drafts (serialized, idempotent,
   /// ending stale/empty/orphaned activities before removing their App Group entries).
   func syncLocal(
-    drafts: [String: LocalActivityDraft], liveHostIds: Set<String>, activeHostIds: Set<String>, enabled: Bool
+    drafts: [String: LocalActivityDraft], liveHostIds: Set<String>, activeHostIds: Set<String>, enabled: Bool,
+    force: Bool = false
   ) {
     enqueue {
       await self.applyLocalSync(
-        drafts: drafts, liveHostIds: liveHostIds, activeHostIds: activeHostIds, enabled: enabled)
+        drafts: drafts, liveHostIds: liveHostIds, activeHostIds: activeHostIds, enabled: enabled, force: force)
     }
   }
 
@@ -162,8 +220,27 @@ final class LiveActivities {
     onActivityUpdate()
   }
 
+  private func handleContentUpdate(
+    activityId: String, content: ActivityContent<WaitingRequestsAttributes.ContentState>
+  ) {
+    #if DEBUG
+      if SystemGallery.isOn { return }
+    #endif
+    let snapshot = AppGroup.container.flatMap { AppGroupFile.liveActivity(in: $0).read() } ?? LocalActivitySnapshot()
+    let opener = PushOpener.shared()
+    if LiveActivityReconciler.hasValidContent(
+      stateSealed: content.state.sealed, staleDate: content.staleDate,
+      snapshot: snapshot, opener: opener, now: .now
+    ) == false {
+      enqueue {
+        await Self.end { $0.id == activityId }
+      }
+    }
+  }
+
   private func applyLocalSync(
-    drafts: [String: LocalActivityDraft], liveHostIds: Set<String>, activeHostIds: Set<String>, enabled: Bool
+    drafts: [String: LocalActivityDraft], liveHostIds: Set<String>, activeHostIds: Set<String>, enabled: Bool,
+    force: Bool
   ) async {
     #if DEBUG
       if SystemGallery.isOn { return }
@@ -195,9 +272,11 @@ final class LiveActivities {
       now: now)
 
     if !allowed {
-      lastFingerprints.removeAll()
+      lastApplied.removeAll()
       expiryTask?.cancel()
       expiryTask = nil
+      throttleTask?.cancel()
+      throttleTask = nil
       if !plan.idsToEnd.isEmpty {
         let ending = plan.idsToEnd
         await Self.end { ending.contains($0.id) }
@@ -210,6 +289,7 @@ final class LiveActivities {
 
     let canRequestNew = UIApplication.shared.applicationState != .background
     var nextStaleDates: [Date] = []
+    var deferredDelays: [TimeInterval] = []
 
     // Apply updates and new starts first while retaining ending hosts' entries until `end` finishes.
     for (hostId, draft) in drafts {
@@ -220,11 +300,12 @@ final class LiveActivities {
       let activeLocalToken: String? =
         primary.flatMap { LocalActivitySnapshot.parseStateMarker($0.stateSealed) }
         .flatMap { $0.hostId == hostId ? $0.token : nil }
-      if let primary, lastFingerprints[hostId] == draft.fingerprint, let entry = snapshot.entries[hostId],
-        primary.stateSealed == LocalActivitySnapshot.stateMarker(hostId: hostId, token: entry.token)
-      {
-        continue
-      }
+      let activeMatchesCurrentEntry: Bool =
+        if let primary, let entry = snapshot.entries[hostId] {
+          primary.stateSealed == LocalActivitySnapshot.stateMarker(hostId: hostId, token: entry.token)
+        } else {
+          false
+        }
       // Once the app is in the background and APNs has already taken over with a valid remote
       // envelope, keep the remote state instead of fighting APNs during the background task window.
       if !canRequestNew, let primary, activeLocalToken == nil,
@@ -234,6 +315,29 @@ final class LiveActivities {
         ) == true
       {
         continue
+      }
+
+      if primary != nil {
+        let previous = lastApplied[hostId]
+        switch LiveActivityThrottle.decision(
+          previousFingerprint: previous?.fingerprint,
+          previousUrgentFingerprint: previous?.urgentFingerprint,
+          previousAppliedAt: previous?.appliedAt,
+          activeMatchesCurrentEntry: activeMatchesCurrentEntry,
+          nextFingerprint: draft.fingerprint,
+          nextUrgentFingerprint: draft.urgentFingerprint,
+          isRunning: draft.isRunning,
+          force: force,
+          now: now
+        ) {
+        case .skip:
+          continue
+        case .deferFor(let wait):
+          deferredDelays.append(wait)
+          continue
+        case .applyNow:
+          break
+        }
       }
 
       let token = String(UUID().uuidString.prefix(8)).lowercased()
@@ -257,7 +361,8 @@ final class LiveActivities {
 
       if let primary {
         await Self.update(id: primary.id, content: content)
-        lastFingerprints[hostId] = draft.fingerprint
+        lastApplied[hostId] = AppliedState(
+          fingerprint: draft.fingerprint, urgentFingerprint: draft.urgentFingerprint, appliedAt: now)
       } else if canRequestNew {
         do {
           // Request with `pushType: .token` so the host receives an update token for background takeover.
@@ -266,7 +371,8 @@ final class LiveActivities {
           let activity = try Waiting.request(attributes: attributes, content: content, pushType: .token)
           localActivityIds.insert(activity.id)
           follow(activity)
-          lastFingerprints[hostId] = draft.fingerprint
+          lastApplied[hostId] = AppliedState(
+            fingerprint: draft.fingerprint, urgentFingerprint: draft.urgentFingerprint, appliedAt: now)
         } catch {
           Logger.notifications.error("Could not start local Live Activity: \(error.localizedDescription)")
         }
@@ -279,7 +385,7 @@ final class LiveActivities {
       await Self.end { ending.contains($0.id) }
       for descriptor in descriptors where ending.contains(descriptor.id) {
         if case .host(let hostId) = descriptor.owner, drafts[hostId] == nil {
-          lastFingerprints[hostId] = nil
+          lastApplied[hostId] = nil
         }
       }
     }
@@ -301,6 +407,18 @@ final class LiveActivities {
       }
     }
     scheduleExpiry(nextDate: nextStaleDates.min(), now: now)
+    scheduleThrottle(delay: deferredDelays.min())
+  }
+
+  private func scheduleThrottle(delay: TimeInterval?) {
+    throttleTask?.cancel()
+    throttleTask = nil
+    guard let delay else { return }
+    throttleTask = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(max(0.25, delay)))
+      guard let self, !Task.isCancelled else { return }
+      self.onActivityUpdate()
+    }
   }
 
   private func scheduleExpiry(nextDate: Date?, now: Date) {
@@ -374,7 +492,7 @@ final class LiveActivities {
     let activityId = activity.id
     followed.insert(activityId)
     tokenTracker.register(activityId: activityId, hostId: host)
-    // 若活动已有 update 令牌则立即可用，防止异步流尚未产出前触发同步将主机端旧令牌抹空。
+    // Register an existing push token immediately so the initial host sync never wipes it.
     if let token = activity.pushToken,
       tokenTracker.setToken(PushTarget.hex(token), for: activityId, hostId: host)
     {
@@ -389,13 +507,19 @@ final class LiveActivities {
       }
     }
     Task { [weak self] in
+      for await content in activity.contentUpdates {
+        guard let self else { return }
+        self.handleContentUpdate(activityId: activityId, content: content)
+      }
+    }
+    Task { [weak self] in
       for await state in activity.activityStateUpdates where state == .ended || state == .dismissed {
         guard let self else { return }
         self.followed.remove(activityId)
         self.localActivityIds.remove(activityId)
         if let result = self.tokenTracker.remove(activityId: activityId) {
           if !result.hostStillActive {
-            self.lastFingerprints[result.hostId] = nil
+            self.lastApplied[result.hostId] = nil
           }
           if result.tokenChanged {
             self.changed()

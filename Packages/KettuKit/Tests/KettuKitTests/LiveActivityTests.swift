@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Security
 import Testing
 
 @testable import KettuKit
@@ -574,6 +575,96 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
     #expect(KeychainStore.accessGroup(fromDiscoveredGroup: "sh.kettu.ios") == nil)
     #expect(KeychainStore.accessGroup(fromDiscoveredGroup: "") == nil)
     #expect(KeychainStore.accessGroup(fromDiscoveredGroup: nil) == nil)
+  }
+
+  @Test func detectsLegacyKeychainAccessibilityNeedingUpgrade() {
+    #expect(!KeychainStore.needsAccessibilityUpgrade(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String))
+    #expect(KeychainStore.needsAccessibilityUpgrade(kSecAttrAccessibleWhenUnlocked as String))
+    #expect(KeychainStore.needsAccessibilityUpgrade(kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String))
+    #expect(KeychainStore.needsAccessibilityUpgrade(kSecAttrAccessibleAfterFirstUnlock as String))
+    #expect(KeychainStore.needsAccessibilityUpgrade(nil))
+  }
+
+  @Test func throttlesMinorLocalRunningChurnWhileFlushingUrgentTransitionsImmediately() {
+    let base = Date(timeIntervalSince1970: 1_795_800_000)
+    let fpA: JSONValue = ["kind": "running", "sessionId": "s-1", "body": "cmd 1", "phase": "execute"]
+    let fpB: JSONValue = ["kind": "running", "sessionId": "s-1", "body": "cmd 2", "phase": "read"]
+    let urgentSame: JSONValue = ["kind": "running", "sessionId": "s-1", "title": "Build"]
+    let urgentNextStep: JSONValue = [
+      "kind": "running", "sessionId": "s-1", "title": "Build", "plan": ["done": 2, "total": 4],
+    ]
+
+    // Identical fingerprint on the active local token skips immediately.
+    #expect(
+      LiveActivityThrottle.decision(
+        previousFingerprint: fpA, previousUrgentFingerprint: urgentSame, previousAppliedAt: base,
+        activeMatchesCurrentEntry: true, nextFingerprint: fpA, nextUrgentFingerprint: urgentSame,
+        isRunning: true, force: false, now: base.addingTimeInterval(1)
+      ) == .skip)
+
+    // Minor running body/phase change within the 10s window defers by the remaining cooldown.
+    #expect(
+      LiveActivityThrottle.decision(
+        previousFingerprint: fpA, previousUrgentFingerprint: urgentSame, previousAppliedAt: base,
+        activeMatchesCurrentEntry: true, nextFingerprint: fpB, nextUrgentFingerprint: urgentSame,
+        isRunning: true, force: false, now: base.addingTimeInterval(3)
+      ) == .deferFor(7))
+
+    // Once the 10s cooldown elapses, the deferred update applies immediately.
+    #expect(
+      LiveActivityThrottle.decision(
+        previousFingerprint: fpA, previousUrgentFingerprint: urgentSame, previousAppliedAt: base,
+        activeMatchesCurrentEntry: true, nextFingerprint: fpB, nextUrgentFingerprint: urgentSame,
+        isRunning: true, force: false, now: base.addingTimeInterval(10)
+      ) == .applyNow)
+
+    // Plan step transitions bypass the cooldown immediately.
+    #expect(
+      LiveActivityThrottle.decision(
+        previousFingerprint: fpA, previousUrgentFingerprint: urgentSame, previousAppliedAt: base,
+        activeMatchesCurrentEntry: true, nextFingerprint: fpB, nextUrgentFingerprint: urgentNextStep,
+        isRunning: true, force: false, now: base.addingTimeInterval(1)
+      ) == .applyNow)
+
+    // Forced updates (such as background handover) and non-running transitions bypass the cooldown.
+    #expect(
+      LiveActivityThrottle.decision(
+        previousFingerprint: fpA, previousUrgentFingerprint: urgentSame, previousAppliedAt: base,
+        activeMatchesCurrentEntry: true, nextFingerprint: fpB, nextUrgentFingerprint: urgentSame,
+        isRunning: true, force: true, now: base.addingTimeInterval(1)
+      ) == .applyNow)
+    #expect(
+      LiveActivityThrottle.decision(
+        previousFingerprint: fpA, previousUrgentFingerprint: urgentSame, previousAppliedAt: base,
+        activeMatchesCurrentEntry: true, nextFingerprint: fpB, nextUrgentFingerprint: urgentSame,
+        isRunning: false, force: false, now: base.addingTimeInterval(1)
+      ) == .applyNow)
+  }
+
+  @Test func recordsRedactedPushDiagnosticsWithCapAndDeduplication() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "kettu-push-diag-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let t0 = Date(timeIntervalSince1970: 1_795_800_000)
+
+    // Duplicate identical codes within 5s are coalesced.
+    PushDiagnostics.record(code: "keychain:-25308", source: "widgets", folder: folder, now: t0)
+    PushDiagnostics.record(code: "keychain:-25308", source: "widgets", folder: folder, now: t0.addingTimeInterval(2))
+    PushDiagnostics.record(code: "aead-fail", source: "widgets", folder: folder, now: t0.addingTimeInterval(3))
+    PushDiagnostics.record(code: "keychain:-25308", source: "widgets", folder: folder, now: t0.addingTimeInterval(6))
+
+    let stored = try #require(AppGroupFile.pushDiagnostics(in: folder).read())
+    #expect(stored.entries.map(\.code) == ["keychain:-25308", "aead-fail", "keychain:-25308"])
+    #expect(stored.entries.allSatisfy { $0.source == "widgets" })
+    #expect(stored.formattedText().contains("widgets keychain:-25308"))
+
+    // Ring buffer caps at PushDiagnostics.maxEntries.
+    var ring = PushDiagnostics()
+    for idx in 1...(PushDiagnostics.maxEntries + 5) {
+      ring.append(.init(at: t0.addingTimeInterval(Double(idx)), source: "widgets", code: "c\(idx)"))
+    }
+    #expect(ring.entries.count == PushDiagnostics.maxEntries)
+    #expect(ring.entries.first?.code == "c6")
+    #expect(ring.entries.last?.code == "c\(PushDiagnostics.maxEntries + 5)")
   }
 }
 

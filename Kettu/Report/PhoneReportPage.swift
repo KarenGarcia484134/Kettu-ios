@@ -433,7 +433,15 @@ struct PhoneBundle {
     defer { try? manager.removeItem(at: folder) }
     try JSONSerialization.data(withJSONObject: device, options: [.prettyPrinted, .sortedKeys])
       .write(to: folder.appending(path: "device.json"))
-    if log { try Data(PhoneLog.text().utf8).write(to: folder.appending(path: "log.txt")) }
+    if log {
+      try Data(PhoneLog.text().utf8).write(to: folder.appending(path: "log.txt"))
+      if let container = AppGroup.container,
+        let diag = AppGroupFile.pushDiagnostics(in: container).read(),
+        !diag.entries.isEmpty
+      {
+        try Data(diag.formattedText().utf8).write(to: folder.appending(path: "push-diagnostics.txt"))
+      }
+    }
     for crash in crashes { try manager.copyItem(at: crash, to: folder.appending(path: crash.lastPathComponent)) }
     for report in metrics { try manager.copyItem(at: report, to: folder.appending(path: report.lastPathComponent)) }
     if let screenshot { try screenshot.data.write(to: folder.appending(path: "screenshot.\(screenshot.kind)")) }
