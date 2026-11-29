@@ -55,7 +55,7 @@ struct RoutinesView: View {
   var hostId: String?
   /// The Routines tab's root, which follows the tabs' computer filter.
   var root = false
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.inSplitLayout) private var inSplitLayout
   @Environment(AppModel.self) private var app
   @State private var store = RoutinesStore()
   @State private var asks = PendingAsks()
@@ -71,8 +71,8 @@ struct RoutinesView: View {
     return app.hosts.filter { host in only.map { host.id == $0 } ?? true }
   }
 
-  /// On iPhone the tab's root wears the tabs' own top bar, New routine in the search's place.
-  private var tabRoot: Bool { root && sizeClass != .regular }
+  /// On compact screens the tab's root wears the tabs' own top bar, New routine in the search's place.
+  private var tabRoot: Bool { root && !inSplitLayout }
 
   /// Which hosts are online, so the lists are read again as one connects.
   private var states: String { app.hosts.map { "\($0.id)=\($0.state.isConnected)" }.joined(separator: ",") }
@@ -99,7 +99,7 @@ struct RoutinesView: View {
     let needs = RoutineNeeds.items(waiting, asks: asks) { openSession = $0 }
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        if root && sizeClass == .regular {
+        if root && inSplitLayout {
           HostFilterChips().padding(.horizontal, 20).padding(.top, 8)
         }
         if empty {
@@ -117,7 +117,7 @@ struct RoutinesView: View {
     .listGround()
     .modifier(
       RoutinesBars(
-        tabRoot: tabRoot, regularRoot: root && sizeClass == .regular, showAdd: !empty, canAdd: canAdd
+        tabRoot: tabRoot, regularRoot: root && inSplitLayout, showAdd: !empty, canAdd: canAdd
       ) { route = .new(nil) }
     )
     .navigationDestination(item: $route) { route in

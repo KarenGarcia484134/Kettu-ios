@@ -13,7 +13,7 @@ enum HomeGrouping: String {
 /// and a task's started steps hang under it as a tree that folds; sub-agents are a badge on the row.
 struct HomeView: View {
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.inSplitLayout) private var inSplitLayout
   @State private var asks = PendingAsks()
   @State private var runs = RunLines()
   @State private var views = TaskViews()
@@ -68,7 +68,7 @@ struct HomeView: View {
     let items = NeedItem.items(needsYou, botWaiting: botWaiting, asks: asks)
     List {
       Group {
-        if sizeClass == .regular {
+        if inSplitLayout {
           HostFilterChips().padding(.horizontal, 20).padding(.top, 8)
         }
         HomeGreeting(
@@ -323,10 +323,10 @@ struct HomeView: View {
 /// navigation bar with the account and search.
 private struct HomeBars: ViewModifier {
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.inSplitLayout) private var inSplitLayout
 
   func body(content: Content) -> some View {
-    if sizeClass == .regular {
+    if inSplitLayout {
       content
         .navigationTitle("Sessions")
         .navigationBarTitleDisplayMode(.inline)

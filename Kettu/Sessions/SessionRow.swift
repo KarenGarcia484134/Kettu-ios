@@ -2,21 +2,34 @@ import KettuKit
 import SwiftUI
 
 /// A session in a list: its agent's mark on a disc, or the dot matrix while a turn runs; the title
-/// and the time, what state it is in when that says something, then its facts.
+/// (with an optional `SubagentBadge`) and the time, what state it is in when that says something,
+/// then its facts.
 struct SessionRow: View {
   let host: HostModel
   let summary: SessionSummary
+  /// Direct unarchived sub-agents of this session, rendered as a tappable `SubagentBadge`.
+  var subagents: [SessionSummary] = []
+  /// Number of folded child sub-sessions under this row when collapsed in a sidebar.
+  var foldedChildren: Int? = nil
+  /// Whether child sub-sessions are unfolded; nil when the session has no child sub-sessions.
+  var childrenOpen: Bool? = nil
+  /// Toggles folding of child sub-sessions in the sidebar.
+  var toggleChildren: (() -> Void)? = nil
   /// In the sidebar, where the system insets the row itself.
   var compact = false
 
-  private var waiting: Bool { summary.attention == .permission }
+  private var waiting: Bool { summary.attention == .permission || subagents.contains(where: \.waits) }
   private var failed: Bool { summary.attention == .error }
-  private var running: Bool { summary.status.isRunning && !waiting }
+  private var running: Bool { (summary.status.isRunning || subagents.contains(where: \.working)) && !waiting }
 
   var body: some View {
     Row(
-      title: Text(summary.shownTitle), time: Text(verbatim: RelativeTime.clock(summary.updatedAt)),
-      unread: summary.attention == .unread, pinned: summary.pinnedAt != nil, detail: detail?.font(.subheadline)
+      title: Text(summary.shownTitle),
+      time: Text(verbatim: RelativeTime.clock(summary.updatedAt)),
+      unread: summary.attention == .unread,
+      pinned: summary.pinnedAt != nil,
+      detail: detail?.font(.subheadline),
+      badge: subagents.isEmpty ? nil : AnyView(SubagentBadge(host: host, subagents: subagents))
     ) {
       Bubble {
         if failed {
@@ -28,12 +41,24 @@ struct SessionRow: View {
           summary.mark
         }
       }
+    } trail: {
+      if let childrenOpen, let toggleChildren {
+        Button(action: toggleChildren) {
+          Image(icon: childrenOpen ? .chevronDown : .chevronRight)
+            .font(Typography.icon(12, .semibold))
+            .foregroundStyle(Palette.faint)
+            .frame(width: 24, height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(childrenOpen ? Text("Collapse") : Text("Expand"))
+      }
     } extra: {
-      SessionFacts(host: host, summary: summary)
+      SessionFacts(host: host, summary: summary, folded: foldedChildren)
     }
     .padding(.horizontal, compact ? -24 : 0)
     .opacity(host.isOffline ? 0.45 : 1)
-    .accessibilityElement(children: .combine)
+    .accessibilityElement(children: subagents.isEmpty && toggleChildren == nil ? .combine : .contain)
   }
 
   private var detail: Text? {
@@ -206,7 +231,9 @@ struct SessionLinkRow: View {
   let summary: SessionSummary
 
   var body: some View {
-    HomeSessionRow(host: host, summary: summary) { SessionRow(host: host, summary: summary) }
+    HomeSessionRow(host: host, summary: summary) {
+      SessionRow(host: host, summary: summary, subagents: host.subagents(of: summary.id))
+    }
   }
 }
 

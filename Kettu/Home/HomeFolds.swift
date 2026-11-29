@@ -33,14 +33,25 @@ final class HomeFolds {
   }
 
   func isOpen(_ node: HomeNode) -> Bool {
-    // Read so a change to the choices still redraws what asked.
-    _ = choices.count
-    return index[node.id] ?? node.opensByItself
+    isOpen(key: node.id, defaultOpen: node.opensByItself)
   }
 
   func set(_ node: HomeNode, open: Bool) {
-    choices.removeAll { $0.key == node.id }
-    choices.append(Choice(key: node.id, open: open))
+    set(key: node.id, open: open)
+  }
+
+  /// Returns whether a parent identified by `key` is unfolded, falling back to `defaultOpen`
+  /// when the user has not explicitly folded or unfolded it yet.
+  func isOpen(key: String, defaultOpen: Bool) -> Bool {
+    // Read so a change to the choices still redraws what asked.
+    _ = choices.count
+    return index[key] ?? defaultOpen
+  }
+
+  /// Persists the user's fold choice for a parent identified by `key`.
+  func set(key: String, open: Bool) {
+    choices.removeAll { $0.key == key }
+    choices.append(Choice(key: key, open: open))
     if choices.count > Self.kept { choices.removeFirst(choices.count - Self.kept) }
     if let data = try? JSONEncoder().encode(choices) { UserDefaults.standard.set(data, forKey: Self.key) }
   }

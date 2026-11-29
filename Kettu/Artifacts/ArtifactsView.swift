@@ -27,7 +27,7 @@ struct ArtifactsView: View {
   /// The order and the layout hold from one visit to the next, as on the desktop.
   @AppStorage("artifacts.sort") private var sort = ArtifactSort.recent
   @AppStorage("artifacts.grouped") private var grouped = false
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.inSplitLayout) private var inSplitLayout
   @State private var opened: ArtifactRef?
   @State private var showDeleted = false
   @State private var openSession: SessionRef?
@@ -173,7 +173,7 @@ struct ArtifactsView: View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 0) {
         if scope == nil {
-          if sizeClass == .regular {
+          if inSplitLayout {
             HostFilterChips().padding(.horizontal, 20).padding(.top, 8)
           }
           if nothingAnywhere {
@@ -644,12 +644,12 @@ private struct ArtifactsChrome: ViewModifier {
   let projectPath: String?
   let searchable: Bool
   let search: () -> Void
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.inSplitLayout) private var inSplitLayout
 
   func body(content: Content) -> some View {
     if let host {
       content.panelPage(Text("Artifacts"), subtitle: projectPath.map(host.projectName))
-    } else if sizeClass == .regular {
+    } else if inSplitLayout {
       content
         .listGround()
         .navigationTitle("Artifacts")

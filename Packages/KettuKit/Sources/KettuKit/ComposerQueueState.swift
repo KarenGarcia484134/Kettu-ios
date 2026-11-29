@@ -18,6 +18,76 @@ extension Sequence where Element == QueuedPrompt {
   }
 }
 
+/// Resolved single-line preview for a queued prompt: comment summary first, then
+/// whitespace-collapsed plain text, then an attachment count fallback.
+public enum QueuedPromptSnippet: Equatable, Sendable {
+  case text(String)
+  case comments(Int)
+  case attachments(Int)
+  case empty
+}
+
+extension QueuedPrompt {
+  /// Number of non-text attachment or reference blocks in the sanitized message content.
+  public var attachmentCount: Int {
+    content.displayContent.reduce(into: 0) { count, part in
+      if case .ref = part { count += 1 }
+    }
+  }
+
+  /// Collapses newlines and runs of whitespace into single spaces and trims both ends.
+  public static func collapseSingleLine(_ raw: String) -> String {
+    raw
+      .components(separatedBy: .whitespacesAndNewlines)
+      .filter { !$0.isEmpty }
+      .joined(separator: " ")
+  }
+
+  /// Single-line snippet used by both the collapsed queue preview bar and expanded queue rows.
+  public var previewSnippet: QueuedPromptSnippet {
+    if let comments {
+      let summary = Self.collapseSingleLine(comments.text)
+      if !summary.isEmpty { return .text(summary) }
+      if comments.count > 0 { return .comments(comments.count) }
+    }
+    let collapsed = Self.collapseSingleLine(content.plainText)
+    if !collapsed.isEmpty { return .text(collapsed) }
+    let count = attachmentCount
+    if count > 0 { return .attachments(count) }
+    return .empty
+  }
+}
+
+/// Responsive vertical bounds for the expanded composer queue list so long queues remain
+/// scrollable without crowding the composer or colliding with the navigation bar when the
+/// keyboard is open.
+public enum ComposerQueueLayout {
+  public static let defaultUnfocusedMaxHeight: Double = 240
+  public static let defaultFocusedMaxHeight: Double = 156
+  public static let unfocusedCap: Double = 280
+  public static let focusedCap: Double = 180
+  public static let minListHeight: Double = 96
+  public static let compactFloorHeight: Double = 64
+  public static let topChromeReserve: Double = 120
+  public static let headerChromeReserve: Double = 56
+
+  /// Computes the maximum height of the expanded queue scroll area from the stable global top Y
+  /// coordinate of `ComposerTray` (which does not shift when the queue above it expands or
+  /// collapses) and whether the composer text field currently holds keyboard focus.
+  public static func expandedListMaxHeight(composerTopY: Double, keyboardFocused: Bool) -> Double {
+    guard composerTopY.isFinite, composerTopY > 0 else {
+      return keyboardFocused ? defaultFocusedMaxHeight : defaultUnfocusedMaxHeight
+    }
+    let available = max(0, composerTopY - topChromeReserve - headerChromeReserve)
+    if available <= minListHeight {
+      return max(compactFloorHeight, available).rounded()
+    }
+    let ratio = keyboardFocused ? 0.58 : 0.48
+    let cap = keyboardFocused ? focusedCap : unfocusedCap
+    return min(cap, max(minListHeight, available * ratio)).rounded()
+  }
+}
+
 /// 决定会话输入框右侧主按钮与独立停止按钮状态的输入上下文。
 public struct ComposerControlsInput: Equatable, Sendable {
   /// 当前会话运行状态。

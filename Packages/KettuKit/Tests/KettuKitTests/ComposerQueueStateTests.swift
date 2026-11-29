@@ -474,3 +474,122 @@ private func userPrompt(_ id: String, text: String = "Follow up") -> QueuedPromp
     #expect(!coordinator.isSending)
   }
 }
+
+@Suite struct QueuedPromptPreviewTests {
+  @Test func collapsesMultiLineAndWhitespaceTextIntoSingleLineSnippet() {
+    let item = QueuedPrompt(
+      id: "q1",
+      content: [.text("  First line\n\n\tSecond   line  \nThird ")],
+      at: 1
+    )
+    #expect(item.previewSnippet == .text("First line Second line Third"))
+  }
+
+  @Test func prefersCommentPreviewAndFallsBackToCommentCountWhenBlank() {
+    let withSummary = QueuedPrompt(
+      id: "q2",
+      content: [.text("> quoted passage\n\nLong raw prompt")],
+      at: 2,
+      comments: QueuedComments(count: 2, text: "  Fix typo\nin header ")
+    )
+    #expect(withSummary.previewSnippet == .text("Fix typo in header"))
+
+    let blankSummary = QueuedPrompt(
+      id: "q3",
+      content: [.text("> quoted passage")],
+      at: 3,
+      comments: QueuedComments(count: 3, text: "   \n\t ")
+    )
+    #expect(blankSummary.previewSnippet == .comments(3))
+  }
+
+  @Test func fallsBackToAttachmentCountWhenNoTextIsPresent() {
+    let singleImage = QueuedPrompt(
+      id: "q4",
+      content: [.ref(.image(mimeType: "image/png", data: nil, blob: "b1"))],
+      at: 4
+    )
+    #expect(singleImage.attachmentCount == 1)
+    #expect(singleImage.previewSnippet == .attachments(1))
+
+    let blankTextAndTwoRefs = QueuedPrompt(
+      id: "q5",
+      content: [
+        .text("  \n  "),
+        .ref(.image(mimeType: "image/png", data: nil, blob: "b1")),
+        .ref(.link(uri: "file:///tmp/spec.md", name: "spec.md")),
+      ],
+      at: 5
+    )
+    #expect(blankTextAndTwoRefs.attachmentCount == 2)
+    #expect(blankTextAndTwoRefs.previewSnippet == .attachments(2))
+
+    let textWithImage = QueuedPrompt(
+      id: "q6",
+      content: [
+        .text("Inspect screenshot"),
+        .ref(.image(mimeType: "image/png", data: nil, blob: "b2")),
+      ],
+      at: 6
+    )
+    #expect(textWithImage.previewSnippet == .text("Inspect screenshot"))
+  }
+
+  @Test func stripsBotContextPreambleAndHandlesEmptyItems() {
+    let withPreamble = QueuedPrompt(
+      id: "q7",
+      content: [.text("<kettu-bot-context>\nsystem instructions\n</kettu-bot-context>\n\nShip\nrelease")],
+      at: 7
+    )
+    #expect(withPreamble.previewSnippet == .text("Ship release"))
+
+    let empty = QueuedPrompt(id: "q8", content: [.text("   \n  ")], at: 8)
+    #expect(empty.previewSnippet == .empty)
+  }
+}
+
+@Suite struct ComposerQueueLayoutTests {
+  @Test func usesStableDefaultsBeforeGeometryIsMeasured() {
+    #expect(
+      ComposerQueueLayout.expandedListMaxHeight(composerTopY: 0, keyboardFocused: false)
+        == ComposerQueueLayout.defaultUnfocusedMaxHeight)
+    #expect(
+      ComposerQueueLayout.expandedListMaxHeight(composerTopY: 0, keyboardFocused: true)
+        == ComposerQueueLayout.defaultFocusedMaxHeight)
+    #expect(
+      ComposerQueueLayout.expandedListMaxHeight(composerTopY: .nan, keyboardFocused: true)
+        == ComposerQueueLayout.defaultFocusedMaxHeight)
+    #expect(ComposerQueueLayout.defaultFocusedMaxHeight < ComposerQueueLayout.defaultUnfocusedMaxHeight)
+  }
+
+  @Test func boundsExpandedHeightResponsivelyAcrossHeightsAndKeyboardFocus() {
+    let portraitUnfocused = ComposerQueueLayout.expandedListMaxHeight(composerTopY: 690, keyboardFocused: false)
+    let portraitFocused = ComposerQueueLayout.expandedListMaxHeight(composerTopY: 370, keyboardFocused: true)
+    #expect(portraitUnfocused >= ComposerQueueLayout.minListHeight)
+    #expect(portraitUnfocused <= ComposerQueueLayout.unfocusedCap)
+    #expect(portraitFocused >= ComposerQueueLayout.minListHeight)
+    #expect(portraitFocused <= ComposerQueueLayout.focusedCap)
+    #expect(portraitFocused < portraitUnfocused)
+
+    // Large screens cap cleanly so the queue never dominates the thread.
+    let tallUnfocused = ComposerQueueLayout.expandedListMaxHeight(composerTopY: 1200, keyboardFocused: false)
+    let tallFocused = ComposerQueueLayout.expandedListMaxHeight(composerTopY: 900, keyboardFocused: true)
+    #expect(tallUnfocused == ComposerQueueLayout.unfocusedCap)
+    #expect(tallFocused == ComposerQueueLayout.focusedCap)
+
+    // Very short landscape windows still keep a positive scrollable floor.
+    let cramped = ComposerQueueLayout.expandedListMaxHeight(composerTopY: 180, keyboardFocused: true)
+    #expect(cramped >= ComposerQueueLayout.compactFloorHeight)
+    #expect(cramped.isFinite)
+  }
+
+  @Test func scalesMonotonicallyWithComposerTopY() {
+    let samples: [Double] = [180, 260, 360, 480, 680, 960]
+    let unfocused = samples.map { ComposerQueueLayout.expandedListMaxHeight(composerTopY: $0, keyboardFocused: false) }
+    let focused = samples.map { ComposerQueueLayout.expandedListMaxHeight(composerTopY: $0, keyboardFocused: true) }
+    for index in 1..<samples.count {
+      #expect(unfocused[index] >= unfocused[index - 1])
+      #expect(focused[index] >= focused[index - 1])
+    }
+  }
+}

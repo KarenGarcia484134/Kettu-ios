@@ -19,7 +19,7 @@ struct SessionScreen: View {
   var botApprovalDock: AnyView? = nil
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.inSplitLayout) private var inSplitLayout
   @Namespace private var mediaZoom
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// The bar's menu that is open over the page: the session's, under the title, or the panel's.
@@ -138,8 +138,8 @@ struct SessionScreen: View {
 
   private var ref: SessionRef { SessionRef(hostId: model.host.id, sessionId: model.id) }
 
-  /// On iPad the selected session sits beside the list, with nothing to go back to.
-  private var hasBackButton: Bool { sizeClass == .compact || app.selection != ref }
+  /// In split layout the selected session sits beside the sidebar, with nothing to go back to.
+  private var hasBackButton: Bool { !inSplitLayout || app.selection != ref }
 
   private func goBack() {
     if app.selection == ref { app.selection = nil } else { dismiss() }
@@ -204,6 +204,8 @@ struct SessionScreen: View {
           .accessibilityLabel(Text("\(waitingElsewhere) waiting for you"))
         }
         .kettuSharedBackgroundHidden()
+      } else if !hasBackButton {
+        AccountToolbarItem()
       }
       ToolbarItem(placement: .principal) {
         if let botHeader {

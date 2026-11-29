@@ -19,6 +19,9 @@ struct ComposerArea: View {
   @State private var card: ComposerCard?
   @State private var queueOpen = false
   @State private var area: CGRect = .zero
+  /// Stable global top Y of `ComposerTray` so expanding/collapsing the queue above it never
+  /// feeds back into its own height calculation.
+  @State private var trayTop: CGFloat = 0
   @State private var controlTop: CGFloat = 0
   @State private var caret = 0
   @State private var moveCaret: Int?
@@ -234,7 +237,14 @@ struct ComposerArea: View {
         .transition(.move(edge: .bottom).combined(with: .opacity))
       } else if !session.queue.isEmpty {
         ComposerQueue(
-          model: model, queue: session.queue, paused: session.queuePaused, running: running, open: $queueOpen)
+          model: model,
+          queue: session.queue,
+          paused: session.queuePaused,
+          running: running,
+          open: $queueOpen,
+          composerTopY: trayTop,
+          keyboardFocused: focused
+        )
       }
       if !model.held.isEmpty {
         HeldMessages(model: model).transition(.move(edge: .bottom).combined(with: .opacity))
@@ -269,8 +279,14 @@ struct ComposerArea: View {
       } row: {
         trayRow
       }
+      .onGeometryChange(for: CGFloat.self) {
+        $0.frame(in: .global).minY
+      } action: {
+        if abs(trayTop - $0) > 0.5 { trayTop = $0 }
+      }
       .zIndex(1)
     }
+    .onChange(of: session.id) { queueOpen = false }
     .animation(.easeOut(duration: 0.22), value: model.switchingTo)
     .animation(.easeOut(duration: 0.22), value: historyOpen)
     .animation(.easeOut(duration: 0.22), value: session.computer)

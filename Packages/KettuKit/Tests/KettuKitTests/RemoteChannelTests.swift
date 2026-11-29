@@ -1277,7 +1277,9 @@ struct Setup {
     await setup.host.speak(3)
     var timing = fastTiming
     timing.quiet = .milliseconds(40)
-    timing.answer = .seconds(2)
+    // Keep answer short relative to waitFor's 2s deadline so a ping fired during comparePaths()
+    // still allows the next delayed ping within the timeout on slower CI runners.
+    timing.answer = .milliseconds(500)
     timing.slowCompareGap = .seconds(120)
     let altProbes = Mutex(0)
     let host = setup.host
@@ -1298,10 +1300,10 @@ struct Setup {
     #expect(afterFirst > beforeCompare)
 
     // 2. 注入远超中位数 2 倍的慢 ping，在 2 分钟冷却期内不应立即再次探测候选路径
-    await setup.host.delayPong(.milliseconds(80))
+    await setup.host.delayPong(.milliseconds(200))
     let pingsBefore = await setup.host.pings
     try await waitFor { await setup.host.pings >= pingsBefore + 1 }
-    try await Task.sleep(for: .milliseconds(160))
+    try await Task.sleep(for: .milliseconds(260))
     #expect(altProbes.withLock { $0 } == afterFirst)
 
     // 3. 切网主动事件不受 2 分钟冷却限制，立即触发候选路径比较
@@ -1319,7 +1321,8 @@ struct Setup {
     await setup.host.speak(3)
     var timing = fastTiming
     timing.quiet = .milliseconds(30)
-    timing.answer = .seconds(2)
+    // Keep answer well below waitFor's 2s timeout while leaving ample headroom above delayPong.
+    timing.answer = .milliseconds(500)
     // 使用 250ms 冷却间隔在单测中验证慢 ping 先延迟、满冷却期后再触发比较
     timing.slowCompareGap = .milliseconds(250)
     let altProbes = Mutex(0)
@@ -1338,7 +1341,7 @@ struct Setup {
     let afterFirst = altProbes.withLock { $0 }
 
     // 产生一次慢 ping：冷却期间不立即探测，等待满 250ms 后自动触发比较
-    await setup.host.delayPong(.milliseconds(60))
+    await setup.host.delayPong(.milliseconds(200))
     try await waitFor { altProbes.withLock { $0 } > afterFirst }
     await channel.stop()
   }

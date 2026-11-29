@@ -38,7 +38,7 @@ struct RoutineRow: View {
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .opacity(off ? 0.5 : 1)
-          Toggle(isOn: Binding(get: { routine.enabled }, set: toggle)) {
+          Toggle(isOn: Binding(get: { routine.enabled }, set: { toggle($0) })) {
             Text(routine.enabled ? "Turn off \(routine.name)" : "Turn on \(routine.name)")
           }
           .labelsHidden()

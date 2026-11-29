@@ -14,7 +14,7 @@ struct BotsListView: View {
   var root = false
 
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.inSplitLayout) private var inSplitLayout
 
   @State private var asks = PendingAsks()
   @State private var selectedWaitingId: String?
@@ -148,8 +148,8 @@ struct BotsListView: View {
     orderedBots.reduce(0) { $0 + $1.bot.activeCount }
   }
 
-  private var tabRoot: Bool { root && sizeClass != .regular }
-  private var regularRoot: Bool { root && sizeClass == .regular }
+  private var tabRoot: Bool { root && !inSplitLayout }
+  private var regularRoot: Bool { root && inSplitLayout }
 
   var body: some View {
     List {
@@ -176,7 +176,7 @@ struct BotsListView: View {
               selectedId: $selectedWaitingId,
               asks: asks,
               onOpenSession: { targetHost, sessionId in
-                app.open(SessionRef(hostId: targetHost.id, sessionId: sessionId), regular: sizeClass == .regular)
+                app.open(SessionRef(hostId: targetHost.id, sessionId: sessionId), regular: inSplitLayout)
               }
             )
             .padding(.horizontal, 16)

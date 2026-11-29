@@ -60,7 +60,7 @@ struct SubagentList: View {
   @AppStorage(showFinishedKey) private var showFinished = false
   @State private var details = SubSessionDetails()
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.inSplitLayout) private var inSplitLayout
 
   static func listed(_ all: [SessionSummary], showFinished: Bool) -> [SessionSummary] {
     let running = all.filter(\.working).sorted { $0.createdAt > $1.createdAt }
@@ -147,7 +147,7 @@ struct SubagentList: View {
   private func open(_ agent: SessionSummary) {
     dismiss()
     let ref = SessionRef(hostId: host.id, sessionId: agent.id)
-    let regular = sizeClass == .regular
+    let regular = inSplitLayout || app.regular
     // After the popover has gone, or the push is lost with it.
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { app.open(ref, regular: regular) }
   }

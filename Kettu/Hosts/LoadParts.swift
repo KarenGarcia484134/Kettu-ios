@@ -1,8 +1,8 @@
 import KettuKit
 import SwiftUI
 
-// What a host's load is drawn with: its words and figures, CPU and memory at the end of a row, the
-// battery, the four tiles and the CPU's line.
+// What a host's load is drawn with: its words and figures, CPU and memory at the end of a row,
+// power and battery marks, the four tiles, the power detail card and the CPU's line.
 
 /// The words and figures a host's load is shown in.
 enum LoadText {
@@ -87,17 +87,59 @@ enum LoadText {
     battery.percent.map { "\(Int($0.rounded()))%" }
   }
 
-  /// The battery beside a heading: "86% · Charging", "On battery · 18%", and with `time`,
-  /// "On battery · 18% · 1 h 20 min left".
-  static func battery(_ battery: HostBattery, time: Bool = false) -> String {
+  /// Power draw in watts rounded to one decimal place without trailing `.0`: "10.3 W", "30 W".
+  static func watts(_ value: Double) -> String {
+    HostPowerLoad.formatWatts(value)
+  }
+
+  /// Compact headline text for a load header: "18.4 W" for system power, "CPU 16.2 W" for CPU-only.
+  static func primaryPower(_ reading: PrimaryPowerReading) -> String {
+    let figure = watts(reading.watts)
+    switch reading.kind {
+    case .system: return figure
+    case .cpu: return String(localized: "CPU \(figure)")
+    }
+  }
+
+  /// VoiceOver label for a headline power reading.
+  static func primaryPowerAccessibility(_ reading: PrimaryPowerReading) -> String {
+    let figure = watts(reading.watts)
+    switch reading.kind {
+    case .system: return String(localized: "System power \(figure)")
+    case .cpu: return String(localized: "CPU power \(figure)")
+    }
+  }
+
+  /// Descriptive label for battery power direction.
+  static func batteryPowerLabel(_ state: HostBatteryPowerState?) -> String {
+    switch state {
+    case .charging: String(localized: "Battery charging")
+    case .discharging: String(localized: "Battery discharging")
+    case .idle, nil: String(localized: "Battery power")
+    }
+  }
+
+  /// Battery wattage attached to battery summary lines when a meaningful charge/discharge flow is reported.
+  static func batteryFlowWatts(_ battery: HostBattery, power: HostPowerLoad?) -> String? {
+    guard let bw = power?.batteryWatts else { return nil }
+    if battery.onBattery || battery.charging { return watts(bw) }
+    if power?.batteryState == .charging || power?.batteryState == .discharging { return watts(bw) }
+    return bw > 0 ? watts(bw) : nil
+  }
+
+  /// The battery beside a heading: "86% · Charging", "On battery · 18%", and with `time` / `power`,
+  /// "On battery · 18% · 1 h 20 min left · 14.2 W" or "86% · Charging · 45 W".
+  static func battery(_ battery: HostBattery, time: Bool = false, power: HostPowerLoad? = nil) -> String {
     let charge = charge(battery)
+    let flow = batteryFlowWatts(battery, power: power)
     let parts: [String?] =
       battery.onBattery
       ? [
         String(localized: "On battery"), charge,
         time ? battery.minutesLeft.map { String(localized: "\(minutes($0)) left") } : nil,
+        flow,
       ]
-      : [charge, battery.charging ? String(localized: "Charging") : String(localized: "Plugged in")]
+      : [charge, battery.charging ? String(localized: "Charging") : String(localized: "Plugged in"), flow]
     return parts.compactMap { $0 }.joined(separator: " · ")
   }
 }
@@ -135,6 +177,7 @@ extension HostBattery {
 struct BatteryMark: View {
   let battery: HostBattery
   let text: String
+  var power: HostPowerLoad? = nil
   var ink: Color = Palette.ink3
 
   var body: some View {
@@ -145,7 +188,105 @@ struct BatteryMark: View {
     .foregroundStyle(battery.level.ink ?? ink)
     .lineLimit(1)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: LoadText.battery(battery)))
+    .accessibilityLabel(Text(verbatim: LoadText.battery(battery, power: power)))
+  }
+}
+
+/// Compact power draw mark for load headers: whole-system wattage when available, else CPU wattage
+/// explicitly labeled. Renders nothing when no primary reading is available.
+struct PowerMark: View {
+  let power: HostPowerLoad
+  var ink: Color = Palette.ink3
+
+  var body: some View {
+    if let primary = power.primaryReading {
+      HStack(spacing: 3) {
+        Image(icon: .bolt).font(Typography.icon(13))
+        Text(verbatim: LoadText.primaryPower(primary)).monospacedDigit()
+      }
+      .foregroundStyle(ink)
+      .lineLimit(1)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(Text(verbatim: LoadText.primaryPowerAccessibility(primary)))
+    }
+  }
+}
+
+/// Detailed power breakdown card shown on the Load page whenever reliable wattage readings exist.
+/// Clearly distinguishes total system power from CPU-only readings and battery charge/discharge draw.
+struct LoadPowerCard: View {
+  let power: HostPowerLoad
+
+  var body: some View {
+    if let primary = power.primaryReading {
+      card(
+        title: primary.kind == .cpu ? Text("CPU power") : Text("System power"),
+        watts: primary.watts,
+        details: secondaryRows(primary: primary)
+      )
+    } else if let batteryWatts = power.batteryWatts {
+      card(
+        title: Text(verbatim: LoadText.batteryPowerLabel(power.batteryState)),
+        watts: batteryWatts,
+        details: []
+      )
+    }
+  }
+
+  private func secondaryRows(primary: PrimaryPowerReading) -> [(label: String, value: String)] {
+    var rows: [(String, String)] = []
+    if primary.kind == .system, let cpuWatts = power.cpuWatts {
+      rows.append((String(localized: "CPU power"), LoadText.watts(cpuWatts)))
+    }
+    if let batteryWatts = power.batteryWatts {
+      rows.append((LoadText.batteryPowerLabel(power.batteryState), LoadText.watts(batteryWatts)))
+    }
+    return rows
+  }
+
+  private func card(title: Text, watts: Double, details: [(label: String, value: String)]) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 5) {
+        Image(icon: .bolt).font(Typography.icon(15))
+        title.fontWeight(.medium)
+        Spacer(minLength: 0)
+      }
+      .font(Typography.scaled(14, relativeTo: .footnote))
+      .foregroundStyle(Palette.ink3)
+      .lineLimit(1)
+
+      Text(verbatim: LoadText.watts(watts))
+        .font(Typography.scaled(28, .semibold, relativeTo: .title2))
+        .tracking(-0.84)
+        .monospacedDigit()
+        .foregroundStyle(Palette.ink)
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+        .padding(.top, 4)
+
+      if !details.isEmpty {
+        VStack(spacing: 6) {
+          Rectangle().fill(Palette.line).frame(height: 0.5).padding(.top, 10).padding(.bottom, 2)
+          ForEach(Array(details.enumerated()), id: \.offset) { _, row in
+            HStack(spacing: 8) {
+              Text(verbatim: row.label)
+                .foregroundStyle(Palette.ink3)
+              Spacer(minLength: 8)
+              Text(verbatim: row.value)
+                .fontWeight(.medium)
+                .foregroundStyle(Palette.ink)
+                .monospacedDigit()
+            }
+            .font(Typography.scaled(13.5, relativeTo: .footnote))
+            .lineLimit(1)
+          }
+        }
+      }
+    }
+    .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
+    .frame(maxWidth: .infinity, alignment: .topLeading)
+    .hairlineCard()
+    .accessibilityElement(children: .combine)
   }
 }
 
@@ -157,9 +298,13 @@ struct LoadLine: View {
 
   var body: some View {
     ViewThatFits(in: .horizontal) {
-      line(memory: Text("Memory (RAM)"), bar: 44)
-      line(memory: Text("Mem"), bar: 30)
-      line(memory: Text("Mem"), bar: 0)
+      if load.power?.primaryReading != nil {
+        line(memory: Text("Memory (RAM)"), bar: 44, showPower: true)
+        line(memory: Text("Mem"), bar: 30, showPower: true)
+      }
+      line(memory: Text("Memory (RAM)"), bar: 44, showPower: false)
+      line(memory: Text("Mem"), bar: 30, showPower: false)
+      line(memory: Text("Mem"), bar: 0, showPower: false)
     }
     .font(Typography.scaled(13, relativeTo: .footnote))
     .foregroundStyle(Palette.ink3)
@@ -167,7 +312,7 @@ struct LoadLine: View {
     .lineLimit(1)
   }
 
-  private func line(memory: Text, bar: CGFloat) -> some View {
+  private func line(memory: Text, bar: CGFloat, showPower: Bool) -> some View {
     HStack(spacing: 14) {
       meter(
         Text("CPU"), share: load.cpu.percent / 100, fill: Palette.primaryInk, text: LoadText.percent(load.cpu.percent),
@@ -176,8 +321,12 @@ struct LoadLine: View {
         memory, spoken: Text("Memory (RAM)"), share: load.memory.percent / 100,
         fill: load.memory.level.fill(Palette.violet), text: LoadText.percent(load.memory.percent),
         ink: load.memory.level.ink ?? Palette.ink, bar: bar)
+      if showPower, let power = load.power, power.primaryReading != nil {
+        PowerMark(power: power, ink: Palette.ink)
+          .fontWeight(.medium)
+      }
       if let battery = load.battery, battery.onBattery {
-        BatteryMark(battery: battery, text: LoadText.charge(battery) ?? "", ink: Palette.ink)
+        BatteryMark(battery: battery, text: LoadText.charge(battery) ?? "", power: load.power, ink: Palette.ink)
           .fontWeight(.medium)
       }
     }

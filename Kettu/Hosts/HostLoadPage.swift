@@ -1,8 +1,9 @@
 import KettuKit
 import SwiftUI
 
-/// A computer's load, read every 2 s while the page is open: its battery, the four tiles a size up
-/// and CPU and memory drawn from what the page received since it opened, kept only while it shows.
+/// A computer's load, read every 2 s while the page is open: its power and battery, the four tiles
+/// a size up, the power card when available, and CPU and memory drawn from what the page received
+/// since it opened, kept only while it shows.
 struct HostLoadPage: View {
   let host: HostModel
   /// When the page appeared, or the reading it found then; its lines start there.
@@ -13,10 +14,15 @@ struct HostLoadPage: View {
     let since = since ?? Date()
     Form {
       Section {
-        heading(live?.load.battery).formBareRow()
+        heading(live?.load).formBareRow()
         Group {
           if let live {
-            LoadTiles(live: live, since: since, detailed: true)
+            VStack(spacing: 10) {
+              LoadTiles(live: live, since: since, detailed: true)
+              if let power = live.load.power {
+                LoadPowerCard(power: power)
+              }
+            }
           } else if host.state.isConnected {
             ProgressView().frame(maxWidth: .infinity, minHeight: 274)
           } else {
@@ -35,7 +41,7 @@ struct HostLoadPage: View {
         } header: {
           Text("Live")
         } footer: {
-          FormFootnoteMark { note(battery: live.load.battery != nil) }
+          FormFootnoteMark { note(battery: live.load.battery != nil, power: live.load.power != nil) }
         }
       }
     }
@@ -46,15 +52,23 @@ struct HostLoadPage: View {
     }
   }
 
-  /// The computer's mark and name, Live while readings come, and its battery (`.group-h`), on a
-  /// line of its own where all of it does not fit.
-  private func heading(_ battery: HostBattery?) -> some View {
-    let mark = battery.map { BatteryMark(battery: $0, text: LoadText.battery($0, time: true)) }
+  /// The computer's mark and name, Live while readings come, and its power and battery (`.group-h`),
+  /// wrapping power and battery onto a second line where all of it does not fit.
+  private func heading(_ load: HostLoad?) -> some View {
+    let power = load?.power?.primaryReading != nil ? load?.power : nil
+    let battery = load?.battery
     return ViewThatFits(in: .horizontal) {
       HStack(spacing: 6) {
         name.fixedSize()
         Spacer(minLength: 8)
-        if let mark { mark.fixedSize().padding(.trailing, 6) }
+        if let power {
+          PowerMark(power: power).fixedSize().padding(.trailing, 6)
+        }
+        if let battery {
+          BatteryMark(battery: battery, text: LoadText.battery(battery, time: true, power: load?.power), power: load?.power)
+            .fixedSize()
+            .padding(.trailing, 6)
+        }
         live
       }
       VStack(alignment: .leading, spacing: 4) {
@@ -63,7 +77,20 @@ struct HostLoadPage: View {
           Spacer(minLength: 8)
           live
         }
-        mark
+        if power != nil || battery != nil {
+          HStack(spacing: 10) {
+            if let power {
+              PowerMark(power: power).fixedSize()
+            }
+            if let battery {
+              BatteryMark(
+                battery: battery,
+                text: LoadText.battery(battery, time: true, power: load?.power),
+                power: load?.power
+              )
+            }
+          }
+        }
       }
     }
     .font(Typography.section)
@@ -93,14 +120,25 @@ struct HostLoadPage: View {
     }
   }
 
-  private func note(battery: Bool) -> Text {
-    battery
-      ? Text(
+  private func note(battery: Bool, power: Bool) -> Text {
+    switch (power, battery) {
+    case (true, true):
+      Text(
+        "Only these totals are read: CPU, memory, disk, network, power and battery, and only while you look. They travel only between \(host.displayName) and your own devices, end-to-end encrypted; nothing is kept, and Kettu's servers never receive them."
+      )
+    case (true, false):
+      Text(
+        "Only these totals are read: CPU, memory, disk, network and power, and only while you look. They travel only between \(host.displayName) and your own devices, end-to-end encrypted; nothing is kept, and Kettu's servers never receive them."
+      )
+    case (false, true):
+      Text(
         "Only these totals are read: CPU, memory, disk, network and battery, and only while you look. They travel only between \(host.displayName) and your own devices, end-to-end encrypted; nothing is kept, and Kettu's servers never receive them."
       )
-      : Text(
+    case (false, false):
+      Text(
         "Only these totals are read: CPU, memory, disk and network, and only while you look. They travel only between \(host.displayName) and your own devices, end-to-end encrypted; nothing is kept, and Kettu's servers never receive them."
       )
+    }
   }
 }
 

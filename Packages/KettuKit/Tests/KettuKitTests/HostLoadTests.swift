@@ -166,3 +166,132 @@ private func load(at: Double = now, cpu: Double = 52) -> JSONValue {
     #expect(live.readings(since: start.addingTimeInterval(2)).map(\.at) == [now - 2000, now])
   }
 }
+
+@Suite struct HostPowerLoadTests {
+  @Test func decodesValidPowerPayloadsAndPreservesOptionalFields() throws {
+    var object = load().objectValue ?? [:]
+    object["power"] = [
+      "systemWatts": 24.5,
+      "cpuWatts": 12.1,
+      "batteryWatts": 14.8,
+      "batteryState": "discharging",
+    ]
+    let reading = try JSONValue.object(object).decode(as: HostLoad.self)
+    #expect(
+      reading.power
+        == HostPowerLoad(
+          systemWatts: 24.5,
+          cpuWatts: 12.1,
+          batteryWatts: 14.8,
+          batteryState: .discharging
+        ))
+
+    // Also verify Foundation JSONDecoder compatibility for standard wire payloads.
+    let json = """
+      {
+        "at": 1795361880000,
+        "cpu": { "percent": 22, "cores": 8 },
+        "memory": { "used": 4000000000, "total": 16000000000, "state": "plenty" },
+        "power": { "systemWatts": null, "cpuWatts": 16.2, "batteryWatts": null }
+      }
+      """
+    let decoded = try JSONDecoder().decode(HostLoad.self, from: Data(json.utf8))
+    #expect(decoded.power == HostPowerLoad(systemWatts: nil, cpuWatts: 16.2, batteryWatts: nil, batteryState: nil))
+    #expect(decoded.power?.primaryReading == PrimaryPowerReading(kind: .cpu, watts: 16.2))
+  }
+
+  @Test func omitsPowerWhenAbsentWithoutFabricatingZeroWatts() throws {
+    let reading = try load().decode(as: HostLoad.self)
+    #expect(reading.power == nil)
+  }
+
+  @Test func stripsBatteryStateWhenBatteryWattsIsAbsent() throws {
+    var object = load().objectValue ?? [:]
+    object["power"] = [
+      "systemWatts": 18.4,
+      "cpuWatts": .null,
+      "batteryWatts": .null,
+      "batteryState": "charging",
+    ]
+    let reading = try JSONValue.object(object).decode(as: HostLoad.self)
+    #expect(reading.power == HostPowerLoad(systemWatts: 18.4, cpuWatts: nil, batteryWatts: nil, batteryState: nil))
+    #expect(reading.power?.batteryState == nil)
+
+    // Memberwise init also enforces the invariant.
+    let manual = HostPowerLoad(systemWatts: 10, batteryWatts: nil, batteryState: .discharging)
+    #expect(manual.batteryState == nil)
+  }
+
+  @Test func degradesMalformedOrEmptyPowerPayloadsToNilWithoutFailingHostLoad() throws {
+    let invalidPayloads: [JSONValue] = [
+      [:],
+      ["systemWatts": .null, "cpuWatts": .null, "batteryWatts": .null],
+      ["systemWatts": -1, "cpuWatts": .null, "batteryWatts": .null],
+      ["systemWatts": .null, "cpuWatts": -0.1, "batteryWatts": .null],
+      ["systemWatts": .null, "cpuWatts": .null, "batteryWatts": -5, "batteryState": "discharging"],
+      ["systemWatts": .double(.nan), "cpuWatts": .null, "batteryWatts": .null],
+      ["systemWatts": .double(.infinity), "cpuWatts": .null, "batteryWatts": .null],
+      ["systemWatts": .double(-.infinity), "cpuWatts": .null, "batteryWatts": .null],
+      ["systemWatts": "12.5"],
+      ["systemWatts": true],
+      ["systemWatts": 12.5, "batteryWatts": 10, "batteryState": "turbo"],
+      ["systemWatts": 12.5, "batteryWatts": .null, "batteryState": "turbo"],
+      ["systemWatts": 12.5, "batteryWatts": 10, "batteryState": 42],
+      .array([]),
+      .string("15 W"),
+    ]
+
+    for invalid in invalidPayloads {
+      var object = load().objectValue ?? [:]
+      object["power"] = invalid
+      let reading = try JSONValue.object(object).decode(as: HostLoad.self)
+      #expect(reading.power == nil)
+      #expect(reading.cpu == HostLoad.CPU(percent: 52, cores: 12))
+      #expect(reading.battery != nil)
+    }
+  }
+
+  @Test func normalizesNegativeZeroAndAcceptsValidZeroReadings() throws {
+    var object = load().objectValue ?? [:]
+    object["power"] = [
+      "systemWatts": .double(-0.0),
+      "cpuWatts": .null,
+      "batteryWatts": 0,
+      "batteryState": "idle",
+    ]
+    let reading = try JSONValue.object(object).decode(as: HostLoad.self)
+    #expect(reading.power?.systemWatts == 0)
+    #expect(reading.power?.systemWatts?.sign == .plus)
+    #expect(reading.power?.batteryWatts == 0)
+    #expect(reading.power?.batteryState == .idle)
+  }
+
+  @Test func primaryReadingPrefersSystemThenCpuAndNeverPromotesBatteryOnly() {
+    let both = HostPowerLoad(systemWatts: 24.5, cpuWatts: 12.1, batteryWatts: 10, batteryState: .discharging)
+    #expect(both.primaryReading == PrimaryPowerReading(kind: .system, watts: 24.5))
+
+    let cpuAndBattery = HostPowerLoad(systemWatts: nil, cpuWatts: 16.2, batteryWatts: 8.5, batteryState: .charging)
+    #expect(cpuAndBattery.primaryReading == PrimaryPowerReading(kind: .cpu, watts: 16.2))
+
+    let batteryOnly = HostPowerLoad(systemWatts: nil, cpuWatts: nil, batteryWatts: 14.8, batteryState: .discharging)
+    #expect(batteryOnly.primaryReading == nil)
+
+    let zeroSystem = HostPowerLoad(systemWatts: 0, cpuWatts: 5, batteryWatts: nil)
+    #expect(zeroSystem.primaryReading == PrimaryPowerReading(kind: .system, watts: 0))
+  }
+
+  @Test func formatsWattsToOneDecimalStrippingTrailingZero() {
+    #expect(HostPowerLoad.formatWatts(10.3) == "10.3 W")
+    #expect(HostPowerLoad.formatWatts(30.0) == "30 W")
+    #expect(HostPowerLoad.formatWatts(29.96) == "30 W")
+    #expect(HostPowerLoad.formatWatts(0) == "0 W")
+    #expect(HostPowerLoad.formatWatts(-0.0) == "0 W")
+    #expect(HostPowerLoad.formatWatts(0.04) == "0 W")
+    #expect(HostPowerLoad.formatWatts(0.05) == "0.1 W")
+    #expect(HostPowerLoad.formatWatts(14.24) == "14.2 W")
+    #expect(HostPowerLoad.formatWatts(14.25) == "14.3 W")
+    #expect(HostPowerLoad.formatWatts(-3) == "–")
+    #expect(HostPowerLoad.formatWatts(.nan) == "–")
+    #expect(HostPowerLoad.formatWatts(.infinity) == "–")
+  }
+}

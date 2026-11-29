@@ -139,12 +139,17 @@ struct HostSettingsPage: View {
   }
 
   private func shellPage(_ settings: HostSettings) -> some View {
-    HostPathPage(
+    let reset: HostPathPage.ResetAction? =
+      settings.terminal.shellPath == nil
+      ? nil
+      : HostPathPage.ResetAction(
+        label: String(localized: "Use the default shell"),
+        run: { try await admin.update(HostSettingsPatch().defaultShell()) }
+      )
+    return HostPathPage(
       host: host, title: String(localized: "Shell"), kind: .program, initial: settings.terminal.shellPath ?? "",
       note: String(localized: "Type a path on \(host.displayName); folders complete from it as you type."),
-      reset: settings.terminal.shellPath == nil
-        ? nil
-        : (String(localized: "Use the default shell"), { try await admin.update(HostSettingsPatch().defaultShell()) })
+      reset: reset
     ) { path in
       try await admin.setShellPath(path)
     }
@@ -302,16 +307,18 @@ private struct GitPage: View {
 extension HostPathPage {
   /// Where the host puts sessions' worktrees, one setting for every project.
   static func worktreeLocation(host: HostModel, root: String?) -> HostPathPage {
-    HostPathPage(
+    let reset: HostPathPage.ResetAction? =
+      root == nil
+      ? nil
+      : HostPathPage.ResetAction(
+        label: String(localized: "Next to each project"),
+        run: { try await host.admin.update(HostSettingsPatch().worktreeRoot(nil)) }
+      )
+    return HostPathPage(
       host: host, title: String(localized: "Worktree location"), kind: .folder, initial: root ?? "",
       note: String(
         localized: "Where new worktrees of sessions go on \(host.displayName). Folders complete from it as you type."),
-      reset: root == nil
-        ? nil
-        : (
-          String(localized: "Next to each project"),
-          { try await host.admin.update(HostSettingsPatch().worktreeRoot(nil)) }
-        )
+      reset: reset
     ) { path in
       try await host.admin.update(HostSettingsPatch().worktreeRoot(path))
     }

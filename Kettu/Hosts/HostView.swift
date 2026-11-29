@@ -761,13 +761,41 @@ private struct HostLoadSection: View {
       }
     } header: {
       LinkHeader(title: Text("Load"), link: Text("Details"), action: openDetails) {
-        if let battery = reading?.load.battery {
-          BatteryMark(battery: battery, text: LoadText.battery(battery))
-            .font(Typography.scaled(13.5, relativeTo: .footnote))
-            .padding(.trailing, 8)
-        }
+        headerMarks(load: reading?.load)
       }
     }
     .followsLoad(host)
+  }
+
+  /// Power and battery marks shown ahead of Details in the Load section header,
+  /// shortening battery text on narrow widths so neither mark crowds the link.
+  @ViewBuilder private func headerMarks(load: HostLoad?) -> some View {
+    let power = load?.power?.primaryReading != nil ? load?.power : nil
+    let battery = load?.battery
+    if power != nil || battery != nil {
+      ViewThatFits(in: .horizontal) {
+        marksRow(power: power, battery: battery, compactBattery: false)
+        if battery != nil {
+          marksRow(power: power, battery: battery, compactBattery: true)
+        }
+      }
+      .font(Typography.scaled(13.5, relativeTo: .footnote))
+      .padding(.trailing, 8)
+    }
+  }
+
+  private func marksRow(power: HostPowerLoad?, battery: HostBattery?, compactBattery: Bool) -> some View {
+    HStack(spacing: 8) {
+      if let power {
+        PowerMark(power: power)
+      }
+      if let battery {
+        let text = compactBattery
+          ? (LoadText.charge(battery) ?? LoadText.battery(battery))
+          : LoadText.battery(battery, power: power)
+        BatteryMark(battery: battery, text: text, power: power)
+      }
+    }
+    .fixedSize()
   }
 }

@@ -12,7 +12,25 @@ struct SessionListView: View {
   @Environment(AppModel.self) private var app
   @State private var projectFilter: String?
 
-  private typealias Entry = (host: HostModel, summary: SessionSummary)
+  private struct Entry: Identifiable {
+    let host: HostModel
+    let summary: SessionSummary
+    let subagents: [SessionSummary]
+    let children: [SessionSummary]
+    let hasWaitingDescendant: Bool
+    let hasRunningDescendant: Bool
+
+    var id: String { "\(host.id)/\(summary.id)" }
+
+    var needsYou: Bool {
+      summary.attention == .permission || summary.attention == .error || hasWaitingDescendant
+    }
+
+    var isRunning: Bool {
+      summary.status.isRunning || hasRunningDescendant
+    }
+  }
+
   private typealias Group = (id: String, title: LocalizedStringResource, rows: [Entry])
 
   private var hosts: [HostModel] {
@@ -21,10 +39,22 @@ struct SessionListView: View {
   }
 
   private var rows: [Entry] {
-    hosts.flatMap { host in host.visibleSessions.map { (host, $0) } }
-      .filter { projectFilter == nil || $0.summary.projectPath == projectFilter }
-      .filter { filter.includes($0.summary) }
-      .sorted { $0.summary.updatedAt > $1.summary.updatedAt }
+    hosts.flatMap { host in
+      let summaries = host.summaries
+      return host.visibleSessions.map { summary in
+        Entry(
+          host: host,
+          summary: summary,
+          subagents: SessionSubagents.directSubagents(of: summary.id, in: summaries),
+          children: SessionSubagents.childSessions(of: summary.id, in: summaries),
+          hasWaitingDescendant: SessionSubagents.hasWaitingDescendant(of: summary.id, in: summaries),
+          hasRunningDescendant: SessionSubagents.hasRunningDescendant(of: summary.id, in: summaries)
+        )
+      }
+    }
+    .filter { projectFilter == nil || $0.summary.projectPath == projectFilter }
+    .filter { filter.includes($0.summary) }
+    .sorted { $0.summary.updatedAt > $1.summary.updatedAt }
   }
 
   var body: some View {
@@ -57,11 +87,42 @@ struct SessionListView: View {
       }
       ForEach(groups, id: \.id) { group in
         Section {
-          ForEach(group.rows, id: \.summary.id) { row in
-            SessionRow(host: row.host, summary: row.summary, compact: true)
-              .contextMenu { SessionMenuItems(host: row.host, summary: row.summary) }
-              .sessionSwipeActions(app: app, host: row.host, summary: row.summary)
-              .tag(SidebarItem.session(SessionRef(hostId: row.host.id, sessionId: row.summary.id)))
+          ForEach(group.rows) { row in
+            let foldKey = row.id
+            let hasChildren = !row.children.isEmpty
+            let childSelected = row.children.contains {
+              app.selection == SessionRef(hostId: row.host.id, sessionId: $0.id)
+            }
+            let defaultOpen = row.children.contains { child in
+              child.working || child.waits
+                || row.host.subagents(of: child.id).contains { $0.working || $0.waits }
+            }
+            let open = hasChildren && (childSelected || app.folds.isOpen(key: foldKey, defaultOpen: defaultOpen))
+            SessionRow(
+              host: row.host,
+              summary: row.summary,
+              subagents: row.subagents,
+              foldedChildren: hasChildren && !open ? row.children.count : nil,
+              childrenOpen: hasChildren ? open : nil,
+              toggleChildren: hasChildren ? { app.folds.set(key: foldKey, open: !open) } : nil,
+              compact: true
+            )
+            .contextMenu { SessionMenuItems(host: row.host, summary: row.summary) }
+            .sessionSwipeActions(app: app, host: row.host, summary: row.summary)
+            .tag(SidebarItem.session(SessionRef(hostId: row.host.id, sessionId: row.summary.id)))
+
+            if open {
+              ForEach(row.children) { child in
+                SidebarChildRow(
+                  host: row.host,
+                  summary: child,
+                  subagents: row.host.subagents(of: child.id)
+                )
+                .contextMenu { SessionMenuItems(host: row.host, summary: child) }
+                .sessionSwipeActions(app: app, host: row.host, summary: child)
+                .tag(SidebarItem.session(SessionRef(hostId: row.host.id, sessionId: child.id)))
+              }
+            }
           }
         } header: {
           Text(group.title.shown)
@@ -103,7 +164,7 @@ struct SessionListView: View {
         }
         ForEach(groups, id: \.id) { group in
           SectionTitle(text: Text(group.title.shown), count: group.rows.count) { EmptyView() }
-          ForEach(group.rows, id: \.summary.id) { row in
+          ForEach(group.rows) { row in
             SessionLinkRow(host: row.host, summary: row.summary)
           }
         }
@@ -168,13 +229,13 @@ struct SessionListView: View {
 
   private var groups: [Group] {
     let rows = rows
-    let needsYou = rows.filter { $0.summary.attention == .permission || $0.summary.attention == .error }
-    let rest1 = rows.filter { $0.summary.attention != .permission && $0.summary.attention != .error }
+    let needsYou = rows.filter(\.needsYou)
+    let rest1 = rows.filter { !$0.needsYou }
     let pinned = rest1.filter { $0.summary.pinnedAt != nil }
       .sorted { ($0.summary.pinnedAt ?? 0) < ($1.summary.pinnedAt ?? 0) }
     let rest2 = rest1.filter { $0.summary.pinnedAt == nil }
-    let running = rest2.filter { $0.summary.status.isRunning }
-    let rest3 = rest2.filter { !$0.summary.status.isRunning }
+    let running = rest2.filter(\.isRunning)
+    let rest3 = rest2.filter { !$0.isRunning }
     let unread = rest3.filter { $0.summary.attention == .unread }
     let rest4 = rest3.filter { $0.summary.attention != .unread }
     let calendar = Calendar.current
@@ -192,4 +253,38 @@ struct SessionListView: View {
   }
 
   private static func date(_ summary: SessionSummary) -> Date { Date(timeIntervalSince1970: summary.updatedAt / 1000) }
+}
+
+/// Indented child sub-session row inside the regular-width split sidebar, carrying its own
+/// agent mark, status indicator, and `SubagentBadge` when it has sub-agents.
+private struct SidebarChildRow: View {
+  let host: HostModel
+  let summary: SessionSummary
+  let subagents: [SessionSummary]
+
+  var body: some View {
+    HStack(spacing: 8) {
+      Image(icon: .subsession)
+        .font(Typography.icon(11))
+        .foregroundStyle(Palette.faint)
+        .accessibilityHidden(true)
+      Bubble(size: 22) {
+        AgentMark(summary.agentId, size: AgentMark.harness(summary.agentId) == "codex" ? 13 : 12)
+      }
+      Text(verbatim: summary.shownTitle)
+        .font(.subheadline)
+        .fontWeight(summary.attention == .unread || summary.working || summary.waits ? .medium : .regular)
+        .foregroundStyle(Palette.ink)
+        .lineLimit(1)
+      if !subagents.isEmpty {
+        SubagentBadge(host: host, subagents: subagents).fixedSize()
+      }
+      Spacer(minLength: 4)
+      SubSessionStateMark(summary: summary, size: 11)
+    }
+    .padding(.leading, 14)
+    .padding(.vertical, 3)
+    .opacity(host.isOffline ? 0.45 : 1)
+    .accessibilityElement(children: subagents.isEmpty ? .combine : .contain)
+  }
 }

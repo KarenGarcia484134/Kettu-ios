@@ -78,7 +78,11 @@ struct MainView: View {
   var body: some View {
     @Bindable var app = app
     Group {
-      if sizeClass == .regular { SplitMain() } else { TabsMain() }
+      if sizeClass == .regular {
+        SplitMain().environment(\.inSplitLayout, true)
+      } else {
+        TabsMain()
+      }
     }
     .overlay(alignment: .bottom) {
       if CrashReports.shared.notice && app.toast == nil
@@ -266,12 +270,15 @@ private struct TabsMain: View {
   /// iOS 27+ 用 `.prominent`、iOS 26 用 `.search` 将新建会话拆成独立悬浮圆钮；
   /// iOS 18 底栏不支持分离角色，返回 `nil` 作为常规第 5 个标签触发新建会话。
   private static var separate: TabRole? {
-    if #available(iOS 27.0, *) {
-      .prominent
-    } else if #available(iOS 26.0, *) {
-      .search
+    #if compiler(>=6.4)
+      if #available(iOS 27.0, *) {
+        return .prominent
+      }
+    #endif
+    if #available(iOS 26.0, *) {
+      return .search
     } else {
-      nil
+      return nil
     }
   }
 
@@ -428,13 +435,20 @@ private struct SplitMain: View {
   }
 }
 
-/// The account, top-left on each of the iPad sidebar's pages, which opens Settings. On iPhone the
-/// tabs' own top bar draws it.
+extension EnvironmentValues {
+  /// True inside `SplitMain` (`NavigationSplitView`), even in columns whose local
+  /// `horizontalSizeClass` is overridden to `.compact` (such as the sidebar column or narrow
+  /// split detail panes on iPhone Duo's inner screen).
+  @Entry var inSplitLayout = false
+}
+
+/// The account avatar shown in regular-width split layout (`SplitMain`), opening You/Settings.
+/// On compact screens the tabs' own top bar draws it instead.
 struct AccountToolbarItem: ToolbarContent {
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.inSplitLayout) private var inSplitLayout
 
   var body: some ToolbarContent {
-    if sizeClass == .regular {
+    if inSplitLayout {
       ToolbarItem(placement: .topBarLeading) { SettingsButton() }
         .kettuSharedBackgroundHidden()
     }

@@ -6,7 +6,7 @@ import SwiftUI
 /// the trend, the breakdown, the hours of the day and every day of the year.
 struct UsageView: View {
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.inSplitLayout) private var inSplitLayout
   @State private var model = UsagePageModel()
   @State private var scrolled = false
   @State private var position = ScrollPosition(edge: .top)
@@ -30,7 +30,7 @@ struct UsageView: View {
   private var live: [HostModel] { hosts.filter { $0.state.isConnected } }
 
   /// The tab's own top bar, which needs the solid ground under it.
-  private var ownBar: Bool { !pushed && sizeClass != .regular }
+  private var ownBar: Bool { !pushed && !inSplitLayout }
 
   var body: some View {
     let hosts = hosts
@@ -38,7 +38,7 @@ struct UsageView: View {
     ScrollView {
       // 改为懒加载容器，避免首次切入 Usage Tab 同步构造全部图表与热力图造成首帧冻结。
       LazyVStack(alignment: .leading, spacing: 0) {
-        if !pushed, sizeClass == .regular {
+        if !pushed, inSplitLayout {
           HostFilterChips().padding(.horizontal, 20).padding(.top, 8)
         }
         if hosts.isEmpty {
@@ -222,7 +222,7 @@ private struct UsageBars: ViewModifier {
   /// Reading the limits or syncing the logs.
   let busy: Bool
   let refresh: () -> Void
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.inSplitLayout) private var inSplitLayout
 
   func body(content: Content) -> some View {
     if pushed {
@@ -231,7 +231,7 @@ private struct UsageBars: ViewModifier {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarVisibility(.hidden, for: .tabBar)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { barButton } }
-    } else if sizeClass == .regular {
+    } else if inSplitLayout {
       content
         .navigationTitle("Usage")
         .navigationBarTitleDisplayMode(.inline)
@@ -864,8 +864,8 @@ private struct UsageImporting: View {
     guard let earliest = found.map(\.1).min() else {
       return String(localized: "The page fills in as the logs are read.")
     }
-    let names = found.map(\.0).formatted(.list(type: .and))
-    return String(localized: "\(names), since \(UsageFormat.day(earliest)). The page fills in as the logs are read.")
+    let agentNames = found.map(\.0).formatted(.list(type: .and))
+    return String(localized: "\(agentNames), since \(UsageFormat.day(earliest)). The page fills in as the logs are read.")
   }
 }
 

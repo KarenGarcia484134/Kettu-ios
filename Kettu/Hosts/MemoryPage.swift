@@ -66,7 +66,7 @@ struct HostMemoryPage: View {
   private func switchSection(_ overview: MemoryOverview) -> some View {
     let on = wanted ?? overview.enabled
     return Section {
-      Toggle(isOn: Binding(get: { on }, set: setEnabled)) {
+      Toggle(isOn: Binding(get: { on }, set: { setEnabled($0) })) {
         VStack(alignment: .leading, spacing: 1) {
           Text("Use memory")
           Group {

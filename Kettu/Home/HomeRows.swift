@@ -12,7 +12,7 @@ struct HomeSessionRow<Label: View>: View {
   var hasKids = false
   @ViewBuilder let label: () -> Label
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.inSplitLayout) private var inSplitLayout
   @State private var deleting = false
   @State private var renaming = false
   @State private var archiving: ArchiveAsk?
@@ -61,7 +61,7 @@ struct HomeSessionRow<Label: View>: View {
   }
 
   private func open() {
-    app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: sizeClass == .regular)
+    app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: inSplitLayout || app.regular)
   }
 
   /// Archives the session with what hangs under it, asking first while a sub-session still runs.

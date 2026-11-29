@@ -1,8 +1,8 @@
 import Foundation
 
 // A host's load (`src/shared/host-load.ts`): totals of the whole computer, CPU, memory, disk,
-// network and battery. A device watches it with a lease it renews while a page shows it; the host
-// reads it only then, keeps nothing and sends it only to its owner's devices.
+// network, power and battery. A device watches it with a lease it renews while a page shows it; the
+// host reads it only then, keeps nothing and sends it only to its owner's devices.
 
 /// The host's constants for its load, as `src/shared/host-load.ts` names them.
 public enum HostLoadProtocol {
@@ -47,6 +47,135 @@ public struct HostBattery: Decodable, Hashable, Sendable {
     guard onBattery, let percent else { return .ok }
     if percent <= HostLoadProtocol.batteryCriticalPercent { return .critical }
     return percent <= HostLoadProtocol.batteryWarnPercent ? .warn : .ok
+  }
+}
+
+/// Direction of battery power flow when a battery power reading is available.
+public enum HostBatteryPowerState: String, Hashable, Sendable {
+  case charging, discharging, idle
+}
+
+/// The headline power reading for compact load headers: whole-system first, else CPU only.
+public struct PrimaryPowerReading: Hashable, Sendable {
+  public enum Kind: Hashable, Sendable {
+    case system, cpu
+  }
+
+  public var kind: Kind
+  public var watts: Double
+
+  public init(kind: Kind, watts: Double) {
+    self.kind = kind
+    self.watts = watts
+  }
+}
+
+/// Unprivileged power consumption readings reported by a host, in watts.
+/// Malformed payloads and empty objects fail decoding so `HostLoad.power` degrades cleanly to `nil`.
+public struct HostPowerLoad: Decodable, Hashable, Sendable {
+  /// Whole-system power draw in watts; nil when the OS or hardware does not reliably report it.
+  public var systemWatts: Double?
+  /// CPU package power draw in watts (e.g. Linux RAPL); nil when unavailable.
+  public var cpuWatts: Double?
+  /// Battery charge or discharge power magnitude in watts; nil when unavailable.
+  public var batteryWatts: Double?
+  /// Direction of `batteryWatts` when a battery power reading is present.
+  public var batteryState: HostBatteryPowerState?
+
+  public init(
+    systemWatts: Double? = nil,
+    cpuWatts: Double? = nil,
+    batteryWatts: Double? = nil,
+    batteryState: HostBatteryPowerState? = nil
+  ) {
+    self.systemWatts = Self.normalizedWatts(systemWatts)
+    self.cpuWatts = Self.normalizedWatts(cpuWatts)
+    self.batteryWatts = Self.normalizedWatts(batteryWatts)
+    // Strip `batteryState` whenever `batteryWatts` is absent so direction never stands alone.
+    self.batteryState = self.batteryWatts != nil ? batteryState : nil
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let system = try Self.decodeOptionalWatts(from: container, forKey: .systemWatts)
+    let cpu = try Self.decodeOptionalWatts(from: container, forKey: .cpuWatts)
+    let battery = try Self.decodeOptionalWatts(from: container, forKey: .batteryWatts)
+    guard system != nil || cpu != nil || battery != nil else {
+      throw DecodingError.dataCorrupted(
+        .init(
+          codingPath: decoder.codingPath,
+          debugDescription: "HostPowerLoad requires at least one valid wattage reading"
+        )
+      )
+    }
+
+    var state: HostBatteryPowerState?
+    if container.contains(.batteryState), !(try container.decodeNil(forKey: .batteryState)) {
+      let raw = try container.decode(String.self, forKey: .batteryState)
+      guard let parsed = HostBatteryPowerState(rawValue: raw) else {
+        throw DecodingError.dataCorruptedError(
+          forKey: .batteryState,
+          in: container,
+          debugDescription: "Unknown battery power state: \(raw)"
+        )
+      }
+      if battery != nil { state = parsed }
+    }
+
+    self.systemWatts = system
+    self.cpuWatts = cpu
+    self.batteryWatts = battery
+    self.batteryState = state
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case systemWatts, cpuWatts, batteryWatts, batteryState
+  }
+
+  private static func normalizedWatts(_ value: Double?) -> Double? {
+    guard let value, value.isFinite, value >= 0 else { return nil }
+    return value == 0 ? 0 : value
+  }
+
+  private static func decodeOptionalWatts(
+    from container: KeyedDecodingContainer<CodingKeys>,
+    forKey key: CodingKeys
+  ) throws -> Double? {
+    guard container.contains(key) else { return nil }
+    if try container.decodeNil(forKey: key) { return nil }
+    let value = try container.decode(Double.self, forKey: key)
+    guard value.isFinite, value >= 0 else {
+      throw DecodingError.dataCorruptedError(
+        forKey: key,
+        in: container,
+        debugDescription: "Power reading must be a non-negative finite number"
+      )
+    }
+    return value == 0 ? 0 : value
+  }
+
+  /// Picks the single overview power reading for a load header: whole-system power when available,
+  /// otherwise CPU package power explicitly tagged as `.cpu`. Never promotes battery power alone.
+  public var primaryReading: PrimaryPowerReading? {
+    if let systemWatts, systemWatts.isFinite, systemWatts >= 0 {
+      return PrimaryPowerReading(kind: .system, watts: systemWatts == 0 ? 0 : systemWatts)
+    }
+    if let cpuWatts, cpuWatts.isFinite, cpuWatts >= 0 {
+      return PrimaryPowerReading(kind: .cpu, watts: cpuWatts == 0 ? 0 : cpuWatts)
+    }
+    return nil
+  }
+
+  /// Formats a power reading in watts rounded to one decimal place without a trailing `.0`:
+  /// `"10.3 W"`, `"30 W"`. Returns `"–"` for non-finite or negative values rather than fabricating `"0 W"`.
+  public static func formatWatts(_ watts: Double) -> String {
+    guard watts.isFinite, watts >= 0 else { return "–" }
+    let rounded = (watts * 10).rounded() / 10
+    let clean = rounded == 0 ? 0 : rounded
+    if clean.rounded() == clean {
+      return String(format: "%.0f W", locale: Locale(identifier: "en_US_POSIX"), clean)
+    }
+    return String(format: "%.1f W", locale: Locale(identifier: "en_US_POSIX"), clean)
   }
 }
 
@@ -158,12 +287,14 @@ public struct HostLoad: Decodable, Hashable, Sendable {
   public var network: Network?
   /// Nil without a battery, and on Windows while it runs on mains.
   public var battery: HostBattery?
+  /// Unprivileged power consumption readings in watts; nil when unavailable or malformed.
+  public var power: HostPowerLoad?
   /// A daemon in a container: CPU and memory are its limits, disk activity and network its own.
   public var container: Bool
 
   public init(
     at: Double, cpu: CPU, memory: Memory, disk: Disk? = nil, io: IO? = nil, network: Network? = nil,
-    battery: HostBattery? = nil, container: Bool = false
+    battery: HostBattery? = nil, power: HostPowerLoad? = nil, container: Bool = false
   ) {
     self.at = at
     self.cpu = cpu
@@ -172,6 +303,7 @@ public struct HostLoad: Decodable, Hashable, Sendable {
     self.io = io
     self.network = network
     self.battery = battery
+    self.power = power
     self.container = container
   }
 
@@ -185,10 +317,11 @@ public struct HostLoad: Decodable, Hashable, Sendable {
     io = try? container.decodeIfPresent(IO.self, forKey: .io)
     network = try? container.decodeIfPresent(Network.self, forKey: .network)
     battery = try? container.decodeIfPresent(HostBattery.self, forKey: .battery)
+    power = try? container.decodeIfPresent(HostPowerLoad.self, forKey: .power)
     self.container = (try? container.decodeIfPresent(Bool.self, forKey: .container)) == true
   }
 
-  private enum CodingKeys: String, CodingKey { case at, cpu, memory, disk, io, network, battery, container }
+  private enum CodingKeys: String, CodingKey { case at, cpu, memory, disk, io, network, battery, power, container }
 
   /// The reading the host's JSON carries in a `host.load` event, or nil for any other event.
   public init?(event json: JSONValue) {

@@ -6,6 +6,10 @@ import SwiftUI
 /// when it is saved.
 struct HostPathPage: View {
   enum Kind { case folder, program }
+  struct ResetAction {
+    let label: String
+    let run: () async throws -> Void
+  }
 
   let host: HostModel
   let title: String
@@ -13,7 +17,7 @@ struct HostPathPage: View {
   let initial: String
   let note: String
   /// Clears the path, as "Use the one on PATH"; nil when there is nothing to clear.
-  var reset: (label: String, run: () async throws -> Void)?
+  var reset: ResetAction?
   let save: (String) async throws -> Void
   @State private var typed = ""
   @State private var completion: PathCompletion?

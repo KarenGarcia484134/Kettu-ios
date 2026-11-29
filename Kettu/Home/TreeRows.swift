@@ -242,7 +242,7 @@ struct TreeChildRow: View {
   let view: TaskView?
   let runs: RunLines
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.inSplitLayout) private var inSplitLayout
 
   private var host: HostModel { node.host }
   private var lead: CGFloat { TreeMetrics.indent + CGFloat(place.level - 1) * TreeMetrics.step }
@@ -426,14 +426,14 @@ struct TreeChildRow: View {
 
   private func open() {
     if let sessionId = child.sessionId {
-      app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: sizeClass == .regular)
+      app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: inSplitLayout || app.regular)
     } else if let task = node.task {
       app.open(TaskRef(hostId: host.id, taskId: task.id))
     }
   }
 
   private func openSubagent(_ agent: SessionSummary) {
-    app.open(SessionRef(hostId: host.id, sessionId: agent.id), regular: sizeClass == .regular)
+    app.open(SessionRef(hostId: host.id, sessionId: agent.id), regular: inSplitLayout || app.regular)
   }
 
   /// The tree line: the parent's rail down the left with a short arm to this child's mark, which

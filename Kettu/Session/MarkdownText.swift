@@ -58,8 +58,9 @@ struct MarkdownText: View {
     let inlineMath = Self.inlineFormulas(parsed)
     let dark = colorScheme == .dark
     let named = Self.named(parsed, context)
-    let links = parsed.flatMap { $0.text.runs.compactMap(\.link) }.filter {
-      ($0.scheme == "http" || $0.scheme == "https") && (!context.enabled || GitHubReference(link: $0) == nil)
+    let rawLinks: [URL] = parsed.flatMap { block in block.text.runs.compactMap(\.link) }
+    let links: [URL] = rawLinks.filter { url in
+      (url.scheme == "http" || url.scheme == "https") && (!context.enabled || GitHubReference(link: url) == nil)
     }
     // A bare number and the short form need the project's own repository.
     let repositoryOf = references != nil && (!named.isEmpty || markdown.contains("#")) ? projectPath : nil

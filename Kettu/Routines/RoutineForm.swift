@@ -22,7 +22,7 @@ struct RoutineWhereRows: View {
     hostRow
     LabeledContent {
       Menu {
-        Picker("Project", selection: Binding(get: { projectPath }, set: setProject)) {
+        Picker("Project", selection: Binding(get: { projectPath }, set: { setProject($0) })) {
           ForEach(host?.projects ?? []) { Text($0.name).tag(Optional($0.path)) }
           // A project the computer no longer lists stays the routine's until another is chosen.
           if let projectPath, host?.projects.contains(where: { $0.path == projectPath }) != true {
@@ -42,7 +42,7 @@ struct RoutineWhereRows: View {
         // A section per harness, so its accounts are set apart from the other harness.
         ForEach(harnesses, id: \.self) { harness in
           Section(host?.harnessName(harness) ?? harness) {
-            Picker("Agent", selection: Binding(get: { agentId }, set: setAgent)) {
+            Picker("Agent", selection: Binding(get: { agentId }, set: { setAgent($0) })) {
               ForEach(agents.filter { AgentMark.harness($0.id) == harness }) { agent in
                 Label {
                   Text(host?.agentName(agent.id) ?? agent.name)
@@ -99,7 +99,7 @@ struct RoutineWhereRows: View {
     if let pickHost {
       LabeledContent {
         Menu {
-          Picker("Computer", selection: Binding(get: { host?.id ?? "" }, set: pickHost)) {
+          Picker("Computer", selection: Binding(get: { host?.id ?? "" }, set: { pickHost($0) })) {
             ForEach(hosts.filter { $0.state.isConnected }) { candidate in
               Label {
                 Text(verbatim: candidate.displayName)
@@ -217,7 +217,7 @@ struct RoutineScopeRows: View {
     }
     LabeledContent {
       Menu {
-        Picker("Time limit", selection: Binding(get: { timeLimitMinutes }, set: setTimeLimit)) {
+        Picker("Time limit", selection: Binding(get: { timeLimitMinutes }, set: { setTimeLimit($0) })) {
           ForEach(Self.limits(timeLimitMinutes), id: \.self) { Text(RoutineFormat.minutes($0)).tag($0) }
         }
         .pickerStyle(.inline)

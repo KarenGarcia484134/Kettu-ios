@@ -210,6 +210,10 @@ private struct PinnedHTTPReader {
   let connection: NWConnection
   private var buffer = Data()
 
+  init(connection: NWConnection) {
+    self.connection = connection
+  }
+
   mutating func exchange(request: Data) async throws -> Int {
     try await send(request)
     let head = try await readHead()

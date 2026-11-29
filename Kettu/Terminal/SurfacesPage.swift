@@ -224,50 +224,20 @@ struct SurfacesPage: View {
       devices.endStream()
     }
     .onChange(of: canType, initial: true) { terminals?.canType = canType }
-    .alert("Terminal turned off", isPresented: $turnedOff) {
-      Button("OK") { dismiss() }
-    } message: {
-      Text("The owner of this computer stopped letting devices use its terminal. Its terminals keep running there.")
-    }
-    .alert("Rename the terminal", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-      TextField("Terminal name", text: $newName)
-      Button("Rename") {
-        if let renaming, let terminals { Task { await terminals.rename(renaming.id, to: newName) } }
-      }
-      Button("Cancel", role: .cancel) {}
-    }
-    .alert("End this terminal?", isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } })) {
-      Button("End process", role: .destructive) {
-        if let closing, let terminals { Task { await terminals.close(closing) } }
-      }
-      Button("Cancel", role: .cancel) {}
-    } message: {
-      Text("\(closing.flatMap { terminals?.name($0) } ?? "") is still running. Closing the tab ends it.")
-    }
-    .alert(
-      "Open this link?",
-      isPresented: Binding(get: { terminals?.link != nil }, set: { if !$0 { terminals?.link = nil } })
-    ) {
-      Button("Open") { if let link = terminals?.link { openURL(link) } }
-      Button("Cancel", role: .cancel) {}
-    } message: {
-      Text(terminals?.link?.absoluteString ?? "")
-    }
-    .alert(
-      "Something went wrong",
-      isPresented: Binding(
-        get: { terminals?.error != nil || devices.error != nil },
-        set: {
-          if !$0 {
-            terminals?.error = nil
-            devices.error = nil
-          }
-        })
-    ) {
-      Button("OK", role: .cancel) {}
-    } message: {
-      Text(terminals?.error ?? devices.error ?? "")
-    }
+    .modifier(surfaceAlerts)
+  }
+
+  private var surfaceAlerts: SurfaceAlertsModifier {
+    SurfaceAlertsModifier(
+      turnedOff: $turnedOff,
+      renaming: $renaming,
+      newName: $newName,
+      closing: $closing,
+      terminals: terminals,
+      devices: devices,
+      dismiss: dismiss,
+      openURL: openURL
+    )
   }
 
   // MARK: Tabs
@@ -1113,5 +1083,76 @@ extension MobileDevice {
     var parts = [kind == .physical ? (model ?? kindName) : kindName]
     if let osVersion { parts.append((platform == .android ? "Android " : "iOS ") + osVersion) }
     return parts.joined(separator: " · ")
+  }
+}
+
+/// Keeps the page's alert stack out of `SurfacesPage.body` so Swift 6.3 type-checks cleanly.
+private struct SurfaceAlertsModifier: ViewModifier {
+  @Binding var turnedOff: Bool
+  @Binding var renaming: TerminalInfo?
+  @Binding var newName: String
+  @Binding var closing: TerminalInfo?
+  let terminals: TerminalsModel?
+  let devices: MobileDevicesModel
+  let dismiss: DismissAction
+  let openURL: OpenURLAction
+
+  private var renamingPresented: Binding<Bool> {
+    Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
+  }
+
+  private var closingPresented: Binding<Bool> {
+    Binding(get: { closing != nil }, set: { if !$0 { closing = nil } })
+  }
+
+  private var linkPresented: Binding<Bool> {
+    Binding(get: { terminals?.link != nil }, set: { if !$0 { terminals?.link = nil } })
+  }
+
+  private var errorPresented: Binding<Bool> {
+    Binding(
+      get: { terminals?.error != nil || devices.error != nil },
+      set: {
+        if !$0 {
+          terminals?.error = nil
+          devices.error = nil
+        }
+      }
+    )
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .alert("Terminal turned off", isPresented: $turnedOff) {
+        Button("OK") { dismiss() }
+      } message: {
+        Text("The owner of this computer stopped letting devices use its terminal. Its terminals keep running there.")
+      }
+      .alert("Rename the terminal", isPresented: renamingPresented) {
+        TextField("Terminal name", text: $newName)
+        Button("Rename") {
+          if let renaming, let terminals { Task { await terminals.rename(renaming.id, to: newName) } }
+        }
+        Button("Cancel", role: .cancel) {}
+      }
+      .alert("End this terminal?", isPresented: closingPresented) {
+        Button("End process", role: .destructive) {
+          if let closing, let terminals { Task { await terminals.close(closing) } }
+        }
+        Button("Cancel", role: .cancel) {}
+      } message: {
+        Text("\(closing.flatMap { terminals?.name($0) } ?? "") is still running. Closing the tab ends it.")
+      }
+      .alert("Open this link?", isPresented: linkPresented) {
+        Button("Open") { if let link = terminals?.link { openURL(link) } }
+        Button("Cancel", role: .cancel) {}
+      } message: {
+        Text(terminals?.link?.absoluteString ?? "")
+      }
+      .alert("Something went wrong", isPresented: errorPresented) {
+        Button("OK", role: .cancel) {}
+      } message: {
+        Text(terminals?.error ?? devices.error ?? "")
+      }
   }
 }

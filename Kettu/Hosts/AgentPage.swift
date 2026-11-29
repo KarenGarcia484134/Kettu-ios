@@ -514,9 +514,9 @@ struct AgentPage: View {
             note: String(localized: "Type a path on \(host.displayName); folders complete from it as you type."),
             reset: agent.binaryOverride == nil
               ? nil
-              : (
-                String(localized: "Use the one on PATH"),
-                { try await admin.update(HostSettingsPatch().foundProgram(harnessId)) }
+              : HostPathPage.ResetAction(
+                label: String(localized: "Use the one on PATH"),
+                run: { try await admin.update(HostSettingsPatch().foundProgram(harnessId)) }
               )
           ) { chosen in
             try await admin.setAgentBinary(harnessId: harnessId, path: chosen)

@@ -719,9 +719,9 @@ struct HarnessPage: View {
               note: String(localized: "Type a path on \(host.displayName); folders complete from it as you type."),
               reset: harness.binaryOverride == nil
                 ? nil
-                : (
-                  String(localized: "Use the one on PATH"),
-                  { try await host.admin.update(HostSettingsPatch().foundProgram(harness.harnessKey)) }
+                : HostPathPage.ResetAction(
+                  label: String(localized: "Use the one on PATH"),
+                  run: { try await host.admin.update(HostSettingsPatch().foundProgram(harness.harnessKey)) }
                 )
             ) { chosen in
               try await host.admin.setAgentBinary(harnessId: harness.harnessKey, path: chosen)

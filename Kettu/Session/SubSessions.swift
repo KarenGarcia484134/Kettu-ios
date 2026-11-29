@@ -7,11 +7,14 @@ import SwiftUI
 // them, and what their own threads say that the session list does not.
 
 extension HostModel {
-  /// The sub-agents a session started, oldest first.
+  /// The unarchived sub-agents a session started, oldest first.
   func subagents(of sessionId: String) -> [SessionSummary] {
-    summaries.values
-      .filter { $0.parentId == sessionId && $0.origin == .subagent }
-      .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+    SessionSubagents.directSubagents(of: sessionId, in: summaries)
+  }
+
+  /// The unarchived user-originated sub-sessions hanging under a session, in tree order.
+  func childSessions(of sessionId: String) -> [SessionSummary] {
+    SessionSubagents.childSessions(of: sessionId, in: summaries)
   }
 
   /// What hangs under a session, as on the desktop's sidebar: its sub-sessions at any depth, a

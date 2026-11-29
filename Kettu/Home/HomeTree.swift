@@ -468,8 +468,8 @@ extension HostModel {
     }
     children += task.startedSteps.flatMap { step -> [HomeChild] in
       let session = step.sessionId.flatMap { summaries[$0] }
-      let subagents = step.sessionId.map { subagents($0, index) } ?? []
-      let row = HomeChild(kind: .step(step, session: session), level: 1, subagents: subagents)
+      let stepSubagents = step.sessionId.map { self.subagents($0, index) } ?? []
+      let row = HomeChild(kind: .step(step, session: session), level: 1, subagents: stepSubagents)
       guard let sessionId = step.sessionId, seen.insert(sessionId).inserted else { return [row] }
       return [row] + homeRows(under: sessionId, level: 2, &seen, index)
     }

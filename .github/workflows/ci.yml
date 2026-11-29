@@ -18,7 +18,7 @@ jobs:
       - name: Show the toolchain
         run: xcodebuild -version && swift --version
       - name: Test KettuKit
-        run: swift test --package-path Packages/KettuKit
+        run: swift test --package-path Packages/KettuKit --no-parallel
       # SwiftTerm ships a Metal shader, and Xcode 26 and later install the Metal toolchain separately.
       - name: Install the Metal toolchain
         run: >-
@@ -28,4 +28,5 @@ jobs:
         run: >-
           xcodebuild -project Kettu.xcodeproj -scheme Kettu
           -destination 'generic/platform=iOS Simulator'
+          ARCHS=arm64 ONLY_ACTIVE_ARCH=YES
           CODE_SIGNING_ALLOWED=NO build
