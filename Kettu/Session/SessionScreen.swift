@@ -234,6 +234,7 @@ struct SessionScreen: View {
       }
     }
     .navigationBarTitleDisplayMode(.inline)
+    .provideMenuSafeTop()
     .overlay {
       // A tap outside an open menu closes it and does not reach what is under it.
       if menu != nil {
@@ -242,20 +243,27 @@ struct SessionScreen: View {
     }
     .overlay(alignment: .top) {
       if menu == .session, let summary {
-        Group {
-          if menuPullRequests {
-            PullRequestsMenu(prs: summary.menuPullRequests) {
-              withAnimation(.easeOut(duration: 0.15)) { menuPullRequests = false }
-            } open: { pr in
-              menu = nil
-              pullRequest = PullRequestTarget(url: pr.url)
+        GeometryReader { geometry in
+          let maxHeight = FloatingMenuLayout.maxHeightBelow(
+            containerHeight: geometry.size.height,
+            topOffset: 2
+          )
+          Group {
+            if menuPullRequests {
+              PullRequestsMenu(prs: summary.menuPullRequests, maxHeight: maxHeight) {
+                withAnimation(.easeOut(duration: 0.15)) { menuPullRequests = false }
+              } open: { pr in
+                menu = nil
+                pullRequest = PullRequestTarget(url: pr.url)
+              }
+              .frame(width: 260)
+            } else {
+              sessionMenu(summary, maxHeight: maxHeight)
             }
-            .frame(width: 260)
-          } else {
-            sessionMenu(summary)
           }
+          .padding(.top, 2)
+          .frame(maxWidth: .infinity, alignment: .top)
         }
-        .padding(.top, 2)
         .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .top).combined(with: .opacity))
       }
     }
@@ -278,22 +286,39 @@ struct SessionScreen: View {
     .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: model.flashed)
     .overlay(alignment: .top) {
       if menu == .viewers, let viewers {
-        ViewersMenu(
-          host: model.host, viewers: viewers,
-          worktree: summary.flatMap { s in s.worktree.flatMap { _ in s.branch }.map { ($0, panelSummary.changedFiles) }
+        GeometryReader { geometry in
+          let maxHeight = FloatingMenuLayout.maxHeightBelow(
+            containerHeight: geometry.size.height,
+            topOffset: 2
+          )
+          ViewersMenu(
+            host: model.host, viewers: viewers,
+            worktree: summary.flatMap { s in s.worktree.flatMap { _ in s.branch }.map { ($0, panelSummary.changedFiles) }
+            },
+            maxHeight: maxHeight
+          ) {
+            menu = nil
+            open(.changes)
           }
-        ) {
-          menu = nil
-          open(.changes)
+          .padding(.top, 2)
+          .frame(maxWidth: .infinity, alignment: .top)
         }
-        .padding(.top, 2)
         .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .top).combined(with: .opacity))
       }
     }
     .overlay(alignment: .topTrailing) {
       if menu == .panel {
-        panelMenu.padding(.horizontal, 16).padding(.top, 2)
-          .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
+        GeometryReader { geometry in
+          let maxHeight = FloatingMenuLayout.maxHeightBelow(
+            containerHeight: geometry.size.height,
+            topOffset: 2
+          )
+          panelMenu(maxHeight: maxHeight)
+            .padding(.horizontal, 16)
+            .padding(.top, 2)
+            .frame(maxWidth: .infinity, alignment: .topTrailing)
+        }
+        .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
       }
     }
     .onChange(of: model.id) {
@@ -978,8 +1003,15 @@ struct SessionScreen: View {
           .simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in closePlan() })
       }
       if planOpen, let plan {
-        PlanListCard(plan: plan, phase: phase, close: closePlan)
-          .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .top).combined(with: .opacity))
+        GeometryReader { geometry in
+          let maxHeight = FloatingMenuLayout.maxHeightBelow(
+            containerHeight: geometry.size.height,
+            topOffset: 0
+          )
+          PlanListCard(plan: plan, phase: phase, maxHeight: maxHeight, close: closePlan)
+            .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .top).combined(with: .opacity))
       }
     }
   }
@@ -1176,8 +1208,8 @@ struct SessionScreen: View {
   /// The panel's parts, each with what it holds now at the end of its row, then the session's own
   /// views. Terminals and devices only where the owner allows terminals on devices or the host runs
   /// devices. A row pushes its page.
-  private var panelMenu: some View {
-    MenuCard {
+  private func panelMenu(maxHeight: CGFloat?) -> some View {
+    MenuCard(maxHeight: maxHeight) {
       ForEach(panels) { item in
         if item == .board || (item == .subSessions && !panels.contains(.board)) { MenuRule() }
         MenuButton(title: Text(item.title)) {
@@ -1370,7 +1402,7 @@ struct SessionScreen: View {
 
   /// The session's menu, right under its title: what is needed now in its own group, Delete last
   /// in red.
-  private func sessionMenu(_ summary: SessionSummary) -> some View {
+  private func sessionMenu(_ summary: SessionSummary, maxHeight: CGFloat?) -> some View {
     let muted = NotificationsModel.shared.states[model.host.id]?.choices.muted.contains(summary.id)
     func row(_ title: Text, _ icon: ImageResource, tint: Color? = nil, action: @escaping () -> Void) -> some View {
       MenuButton(title: title, tint: tint) {
@@ -1383,7 +1415,7 @@ struct SessionScreen: View {
     }
     // A step's session goes with its task: no pin, archive or delete of its own.
     let task = step?.summary
-    return MenuCard {
+    return MenuCard(maxHeight: maxHeight) {
       if let session = model.session {
         menuHeader(session)
         MenuRule()

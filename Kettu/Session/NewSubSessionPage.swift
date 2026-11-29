@@ -20,6 +20,7 @@ struct NewSubSessionPage: View {
   @State private var card: ComposerCard?
   @State private var area: CGRect = .zero
   @State private var controlTop: CGFloat = 0
+  @State private var safeTop: CGFloat?
   @State private var drafts: DraftAttachments?
   @State private var choosingPhotos = false
   @State private var takingPhoto = false
@@ -86,6 +87,7 @@ struct NewSubSessionPage: View {
     }
     .kettuNavigationTitle(Text("New sub-session"), subtitle: parent.map { Text("of \($0.shownTitle) (parent)") })
     .navigationBarTitleDisplayMode(.inline)
+    .measureMenuSafeTop($safeTop)
     .toolbarVisibility(.hidden, for: .tabBar)
     .alert(
       "Couldn't start the session", isPresented: Binding(get: { failure != nil }, set: { _ in failure = nil })
@@ -223,7 +225,10 @@ struct NewSubSessionPage: View {
   private var cardLayer: some View {
     let above = max(0, area.minY)
     let bottom = max(0, area.height - controlTop + 7)
-    let room = max(220, above + controlTop - 7 - 110)
+    let room = FloatingMenuLayout.maxHeightAbove(
+      anchorY: above + area.height - bottom,
+      containerTop: safeTop
+    )
     return ZStack(alignment: card == .mode ? .bottomLeading : .bottomTrailing) {
       if card == .model {
         ModelMenuScrim()
@@ -250,7 +255,7 @@ struct NewSubSessionPage: View {
         .padding(.bottom, bottom)
         .transition(cardTransition(anchor: .bottomTrailing))
       } else if card == .mode, let mode {
-        ModeMenu(option: mode) { value in
+        ModeMenu(option: mode, maxHeight: room) { value in
           values[mode.id] = .string(value)
           closeCard()
         }

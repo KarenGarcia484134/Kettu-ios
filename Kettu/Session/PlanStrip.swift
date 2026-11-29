@@ -82,27 +82,19 @@ struct PlanStrip: View {
 struct PlanListCard: View {
   let plan: PlanEntry
   let phase: PlanPhase
+  var maxHeight: CGFloat? = nil
   let close: () -> Void
   @State private var drag: CGFloat = 0
 
+  init(plan: PlanEntry, phase: PlanPhase, maxHeight: CGFloat? = nil, close: @escaping () -> Void) {
+    self.plan = plan
+    self.phase = phase
+    self.maxHeight = maxHeight
+    self.close = close
+  }
+
   var body: some View {
-    MenuCard {
-      Button(action: close) {
-        HStack(spacing: 8) {
-          PlanProgressRing(items: plan.items, phase: phase, size: 16)
-          Text(verbatim: "\(plan.stepNumber)/\(plan.items.count)").monospacedDigit().foregroundStyle(Palette.ink3)
-          Text("Plan").fontWeight(.medium).foregroundStyle(Palette.ink)
-          Spacer(minLength: 0)
-          Image(icon: .chevronUp).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
-        }
-        .font(.system(size: 14))
-        .padding(.horizontal, 8)
-        .frame(height: 36)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Hide the plan")
-      Divider().padding(.horizontal, 8).padding(.bottom, 4)
+    MenuCard(maxHeight: maxHeight, scrollToID: plan.currentIndex) {
       ForEach(Array(plan.items.enumerated()), id: \.offset) { index, item in
         let current = index == plan.currentIndex
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -121,9 +113,27 @@ struct PlanListCard: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 8)
         .frame(minHeight: 36)
+        .id(index)
         .accessibilityElement(children: .combine)
         .accessibilityValue(Text(stepState(item.status, current: current)))
       }
+    } header: {
+      Button(action: close) {
+        HStack(spacing: 8) {
+          PlanProgressRing(items: plan.items, phase: phase, size: 16)
+          Text(verbatim: "\(plan.stepNumber)/\(plan.items.count)").monospacedDigit().foregroundStyle(Palette.ink3)
+          Text("Plan").fontWeight(.medium).foregroundStyle(Palette.ink)
+          Spacer(minLength: 0)
+          Image(icon: .chevronUp).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
+        }
+        .font(.system(size: 14))
+        .padding(.horizontal, 8)
+        .frame(height: 36)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Hide the plan")
+      Divider().padding(.horizontal, 8).padding(.bottom, 4)
     }
     .padding(.horizontal, 16)
     .offset(y: drag)

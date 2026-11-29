@@ -56,6 +56,7 @@ struct NewSessionView: View {
   @State private var choosingWorkflow = false
   @State private var area: CGRect = .zero
   @State private var controlTop: CGFloat = 0
+  @State private var safeTop: CGFloat?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// The pictures and files for the first message, added on the host they were picked for.
   @State private var drafts: DraftAttachments?
@@ -302,6 +303,7 @@ struct NewSessionView: View {
     }
     .navigationTitle("New session")
     .navigationBarTitleDisplayMode(.inline)
+    .measureMenuSafeTop($safeTop)
     .navigationDestination(item: $route) { RouteView(route: $0) }
     .animation(.easeOut(duration: 0.2), value: prompt.isEmpty)
     .task { if app.star.shown(app) { await app.star.refresh(app) } }
@@ -455,8 +457,20 @@ struct NewSessionView: View {
   private var cardLayer: some View {
     let above = max(0, area.minY)
     let bottom = max(0, area.height - controlTop + 7)
-    // What the menu may take: up to under the top bar, so the keyboard takes height from it.
-    let room = max(220, above + controlTop - 7 - 110)
+    let controlRoom = FloatingMenuLayout.maxHeightAbove(
+      anchorY: above + area.height - bottom,
+      containerTop: safeTop
+    )
+    let computerBottom = max(0, area.height - computerFrame.minY + 4)
+    let computerRoom = FloatingMenuLayout.maxHeightAbove(
+      anchorY: above + area.height - computerBottom,
+      containerTop: safeTop
+    )
+    let projectBottom = max(0, area.height - projectFrame.minY + 4)
+    let projectRoom = FloatingMenuLayout.maxHeightAbove(
+      anchorY: above + area.height - projectBottom,
+      containerTop: safeTop
+    )
     return ZStack(alignment: card == .model ? .bottomTrailing : .bottomLeading) {
       if card == .model {
         ModelMenuScrim()
@@ -479,14 +493,14 @@ struct NewSessionView: View {
             role = nil
             closeCard()
           }, agentTitle: "Agent", agentNote: nil, roles: HostPlugins.of(host).roles, activeRole: role?.ref,
-          pickRole: chooseRole, close: closeCard, maxHeight: room
+          pickRole: chooseRole, close: closeCard, maxHeight: controlRoom
         )
         .frame(maxWidth: ModelMenuScrim.cardWidth)
         .padding(.horizontal, 12)
         .padding(.bottom, bottom)
         .transition(cardTransition(anchor: .bottomTrailing))
       } else if card == .mode, let mode {
-        ModeMenu(option: mode) { value in
+        ModeMenu(option: mode, maxHeight: controlRoom) { value in
           pick(mode.id, .string(value))
           closeCard()
         }
@@ -496,19 +510,30 @@ struct NewSessionView: View {
         .transition(cardTransition(anchor: .bottomLeading))
       } else if card == .computer {
         // As wide as the screen allows, since each row ends with its computer's load.
-        let width = min(420, area.width - 24)
-        computerMenu
+        let width = FloatingMenuLayout.clampedWidth(
+          naturalWidth: 420, minWidth: 232, maxWidth: 420, containerWidth: area.width
+        )
+        let leading = FloatingMenuLayout.leadingOffset(
+          anchorMinX: computerFrame.minX, anchorLeadInset: 12, menuWidth: width, containerWidth: area.width
+        )
+        computerMenu(maxHeight: computerRoom)
           .frame(width: width)
-          .padding(.leading, max(12, min(computerFrame.minX - 12, area.width - 12 - width)))
-          .padding(.bottom, max(0, area.height - computerFrame.minY + 4))
+          .padding(.leading, leading)
+          .padding(.bottom, computerBottom)
           .transition(cardTransition(anchor: .bottomLeading))
       } else if card == .project, let host {
         // Under the item, moved left as far as its longest row needs, within the screen.
-        let width = min(max(232, projectMenuWidth), area.width - 24)
-        projectMenu(host)
+        let width = FloatingMenuLayout.clampedWidth(
+          naturalWidth: projectMenuWidth, minWidth: 232, maxWidth: max(232, area.width - 24),
+          containerWidth: area.width
+        )
+        let leading = FloatingMenuLayout.leadingOffset(
+          anchorMinX: projectFrame.minX, anchorLeadInset: 50, menuWidth: width, containerWidth: area.width
+        )
+        projectMenu(host, maxHeight: projectRoom)
           .frame(width: width)
-          .padding(.leading, max(12, min(projectFrame.minX - 50, area.width - 12 - width)))
-          .padding(.bottom, max(0, area.height - projectFrame.minY + 4))
+          .padding(.leading, leading)
+          .padding(.bottom, projectBottom)
           .transition(cardTransition(anchor: .bottomLeading))
       }
     }
@@ -517,7 +542,7 @@ struct NewSessionView: View {
     .background(alignment: .bottomLeading) {
       // The project menu's own width, which places it.
       if card == .project, let host {
-        projectMenu(host)
+        projectMenu(host, maxHeight: nil)
           .fixedSize()
           .onGeometryChange(for: CGFloat.self, of: \.size.width) { projectMenuWidth = $0 }
           .hidden()
@@ -554,13 +579,14 @@ struct NewSessionView: View {
 
   /// Every paired computer, with the CPU and memory of those online; offline ones are listed but
   /// can't be picked.
-  private var computerMenu: some View {
-    MenuCard {
+  private func computerMenu(maxHeight: CGFloat?) -> some View {
+    MenuCard(maxHeight: maxHeight, scrollToID: host?.id) {
       ForEach(paired) { item in
         HostMenuItem(host: item, selected: item.id == host?.id, disabled: !item.state.isConnected) {
           choose(item)
           closeCard()
         }
+        .id(item.id)
       }
     }
   }
@@ -584,14 +610,16 @@ struct NewSessionView: View {
   }
 
   /// No project first, the computer's projects, then opening another folder on it.
-  private func projectMenu(_ host: HostModel) -> some View {
+  private func projectMenu(_ host: HostModel, maxHeight: CGFloat?) -> some View {
     let projects = host.projects
-    return MenuCard {
+    let selectedID = project ?? ""
+    return MenuCard(maxHeight: maxHeight, scrollToID: selectedID) {
       MenuButton(title: Text("No project"), on: project == nil) {
         choose(project: nil)
       } lead: {
         DashedFolder()
       }
+      .id("")
       ForEach(projects) { item in
         // A name two projects share gets its folder beside it.
         let shared = projects.contains { $0.path != item.path && $0.name == item.name }
@@ -602,7 +630,9 @@ struct NewSessionView: View {
         } trail: {
           if shared { Text(verbatim: Self.shortPath(item.path)).lineLimit(1).truncationMode(.head) }
         }
+        .id(item.path)
       }
+    } footer: {
       MenuRule()
       MenuButton(title: Text("Open a folder on \(host.displayName)…")) {
         closeCard()

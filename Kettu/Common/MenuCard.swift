@@ -1,21 +1,233 @@
+import KettuKit
 import SwiftUI
 
 /// A small menu that opens right at its button, for what the system's menu cannot hold (`.menu`):
 /// rows on Liquid Glass, radius 20. With `glow`, Ultracode's light rises from its lower edge.
-struct MenuCard<Content: View>: View {
-  var glow = false
-  @ViewBuilder var content: Content
-  private let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+/// When `maxHeight` is set, short content hugs its natural height without extra blank space while
+/// taller content scrolls smoothly inside the card, keeping optional header/footer chrome visible
+/// whenever there is enough room for the list.
+struct MenuCard<Content: View, Header: View, Footer: View>: View {
+  let glow: Bool
+  let maxHeight: CGFloat?
+  let scrollToID: AnyHashable?
+  let content: Content
+  let header: Header
+  let footer: Footer
+
+  private static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 20, style: .continuous) }
+
+  init(
+    glow: Bool = false,
+    maxHeight: CGFloat? = nil,
+    scrollToID: AnyHashable? = nil,
+    @ViewBuilder content: () -> Content,
+    @ViewBuilder header: () -> Header,
+    @ViewBuilder footer: () -> Footer
+  ) {
+    self.glow = glow
+    self.maxHeight = maxHeight
+    self.scrollToID = scrollToID
+    self.content = content()
+    self.header = header()
+    self.footer = footer()
+  }
+
+  private var hasHeader: Bool { Header.self != EmptyView.self }
+  private var hasFooter: Bool { Footer.self != EmptyView.self }
+
+  private var estimatedChromeHeight: CGFloat {
+    (hasHeader ? 56 : 0) + (hasFooter ? 56 : 0)
+  }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) { content }
-      .padding(6)
+    cardBody
       .background(alignment: .bottom) {
         if glow { UltraFloor().frame(height: 150).transition(.opacity) }
       }
-      .clipShape(shape)
-      .kettuGlass(in: shape)
+      .clipShape(Self.shape)
+      .kettuGlass(in: Self.shape)
       .animation(.easeInOut(duration: 0.6), value: glow)
+  }
+
+  @ViewBuilder private var cardBody: some View {
+    if let maxHeight {
+      let pinChrome =
+        (hasHeader || hasFooter)
+        && FloatingMenuLayout.keepsPinnedChrome(
+          cardMaxHeight: maxHeight,
+          fixedChromeHeight: estimatedChromeHeight
+        )
+      MenuMaxHeightCapLayout(maxHeight: maxHeight) {
+        VStack(alignment: .leading, spacing: 0) {
+          if pinChrome {
+            if hasHeader { header }
+            MenuAdaptiveScroll(scrollToID: scrollToID) { content }
+            if hasFooter { footer }
+          } else {
+            MenuAdaptiveScroll(scrollToID: scrollToID) {
+              if hasHeader { header }
+              content
+              if hasFooter { footer }
+            }
+          }
+        }
+        .padding(6)
+      }
+    } else {
+      VStack(alignment: .leading, spacing: 0) {
+        if hasHeader { header }
+        content
+        if hasFooter { footer }
+      }
+      .padding(6)
+    }
+  }
+}
+
+extension MenuCard where Header == EmptyView, Footer == EmptyView {
+  init(
+    glow: Bool = false,
+    maxHeight: CGFloat? = nil,
+    scrollToID: AnyHashable? = nil,
+    @ViewBuilder content: () -> Content
+  ) {
+    self.init(glow: glow, maxHeight: maxHeight, scrollToID: scrollToID, content: content) {
+      EmptyView()
+    } footer: {
+      EmptyView()
+    }
+  }
+}
+
+extension MenuCard where Footer == EmptyView {
+  init(
+    glow: Bool = false,
+    maxHeight: CGFloat? = nil,
+    scrollToID: AnyHashable? = nil,
+    @ViewBuilder content: () -> Content,
+    @ViewBuilder header: () -> Header
+  ) {
+    self.init(glow: glow, maxHeight: maxHeight, scrollToID: scrollToID, content: content, header: header) {
+      EmptyView()
+    }
+  }
+}
+
+extension MenuCard where Header == EmptyView {
+  init(
+    glow: Bool = false,
+    maxHeight: CGFloat? = nil,
+    scrollToID: AnyHashable? = nil,
+    @ViewBuilder content: () -> Content,
+    @ViewBuilder footer: () -> Footer
+  ) {
+    self.init(glow: glow, maxHeight: maxHeight, scrollToID: scrollToID, content: content) {
+      EmptyView()
+    } footer: {
+      footer()
+    }
+  }
+}
+
+/// Clamps the proposed and resulting height of its child to `maxHeight`, even when the parent
+/// proposes `nil` height, so `ViewThatFits(in: .vertical)` always switches to scrolling at the cap.
+struct MenuMaxHeightCapLayout: Layout {
+  let maxHeight: CGFloat
+
+  init(maxHeight: CGFloat) {
+    self.maxHeight = maxHeight
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let child = subviews.first else { return .zero }
+    let cap = max(0, maxHeight.isFinite ? maxHeight : 0)
+    let cappedHeight = proposal.height.map { min($0, cap) } ?? cap
+    let size = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: cappedHeight))
+    return CGSize(width: size.width, height: min(size.height, cappedHeight))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard let child = subviews.first else { return }
+    child.place(
+      at: bounds.origin,
+      anchor: .topLeading,
+      proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+    )
+  }
+}
+
+/// Renders rows at their natural height when they fit and switches to a `ScrollView` once bounded,
+/// optionally scrolling the currently selected item into view on open.
+struct MenuAdaptiveScroll<Content: View>: View {
+  let scrollToID: AnyHashable?
+  let content: Content
+
+  init(scrollToID: AnyHashable? = nil, @ViewBuilder content: () -> Content) {
+    self.scrollToID = scrollToID
+    self.content = content()
+  }
+
+  var body: some View {
+    ViewThatFits(in: .vertical) {
+      VStack(alignment: .leading, spacing: 0) { content }
+      ScrollViewReader { proxy in
+        ScrollView {
+          VStack(alignment: .leading, spacing: 0) { content }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .onAppear {
+          if let scrollToID {
+            proxy.scrollTo(scrollToID, anchor: .center)
+          }
+        }
+      }
+    }
+  }
+}
+
+private struct MenuSafeTopKey: EnvironmentKey {
+  static let defaultValue: CGFloat? = nil
+}
+
+extension EnvironmentValues {
+  /// Global Y coordinate of the enclosing page's top safe-area boundary (below status bar and
+  /// navigation bar), used by bottom-anchored floating menus to stay inside the safe area.
+  var menuSafeTop: CGFloat? {
+    get { self[MenuSafeTopKey.self] }
+    set { self[MenuSafeTopKey.self] = newValue }
+  }
+}
+
+private struct ProvideMenuSafeTop: ViewModifier {
+  @State private var safeTop: CGFloat?
+
+  init() {}
+
+  func body(content: Content) -> some View {
+    content
+      .environment(\.menuSafeTop, safeTop)
+      .measureMenuSafeTop($safeTop)
+  }
+}
+
+extension View {
+  /// Measures the global Y coordinate of this view's top safe-area edge and writes it to `safeTop`
+  /// only when it moves meaningfully, avoiding churn during scrolling or streaming updates.
+  func measureMenuSafeTop(_ safeTop: Binding<CGFloat?>) -> some View {
+    background {
+      Color.clear.onGeometryChange(for: CGFloat.self) { proxy in
+        proxy.frame(in: .global).minY + proxy.safeAreaInsets.top
+      } action: { next in
+        if let current = safeTop.wrappedValue, abs(current - next) < 0.5 { return }
+        safeTop.wrappedValue = next
+      }
+    }
+  }
+
+  /// Publishes this page's top safe-area boundary to descendant bottom-anchored floating menus via
+  /// `\.menuSafeTop`.
+  func provideMenuSafeTop() -> some View {
+    modifier(ProvideMenuSafeTop())
   }
 }
 

@@ -202,13 +202,20 @@ private struct MarketplacePage: View {
     }
     .overlay(alignment: .topTrailing) {
       if adding {
-        MarketAddMenu(host: host) { choice in
-          withAnimation(.snappy) { adding = false }
-          sheet = choice
+        GeometryReader { geometry in
+          let maxHeight = FloatingMenuLayout.maxHeightBelow(
+            containerHeight: geometry.size.height,
+            topOffset: 0
+          )
+          MarketAddMenu(host: host, maxHeight: maxHeight) { choice in
+            withAnimation(.snappy) { adding = false }
+            sheet = choice
+          }
+          // Right under the bar's buttons, over the search.
+          .padding(.top, -4)
+          .padding(.trailing, 16)
+          .frame(maxWidth: .infinity, alignment: .topTrailing)
         }
-        // Right under the bar's buttons, over the search.
-        .padding(.top, -4)
-        .padding(.trailing, 16)
         .transition(.scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
       }
     }
@@ -428,10 +435,17 @@ private struct MarketplacePage: View {
 /// workflow apart under a rule.
 private struct MarketAddMenu: View {
   let host: HostModel
+  var maxHeight: CGFloat? = nil
   let pick: (MarketSheet) -> Void
 
+  init(host: HostModel, maxHeight: CGFloat? = nil, pick: @escaping (MarketSheet) -> Void) {
+    self.host = host
+    self.maxHeight = maxHeight
+    self.pick = pick
+  }
+
   var body: some View {
-    MenuCard {
+    MenuCard(maxHeight: maxHeight) {
       MenuHead(text: Text("Add your own"))
       row(.addServer, MarketTileArt.server, Text("An MCP server…"), Text("A URL, or a command on \(host.displayName)"))
       row(.skillFolder, .folder, Text("A skill from a folder…"), Text("A SKILL.md folder on \(host.displayName)"))

@@ -260,6 +260,11 @@ struct ModelMenu: View {
   private var agents: some View {
     let list = host.agents.menuAgents.filter { $0.disabled != true }
     let shown = filtered(list) { host.agentName($0.id) }
+    let listMaxHeight = FloatingMenuLayout.scrollRegionMaxHeight(
+      cardMaxHeight: maxHeight,
+      fixedHeaderHeight: list.count > 7 ? 88 : 48,
+      fixedFooterHeight: 28
+    )
     return VStack(alignment: .leading, spacing: 0) {
       backRow(Text(agentTitle)) { EmptyView() }
       // A long list of agents can be searched; a short one shows whole.
@@ -276,11 +281,12 @@ struct ModelMenu: View {
         }
       }
       .scrollBounceBehavior(.basedOnSize)
-      .frame(maxHeight: max(132, maxHeight - 110))
+      .frame(maxHeight: listMaxHeight)
       .fixedSize(horizontal: false, vertical: true)
       foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
     }
     .padding(6)
+    .frame(maxHeight: maxHeight)
   }
 
   /// A second level keeps the main level's height, so the card does not jump; the keyboard takes

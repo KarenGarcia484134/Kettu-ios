@@ -48,24 +48,33 @@ struct ModeChipLabel: View {
 struct ModeMenu: View {
   let option: ConfigOption
   var running = false
+  var maxHeight: CGFloat? = nil
   let pick: (String) -> Void
+
+  init(option: ConfigOption, running: Bool = false, maxHeight: CGFloat? = nil, pick: @escaping (String) -> Void) {
+    self.option = option
+    self.running = running
+    self.maxHeight = maxHeight
+    self.pick = pick
+  }
 
   var body: some View {
     let choices = option.choices ?? []
     let plain = choices.filter { !ModeIcon.isFullAccess($0.value, name: $0.name) }
     let full = choices.filter { ModeIcon.isFullAccess($0.value, name: $0.name) }
-    MenuCard {
+    MenuCard(maxHeight: maxHeight, scrollToID: option.stringValue) {
+      ForEach(plain, id: \.value) { row($0, full: false).id($0.value) }
+      if !full.isEmpty {
+        if !plain.isEmpty { MenuRule() }
+        ForEach(full, id: \.value) { row($0, full: true).id($0.value) }
+      }
+    } header: {
       Text("Permission mode")
         .font(Typography.scaled(13, .medium, relativeTo: .footnote))
         .foregroundStyle(Palette.ink3)
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 4)
-      ForEach(plain, id: \.value) { row($0, full: false) }
-      if !full.isEmpty {
-        if !plain.isEmpty { MenuRule() }
-        ForEach(full, id: \.value) { row($0, full: true) }
-      }
     }
     .frame(maxWidth: 330)
     .disabled(option.idleOnly == true && running)

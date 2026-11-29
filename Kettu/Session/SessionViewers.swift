@@ -9,21 +9,30 @@ struct ViewersMenu: View {
   let viewers: [SessionViewer]
   /// The session's worktree branch and its changed files, a row that opens the changes.
   var worktree: (branch: String, files: Int?)?
+  var maxHeight: CGFloat? = nil
   var openChanges: () -> Void = {}
   @State private var kinds: [String: String] = [:]
+
+  init(
+    host: HostModel,
+    viewers: [SessionViewer],
+    worktree: (branch: String, files: Int?)? = nil,
+    maxHeight: CGFloat? = nil,
+    openChanges: @escaping () -> Void = {}
+  ) {
+    self.host = host
+    self.viewers = viewers
+    self.worktree = worktree
+    self.maxHeight = maxHeight
+    self.openChanges = openChanges
+  }
 
   private func name(_ viewer: SessionViewer) -> String {
     viewer.kind == "host" ? host.displayName : viewer.name ?? String(localized: "A device")
   }
 
   var body: some View {
-    MenuCard {
-      Text("Open on \(viewers.count + 1) devices")
-        .font(.system(size: 13, weight: .medium))
-        .foregroundStyle(Palette.ink3)
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 4)
+    MenuCard(maxHeight: maxHeight) {
       row(icon: .phone, name: String(localized: "This iPhone"), note: nil)
       ForEach(Array(viewers.enumerated()), id: \.offset) { _, viewer in
         row(icon: icon(viewer), name: name(viewer), note: note(viewer))
@@ -39,6 +48,13 @@ struct ViewersMenu: View {
         }
         .buttonStyle(MenuCardRowStyle())
       }
+    } header: {
+      Text("Open on \(viewers.count + 1) devices")
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(Palette.ink3)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
     }
     .frame(width: 276)
     .task { await readKinds() }

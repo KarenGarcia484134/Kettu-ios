@@ -42,6 +42,7 @@ struct BotChatView: View {
   @State private var firstModelMenuOpen = false
   @State private var firstComposerArea: CGRect = .zero
   @State private var firstControlTop: CGFloat = 0
+  @State private var firstSafeTop: CGFloat?
   @State private var pendingModel: PendingBotModel?
   @State private var modelSaveGeneration = 0
   @State private var modelSaveTask: Task<Void, Never>?
@@ -311,6 +312,7 @@ struct BotChatView: View {
     .scrollDismissesKeyboard(.interactively)
     .background(Palette.app)
     .navigationBarTitleDisplayMode(.inline)
+    .measureMenuSafeTop($firstSafeTop)
     .toolbarVisibility(.hidden, for: .tabBar)
     .toolbar {
       ToolbarItem(placement: .principal) {
@@ -534,7 +536,10 @@ struct BotChatView: View {
   private func firstCardLayer(_ bot: BotView) -> some View {
     let above = max(0, firstComposerArea.minY)
     let bottom = max(0, firstComposerArea.height - firstControlTop + 7)
-    let room = max(220, above + firstControlTop - 7 - 110)
+    let room = FloatingMenuLayout.maxHeightAbove(
+      anchorY: above + firstComposerArea.height - bottom,
+      containerTop: firstSafeTop
+    )
     let agentId = firstAgentId(for: bot)
     let options = firstOptions(for: bot)
     return ZStack(alignment: .bottomTrailing) {

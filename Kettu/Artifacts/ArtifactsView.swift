@@ -228,13 +228,16 @@ struct ArtifactsView: View {
     .overlay(alignment: .topTrailing) {
       if let toolMenu {
         GeometryReader { geometry in
+          let maxHeight = FloatingMenuLayout.maxHeightBelow(
+            containerHeight: geometry.size.height,
+            topOffset: 0
+          )
           Group {
             switch toolMenu {
-            case .filter: filterMenu
-            case .sort: sortMenu
+            case .filter: filterMenu(maxHeight: maxHeight)
+            case .sort: sortMenu(maxHeight: maxHeight)
             }
           }
-          .frame(maxHeight: max(160, geometry.size.height - menuTop - 16), alignment: .top)
           .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.top, menuTop + 8)
@@ -407,12 +410,9 @@ struct ArtifactsView: View {
 
   /// The filter: Any agent and each agent that made what is shown, then All projects and each
   /// project; several of each can be chosen before the menu is put away.
-  private var filterMenu: some View {
-    MenuCard {
-      ViewThatFits(in: .vertical) {
-        filterRows
-        ScrollView { filterRows }.scrollBounceBehavior(.basedOnSize)
-      }
+  private func filterMenu(maxHeight: CGFloat?) -> some View {
+    MenuCard(maxHeight: maxHeight) {
+      filterRows
     }
     .frame(width: 252)
   }
@@ -450,8 +450,8 @@ struct ArtifactsView: View {
   }
 
   /// The order and the layout, each a choice of one.
-  private var sortMenu: some View {
-    MenuCard {
+  private func sortMenu(maxHeight: CGFloat?) -> some View {
+    MenuCard(maxHeight: maxHeight) {
       MenuHead(text: Text("Sort"))
       MenuButton(title: Text("Recently opened"), on: sort == .recent) {
         sort = .recent

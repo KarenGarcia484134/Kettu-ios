@@ -35,6 +35,7 @@ struct ComposerArea: View {
   @State private var slide = ModelSlide()
   @State private var sliding = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.menuSafeTop) private var menuSafeTop
 
   private var running: Bool { session.status.isRunning }
   private var connected: Bool { model.host.state.isConnected }
@@ -727,7 +728,10 @@ struct ComposerArea: View {
     let above = max(0, area.minY)
     let bottom = max(0, area.height - controlTop + 7)
     // What the menu may take: up to under the top bar, so the keyboard takes height from it.
-    let room = max(220, above + controlTop - 7 - 110)
+    let room = FloatingMenuLayout.maxHeightAbove(
+      anchorY: above + area.height - bottom,
+      containerTop: menuSafeTop
+    )
     return ZStack(alignment: card == .mode ? .bottomLeading : .bottomTrailing) {
       if card == .model {
         // The model menu dims what is above the composer; the composer stays clear, so the card
@@ -754,7 +758,7 @@ struct ComposerArea: View {
         .padding(.bottom, bottom)
         .transition(cardTransition(anchor: .bottomTrailing, scale: 0.96))
       } else if card == .mode, let mode = options.first(where: { $0.category == .mode }) {
-        ModeMenu(option: mode, running: running) { value in
+        ModeMenu(option: mode, running: running, maxHeight: room) { value in
           setOption(mode.id, .string(value))
           closeCard()
         }

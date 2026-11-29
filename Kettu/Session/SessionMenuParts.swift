@@ -46,13 +46,24 @@ extension SessionSummary {
 /// repository and number, opening its card.
 struct PullRequestsMenu: View {
   let prs: [SessionPullRequest]
+  var maxHeight: CGFloat? = nil
   let back: () -> Void
   let open: (SessionPullRequest) -> Void
 
+  init(
+    prs: [SessionPullRequest],
+    maxHeight: CGFloat? = nil,
+    back: @escaping () -> Void,
+    open: @escaping (SessionPullRequest) -> Void
+  ) {
+    self.prs = prs
+    self.maxHeight = maxHeight
+    self.back = back
+    self.open = open
+  }
+
   var body: some View {
-    MenuCard {
-      MenuBack(title: Text("Pull requests"), action: back)
-      MenuRule()
+    MenuCard(maxHeight: maxHeight) {
       ForEach(prs) { pr in
         let state = pr.state ?? "open"
         let color = pr.state == nil ? Color.secondary : PullRequestLook.color(state)
@@ -86,6 +97,9 @@ struct PullRequestsMenu: View {
         }
         .buttonStyle(MenuCardRowStyle())
       }
+    } header: {
+      MenuBack(title: Text("Pull requests"), action: back)
+      MenuRule()
     }
   }
 }

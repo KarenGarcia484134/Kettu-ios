@@ -89,8 +89,17 @@ struct TaskScreen: View {
     }
     .overlay(alignment: .topTrailing) {
       if menu == .panel {
-        panelMenu.padding(.trailing, 14).padding(.top, 2)
-          .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
+        GeometryReader { geometry in
+          let maxHeight = FloatingMenuLayout.maxHeightBelow(
+            containerHeight: geometry.size.height,
+            topOffset: 2
+          )
+          panelMenu(maxHeight: maxHeight)
+            .padding(.trailing, 14)
+            .padding(.top, 2)
+            .frame(maxWidth: .infinity, alignment: .topTrailing)
+        }
+        .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
       }
     }
     .navigationDestination(item: $panel) { item in
@@ -376,8 +385,8 @@ struct TaskScreen: View {
 
   private var documents: [RoundView] { TaskPanelPage.documents(model.view) }
 
-  private var panelMenu: some View {
-    MenuCard {
+  private func panelMenu(maxHeight: CGFloat?) -> some View {
+    MenuCard(maxHeight: maxHeight) {
       ForEach(TaskPanel.allCases) { item in
         MenuButton(title: Text(item.title)) {
           menu = nil

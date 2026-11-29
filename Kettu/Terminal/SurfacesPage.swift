@@ -117,15 +117,22 @@ struct SurfacesPage: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .overlay(alignment: .topTrailing) {
       if adding {
-        ZStack(alignment: .topTrailing) {
-          Color.clear.contentShape(Rectangle()).onTapGesture { closeAdd() }
-          addMenu
-            // Opaque under the glass, so the menu reads the same over a dark terminal.
-            .background(Palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .frame(width: 300)
-            .padding(.trailing, 12)
-            .padding(.top, 42)
-            .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
+        GeometryReader { geometry in
+          let maxHeight = FloatingMenuLayout.maxHeightBelow(
+            containerHeight: geometry.size.height,
+            topOffset: 42
+          )
+          ZStack(alignment: .topTrailing) {
+            Color.clear.contentShape(Rectangle()).onTapGesture { closeAdd() }
+            addMenu(maxHeight: maxHeight)
+              // Opaque under the glass, so the menu reads the same over a dark terminal.
+              .background(Palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+              .frame(width: 300)
+              .padding(.trailing, 12)
+              .padding(.top, 42)
+              .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
       }
     }
@@ -421,8 +428,8 @@ struct SurfacesPage: View {
   // MARK: Plus
 
   /// A new terminal, the computer's devices with what each is doing, and where pages go.
-  private var addMenu: some View {
-    MenuCard {
+  private func addMenu(maxHeight: CGFloat?) -> some View {
+    MenuCard(maxHeight: maxHeight) {
       if terminals != nil {
         MenuButton(title: Text("New terminal")) {
           closeAdd()

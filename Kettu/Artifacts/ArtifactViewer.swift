@@ -508,13 +508,20 @@ struct ArtifactViewer: View {
     }
     .overlay(alignment: .topTrailing) {
       if menuOpen, let summary = model.summary {
-        moreMenu(summary)
-          .padding(.trailing, 16)
-          .offset(y: -8)
-          .opacity(menuHidden ? 0 : 1)
-          .allowsHitTesting(!menuHidden)
-          .accessibilityHidden(menuHidden)
-          .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
+        GeometryReader { geometry in
+          let maxHeight = FloatingMenuLayout.maxHeightBelow(
+            containerHeight: geometry.size.height,
+            topOffset: 0
+          )
+          moreMenu(summary, maxHeight: maxHeight)
+            .padding(.trailing, 16)
+            .offset(y: -8)
+            .opacity(menuHidden ? 0 : 1)
+            .allowsHitTesting(!menuHidden)
+            .accessibilityHidden(menuHidden)
+            .frame(maxWidth: .infinity, alignment: .topTrailing)
+        }
+        .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
       }
     }
     .onChange(of: host.state.isConnected) { _, connected in
@@ -841,8 +848,8 @@ struct ArtifactViewer: View {
   /// More (`.menu`): a page's Desktop view, Open in Safari while it is published, its exports, and
   /// Move to Recently deleted; in Recently deleted, Restore alone. Rename and its session stay in a
   /// card's long press.
-  private func moreMenu(_ summary: ArtifactSummary) -> some View {
-    MenuCard {
+  private func moreMenu(_ summary: ArtifactSummary, maxHeight: CGFloat?) -> some View {
+    MenuCard(maxHeight: maxHeight) {
       if summary.deletedAt != nil {
         MenuButton(title: Text("Restore")) {
           closeMenu()

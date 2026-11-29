@@ -52,21 +52,29 @@ struct ComputerMenuLayer: View {
 
   var body: some View {
     let menu = app.computerMenu
-    ZStack(alignment: .topLeading) {
-      if menu.open {
-        Color.black.opacity(scheme == .dark ? 0.4 : 0.12)
-          .contentShape(Rectangle())
-          .onTapGesture { menu.close() }
-          .accessibilityHidden(true)
-          .transition(.opacity)
-        ComputerMenuCard()
-          .frame(maxWidth: 420)
-          .padding(.top, menu.anchor.maxY + 6)
-          .padding(.horizontal, 16)
-          .transition(.scale(scale: 0.92, anchor: .topLeading).combined(with: .opacity))
+    GeometryReader { geometry in
+      let topOffset = menu.anchor.maxY + 6
+      let maxHeight = FloatingMenuLayout.maxHeightBelow(
+        containerHeight: geometry.size.height,
+        topOffset: topOffset,
+        bottomInset: geometry.safeAreaInsets.bottom
+      )
+      ZStack(alignment: .topLeading) {
+        if menu.open {
+          Color.black.opacity(scheme == .dark ? 0.4 : 0.12)
+            .contentShape(Rectangle())
+            .onTapGesture { menu.close() }
+            .accessibilityHidden(true)
+            .transition(.opacity)
+          ComputerMenuCard(maxHeight: maxHeight)
+            .frame(maxWidth: 420)
+            .padding(.top, topOffset)
+            .padding(.horizontal, 16)
+            .transition(.scale(scale: 0.92, anchor: .topLeading).combined(with: .opacity))
+        }
       }
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .ignoresSafeArea()
     .allowsHitTesting(menu.open)
   }
@@ -75,58 +83,87 @@ struct ComputerMenuLayer: View {
 /// The card (`.a-card`): All computers, each computer with its logo on a tile, its connection and
 /// what runs and waits there, the check at the chosen row's end; Manage and Add a computer below.
 private struct ComputerMenuCard: View {
+  let maxHeight: CGFloat
   @Environment(AppModel.self) private var app
-  private let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+  private static let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+
+  init(maxHeight: CGFloat) {
+    self.maxHeight = maxHeight
+  }
 
   var body: some View {
     let menu = app.computerMenu
-    let all = app.hosts.map(\.homeCounts)
-    VStack(spacing: 0) {
-      ComputerMenuRow(
-        row: .all, on: app.hostFilter == nil, dim: false,
-        needs: all.reduce(0) { $0 + $1.needs }, running: all.reduce(0) { $0 + $1.running }
-      ) {
-        Image(icon: .layers).font(Typography.icon(19))
-      } title: {
-        Text("All computers")
-      } line: {
-        if !app.hosts.isEmpty {
-          Text("\(app.hosts.count { $0.signal == .online }) of \(app.hosts.count) online")
-        }
-      }
-      ForEach(app.hosts, id: \.id) { host in
-        let counts = host.homeCounts
-        ComputerMenuRow(
-          row: .host(host.id), on: app.hostFilter == host.id, dim: host.signal == .offline,
-          needs: counts.needs, running: counts.running
-        ) {
-          HostIcon(host.info, size: 18, relativeTo: .body)
-        } title: {
-          Text(verbatim: host.displayName)
-        } line: {
-          HStack(spacing: 5) {
-            ConnectionMark(signal: host.signal, size: 7)
-            Text(verbatim: host.homeConnection)
+    let pinFooter = FloatingMenuLayout.keepsPinnedChrome(
+      cardMaxHeight: maxHeight,
+      fixedChromeHeight: 62
+    )
+    let selectedID = app.hostFilter ?? ""
+    MenuMaxHeightCapLayout(maxHeight: maxHeight) {
+      VStack(spacing: 0) {
+        if pinFooter {
+          MenuAdaptiveScroll(scrollToID: selectedID) { hostRows }
+          footerRows
+        } else {
+          MenuAdaptiveScroll(scrollToID: selectedID) {
+            hostRows
+            footerRows
           }
         }
       }
-      Rectangle().fill(Palette.line).frame(height: 0.5).padding(.vertical, 6).padding(.horizontal, 12)
-      HStack(spacing: 6) {
-        ComputerMenuFootButton(row: .manage, icon: .computer, title: Text("Manage"))
-        ComputerMenuFootButton(row: .add, icon: .plus, title: Text("Add a computer"))
-      }
-      .padding(.horizontal, 4)
-      .padding(.top, 4)
-      .padding(.bottom, 2)
+      .padding(6)
     }
-    .padding(6)
-    .background(Palette.raised, in: shape)
-    .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
+    .background(Palette.raised, in: Self.shape)
+    .overlay(Self.shape.strokeBorder(Palette.line, lineWidth: 0.5))
     .shadow(color: .black.opacity(0.2), radius: 28, y: 16)
     .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
     .accessibilityElement(children: .contain)
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { menu.close() }
+  }
+
+  @ViewBuilder private var hostRows: some View {
+    let all = app.hosts.map(\.homeCounts)
+    ComputerMenuRow(
+      row: .all, on: app.hostFilter == nil, dim: false,
+      needs: all.reduce(0) { $0 + $1.needs }, running: all.reduce(0) { $0 + $1.running }
+    ) {
+      Image(icon: .layers).font(Typography.icon(19))
+    } title: {
+      Text("All computers")
+    } line: {
+      if !app.hosts.isEmpty {
+        Text("\(app.hosts.count { $0.signal == .online }) of \(app.hosts.count) online")
+      }
+    }
+    .id("")
+    ForEach(app.hosts, id: \.id) { host in
+      let counts = host.homeCounts
+      ComputerMenuRow(
+        row: .host(host.id), on: app.hostFilter == host.id, dim: host.signal == .offline,
+        needs: counts.needs, running: counts.running
+      ) {
+        HostIcon(host.info, size: 18, relativeTo: .body)
+      } title: {
+        Text(verbatim: host.displayName)
+      } line: {
+        HStack(spacing: 5) {
+          ConnectionMark(signal: host.signal, size: 7)
+          Text(verbatim: host.homeConnection)
+        }
+      }
+      .id(host.id)
+    }
+  }
+
+  @ViewBuilder private var footerRows: some View {
+    Rectangle().fill(Palette.line).frame(height: 0.5).padding(.vertical, 6).padding(.horizontal, 12)
+    HStack(spacing: 6) {
+      ComputerMenuFootButton(row: .manage, icon: .computer, title: Text("Manage"))
+      ComputerMenuFootButton(row: .add, icon: .plus, title: Text("Add a computer"))
+    }
+    .padding(.horizontal, 4)
+    .padding(.top, 4)
+    .padding(.bottom, 2)
   }
 }
 
