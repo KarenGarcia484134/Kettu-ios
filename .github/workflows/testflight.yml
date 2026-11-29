@@ -1,0 +1,269 @@
+name: TestFlight
+
+# Manual dispatch only so pull requests never access signing or App Store Connect secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Marketing version (leave blank to use project MARKETING_VERSION)'
+        required: false
+        type: string
+        default: ''
+      build:
+        description: 'Build number (leave blank to auto-increment from existing v<version>+* tags)'
+        required: false
+        type: string
+        default: ''
+      group:
+        description: 'TestFlight group to distribute to'
+        required: false
+        type: string
+        default: 'Public'
+      notes_en:
+        description: 'What to Test (en-US)'
+        required: false
+        type: string
+        default: ''
+      notes_zh:
+        description: 'What to Test (zh-Hans)'
+        required: false
+        type: string
+        default: ''
+      submit_testflight:
+        description: 'Wait for processing, set What to Test, and submit to TestFlight group'
+        required: false
+        type: boolean
+        default: true
+      skip_tests:
+        description: 'Skip KettuKit unit tests before archiving'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: testflight-release
+  cancel-in-progress: false
+
+jobs:
+  testflight:
+    name: Build & Upload to TestFlight
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Validate required secrets
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=()
+          [ -n "$ASC_KEY_ID" ] || missing+=(ASC_KEY_ID)
+          [ -n "$ASC_ISSUER_ID" ] || missing+=(ASC_ISSUER_ID)
+          [ -n "$ASC_PRIVATE_KEY_P8" ] || missing+=(ASC_PRIVATE_KEY_P8)
+          [ -n "$APPLE_TEAM_ID" ] || missing+=(APPLE_TEAM_ID)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required repository secrets: ${missing[*]}"
+            exit 1
+          fi
+
+      - name: Show the toolchain
+        run: xcodebuild -version && swift --version && node --version
+
+      - name: Resolve version and build number
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUILD: ${{ inputs.build }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_VERSION" ]; then
+            version="$INPUT_VERSION"
+          else
+            version=$(sed -n 's/.*MARKETING_VERSION = \([^;]*\);/\1/p' Kettu.xcodeproj/project.pbxproj | head -n 1)
+          fi
+          if [ -z "$version" ]; then
+            echo "::error::Could not determine MARKETING_VERSION"
+            exit 1
+          fi
+
+          if [ -n "$INPUT_BUILD" ]; then
+            build="$INPUT_BUILD"
+          else
+            max_build=$(git tag -l "v${version}+*" | sed -n "s/^v${version}+\([0-9][0-9]*\)$/\1/p" | sort -n | tail -n 1)
+            build=$(( ${max_build:-0} + 1 ))
+          fi
+
+          tag="v${version}+${build}"
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "::error::Tag ${tag} already exists. Pass a newer build number."
+            exit 1
+          fi
+
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "build=${build}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Preparing TestFlight upload for ${version} (${build}) -> tag ${tag}"
+
+      - name: Test KettuKit
+        if: ${{ !inputs.skip_tests }}
+        run: swift test --package-path Packages/KettuKit --no-parallel
+
+      # SwiftTerm ships a Metal shader, and Xcode 26 and later install the Metal toolchain separately.
+      - name: Install the Metal toolchain
+        run: >-
+          xcodebuild -showComponent MetalToolchain | grep -q 'Status: installed'
+          || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Prepare App Store Connect key and optional signing keychain
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
+          APPLE_DIST_CERT_P12_BASE64: ${{ secrets.APPLE_DIST_CERT_P12_BASE64 }}
+          APPLE_DIST_CERT_PASSWORD: ${{ secrets.APPLE_DIST_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          key_dir="$RUNNER_TEMP/asc"
+          mkdir -p "$key_dir"
+          chmod 700 "$key_dir"
+          key_path="$key_dir/AuthKey_${ASC_KEY_ID}.p8"
+
+          if printf '%s' "$ASC_PRIVATE_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$ASC_PRIVATE_KEY_P8" > "$key_path"
+          else
+            printf '%s' "$ASC_PRIVATE_KEY_P8" | base64 --decode > "$key_path"
+          fi
+          chmod 600 "$key_path"
+          echo "ASC_KEY_PATH=${key_path}" >> "$GITHUB_ENV"
+
+          # Optional P12 certificate import when not using Xcode cloud-managed distribution signing.
+          if [ -n "$APPLE_DIST_CERT_P12_BASE64" ]; then
+            keychain_path="$RUNNER_TEMP/kettu-build.keychain-db"
+            keychain_pass=$(openssl rand -hex 24)
+            p12_path="$RUNNER_TEMP/dist.p12"
+            printf '%s' "$APPLE_DIST_CERT_P12_BASE64" | base64 --decode > "$p12_path"
+
+            security create-keychain -p "$keychain_pass" "$keychain_path"
+            security set-keychain-settings -lut 3600 "$keychain_path"
+            security unlock-keychain -p "$keychain_pass" "$keychain_path"
+            security import "$p12_path" -P "$APPLE_DIST_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path"
+            security set-key-partition-list -S apple-tool:,apple: -k "$keychain_pass" "$keychain_path"
+            security list-keychains -d user -s "$keychain_path" login.keychain-db
+            rm -f "$p12_path"
+            echo "BUILD_KEYCHAIN_PATH=${keychain_path}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Archive and upload to App Store Connect
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD: ${{ steps.meta.outputs.build }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          archive_path="$RUNNER_TEMP/Kettu.xcarchive"
+          export_dir="$RUNNER_TEMP/export"
+          export_plist="$RUNNER_TEMP/ExportOptions.plist"
+
+          cat > "$export_plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>destination</key>
+            <string>upload</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild \
+            -project Kettu.xcodeproj \
+            -scheme Kettu \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$archive_path" \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            archive
+
+          xcodebuild \
+            -exportArchive \
+            -archivePath "$archive_path" \
+            -exportPath "$export_dir" \
+            -exportOptionsPlist "$export_plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Tag uploaded commit
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD: ${{ steps.meta.outputs.build }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "TestFlight ${VERSION} (${BUILD})"
+          git push origin "$TAG"
+
+      - name: Distribute to TestFlight group
+        if: ${{ inputs.submit_testflight }}
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD: ${{ steps.meta.outputs.build }}
+          GROUP: ${{ inputs.group }}
+          NOTES_EN: ${{ inputs.notes_en }}
+          NOTES_ZH: ${{ inputs.notes_zh }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          args=(--group "$GROUP" --version "$VERSION" --build "$BUILD")
+          if [ -n "$NOTES_EN" ]; then
+            printf '%s\n' "$NOTES_EN" > "$RUNNER_TEMP/notes-en.txt"
+            args+=(--notes "en-US=$RUNNER_TEMP/notes-en.txt")
+          fi
+          if [ -n "$NOTES_ZH" ]; then
+            printf '%s\n' "$NOTES_ZH" > "$RUNNER_TEMP/notes-zh.txt"
+            args+=(--notes "zh-Hans=$RUNNER_TEMP/notes-zh.txt")
+          fi
+          node tools/testflight.mjs "${args[@]}"
+
+      - name: Clean up temporary credentials
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/asc" "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/ExportOptions.plist"
+          if [ -n "${BUILD_KEYCHAIN_PATH:-}" ] && [ -f "$BUILD_KEYCHAIN_PATH" ]; then
+            security delete-keychain "$BUILD_KEYCHAIN_PATH" || true
+          fi
