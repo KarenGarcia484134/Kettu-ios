@@ -67,17 +67,40 @@ extension AppModel {
     }
   }
 
-  /// What waits and runs on the hosts, as Home counts it, with what the first requests ask, read
+  /// What waits and runs on the hosts, as Home counts it, with what waiting requests ask, read
   /// from their hosts as Home reads them.
   private func keepSessions(_ file: AppGroupFile<SessionsSnapshot>) async {
     var written = await Self.readFile(file)
     let asks = PendingAsks()
+    var lastNeedsCount = -1
     while !Task.isCancelled {
       let nodes = hosts.filter { !$0.wasRemoved && $0.loaded }.flatMap(\.homeTree)
       let needs = NeedItem.items(nodes.filter(\.needsYou), asks: asks)
-      let sources = needs.prefix(SessionsSnapshot.shown).compactMap { item -> AskSource? in
-        guard case .session(let summary) = item.kind else { return nil }
-        return AskSource(host: item.host, sessionId: summary.id, changedAt: summary.updatedAt)
+      // Fetch details for all waiting sessions (capped at 12) rather than only the first 4 widget
+      // rows so the Live Activity always has `requestId`, `actions`, and `quickOptions`.
+      var sources: [AskSource] = []
+      var seenSessions: Set<SessionRef> = []
+      for host in hosts where !host.wasRemoved && host.loaded {
+        let waitingSessions = host.summaries.values
+          .filter { $0.archivedAt == nil && $0.prepared == nil && $0.permissionCount > 0 }
+          .sorted { $0.updatedAt > $1.updatedAt }
+        for summary in waitingSessions {
+          let ref = SessionRef(hostId: host.id, sessionId: summary.id)
+          if seenSessions.insert(ref).inserted {
+            sources.append(AskSource(host: host, sessionId: summary.id, changedAt: summary.updatedAt))
+          }
+          if sources.count >= 12 { break }
+        }
+        if sources.count >= 12 { break }
+      }
+      if sources.count < 12 {
+        for item in needs.prefix(SessionsSnapshot.shown) {
+          guard case .session(let summary) = item.kind else { continue }
+          let ref = SessionRef(hostId: item.host.id, sessionId: summary.id)
+          if seenSessions.insert(ref).inserted {
+            sources.append(AskSource(host: item.host, sessionId: summary.id, changedAt: summary.updatedAt))
+          }
+        }
       }
       await asks.refresh(sources)
       let activeHosts = hosts.filter { !$0.wasRemoved }
@@ -94,8 +117,9 @@ extension AppModel {
       let finishedToday = nodes.count { node in
         !node.running && !node.needsYou && node.updatedAt >= startOfDay
       }
+      let needsCount = nodes.reduce(0) { $0 + $1.requests }
       let snapshot = SessionsSnapshot(
-        needs: nodes.reduce(0) { $0 + $1.requests }, running: nodes.count(where: \.running),
+        needs: needsCount, running: nodes.count(where: \.running),
         rows: needs.map {
           SessionsSnapshot.Row(
             $0, asks: asks, signingHostId: signingIds[$0.host.id], requireFaceIDToAllow: requireFaceIDToAllow)
@@ -114,8 +138,9 @@ extension AppModel {
           Logger.appGroup.error("Could not write the sessions widget's snapshot: \(error.localizedDescription)")
         }
       }
-      // 复用本轮已拉取的 PendingAsks，同步更新本地灵动岛与锁屏实时活动（零额外网络开销）。
+      // Reuse fetched PendingAsks to update the global Live Activity with zero extra RPCs.
       NotificationsModel.shared.syncLiveActivities(asks: asks)
+      lastNeedsCount = needsCount
       await nextChange {
         for host in hosts {
           _ = host.summaries
@@ -127,7 +152,14 @@ extension AppModel {
           _ = host.wasRemoved
         }
       }
-      // 适当合并高频流式事件，既保持灵动岛响应及时又避免前台毛刺。
+      let nextNeedsCount = hosts.filter { !$0.wasRemoved && $0.loaded }.reduce(0) { sum, host in
+        sum
+          + host.summaries.values.reduce(0) {
+            $0 + ($1.archivedAt == nil && $1.prepared == nil ? $1.permissionCount : 0)
+          }
+      }
+      // Refresh immediately whenever pending requests appear or resolve so approval buttons never lag.
+      if nextNeedsCount != lastNeedsCount { continue }
       try? await Task.sleep(for: .seconds(2))
     }
   }
@@ -268,9 +300,11 @@ extension SessionsSnapshot.Row {
     case .session(let summary):
       let activityText = summary.activity?.displayText
       let planStep = summary.plan?.current?.text
-      let fallbackPhase = Self.runningPhaseText(summary.phase, planAllDone: summary.plan.map { $0.total > 0 && $0.done >= $0.total } ?? false)
+      let fallbackPhase = Self.runningPhaseText(
+        summary.phase, planAllDone: summary.plan.map { $0.total > 0 && $0.done >= $0.total } ?? false)
       let line = (planStep?.isEmpty == false ? planStep : nil) ?? activityText ?? fallbackPhase
-      let isCommand = (planStep == nil || planStep?.isEmpty == true) && summary.activity?.toolKind == .execute && activityText != nil
+      let isCommand =
+        (planStep == nil || planStep?.isEmpty == true) && summary.activity?.toolKind == .execute && activityText != nil
       self.init(
         hostId: node.host.id, itemId: summary.id, title: summary.shownTitle, agentId: summary.agentId, waits: false,
         line: line, since: summary.turnStartedAt ?? summary.updatedAt,

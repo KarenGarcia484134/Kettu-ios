@@ -101,7 +101,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     case .deviceJoined(let device):
       kind = .deviceJoined
       deviceId = device
-    case .withdraw, .waiting, .running, .limit, .activity: return nil
+    case .withdraw, .waiting, .running, .limit, .feedback, .activity: return nil
     }
 
     self.init(

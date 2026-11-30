@@ -4,6 +4,16 @@
     "%@": {
       "shouldTranslate": false
     },
+    "%@ left": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 剩余"
+          }
+        }
+      }
+    },
     "%@ limit reached": {
       "localizations": {
         "zh-Hans": {
@@ -60,6 +70,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "已追踪 %lld 个账号"
+          }
+        }
+      }
+    },
+    "%lld files changed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改动了 %lld 个文件"
           }
         }
       }
@@ -132,6 +152,16 @@
         }
       }
     },
+    "%lld online": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 台在线"
+          }
+        }
+      }
+    },
     "%lld reset available on %@": {
       "localizations": {
         "zh-Hans": {
@@ -172,12 +202,72 @@
         }
       }
     },
+    "+%lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+%lld"
+          }
+        }
+      }
+    },
+    "+%lld more accounts": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另有 %lld 个账号"
+          }
+        }
+      }
+    },
     "+%lld more active": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "另有 %lld 个活跃中"
+          }
+        }
+      }
+    },
+    "+%lld running": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另有 %lld 个运行中"
+          }
+        }
+      }
+    },
+    "1 file changed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改动了 1 个文件"
+          }
+        }
+      }
+    },
+    "1 needs you": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 个等你"
+          }
+        }
+      }
+    },
+    "1 session paused": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 个会话已暂停"
           }
         }
       }
@@ -252,12 +342,42 @@
         }
       }
     },
+    "A session failed · Tap to inspect": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一个会话运行失败 · 点按查看"
+          }
+        }
+      }
+    },
+    "A turn finished · Auto-dismisses in 2m": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一个会话已完成本轮 · 2 分钟后自动收起"
+          }
+        }
+      }
+    },
     "Account": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "账号"
+          }
+        }
+      }
+    },
+    "All %lld steps completed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部 %lld 步已完成"
           }
         }
       }
@@ -292,12 +412,62 @@
         }
       }
     },
+    "All steps done · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部步骤已完成 · %@"
+          }
+        }
+      }
+    },
+    "All steps done · Wrapping up": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部步骤已完成 · 正在收尾"
+          }
+        }
+      }
+    },
+    "Allow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许"
+          }
+        }
+      }
+    },
     "Allow once": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "允许一次"
+          }
+        }
+      }
+    },
+    "Allowed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已允许"
+          }
+        }
+      }
+    },
+    "Allowed once": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已允许一次"
           }
         }
       }
@@ -312,12 +482,92 @@
         }
       }
     },
+    "Answer in Kettu (%lld)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Kettu 回答（共 %lld 题）"
+          }
+        }
+      }
+    },
+    "Automatic": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动切换"
+          }
+        }
+      }
+    },
+    "Choice sent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已提交选择"
+          }
+        }
+      }
+    },
+    "Choose in Kettu": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Kettu 中选择"
+          }
+        }
+      }
+    },
     "Command": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "运行命令"
+          }
+        }
+      }
+    },
+    "Compact bars (3 accounts)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "紧凑进度条（3 账号）"
+          }
+        }
+      }
+    },
+    "Compacting context…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在整理上下文…"
+          }
+        }
+      }
+    },
+    "Computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑"
+          }
+        }
+      }
+    },
+    "Concentric rings (2 accounts)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双环卡片（2 账号）"
           }
         }
       }
@@ -332,12 +582,42 @@
         }
       }
     },
+    "Connect a computer to see live sessions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接电脑后即可在此查看实时会话。"
+          }
+        }
+      }
+    },
+    "Denied": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拒绝"
+          }
+        }
+      }
+    },
     "Deny": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "拒绝"
+          }
+        }
+      }
+    },
+    "Deny permission": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒绝权限"
           }
         }
       }
@@ -362,12 +642,82 @@
         }
       }
     },
+    "Details hidden · Tap to view": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已隐藏详情 · 点按打开查看进度"
+          }
+        }
+      }
+    },
+    "Dismiss": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起"
+          }
+        }
+      }
+    },
+    "Dismiss Live Activity": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起灵动岛"
+          }
+        }
+      }
+    },
+    "Dismiss key": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起标识"
+          }
+        }
+      }
+    },
+    "Display": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示口径"
+          }
+        }
+      }
+    },
+    "Done": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成"
+          }
+        }
+      }
+    },
     "Edit file": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "编辑文件"
+          }
+        }
+      }
+    },
+    "Editing files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在编辑文件"
           }
         }
       }
@@ -412,6 +762,16 @@
         }
       }
     },
+    "Fetching web": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在抓取网页"
+          }
+        }
+      }
+    },
     "Finished": {
       "localizations": {
         "zh-Hans": {
@@ -428,6 +788,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "修复午夜连续天数重置"
+          }
+        }
+      }
+    },
+    "Full": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已满"
+          }
+        }
+      }
+    },
+    "Got it": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "知道了"
+          }
+        }
+      }
+    },
+    "High": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将满"
           }
         }
       }
@@ -452,6 +842,16 @@
         }
       }
     },
+    "Left": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩余"
+          }
+        }
+      }
+    },
     "Limit hit": {
       "localizations": {
         "zh-Hans": {
@@ -462,12 +862,62 @@
         }
       }
     },
+    "Live Activity sync paused": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时活动同步已暂停"
+          }
+        }
+      }
+    },
+    "Live sessions and plan limits together on one card.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一张卡片同时查看实时会话与套餐额度。"
+          }
+        }
+      }
+    },
+    "Lock Screen details hidden · Tap to open Kettu": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已隐藏锁屏详情 · 点按打开 Kettu 查看并处理"
+          }
+        }
+      }
+    },
+    "Medium layout": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中号布局"
+          }
+        }
+      }
+    },
     "Monthly": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "每月"
+          }
+        }
+      }
+    },
+    "Moving to next step": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在推进下一步"
           }
         }
       }
@@ -502,12 +952,32 @@
         }
       }
     },
+    "No host update for 30m. Live timer paused to avoid stale status.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超过 30 分钟未收到主机新状态，已停止计时以防误导。"
+          }
+        }
+      }
+    },
     "No plan limits yet": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "还没有套餐限额"
+          }
+        }
+      }
+    },
+    "No update from host for 30m. Dismiss now or open Kettu to resync.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机超过 30 分钟未送达新状态，已停止计时。可一键收起或打开 Kettu 重新同步。"
           }
         }
       }
@@ -538,6 +1008,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "刚刚"
+          }
+        }
+      }
+    },
+    "OK": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空闲"
           }
         }
       }
@@ -592,6 +1072,16 @@
         }
       }
     },
+    "Open to allow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开以允许"
+          }
+        }
+      }
+    },
     "Open to answer": {
       "localizations": {
         "zh-Hans": {
@@ -612,12 +1102,52 @@
         }
       }
     },
+    "Overview": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "综合总控"
+          }
+        }
+      }
+    },
+    "PLAN LIMITS": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "套餐额度"
+          }
+        }
+      }
+    },
+    "Pick a computer filter and how plan limits are displayed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择电脑筛选与套餐额度展示口径。"
+          }
+        }
+      }
+    },
     "Pick the account it shows, or leave it on the tightest.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "选择要显示的账号，或者留空，显示最紧张的那个。"
+          }
+        }
+      }
+    },
+    "Pick the account, display mode, and layout style.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择账号、显示口径与布局方式。"
           }
         }
       }
@@ -652,12 +1182,72 @@
         }
       }
     },
+    "Question": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提问"
+          }
+        }
+      }
+    },
+    "Question (%lld)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提问（%lld 项）"
+          }
+        }
+      }
+    },
+    "RUN": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行"
+          }
+        }
+      }
+    },
     "Read %@": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "读取于 %@"
+          }
+        }
+      }
+    },
+    "Reading files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取文件"
+          }
+        }
+      }
+    },
+    "Recommended": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推荐"
+          }
+        }
+      }
+    },
+    "Remaining": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩余"
           }
         }
       }
@@ -742,6 +1332,56 @@
         }
       }
     },
+    "Running command": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在执行命令"
+          }
+        }
+      }
+    },
+    "Running session": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话运行中"
+          }
+        }
+      }
+    },
+    "Searching codebase": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在搜索代码"
+          }
+        }
+      }
+    },
+    "Sending…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送中…"
+          }
+        }
+      }
+    },
+    "Sent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已发送"
+          }
+        }
+      }
+    },
     "Session": {
       "localizations": {
         "zh-Hans": {
@@ -752,12 +1392,42 @@
         }
       }
     },
+    "Session failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行失败"
+          }
+        }
+      }
+    },
+    "Session running · Details hidden": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话正在电脑上运行 · 详情已隐藏"
+          }
+        }
+      }
+    },
     "Sessions": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "会话"
+          }
+        }
+      }
+    },
+    "Show all computers or pick a specific computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示全部电脑，或固定某一台电脑。"
           }
         }
       }
@@ -778,6 +1448,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "加速同步任务"
+          }
+        }
+      }
+    },
+    "Stale": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "状态待刷新"
+          }
+        }
+      }
+    },
+    "Sync in Kettu": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Kettu 同步"
+          }
+        }
+      }
+    },
+    "Sync paused": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步暂停"
           }
         }
       }
@@ -812,12 +1512,32 @@
         }
       }
     },
+    "Thinking…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在思考…"
+          }
+        }
+      }
+    },
     "Turn failed": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "本轮执行失败"
+          }
+        }
+      }
+    },
+    "Turn finished": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成本轮"
           }
         }
       }
@@ -832,12 +1552,42 @@
         }
       }
     },
+    "Used": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已用"
+          }
+        }
+      }
+    },
+    "View all %lld options": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看全部 %lld 个选项"
+          }
+        }
+      }
+    },
     "Waiting %@": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "已等待 %@"
+          }
+        }
+      }
+    },
+    "Waiting for background task": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待后台任务"
           }
         }
       }
@@ -868,6 +1618,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "用时 %@"
+          }
+        }
+      }
+    },
+    "Working…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在处理…"
+          }
+        }
+      }
+    },
+    "Wrapping up": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收尾中"
+          }
+        }
+      }
+    },
+    "Wrapping up…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在收尾…"
+          }
+        }
+      }
+    },
+    "Writing reply…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在撰写回复…"
           }
         }
       }
@@ -968,496 +1758,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "每年"
-          }
-        }
-      }
-    },
-    "Question": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "提问"
-          }
-        }
-      }
-    },
-    "Recommended": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "推荐"
-          }
-        }
-      }
-    },
-    "Choose in Kettu": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在 Kettu 中选择"
-          }
-        }
-      }
-    },
-    "Answer in Kettu (%lld)": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开 Kettu 回答（共 %lld 题）"
-          }
-        }
-      }
-    },
-    "View all %lld options": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "查看全部 %lld 个选项"
-          }
-        }
-      }
-    },
-    "Display": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "显示口径"
-          }
-        }
-      }
-    },
-    "Used": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已用"
-          }
-        }
-      }
-    },
-    "Remaining": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "剩余"
-          }
-        }
-      }
-    },
-    "Left": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "剩余"
-          }
-        }
-      }
-    },
-    "Medium layout": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "中号布局"
-          }
-        }
-      }
-    },
-    "Automatic": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自动切换"
-          }
-        }
-      }
-    },
-    "Concentric rings (2 accounts)": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "双环卡片（2 账号）"
-          }
-        }
-      }
-    },
-    "Compact bars (3 accounts)": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "紧凑进度条（3 账号）"
-          }
-        }
-      }
-    },
-    "Computer": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "电脑"
-          }
-        }
-      }
-    },
-    "Pick the account, display mode, and layout style.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择账号、显示口径与布局方式。"
-          }
-        }
-      }
-    },
-    "Show all computers or pick a specific computer.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "显示全部电脑，或固定某一台电脑。"
-          }
-        }
-      }
-    },
-    "Overview": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "综合总控"
-          }
-        }
-      }
-    },
-    "Live sessions and plan limits together on one card.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "一张卡片同时查看实时会话与套餐额度。"
-          }
-        }
-      }
-    },
-    "Pick a computer filter and how plan limits are displayed.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择电脑筛选与套餐额度展示口径。"
-          }
-        }
-      }
-    },
-    "PLAN LIMITS": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "套餐额度"
-          }
-        }
-      }
-    },
-    "Full": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已满"
-          }
-        }
-      }
-    },
-    "High": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "将满"
-          }
-        }
-      }
-    },
-    "%@ left": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 剩余"
-          }
-        }
-      }
-    },
-    "+%lld more accounts": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "另有 %lld 个账号"
-          }
-        }
-      }
-    },
-    "+%lld": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "+%lld"
-          }
-        }
-      }
-    },
-    "Allow": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "允许"
-          }
-        }
-      }
-    },
-    "Question (%lld)": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "提问（%lld 项）"
-          }
-        }
-      }
-    },
-    "Connect a computer to see live sessions.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接电脑后即可在此查看实时会话。"
-          }
-        }
-      }
-    },
-    "%lld online": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld 台在线"
-          }
-        }
-      }
-    },
-    "OK": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "空闲"
-          }
-        }
-      }
-    },
-    "RUN": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "运行"
-          }
-        }
-      }
-    },
-    "Thinking…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在思考…"
-          }
-        }
-      }
-    },
-    "Writing reply…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在撰写回复…"
-          }
-        }
-      }
-    },
-    "Running command": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在执行命令"
-          }
-        }
-      }
-    },
-    "Editing files": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在编辑文件"
-          }
-        }
-      }
-    },
-    "Reading files": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在读取文件"
-          }
-        }
-      }
-    },
-    "Searching codebase": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在搜索代码"
-          }
-        }
-      }
-    },
-    "Fetching web": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在抓取网页"
-          }
-        }
-      }
-    },
-    "Compacting context…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在整理上下文…"
-          }
-        }
-      }
-    },
-    "Waiting for background task": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "等待后台任务"
-          }
-        }
-      }
-    },
-    "Working…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在处理…"
-          }
-        }
-      }
-    },
-    "All steps done · %@": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全部步骤已完成 · %@"
-          }
-        }
-      }
-    },
-    "All steps done · Wrapping up": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全部步骤已完成 · 正在收尾"
-          }
-        }
-      }
-    },
-    "Moving to next step": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在推进下一步"
-          }
-        }
-      }
-    },
-    "+%lld running": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "另有 %lld 个运行中"
-          }
-        }
-      }
-    },
-    "Wrapping up…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在收尾…"
-          }
-        }
-      }
-    },
-    "All %lld steps completed": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "全部 %lld 步已完成"
-          }
-        }
-      }
-    },
-    "Wrapping up": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "收尾中"
-          }
-        }
-      }
-    },
-    "Done": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已完成"
           }
         }
       }

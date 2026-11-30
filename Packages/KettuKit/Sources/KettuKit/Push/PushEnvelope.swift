@@ -84,14 +84,29 @@ public enum Push {
 /// Opens what hosts send this device: the envelopes of its notifications and of its Live
 /// Activity's state, each checked against the key of the host it names.
 public struct PushOpener: Sendable {
+  /// Primary X25519 key pair used first when opening envelopes.
   public let deviceKey: NoiseKeyPair
+  /// Additional candidate X25519 key pairs tried if `deviceKey` does not open the envelope.
+  public let additionalKeys: [NoiseKeyPair]
+  /// Optional lazy fallback key provider invoked only when all eager keys fail AEAD decryption.
+  /// Allows Live Activity extensions to avoid touching Keychain/securityd on modern hosts while
+  /// remaining compatible with legacy hosts that still seal to the primary device key.
+  private let fallbackKeyProvider: (@Sendable () -> NoiseKeyPair?)?
   /// The Ed25519 keys of the hosts this device knows, by their ids.
   public let hostKeys: [String: Data]
   /// Whether failure reason codes are persisted to the App Group diagnostic log.
   public let recordDiagnostics: Bool
 
-  public init(deviceKey: NoiseKeyPair, hostKeys: [String: Data], recordDiagnostics: Bool = false) {
+  public init(
+    deviceKey: NoiseKeyPair,
+    additionalKeys: [NoiseKeyPair] = [],
+    fallbackKeyProvider: (@Sendable () -> NoiseKeyPair?)? = nil,
+    hostKeys: [String: Data],
+    recordDiagnostics: Bool = false
+  ) {
     self.deviceKey = deviceKey
+    self.additionalKeys = additionalKeys
+    self.fallbackKeyProvider = fallbackKeyProvider
     self.hostKeys = hostKeys
     self.recordDiagnostics = recordDiagnostics
   }
@@ -99,6 +114,23 @@ public struct PushOpener: Sendable {
   private func recordFailure(_ code: String) {
     guard recordDiagnostics else { return }
     PushDiagnostics.record(code: code)
+  }
+
+  private func decrypt(_ envelope: Data) -> Push.Opened? {
+    if let opened = Push.open(envelope, device: deviceKey) {
+      return opened
+    }
+    for key in additionalKeys where key.publicKey != deviceKey.publicKey {
+      if let opened = Push.open(envelope, device: key) {
+        return opened
+      }
+    }
+    if let fallback = fallbackKeyProvider?(), fallback.publicKey != deviceKey.publicKey {
+      if let opened = Push.open(envelope, device: fallback) {
+        return opened
+      }
+    }
+    return nil
   }
 
   /// The content of an envelope in base64url, as a push carries it; nil when it is not sealed to
@@ -109,7 +141,7 @@ public struct PushOpener: Sendable {
       recordFailure("bad-base64")
       return nil
     }
-    guard let opened = Push.open(envelope, device: deviceKey) else {
+    guard let opened = decrypt(envelope) else {
       Logger.push.error("PushOpener failed: AEAD decrypt failed for device key")
       recordFailure("aead-fail")
       return nil

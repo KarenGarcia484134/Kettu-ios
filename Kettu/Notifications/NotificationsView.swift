@@ -75,8 +75,22 @@ struct NotificationsView: View {
         Toggle(isOn: $notifications.liveActivity) {
           TwoLineLabel(
             title: Text("Live Activity"),
-            note: Text("Running sessions, requests and limits on the Lock Screen and Dynamic Island"),
+            note: Text("Show live status on the Lock Screen and Dynamic Island"),
             icon: .activity)
+        }
+        if notifications.liveActivity {
+          Picker(selection: $notifications.liveActivityProgress) {
+            Text("All activity").tag(true)
+            Text("Needs you only").tag(false)
+          } label: {
+            TwoLineLabel(
+              title: Text("Show on Dynamic Island"),
+              note: notifications.liveActivityProgress
+                ? Text("Approvals, running progress, finished turns and limits")
+                : Text("Only waiting requests and errors"),
+              icon: .sliders)
+          }
+          .pickerStyle(.menu)
         }
         Toggle(isOn: $notifications.showDetails) {
           TwoLineLabel(

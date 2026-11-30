@@ -24,27 +24,34 @@ public struct LocalActivitySnapshot: Codable, Hashable, Sendable {
   /// Number of recently replaced entries kept per host so in-flight ActivityKit transitions
   /// rendering the prior state token still resolve cleanly.
   public static let maxPreviousEntries = 8
+  /// Default retention window for user-dismissed terminal state keys (error/ended/limit).
+  public static let dismissRetention: TimeInterval = 45 * 60
 
   public var entries: [String: LocalActivityEntry]
   /// Recently replaced entries per host, newest first.
   public var previous: [String: [LocalActivityEntry]]
+  /// User-dismissed terminal state keys mapped to expiration dates so sync loops do not re-open them.
+  public var dismissedKeys: [String: Date]
 
   private enum CodingKeys: String, CodingKey {
-    case entries, previous
+    case entries, previous, dismissedKeys
   }
 
   public init(
     entries: [String: LocalActivityEntry] = [:],
-    previous: [String: [LocalActivityEntry]] = [:]
+    previous: [String: [LocalActivityEntry]] = [:],
+    dismissedKeys: [String: Date] = [:]
   ) {
     self.entries = entries
     self.previous = previous
+    self.dismissedKeys = dismissedKeys
   }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     entries = try container.decodeIfPresent([String: LocalActivityEntry].self, forKey: .entries) ?? [:]
     previous = try container.decodeIfPresent([String: [LocalActivityEntry]].self, forKey: .previous) ?? [:]
+    dismissedKeys = try container.decodeIfPresent([String: Date].self, forKey: .dismissedKeys) ?? [:]
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -53,6 +60,27 @@ public struct LocalActivitySnapshot: Codable, Hashable, Sendable {
     if !previous.isEmpty {
       try container.encode(previous, forKey: .previous)
     }
+    if !dismissedKeys.isEmpty {
+      try container.encode(dismissedKeys, forKey: .dismissedKeys)
+    }
+  }
+
+  /// Records a terminal state key as explicitly dismissed by the user until `now + ttl`.
+  public mutating func markDismissed(_ key: String, now: Date = .now, ttl: TimeInterval = dismissRetention) {
+    guard !key.isEmpty else { return }
+    pruneDismissed(now: now)
+    dismissedKeys[key] = now.addingTimeInterval(ttl)
+  }
+
+  /// Whether `key` is still within its user-dismissed suppression window.
+  public func isDismissed(_ key: String, now: Date = .now) -> Bool {
+    guard let expiry = dismissedKeys[key] else { return false }
+    return expiry > now
+  }
+
+  /// Removes expired dismiss markers.
+  public mutating func pruneDismissed(now: Date = .now) {
+    dismissedKeys = dismissedKeys.filter { $0.value > now }
   }
 
   /// Replaces the current entry for `hostId` while retaining recent prior tokens for in-flight

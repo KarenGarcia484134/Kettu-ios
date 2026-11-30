@@ -666,6 +666,160 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
     #expect(ring.entries.first?.code == "c6")
     #expect(ring.entries.last?.code == "c\(PushDiagnostics.maxEntries + 5)")
   }
+
+  @Test func liveActivityKeyStorePersistsInAppGroupAndOpensWithoutTouchingKeychain() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "kettu-live-key-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+
+    let keyStore = LiveActivityKeyStore(folder: { folder })
+    #expect(keyStore.existingKey() == nil)
+    let created = try keyStore.key()
+    #expect(keyStore.publicKeyBase64URL == created.publicKey.base64URL)
+
+    // Reloading from disk in a fresh store (simulating KettuWidgets) returns the exact key with zero Keychain calls.
+    let widgetStore = LiveActivityKeyStore(folder: { folder })
+    let loaded = try #require(widgetStore.existingKey())
+    #expect(loaded.publicKey == created.publicKey)
+
+    // A Poisoned SecretStore that always throws -25291 simulates iOS 27's blocked securityd sandbox.
+    struct BlockedKeychain: SecretStore {
+      func read(account: String) throws -> Data? { throw KeychainError(status: -25291) }
+      func add(_ secret: Data, account: String) throws -> Data { throw KeychainError(status: -25291) }
+      func write(_ secret: Data, account: String) throws { throw KeychainError(status: -25291) }
+      func delete(account: String) throws { throw KeychainError(status: -25291) }
+    }
+    let blockedDeviceKeys = DeviceKeyStore(store: BlockedKeychain())
+    let hostSigning = Curve25519.Signing.PrivateKey()
+    let hostPub = Data(hostSigning.publicKey.rawRepresentation)
+    let hostId = Relay.hostId(publicKey: hostPub)
+    try AppGroupFile.pushHosts(in: folder).write(
+      PushHosts(hosts: [.init(id: hostId, key: hostPub, appId: "host-a", name: "MacBook Pro", platform: "darwin")]))
+
+    // Seal a Live Activity payload specifically to the dedicated Live Activity key.
+    let payload: JSONValue = [
+      "v": 1, "host": .string(hostId), "hostName": "MacBook Pro", "at": 1_795_800_000_000, "tag": "activity",
+      "kind": "waiting", "count": 2, "sessionId": "s-1", "title": "Deploy", "body": "Run pnpm test",
+    ]
+    let sealed = try Self.seal(payload, to: created.publicKey, signedBy: hostSigning)
+
+    let opener = try #require(
+      PushOpener.sharedForLiveActivity(liveKeys: widgetStore, deviceKeys: blockedDeviceKeys, folder: folder))
+    let opened = try #require(opener.open(sealed))
+    let shown = LiveActivityShown(opened)
+    #expect(shown.kind == .requests)
+    #expect(shown.count == 2)
+    #expect(shown.title == "Deploy")
+  }
+
+  @Test func planGlobalEnforcesSingleAuthoritativeActivityAcrossHosts() {
+    let now = Date(timeIntervalSince1970: 1_795_800_000)
+    var snapshot = LocalActivitySnapshot()
+    let payloadA: JSONValue = [
+      "v": 1, "host": .string(Relay.hostId(publicKey: Data("host-a".utf8))), "hostName": "Mac", "at": 1_000,
+      "tag": "local", "kind": "waiting", "count": 1, "sessionId": "s-a",
+    ]
+    let payloadB: JSONValue = [
+      "v": 1, "host": .string(Relay.hostId(publicKey: Data("host-b".utf8))), "hostName": "Linux", "at": 1_000,
+      "tag": "local", "kind": "running", "sessionId": "s-b",
+    ]
+    snapshot.set(
+      LocalActivityEntry(token: "t-a", appHostId: "host-a", platform: "darwin", payload: payloadA), for: "host-a")
+    snapshot.set(
+      LocalActivityEntry(token: "t-b", appHostId: "host-b", platform: "linux", payload: payloadB), for: "host-b")
+
+    let activities: [LiveActivityDescriptor] = [
+      LiveActivityDescriptor(
+        id: "act-a-old", owner: .host("host-a"),
+        stateSealed: LocalActivitySnapshot.stateMarker(hostId: "host-a", token: "t-a"),
+        staleDate: now.addingTimeInterval(600)),
+      LiveActivityDescriptor(
+        id: "act-a-new", owner: .host("host-a"),
+        stateSealed: LocalActivitySnapshot.stateMarker(hostId: "host-a", token: "t-a"),
+        staleDate: now.addingTimeInterval(600)),
+      LiveActivityDescriptor(
+        id: "act-b", owner: .host("host-b"),
+        stateSealed: LocalActivitySnapshot.stateMarker(hostId: "host-b", token: "t-b"),
+        staleDate: now.addingTimeInterval(600)),
+      LiveActivityDescriptor(id: "act-orphan", owner: .nobody, stateSealed: "broken", staleDate: nil),
+    ]
+
+    let plan = LiveActivityReconciler.planGlobal(
+      activities: activities,
+      winningHostId: "host-a",
+      liveHostIds: ["host-a", "host-b"],
+      activeHostIds: ["host-a", "host-b"],
+      snapshot: snapshot,
+      opener: nil,
+      enabled: true,
+      now: now)
+
+    #expect(plan.primary?.id == "act-a-new")
+    #expect(plan.idsToEnd == ["act-a-old", "act-b", "act-orphan"])
+    #expect(plan.snapshotHostIdsToPrune == ["host-b"])
+
+    // When no host needs an activity and all hosts are live, every activity ends.
+    let idlePlan = LiveActivityReconciler.planGlobal(
+      activities: activities,
+      winningHostId: nil,
+      liveHostIds: ["host-a", "host-b"],
+      activeHostIds: ["host-a", "host-b"],
+      snapshot: snapshot,
+      opener: nil,
+      enabled: true,
+      now: now)
+    #expect(idlePlan.primary == nil)
+    #expect(idlePlan.idsToEnd == ["act-a-old", "act-a-new", "act-b", "act-orphan"])
+    #expect(idlePlan.snapshotHostIdsToPrune == ["host-a", "host-b"])
+  }
+
+  @Test func decodesFeedbackDenyOnlyRedactedAndDismissedKeys() throws {
+    let host = Relay.hostId(publicKey: Data("host-f".utf8))
+    let faceIdPayload: JSONValue = [
+      "v": 1, "host": .string(host), "hostName": "MacBook Pro", "at": 1_000, "tag": "local",
+      "kind": "waiting", "count": 1, "sessionId": "s-1", "requestId": "r-1",
+      "title": "Prod DB", "body": "Run psql", "requireFaceIDToAllow": true,
+      "denyOnly": ["optionId": "reject-once", "label": "Deny"],
+    ]
+    let faceIdShown = LiveActivityShown(PushContent(localJSON: faceIdPayload))
+    #expect(faceIdShown.kind == .requests)
+    #expect(faceIdShown.facts.requireFaceIDToAllow)
+    #expect(faceIdShown.answer?.allow == nil)
+    #expect(faceIdShown.answer?.deny == "reject-once")
+
+    let feedbackPayload: JSONValue = [
+      "v": 1, "host": .string(host), "hostName": "MacBook Pro", "at": 1_000, "tag": "local",
+      "kind": "feedback", "tone": "allow", "title": "Allowed once", "body": "pnpm test",
+      "feedbackPill": "Sent", "feedbackSubnote": "1 more waiting",
+    ]
+    let feedbackShown = LiveActivityShown(PushContent(localJSON: feedbackPayload))
+    #expect(feedbackShown.kind == .feedback)
+    #expect(feedbackShown.feedbackTone == "allow")
+    #expect(feedbackShown.hasContent)
+    #expect(feedbackShown.facts.feedbackPill == "Sent")
+    #expect(feedbackShown.facts.feedbackSubnote == "1 more waiting")
+
+    var snap = LocalActivitySnapshot()
+    let now = Date(timeIntervalSince1970: 1_795_800_000)
+    snap.markDismissed("error:host-a:s-1:100", now: now, ttl: 60)
+    #expect(snap.isDismissed("error:host-a:s-1:100", now: now.addingTimeInterval(30)))
+    #expect(!snap.isDismissed("error:host-a:s-1:100", now: now.addingTimeInterval(61)))
+  }
+
+  private static func seal(
+    _ content: JSONValue, to devicePublicKey: Data, signedBy hostKey: Curve25519.Signing.PrivateKey
+  ) throws -> String {
+    let body = try JSONEncoder().encode(content)
+    let ephemeral = NoiseKeyPair()
+    let signed = Push.signedText(device: devicePublicKey, ephemeral: ephemeral.publicKey, body: body)
+    let signature = try hostKey.signature(for: signed)
+    let remotePub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: devicePublicKey)
+    let shared = try ephemeral.privateKey.sharedSecretFromKeyAgreement(with: remotePub).withUnsafeBytes { Data($0) }
+    let (key, nonce) = Push.keys(shared: shared, ephemeral: ephemeral.publicKey, device: devicePublicKey)
+    let header = Data([Push.sealVersion]) + ephemeral.publicKey
+    let box = try AES.GCM.seal(
+      signature + body, using: key, nonce: AES.GCM.Nonce(data: nonce), authenticating: header)
+    return (header + box.ciphertext + box.tag).base64URL
+  }
 }
 
 @Suite struct SessionsWidgetSnapshot {

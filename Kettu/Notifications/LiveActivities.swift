@@ -4,9 +4,13 @@ import KettuKit
 import UIKit
 import os
 
-/// Desired local Live Activity state with stable full and urgent fingerprints to skip redundant
+/// Desired global Live Activity state with stable full and urgent fingerprints to skip redundant
 /// disk/ActivityKit writes and throttle minor in-flight running updates.
 struct LocalActivityDraft: Equatable {
+  /// Priority rank used for global cross-host arbitration (smaller = higher priority).
+  var priority: Int
+  /// Sort timestamp (ms) used to break ties within the same priority tier (newer wins).
+  var sortTimestamp: Double
   var appHostId: String
   var platform: String?
   /// Stable full payload fingerprint excluding volatile timestamps (`at`).
@@ -17,22 +21,26 @@ struct LocalActivityDraft: Equatable {
   var isRunning: Bool
   /// Full v=1 payload JSON written to the App Group container for the Widget Extension.
   var payload: JSONValue
-  /// Optional expiry date (for example, 2 minutes after a turn finishes).
+  /// Explicit expiry date bounding the activity lifetime so stale cards never tick indefinitely.
   var staleDate: Date?
+  /// Optional dismiss key for terminal states (`error`, `ended`, `limit`).
+  var dismissKey: String?
 }
 
-/// Coordinates remote push-to-start and app-driven local Live Activities:
-/// - Observes `pushToStartTokenUpdates`, per-activity `pushTokenUpdates`, and `contentUpdates`
-///   so hosts can seamlessly take over updates and endings via APNs once the app is suspended,
-///   while empty or expired states are immediately dismissed instead of lingering on the island.
-/// - Reconciles local and remote activities across hosts, preserves recent local tokens across
-///   in-flight transitions, throttles minor local running updates, and ends stale/empty/orphaned
-///   activities before pruning local snapshots.
+/// Coordinates a single global authoritative Kettu Live Activity on this iPhone:
+/// - Enforces at most ONE active Live Activity across all paired hosts, always displaying the
+///   highest-priority state globally (`waiting > error > running > ended > limit`).
+/// - Uses `PushOpener.sharedForLiveActivity()` (backed by `LiveActivityKeyStore` in the App Group)
+///   so reconciliation never touches `securityd` / Keychain.
+/// - Hands off cleanly between foreground local writes and background APNs updates without
+///   dual-write races, supports instant 1.2s optimistic feedback on interactive taps, and provides
+///   one-tap immediate dismissal with suppression persistence.
 @MainActor
 final class LiveActivities {
   private typealias Waiting = Activity<WaitingRequestsAttributes>
 
   private struct AppliedState {
+    var hostId: String
     var fingerprint: JSONValue
     var urgentFingerprint: JSONValue
     var appliedAt: Date
@@ -40,14 +48,18 @@ final class LiveActivities {
 
   private(set) var startToken: String?
   private var tokenTracker = LiveActivityTokenTracker()
+  /// The single host currently owning the active global Live Activity, if any.
+  private var authoritativeHostId: String?
   private var followed: Set<String> = []
   /// Activity ids created locally by this process so `activityUpdates` does not double-reconcile them.
   private var localActivityIds: Set<String> = []
   private var changed: () -> Void = {}
   private var onActivityUpdate: () -> Void = {}
-  /// Most recent local state applied per host to deduplicate and throttle ActivityKit updates.
-  private var lastApplied: [String: AppliedState] = [:]
-  /// Serializes local sync and end operations so App Group writes and ActivityKit calls never race.
+  /// Most recent local state applied to the global activity to deduplicate and throttle updates.
+  private var lastApplied: AppliedState?
+  /// True once the app has written its final background handover state and yielded writes to APNs.
+  private var backgroundHandoverActive = false
+  /// Serializes local sync, feedback, and end operations so App Group writes and ActivityKit never race.
   private var syncTask: Task<Void, Never>?
   /// Wakes reconciliation when the earliest future `staleDate` passes.
   private var expiryTask: Task<Void, Never>?
@@ -58,8 +70,6 @@ final class LiveActivities {
   func start(changed: @escaping () -> Void, onActivityUpdate: @escaping () -> Void = {}) {
     self.changed = changed
     self.onActivityUpdate = onActivityUpdate
-    // Synchronously read existing push-to-start token and active activities on launch so the first
-    // host sync does not transiently wipe tokens.
     if let token = Waiting.pushToStartToken {
       startToken = PushTarget.hex(token)
     }
@@ -85,18 +95,139 @@ final class LiveActivities {
     }
   }
 
-  func updateToken(host: String) -> String? { tokenTracker.token(for: host) }
+  /// Returns the active update push token ONLY for the single host owning the current global
+  /// Live Activity so secondary hosts never push competing updates to the same Dynamic Island.
+  func updateToken(host: String) -> String? {
+    if let authoritativeHostId, authoritativeHostId != host {
+      return nil
+    }
+    return tokenTracker.token(for: host)
+  }
 
   /// Whether at least one Live Activity is currently active.
   var hasActive: Bool { !Waiting.activities.isEmpty }
 
-  /// Immediately ends the Live Activity for a host, then prunes its local snapshot.
+  /// Resumes foreground local ownership and sweeps any invalid/stale activities.
+  func enterForeground() {
+    backgroundHandoverActive = false
+    cleanupInvalidNow()
+  }
+
+  /// Marks background handover active after the final local snapshot has been flushed, preventing
+  /// subsequent background ticks from racing incoming APNs updates.
+  func markBackgroundHandover() {
+    backgroundHandoverActive = true
+  }
+
+  /// Immediately ends any Live Activity owned by `host` and prunes its local snapshot.
   func end(host: String) {
     enqueue {
-      self.lastApplied[host] = nil
+      if self.lastApplied?.hostId == host { self.lastApplied = nil }
+      if self.authoritativeHostId == host { self.authoritativeHostId = nil }
       await Self.end { Self.owner(of: $0) == .host(host) }
       self.pruneLocalEntries(hostIds: [host])
     }
+  }
+
+  /// Immediately ends all Live Activities and records an optional terminal `dismissKey` in the
+  /// App Group snapshot so subsequent sync cycles do not re-open the dismissed card.
+  func dismissCurrent(dismissKey: String?) async {
+    let task = Task { @MainActor in
+      self.lastApplied = nil
+      self.authoritativeHostId = nil
+      self.expiryTask?.cancel()
+      self.expiryTask = nil
+      self.throttleTask?.cancel()
+      self.throttleTask = nil
+      if let folder = AppGroup.container {
+        let file = AppGroupFile.liveActivity(in: folder)
+        var snapshot = file.read() ?? LocalActivitySnapshot()
+        if let dismissKey, !dismissKey.isEmpty {
+          snapshot.markDismissed(dismissKey)
+        }
+        snapshot.entries.removeAll()
+        snapshot.previous.removeAll()
+        try? file.write(snapshot)
+      }
+      await Self.end { _ in true }
+      self.changed()
+    }
+    enqueue { await task.value }
+    await task.value
+  }
+
+  /// Immediately updates the active Live Activity to a brief optimistic confirmation state (`.feedback`)
+  /// so interactive taps give instant visual acknowledgement even on cold background launch.
+  /// Returns the previous waiting count if available.
+  func showOptimisticFeedback(
+    signingHostId: String,
+    hostName: String,
+    agentId: String?,
+    tone: String,
+    heading: String,
+    pill: String
+  ) async -> Int {
+    guard let folder = AppGroup.container else { return 0 }
+    let active = Waiting.activities
+    guard let target = active.last else { return 0 }
+
+    let file = AppGroupFile.liveActivity(in: folder)
+    var snapshot = file.read() ?? LocalActivitySnapshot()
+    let opener = PushOpener.sharedForLiveActivity()
+
+    // Inspect current displayed request so the feedback card shows the exact command/question and
+    // remaining queue note ("1 more waiting..." vs "Dismissing...").
+    let previousShown = Self.inspectShown(activity: target, snapshot: snapshot, opener: opener)
+    let previousCount = previousShown.count ?? 1
+    let remaining = max(0, previousCount - 1)
+    let bodyText = previousShown.text ?? previousShown.title ?? hostName
+    let subnote =
+      remaining > 0
+      ? String(localized: "\(remaining) more waiting…")
+      : String(localized: "Dismissing…")
+    let hostKey: String =
+      if let localHost = LocalActivitySnapshot.parseAttributesHostId(target.attributes.sealed) {
+        localHost
+      } else if let marker = LocalActivitySnapshot.parseStateMarker(target.content.state.sealed) {
+        marker.hostId
+      } else {
+        signingHostId
+      }
+    let platform =
+      snapshot.entries[hostKey]?.platform
+      ?? AppGroupFile.pushHosts(in: folder).read()?.host(signingHostId)?.platform
+
+    let nowMs = Date.now.timeIntervalSince1970 * 1000
+    var payload: [String: JSONValue] = [
+      "v": 1,
+      "host": .string(signingHostId),
+      "hostName": .string(hostName),
+      "at": .double(nowMs),
+      "tag": "local-feedback",
+      "kind": "feedback",
+      "tone": .string(tone),
+      "title": .string(heading),
+      "body": .string(bodyText),
+      "feedbackPill": .string(pill),
+      "feedbackSubnote": .string(subnote),
+    ]
+    if let resolvedAgent = agentId ?? previousShown.facts.agentId {
+      payload["agentId"] = .string(resolvedAgent)
+    }
+
+    let token = String(UUID().uuidString.prefix(8)).lowercased()
+    let activeToken = LocalActivitySnapshot.parseStateMarker(target.content.state.sealed)?.token
+    let entry = LocalActivityEntry(
+      token: token, appHostId: hostKey, platform: platform, payload: .object(payload))
+    snapshot.set(entry, for: hostKey, preservingToken: activeToken)
+    try? file.write(snapshot)
+
+    let state = WaitingRequestsAttributes.ContentState(
+      sealed: LocalActivitySnapshot.stateMarker(hostId: hostKey, token: token))
+    let content = ActivityContent(state: state, staleDate: Date.now.addingTimeInterval(30))
+    await Self.update(id: target.id, content: content)
+    lastApplied = nil
+    return previousCount
   }
 
   /// Immediately sweeps any active Live Activities that are unowned, expired, or carry empty /
@@ -109,7 +240,7 @@ final class LiveActivities {
       let active = Waiting.activities
       guard !active.isEmpty else { return }
       let now = Date.now
-      let opener = PushOpener.shared()
+      let opener = PushOpener.sharedForLiveActivity()
       let hosts = AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read() }
       let snapshot = AppGroup.container.flatMap { AppGroupFile.liveActivity(in: $0).read() } ?? LocalActivitySnapshot()
       var idsToEnd: Set<String> = []
@@ -131,18 +262,21 @@ final class LiveActivities {
       guard !idsToEnd.isEmpty else { return }
       let ending = idsToEnd
       await Self.end { ending.contains($0.id) }
-      for hostId in endedHosts {
-        self.lastApplied[hostId] = nil
+      if let appliedHost = self.lastApplied?.hostId, endedHosts.contains(appliedHost) {
+        self.lastApplied = nil
+      }
+      if let authHost = self.authoritativeHostId, endedHosts.contains(authHost) {
+        self.authoritativeHostId = nil
       }
     }
   }
 
-  /// Ends an active waiting Live Activity when a background withdrawal clears its last request.
+  /// Ends an active waiting Live Activity when a background withdrawal clears its request(s).
   func endWaitingActivityIfWithdrawn(hostId: String, sessionId: String?) async -> Bool {
     #if DEBUG
       if SystemGallery.isOn { return false }
     #endif
-    let opener = PushOpener.shared()
+    let opener = PushOpener.sharedForLiveActivity()
     let hosts = AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read() }
     let snapshot = AppGroup.container.flatMap { AppGroupFile.liveActivity(in: $0).read() } ?? LocalActivitySnapshot()
     var idsToEnd: Set<String> = []
@@ -161,7 +295,8 @@ final class LiveActivities {
     guard !idsToEnd.isEmpty else { return false }
     let ending = idsToEnd
     await Self.end { ending.contains($0.id) }
-    lastApplied[hostId] = nil
+    if lastApplied?.hostId == hostId { lastApplied = nil }
+    if authoritativeHostId == hostId { authoritativeHostId = nil }
     pruneLocalEntries(hostIds: [hostId])
     return true
   }
@@ -169,7 +304,8 @@ final class LiveActivities {
   /// Immediately ends all Live Activities, then clears local snapshots.
   func endAll() {
     enqueue {
-      self.lastApplied.removeAll()
+      self.lastApplied = nil
+      self.authoritativeHostId = nil
       self.expiryTask?.cancel()
       self.expiryTask = nil
       self.throttleTask?.cancel()
@@ -179,15 +315,18 @@ final class LiveActivities {
     }
   }
 
-  /// Reconciles active Live Activities against live hosts' drafts (serialized, idempotent,
-  /// ending stale/empty/orphaned activities before removing their App Group entries).
-  func syncLocal(
-    drafts: [String: LocalActivityDraft], liveHostIds: Set<String>, activeHostIds: Set<String>, enabled: Bool,
+  /// Reconciles the single global authoritative Live Activity against the globally highest-priority
+  /// draft across all paired hosts.
+  func syncGlobal(
+    draft: LocalActivityDraft?,
+    liveHostIds: Set<String>,
+    activeHostIds: Set<String>,
+    enabled: Bool,
     force: Bool = false
   ) {
     enqueue {
-      await self.applyLocalSync(
-        drafts: drafts, liveHostIds: liveHostIds, activeHostIds: activeHostIds, enabled: enabled, force: force)
+      await self.applyGlobalSync(
+        draft: draft, liveHostIds: liveHostIds, activeHostIds: activeHostIds, enabled: enabled, force: force)
     }
   }
 
@@ -206,7 +345,7 @@ final class LiveActivities {
     #endif
     let now = Date.now
     let snapshot = AppGroup.container.flatMap { AppGroupFile.liveActivity(in: $0).read() } ?? LocalActivitySnapshot()
-    let opener = PushOpener.shared()
+    let opener = PushOpener.sharedForLiveActivity()
     if LiveActivityReconciler.hasValidContent(
       stateSealed: activity.content.state.sealed, staleDate: activity.content.staleDate,
       snapshot: snapshot, opener: opener, now: now
@@ -227,7 +366,7 @@ final class LiveActivities {
       if SystemGallery.isOn { return }
     #endif
     let snapshot = AppGroup.container.flatMap { AppGroupFile.liveActivity(in: $0).read() } ?? LocalActivitySnapshot()
-    let opener = PushOpener.shared()
+    let opener = PushOpener.sharedForLiveActivity()
     if LiveActivityReconciler.hasValidContent(
       stateSealed: content.state.sealed, staleDate: content.staleDate,
       snapshot: snapshot, opener: opener, now: .now
@@ -238,18 +377,26 @@ final class LiveActivities {
     }
   }
 
-  private func applyLocalSync(
-    drafts: [String: LocalActivityDraft], liveHostIds: Set<String>, activeHostIds: Set<String>, enabled: Bool,
+  private func applyGlobalSync(
+    draft: LocalActivityDraft?,
+    liveHostIds: Set<String>,
+    activeHostIds: Set<String>,
+    enabled: Bool,
     force: Bool
   ) async {
     #if DEBUG
       if SystemGallery.isOn { return }
     #endif
+    // After handing off to APNs during background transition, avoid fighting APNs with stale local writes.
+    if backgroundHandoverActive && !force && UIApplication.shared.applicationState == .background {
+      return
+    }
     let allowed = enabled && ActivityAuthorizationInfo().areActivitiesEnabled
     let now = Date.now
     let file = AppGroup.container.map { AppGroupFile.liveActivity(in: $0) }
     var snapshot = file?.read() ?? LocalActivitySnapshot()
-    let opener = PushOpener.shared()
+    snapshot.pruneDismissed(now: now)
+    let opener = PushOpener.sharedForLiveActivity()
     let hosts = AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read() }
 
     let existing = Waiting.activities
@@ -261,9 +408,9 @@ final class LiveActivities {
         staleDate: activity.content.staleDate)
     }
 
-    let plan = LiveActivityReconciler.plan(
+    let plan = LiveActivityReconciler.planGlobal(
       activities: descriptors,
-      draftHostIds: Set(drafts.keys),
+      winningHostId: draft?.appHostId,
       liveHostIds: liveHostIds,
       activeHostIds: activeHostIds,
       snapshot: snapshot,
@@ -272,7 +419,8 @@ final class LiveActivities {
       now: now)
 
     if !allowed {
-      lastApplied.removeAll()
+      lastApplied = nil
+      authoritativeHostId = nil
       expiryTask?.cancel()
       expiryTask = nil
       throttleTask?.cancel()
@@ -282,21 +430,33 @@ final class LiveActivities {
         await Self.end { ending.contains($0.id) }
       }
       if !plan.snapshotHostIdsToPrune.isEmpty, let file {
-        try? file.write(LocalActivitySnapshot())
+        var cleared = snapshot
+        cleared.entries.removeAll()
+        cleared.previous.removeAll()
+        try? file.write(cleared)
       }
       return
     }
 
     let canRequestNew = UIApplication.shared.applicationState != .background
     var nextStaleDates: [Date] = []
-    var deferredDelays: [TimeInterval] = []
+    var deferredDelay: TimeInterval?
+    let previousAuthHost = authoritativeHostId
 
-    // Apply updates and new starts first while retaining ending hosts' entries until `end` finishes.
-    for (hostId, draft) in drafts {
+    // End duplicates, losing hosts, expired, empty, and unowned activities BEFORE starting a new one
+    // so iOS never briefly stacks two Dynamic Island instances.
+    if !plan.idsToEnd.isEmpty {
+      let ending = plan.idsToEnd
+      await Self.end { ending.contains($0.id) }
+    }
+
+    if let draft {
+      let hostId = draft.appHostId
+      authoritativeHostId = hostId
       if let stale = draft.staleDate, stale > now {
         nextStaleDates.append(stale)
       }
-      let primary = plan.primaryByHost[hostId]
+      let primary = plan.primary
       let activeLocalToken: String? =
         primary.flatMap { LocalActivitySnapshot.parseStateMarker($0.stateSealed) }
         .flatMap { $0.hostId == hostId ? $0.token : nil }
@@ -306,97 +466,100 @@ final class LiveActivities {
         } else {
           false
         }
-      // Once the app is in the background and APNs has already taken over with a valid remote
-      // envelope, keep the remote state instead of fighting APNs during the background task window.
-      if !canRequestNew, let primary, activeLocalToken == nil,
-        LiveActivityReconciler.hasValidContent(
-          stateSealed: primary.stateSealed, staleDate: primary.staleDate,
-          snapshot: snapshot, opener: opener, now: now
-        ) == true
-      {
-        continue
-      }
+      let skipForRemoteBackground =
+        !canRequestNew && primary != nil && activeLocalToken == nil
+        && LiveActivityReconciler.hasValidContent(
+          stateSealed: primary!.stateSealed, staleDate: primary!.staleDate,
+          snapshot: snapshot, opener: opener, now: now) == true
 
-      if primary != nil {
-        let previous = lastApplied[hostId]
-        switch LiveActivityThrottle.decision(
-          previousFingerprint: previous?.fingerprint,
-          previousUrgentFingerprint: previous?.urgentFingerprint,
-          previousAppliedAt: previous?.appliedAt,
-          activeMatchesCurrentEntry: activeMatchesCurrentEntry,
-          nextFingerprint: draft.fingerprint,
-          nextUrgentFingerprint: draft.urgentFingerprint,
-          isRunning: draft.isRunning,
-          force: force,
-          now: now
-        ) {
-        case .skip:
-          continue
-        case .deferFor(let wait):
-          deferredDelays.append(wait)
-          continue
-        case .applyNow:
-          break
+      if !skipForRemoteBackground {
+        var shouldWrite = true
+        if primary != nil {
+          let previous = lastApplied?.hostId == hostId ? lastApplied : nil
+          switch LiveActivityThrottle.decision(
+            previousFingerprint: previous?.fingerprint,
+            previousUrgentFingerprint: previous?.urgentFingerprint,
+            previousAppliedAt: previous?.appliedAt,
+            activeMatchesCurrentEntry: activeMatchesCurrentEntry,
+            nextFingerprint: draft.fingerprint,
+            nextUrgentFingerprint: draft.urgentFingerprint,
+            isRunning: draft.isRunning,
+            force: force,
+            now: now
+          ) {
+          case .skip:
+            shouldWrite = false
+          case .deferFor(let wait):
+            deferredDelay = wait
+            shouldWrite = false
+          case .applyNow:
+            shouldWrite = true
+          }
+        }
+
+        if shouldWrite {
+          let token = String(UUID().uuidString.prefix(8)).lowercased()
+          let entry = LocalActivityEntry(
+            token: token, appHostId: hostId, platform: draft.platform, payload: draft.payload)
+          snapshot.set(entry, for: hostId, preservingToken: activeLocalToken)
+
+          var persisted = true
+          if let file {
+            do {
+              try file.write(snapshot)
+            } catch {
+              Logger.notifications.error("Could not write local Live Activity state: \(error.localizedDescription)")
+              persisted = false
+            }
+          }
+
+          if persisted {
+            let state = WaitingRequestsAttributes.ContentState(
+              sealed: LocalActivitySnapshot.stateMarker(hostId: hostId, token: token))
+            let content = ActivityContent(state: state, staleDate: draft.staleDate)
+            if let primary {
+              await Self.update(id: primary.id, content: content)
+              lastApplied = AppliedState(
+                hostId: hostId, fingerprint: draft.fingerprint,
+                urgentFingerprint: draft.urgentFingerprint, appliedAt: now)
+            } else if canRequestNew {
+              do {
+                let attributes = WaitingRequestsAttributes(
+                  sealed: LocalActivitySnapshot.attributesMarker(hostId: hostId))
+                let activity = try Waiting.request(attributes: attributes, content: content, pushType: .token)
+                localActivityIds.insert(activity.id)
+                follow(activity)
+                lastApplied = AppliedState(
+                  hostId: hostId, fingerprint: draft.fingerprint,
+                  urgentFingerprint: draft.urgentFingerprint, appliedAt: now)
+              } catch {
+                Logger.notifications.error("Could not start local Live Activity: \(error.localizedDescription)")
+              }
+            }
+          }
         }
       }
-
-      let token = String(UUID().uuidString.prefix(8)).lowercased()
-      let entry = LocalActivityEntry(
-        token: token, appHostId: draft.appHostId, platform: draft.platform, payload: draft.payload)
-      snapshot.set(entry, for: hostId, preservingToken: activeLocalToken)
-
-      // Persist before invoking ActivityKit update/request so the Widget Extension resolves the token immediately.
-      if let file {
-        do {
-          try file.write(snapshot)
-        } catch {
-          Logger.notifications.error("Could not write local Live Activity state: \(error.localizedDescription)")
-          continue
-        }
-      }
-
-      let state = WaitingRequestsAttributes.ContentState(
-        sealed: LocalActivitySnapshot.stateMarker(hostId: hostId, token: token))
-      let content = ActivityContent(state: state, staleDate: draft.staleDate)
-
-      if let primary {
-        await Self.update(id: primary.id, content: content)
-        lastApplied[hostId] = AppliedState(
-          fingerprint: draft.fingerprint, urgentFingerprint: draft.urgentFingerprint, appliedAt: now)
-      } else if canRequestNew {
-        do {
-          // Request with `pushType: .token` so the host receives an update token for background takeover.
-          let attributes = WaitingRequestsAttributes(
-            sealed: LocalActivitySnapshot.attributesMarker(hostId: hostId))
-          let activity = try Waiting.request(attributes: attributes, content: content, pushType: .token)
-          localActivityIds.insert(activity.id)
-          follow(activity)
-          lastApplied[hostId] = AppliedState(
-            fingerprint: draft.fingerprint, urgentFingerprint: draft.urgentFingerprint, appliedAt: now)
-        } catch {
-          Logger.notifications.error("Could not start local Live Activity: \(error.localizedDescription)")
-        }
+    } else {
+      lastApplied = nil
+      // Preserve authoritativeHostId only if a single valid offline-host activity survived.
+      let surviving = descriptors.first { !plan.idsToEnd.contains($0.id) }
+      if case .host(let survivingHost)? = surviving?.owner {
+        authoritativeHostId = survivingHost
+      } else {
+        authoritativeHostId = nil
       }
     }
 
-    // End obsolete, duplicate, expired, and empty activities before pruning their local snapshots.
-    if !plan.idsToEnd.isEmpty {
-      let ending = plan.idsToEnd
-      await Self.end { ending.contains($0.id) }
-      for descriptor in descriptors where ending.contains(descriptor.id) {
-        if case .host(let hostId) = descriptor.owner, drafts[hostId] == nil {
-          lastApplied[hostId] = nil
-        }
-      }
+    if previousAuthHost != authoritativeHostId {
+      changed()
     }
 
-    // Prune local entries only after their corresponding activities have finished ending.
     if !plan.snapshotHostIdsToPrune.isEmpty, let file {
-      var changed = false
+      var pruned = false
       for hostId in plan.snapshotHostIdsToPrune where snapshot.remove(hostId: hostId) {
-        changed = true
+        pruned = true
       }
-      if changed {
+      if pruned {
         try? file.write(snapshot)
       }
     }
@@ -407,7 +570,7 @@ final class LiveActivities {
       }
     }
     scheduleExpiry(nextDate: nextStaleDates.min(), now: now)
-    scheduleThrottle(delay: deferredDelays.min())
+    scheduleThrottle(delay: deferredDelay)
   }
 
   private func scheduleThrottle(delay: TimeInterval?) {
@@ -449,8 +612,23 @@ final class LiveActivities {
   private func clearLocalEntriesSync() {
     guard let container = AppGroup.container else { return }
     let file = AppGroupFile.liveActivity(in: container)
-    guard let snapshot = file.read(), !snapshot.entries.isEmpty || !snapshot.previous.isEmpty else { return }
-    try? file.write(LocalActivitySnapshot())
+    guard var snapshot = file.read(), !snapshot.entries.isEmpty || !snapshot.previous.isEmpty else { return }
+    snapshot.entries.removeAll()
+    snapshot.previous.removeAll()
+    try? file.write(snapshot)
+  }
+
+  private nonisolated static func inspectShown(
+    activity: Waiting, snapshot: LocalActivitySnapshot, opener: PushOpener?
+  ) -> LiveActivityShown {
+    let sealed = activity.content.state.sealed
+    if let marker = LocalActivitySnapshot.parseStateMarker(sealed),
+      let entry = snapshot.entry(hostId: marker.hostId, token: marker.token),
+      let content = PushContent(localJSON: entry.payload)
+    {
+      return LiveActivityShown(content)
+    }
+    return LiveActivityShown(opener?.open(sealed))
   }
 
   private nonisolated static func update(
@@ -492,7 +670,9 @@ final class LiveActivities {
     let activityId = activity.id
     followed.insert(activityId)
     tokenTracker.register(activityId: activityId, hostId: host)
-    // Register an existing push token immediately so the initial host sync never wipes it.
+    if authoritativeHostId == nil {
+      authoritativeHostId = host
+    }
     if let token = activity.pushToken,
       tokenTracker.setToken(PushTarget.hex(token), for: activityId, hostId: host)
     {
@@ -519,7 +699,8 @@ final class LiveActivities {
         self.localActivityIds.remove(activityId)
         if let result = self.tokenTracker.remove(activityId: activityId) {
           if !result.hostStillActive {
-            self.lastApplied[result.hostId] = nil
+            if self.lastApplied?.hostId == result.hostId { self.lastApplied = nil }
+            if self.authoritativeHostId == result.hostId { self.authoritativeHostId = nil }
           }
           if result.tokenChanged {
             self.changed()
@@ -532,7 +713,7 @@ final class LiveActivities {
 
   /// Resolves which app host owns a Live Activity from its local marker or sealed remote attributes.
   private nonisolated static func owner(
-    of activity: Waiting, opener: PushOpener? = PushOpener.shared(),
+    of activity: Waiting, opener: PushOpener? = PushOpener.sharedForLiveActivity(),
     hosts: PushHosts? = AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read() }
   ) -> LiveActivityOwner {
     LiveActivityOwner(attributes: activity.attributes.sealed, opener: opener, hosts: hosts)

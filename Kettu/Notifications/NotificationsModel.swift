@@ -14,6 +14,7 @@ final class NotificationsModel {
   static let shared = NotificationsModel()
 
   static let liveActivityKey = "notificationsLiveActivity"
+  static let liveActivityProgressKey = "notificationsLiveActivityProgress"
   static let detailsKey = "notificationsDetails"
 
   /// iOS's permission for Kettu's notifications.
@@ -36,6 +37,22 @@ final class NotificationsModel {
     }
   }
 
+  /// D4: whether Live Activity follows all states (running, finished, limits) or only states that
+  /// need user attention (waiting requests and errors). Synced to hosts' `liveActivityProgress`.
+  var liveActivityProgress: Bool {
+    get {
+      access(keyPath: \.liveActivityProgress)
+      return UserDefaults.standard.object(forKey: Self.liveActivityProgressKey) as? Bool ?? true
+    }
+    set {
+      withMutation(keyPath: \.liveActivityProgress) {
+        UserDefaults.standard.set(newValue, forKey: Self.liveActivityProgressKey)
+      }
+      syncLiveActivitiesNow(force: true)
+      syncAll()
+    }
+  }
+
   /// Titles and text in notifications and the Live Activity, from every host.
   var showDetails: Bool {
     get {
@@ -52,7 +69,7 @@ final class NotificationsModel {
   @ObservationIgnored private(set) weak var app: AppModel?
   @ObservationIgnored private var waiting: [CheckedContinuation<AppModel, Never>] = []
   @ObservationIgnored private var deviceToken: String?
-  @ObservationIgnored private let activities = LiveActivities()
+  @ObservationIgnored let activities = LiveActivities()
   @ObservationIgnored private var lastAsks: PendingAsks?
   /// The target last sent to each host since launch, so a connection sends it only when it changed.
   @ObservationIgnored private var sent: [String: NotificationsUpdate.Target] = [:]
@@ -72,13 +89,15 @@ final class NotificationsModel {
     waiting = []
     UNUserNotificationCenter.current().setNotificationCategories(Self.categories())
     UIApplication.shared.registerForRemoteNotifications()
+    // Ensure the dedicated Live Activity decryption key exists in the App Group container early.
+    _ = try? LiveActivityKeyStore.shared.key()
     activities.start(
       changed: { [weak self] in self?.syncAll() },
       onActivityUpdate: { [weak self] in self?.syncLiveActivitiesNow() })
     Task { await refreshAuthorization() }
     Task { await followHosts() }
     Task { await keepTidy() }
-    // A change of Face ID before allowing changes what a request's notification offers.
+    // A change of Face ID before allowing changes what notifications and Live Activities offer.
     Task {
       var allowing = UserDefaults.standard.bool(forKey: AppLock.allowKey)
       for await _ in NotificationCenter.default.notifications(named: UserDefaults.didChangeNotification) {
@@ -86,8 +105,18 @@ final class NotificationsModel {
         guard now != allowing else { continue }
         allowing = now
         UNUserNotificationCenter.current().setNotificationCategories(Self.categories())
+        syncLiveActivitiesNow(force: true)
       }
     }
+  }
+
+  /// Prepares Live Activity state and App Group files synchronously BEFORE hosts are told the app
+  /// entered the background, eliminating foreground/background dual-write races.
+  func prepareForBackground() {
+    _ = try? LiveActivityKeyStore.shared.key()
+    flushPushHosts()
+    syncLiveActivitiesNow(force: true)
+    activities.markBackgroundHandover()
   }
 
   /// The app's model, once its scene made it: an answer that launched the app arrives first.
@@ -103,9 +132,9 @@ final class NotificationsModel {
   }
 
   /// Back in front: iOS's permission may have changed in Settings, and what was delivered meanwhile
-  /// may no longer apply. Immediately sweep any empty, expired, or unreadable Live Activities.
+  /// may no longer apply. Immediately resume local ownership and sweep any stale/empty activities.
   func cameForward() async {
-    activities.cleanupInvalidNow()
+    activities.enterForeground()
     await refreshAuthorization()
     await tidy()
   }
@@ -224,6 +253,9 @@ final class NotificationsModel {
       var update = NotificationsUpdate()
       if sent[host.id] != target || !state.matches(target) { update.target = target }
       if state.choices.details != showDetails { update.details = showDetails }
+      if (state.choices.liveActivityProgress ?? true) != liveActivityProgress {
+        update.liveActivityProgress = liveActivityProgress
+      }
       guard update != NotificationsUpdate() else { return }
       state = try await remote.setNotifications(update)
       states[host.id] = state
@@ -247,11 +279,13 @@ final class NotificationsModel {
     }
     guard let deviceToken else { return .keep }
     let enabled = liveActivity && ActivityAuthorizationInfo().areActivitiesEnabled
+    let liveKey = enabled ? LiveActivityKeyStore.shared.publicKeyBase64URL : nil
     return .set(
       PushTarget(
         token: deviceToken, environment: .current, activityStart: enabled ? activities.startToken : nil,
         activityUpdate: enabled ? activities.updateToken(host: hostId) : nil,
-        activityVersion: enabled ? PushTarget.liveActivityVersion : nil))
+        activityVersion: enabled ? PushTarget.liveActivityVersion : nil,
+        activityKey: liveKey))
   }
 
   /// Keeps the keys of the hosts this device knows where the extensions read them.
@@ -266,7 +300,8 @@ final class NotificationsModel {
     let known = app.knownHosts.hosts
     let ids = Set(visibleHosts.map(\.id))
     let preserveNonEmpty = visibleHosts.isEmpty && !app.allHosts.isEmpty
-    let filtered = preserveNonEmpty
+    let filtered =
+      preserveNonEmpty
       ? known.filter { !$0.wasRemoved }
       : known.filter { ids.contains($0.id) }
     let liveKeys = Dictionary(uniqueKeysWithValues: states.map { ($0.key, $0.value.hostKey) })
@@ -360,7 +395,7 @@ final class NotificationsModel {
     }
   }
 
-  /// Reconciles local Live Activities from current live host states.
+  /// Reconciles the single global authoritative Live Activity from current live host states.
   func syncLiveActivities(asks: PendingAsks, force: Bool = false) {
     lastAsks = asks
     guard let app else { return }
@@ -369,20 +404,21 @@ final class NotificationsModel {
     let liveIds = Set(activeHosts.filter(\.isLive).map(\.id))
     let requireFaceID = UserDefaults.standard.bool(forKey: AppLock.allowKey)
     let knownById = Dictionary(app.knownHosts.hosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-    var drafts: [String: LocalActivityDraft] = [:]
-    if liveActivity {
-      for host in activeHosts {
-        let muted = Set(states[host.id]?.choices.muted ?? [])
-        if let draft = LiveActivityPicker.pick(
-          host: host, knownHost: knownById[host.id], asks: asks, showDetails: showDetails,
-          requireFaceIDToAllow: requireFaceID, muted: muted)
-        {
-          drafts[host.id] = draft
-        }
-      }
-    }
-    activities.syncLocal(
-      drafts: drafts, liveHostIds: liveIds, activeHostIds: activeIds, enabled: liveActivity, force: force)
+    let dismissed = AppGroup.container.flatMap { AppGroupFile.liveActivity(in: $0).read() } ?? LocalActivitySnapshot()
+    let draft: LocalActivityDraft? =
+      liveActivity
+      ? LiveActivityPicker.pickGlobal(
+        hosts: activeHosts,
+        knownById: knownById,
+        states: states,
+        asks: asks,
+        showDetails: showDetails,
+        includeProgress: liveActivityProgress,
+        requireFaceIDToAllow: requireFaceID,
+        dismissed: dismissed)
+      : nil
+    activities.syncGlobal(
+      draft: draft, liveHostIds: liveIds, activeHostIds: activeIds, enabled: liveActivity, force: force)
   }
 
   /// Reuses the latest fetched PendingAsks to sync Live Activities immediately.

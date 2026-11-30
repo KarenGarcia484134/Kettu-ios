@@ -15,6 +15,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     LiveAnswers.answerOption = { notice, optionId, isQuestion, allows in
       await NotificationsModel.shared.answerOption(notice, optionId: optionId, isQuestion: isQuestion, allows: allows)
     }
+    LiveAnswers.dismiss = { dismissKey in
+      await NotificationsModel.shared.dismissLiveActivity(dismissKey: dismissKey)
+    }
     #if DEBUG
       SystemGallery.start()
     #endif

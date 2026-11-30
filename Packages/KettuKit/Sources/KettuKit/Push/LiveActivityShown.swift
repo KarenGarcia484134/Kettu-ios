@@ -1,11 +1,12 @@
 import Foundation
 
 /// What the Live Activity shows of a state its host sealed: the requests that wait, which always
-/// come first, else the running session the device follows, its ended turn, a used-up limit, or a
-/// neutral unavailable state when the payload could not be opened or carries zero waiting requests.
+/// come first, else the running session the device follows, its ended turn, a used-up limit, a
+/// brief local optimistic feedback confirmation, a paused/stale sync notice, or a neutral
+/// unavailable state when the payload could not be opened or carries zero waiting requests.
 public struct LiveActivityShown: Hashable, Sendable {
   public enum Kind: Hashable, Sendable {
-    case requests, error, running, ended, limit, unavailable
+    case requests, error, running, ended, limit, feedback, paused, unavailable
   }
 
   public var kind: Kind
@@ -15,6 +16,8 @@ public struct LiveActivityShown: Hashable, Sendable {
   public var title: String?
   /// What the newest request asks, or how the turn ended.
   public var text: String?
+  /// Visual tone for `.feedback` states ("allow", "deny", "option").
+  public var feedbackTone: String?
   public var hostName: String?
   /// The id of the host that sealed it, as its notifications name it.
   public var host: String?
@@ -45,6 +48,11 @@ public struct LiveActivityShown: Hashable, Sendable {
           answer = PushNotice(
             host: content.host, hostName: content.hostName, tag: content.tag, kind: .permission,
             sessionId: sessionId, requestId: requestId, allow: actions.allow.optionId, deny: actions.deny?.optionId)
+        } else if let denyOnly = facts.denyOnly {
+          // Face ID approval lock hides Allow while keeping Deny available without unlocking.
+          answer = PushNotice(
+            host: content.host, hostName: content.hostName, tag: content.tag, kind: .permission,
+            sessionId: sessionId, requestId: requestId, allow: nil, deny: denyOnly.optionId)
         } else if facts.quickOptions != nil {
           // Question quick options or requests without binary actions still need session and
           // request identifiers so LiveActivityIntent can respond to the host.
@@ -77,6 +85,13 @@ public struct LiveActivityShown: Hashable, Sendable {
       text = content.body
       facts = content.facts
       sessionId = content.sessionId
+    case .feedback(let tone):
+      kind = .feedback
+      feedbackTone = tone
+      title = content.title
+      text = content.body
+      facts = content.facts
+      sessionId = content.sessionId
     default:
       // A kind no Live Activity's state takes is shown as unavailable.
       self = LiveActivityShown(nil)
@@ -91,7 +106,8 @@ public struct LiveActivityShown: Hashable, Sendable {
     case .error: sessionId != nil || text != nil
     case .running, .ended: sessionId != nil
     case .limit: facts.resetsAt != nil || facts.window != nil
-    case .unavailable: false
+    case .feedback: title != nil || text != nil
+    case .paused, .unavailable: false
     }
   }
 }

@@ -35,6 +35,27 @@ public struct LiveActivitySyncPlan: Equatable, Sendable {
   }
 }
 
+/// Global single-authoritative reconciliation plan ensuring at most one Kettu Live Activity exists
+/// on the device at any time.
+public struct LiveActivityGlobalSyncPlan: Equatable, Sendable {
+  /// Activity ids that should be ended immediately (duplicates, losing hosts, expired, empty, unowned).
+  public var idsToEnd: Set<String>
+  /// The single surviving activity to update in place for the winning host, if one already exists.
+  public var primary: LiveActivityDescriptor?
+  /// Host ids whose local snapshot entries should be removed only AFTER `idsToEnd` finish ending.
+  public var snapshotHostIdsToPrune: Set<String>
+
+  public init(
+    idsToEnd: Set<String> = [],
+    primary: LiveActivityDescriptor? = nil,
+    snapshotHostIdsToPrune: Set<String> = []
+  ) {
+    self.idsToEnd = idsToEnd
+    self.primary = primary
+    self.snapshotHostIdsToPrune = snapshotHostIdsToPrune
+  }
+}
+
 /// Pure reconciliation planner for local and remote-started Live Activities across multiple hosts.
 public enum LiveActivityReconciler {
   /// Whether an activity's current state still has valid displayable content.
@@ -63,8 +84,12 @@ public enum LiveActivityReconciler {
     return LiveActivityShown(content).hasContent
   }
 
-  /// 后台收到 `withdraw` 静默推送且主机尚未在线对账时，判断活跃灵动岛是否正展示该被撤回会话的唯一待审批请求。
-  /// 仅当处于 `.requests` 态、数量不超过 1 且会话匹配时返回 true，避免误杀多条请求或运行中/报错态。
+  /// Determines whether an active Live Activity should be ended upon receiving a silent `withdraw`
+  /// background push while the host is offline.
+  ///
+  /// When `sessionId` is nil (a host-level activity withdrawal issued when all requests cleared
+  /// before an update token arrived), ends any `.requests` activity owned by `hostId`. When
+  /// `sessionId` is present, ends only when `count <= 1` and the session matches.
   public static func shouldEndOnWithdraw(
     descriptor: LiveActivityDescriptor,
     hostId: String,
@@ -82,11 +107,100 @@ public enum LiveActivityReconciler {
       content = opener.open(descriptor.stateSealed)
     }
     let shown = LiveActivityShown(content)
-    guard shown.kind == .requests, (shown.count ?? 0) <= 1 else { return false }
+    guard shown.kind == .requests else { return false }
+    if sessionId == nil {
+      return true
+    }
+    guard (shown.count ?? 0) <= 1 else { return false }
     if let sessionId, let shownSession = shown.sessionId, shownSession != sessionId {
       return false
     }
     return true
+  }
+
+  /// Computes a global single-authoritative reconciliation plan: at most ONE Live Activity may
+  /// remain active across all paired hosts on this iPhone.
+  public static func planGlobal(
+    activities: [LiveActivityDescriptor],
+    winningHostId: String?,
+    liveHostIds: Set<String>,
+    activeHostIds: Set<String>,
+    snapshot: LocalActivitySnapshot,
+    opener: PushOpener?,
+    enabled: Bool,
+    now: Date = .now
+  ) -> LiveActivityGlobalSyncPlan {
+    let allSnapshotHosts = Set(snapshot.entries.keys).union(snapshot.previous.keys)
+    if !enabled {
+      return LiveActivityGlobalSyncPlan(
+        idsToEnd: Set(activities.map(\.id)),
+        primary: nil,
+        snapshotHostIdsToPrune: allSnapshotHosts)
+    }
+
+    var idsToEnd: Set<String> = []
+    var primary: LiveActivityDescriptor?
+
+    if let winningHostId {
+      // Prefer reusing an existing activity already owned by `winningHostId` so its APNs update
+      // token stays alive seamlessly across updates. End every other activity on the device.
+      let matching = activities.filter { $0.owner == .host(winningHostId) }
+      primary = matching.last
+      for activity in activities where activity.id != primary?.id {
+        idsToEnd.insert(activity.id)
+      }
+    } else {
+      // No live host wants a Live Activity right now. End everything belonging to live hosts,
+      // removed hosts, unowned activities, or expired/empty activities. If any temporarily offline
+      // host still has a valid non-expired activity, keep at most the newest single one.
+      var offlineValid: [LiveActivityDescriptor] = []
+      for activity in activities {
+        switch activity.owner {
+        case .host(let hostId):
+          if !activeHostIds.contains(hostId) || liveHostIds.contains(hostId) {
+            idsToEnd.insert(activity.id)
+          } else {
+            let valid = hasValidContent(
+              stateSealed: activity.stateSealed, staleDate: activity.staleDate,
+              snapshot: snapshot, opener: opener, now: now)
+            if valid == false {
+              idsToEnd.insert(activity.id)
+            } else {
+              offlineValid.append(activity)
+            }
+          }
+        case .nobody:
+          idsToEnd.insert(activity.id)
+        case .unknown:
+          let valid = hasValidContent(
+            stateSealed: activity.stateSealed, staleDate: activity.staleDate,
+            snapshot: snapshot, opener: opener, now: now)
+          if valid == false {
+            idsToEnd.insert(activity.id)
+          } else {
+            offlineValid.append(activity)
+          }
+        }
+      }
+      if offlineValid.count > 1 {
+        idsToEnd.formUnion(offlineValid.dropLast().map(\.id))
+      }
+    }
+
+    var survivingLocalHosts: Set<String> = []
+    for activity in activities where !idsToEnd.contains(activity.id) {
+      if let marker = LocalActivitySnapshot.parseStateMarker(activity.stateSealed) {
+        survivingLocalHosts.insert(marker.hostId)
+      }
+    }
+
+    var snapshotHostIdsToPrune: Set<String> = []
+    for hostId in allSnapshotHosts where hostId != winningHostId && !survivingLocalHosts.contains(hostId) {
+      snapshotHostIdsToPrune.insert(hostId)
+    }
+
+    return LiveActivityGlobalSyncPlan(
+      idsToEnd: idsToEnd, primary: primary, snapshotHostIdsToPrune: snapshotHostIdsToPrune)
   }
 
   /// Computes which activities to keep, update, or end and which local snapshot entries to prune

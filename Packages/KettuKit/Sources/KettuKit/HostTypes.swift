@@ -128,6 +128,14 @@ public struct LastTurn: Codable, Hashable, Sendable {
   public var reason: Reason
   /// In ms.
   public var endedAt: Double
+  /// How long the turn worked, in ms, when reported by the host.
+  public var workedMs: Double?
+  /// Number of files changed during the turn, when reported by the host.
+  public var changedFiles: Int?
+  /// Plain one-line reply summary for a completed turn, when available.
+  public var summary: String?
+  /// Exit code extracted from a failed turn, when available.
+  public var exitCode: Int?
   /// The error's first line, for `failed` and `limit`.
   public var error: String?
   public var limit: Limit?

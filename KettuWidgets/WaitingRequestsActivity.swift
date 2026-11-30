@@ -3,11 +3,13 @@ import AppIntents
 import KettuKit
 import SwiftUI
 import WidgetKit
+import os
 
-/// 主机通过推送启动的实时活动（锁屏卡片 + 灵动岛）：
-/// 优先级顺序为：等你处理请求 > 运行出错 > 跟随运行中会话 > 回合结束 > 套餐限额用完。
-/// 展开态统一采用四区对称结构（.leading / .trailing 分布于摄像头两侧，.bottom 承载主体内容），
-/// 紧凑态严控字符宽度以绝不挤压系统时间与状态栏。
+/// Live Activity (Lock Screen banner + Dynamic Island) driven by either local App Group snapshots
+/// or sealed APNs pushes decrypted with the dedicated Live Activity key.
+///
+/// Unified priority order: waiting > error > running > ended > limit, plus brief local `.feedback`
+/// confirmation after interactive taps and an actionable `.paused` state when stale/disconnected.
 struct WaitingRequestsActivity: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: WaitingRequestsAttributes.self) { context in
@@ -21,19 +23,16 @@ struct WaitingRequestsActivity: Widget {
     } dynamicIsland: { context in
       let shown = LiveShown(context.state, isStale: context.isStale)
       return DynamicIsland {
-        // 摄像头左侧区域：统一放置图标与短状态标签，所有状态结构对称
         DynamicIslandExpandedRegion(.leading) {
           IslandExpandedLeading(shown: shown)
             .environment(\.colorScheme, .dark)
             .padding(.leading, 4)
         }
-        // 摄像头右侧区域：统一放置对应语义胶囊（计数、实时计时、耗时、退出码或重置时刻）
         DynamicIslandExpandedRegion(.trailing) {
           IslandExpandedTrailing(shown: shown)
             .environment(\.colorScheme, .dark)
             .padding(.trailing, 4)
         }
-        // 摄像头下方全宽区域：承载主体详情、归属事实行与操作按钮
         DynamicIslandExpandedRegion(.bottom) {
           IslandExpandedBottom(shown: shown)
             .environment(\.colorScheme, .dark)
@@ -53,7 +52,7 @@ struct WaitingRequestsActivity: Widget {
   }
 }
 
-/// 灵动岛与锁屏暗玻璃表面的统一色板，确保在系统浅色/深色主题下都具备稳定对比度。
+/// Shared dark-glass color tokens for the Dynamic Island and Lock Screen Live Activity surfaces.
 enum LiveInk {
   static let ground = Color(red: 14 / 255, green: 16 / 255, blue: 22 / 255).opacity(0.80)
   static let primary = Color.white
@@ -86,8 +85,10 @@ enum LiveInk {
   static let track = Color.white.opacity(0.20)
 }
 
-/// 实时活动的视图展示模型：封装解封内容、跳转链接与多形态精简文案。
+/// View model wrapping a decoded Live Activity state, deep-link URL, privacy flag, and compact copy.
 struct LiveShown {
+  private static let logger = Logger(subsystem: "sh.kettu.ios.widgets", category: "live-activity")
+
   var shown: LiveActivityShown
   var url: URL?
   var host: PushHosts.Host?
@@ -102,12 +103,12 @@ struct LiveShown {
       }
       let content = matched.flatMap { PushContent(localJSON: $0.payload) }
       if content == nil {
-        PushDiagnostics.record(code: "local-missing")
+        Self.logger.info("Local Live Activity token missing from snapshot; rendering sync-paused state")
       }
       shown = LiveActivityShown(content)
       host = nil
       localPlatform = matched?.platform
-      url = matched.flatMap { Self.link(shown, appId: $0.appHostId) }
+      url = Self.link(shown, appId: matched?.appHostId, isStale: isStale)
       return
     }
     let content = Self.open(state.sealed)
@@ -116,7 +117,7 @@ struct LiveShown {
       AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read()?.host(content.host) }
     }
     localPlatform = nil
-    url = Self.link(shown, appId: host?.appId)
+    url = Self.link(shown, appId: host?.appId, isStale: isStale)
   }
 
   init(shown: LiveActivityShown, host: PushHosts.Host? = nil, isStale: Bool = false) {
@@ -124,47 +125,56 @@ struct LiveShown {
     self.host = host
     self.localPlatform = nil
     self.isStale = isStale
-    url = Self.link(shown, appId: host?.appId)
+    url = Self.link(shown, appId: host?.appId, isStale: isStale)
   }
 
   private static func open(_ sealed: String) -> PushContent? {
     #if DEBUG
-      // 调试画廊模式允许直接读取未加密的样例状态，便于模拟器全状态校验。
       if sealed.hasPrefix("gallery:"), let data = Data(base64Encoded: String(sealed.dropFirst(8))),
         let json = try? JSONDecoder().decode(JSONValue.self, from: data)
       {
         return PushContent.unsealed(json)
       }
     #endif
-    return PushOpener.shared()?.open(sealed)
+    return PushOpener.sharedForLiveActivity()?.open(sealed)
   }
 
-  /// 点击跳转目标：限额态进主机用量页，其余状态直达对应会话。
-  private static func link(_ shown: LiveActivityShown, appId: String?) -> URL? {
-    guard let appId else { return nil }
+  /// Resolves the tap destination URL: usage page for limits, session page for session states,
+  /// or home for sync-paused fallback so tapping "Sync in Kettu" always opens the app cleanly.
+  private static func link(_ shown: LiveActivityShown, appId: String?, isStale: Bool) -> URL? {
+    if isStale || shown.kind == .unavailable || shown.kind == .paused {
+      return URL(string: "kettu://home")
+    }
+    guard let appId else { return URL(string: "kettu://home") }
     var link = URLComponents()
     link.scheme = "kettu"
     if shown.kind == .limit {
       link.host = "usage"
       link.queryItems = [URLQueryItem(name: "host", value: appId)]
-    } else {
-      guard let sessionId = shown.sessionId else { return nil }
+    } else if let sessionId = shown.sessionId {
       link.host = "session"
       link.queryItems = [URLQueryItem(name: "host", value: appId), URLQueryItem(name: "id", value: sessionId)]
+    } else {
+      link.host = "home"
     }
     return link.url
   }
 
-  /// Effective display kind: never renders a waiting-request UI unless count is strictly positive,
-  /// and treats stale running/ended activities as unavailable so timed-out cards stop ticking.
+  /// Effective display kind: maps expired (`isStale`), empty, or undecodable payloads to the
+  /// actionable `.paused` ("Sync paused") state so no blank placeholder island ever lingers.
   var effectiveKind: LiveActivityShown.Kind {
-    if isStale, shown.kind == .running || shown.kind == .ended {
-      return .unavailable
+    if isStale {
+      return .paused
     }
-    if shown.kind == .requests {
-      guard let count = shown.count, count > 0 else { return .unavailable }
+    switch shown.kind {
+    case .requests:
+      guard let count = shown.count, count > 0 else { return .paused }
+      return .requests
+    case .unavailable, .paused:
+      return .paused
+    case .error, .running, .ended, .limit, .feedback:
+      return shown.kind
     }
-    return shown.kind
   }
 
   /// Dynamic Island keyline tint matching the semantic state.
@@ -174,30 +184,43 @@ struct LiveShown {
     case .error, .limit: LiveInk.bad
     case .running: LiveInk.control
     case .ended: LiveInk.success
-    case .unavailable: LiveInk.faint
+    case .feedback: isDenyFeedback ? LiveInk.bad : LiveInk.success
+    case .paused, .unavailable: LiveInk.faint
     }
   }
 
-  /// Whether Lock Screen details are hidden (privacy mode or host omitted request body/title).
+  var isDenyFeedback: Bool { shown.feedbackTone == "deny" }
+
+  /// Whether Lock Screen details are hidden across any state (explicit `redacted` flag or
+  /// host-redacted payload missing titles/details).
   var isPrivacyHidden: Bool {
-    effectiveKind == .requests && shown.text == nil && shown.title == nil
+    if shown.facts.redacted { return true }
+    switch effectiveKind {
+    case .requests:
+      return shown.text == nil && shown.title == nil
+    case .running, .error, .ended:
+      return shown.title == nil && shown.text == nil && shown.facts.agentId == nil
+    case .limit:
+      return shown.facts.planLabel == nil && shown.facts.redacted
+    case .feedback, .paused, .unavailable:
+      return false
+    }
   }
 
-  /// Waiting request count line (only rendered when `effectiveKind == .requests`, where count > 0).
+  /// Waiting request count label with proper English singular/plural grammar.
   var countLine: String {
     let count = max(1, shown.count ?? 1)
+    if count == 1 {
+      return String(localized: "1 needs you")
+    }
     return String(localized: "\(count) need you")
   }
 
-  /// 请求正文，若无则回退至会话标题。
   var ask: String? { shown.text ?? shown.title }
-
-  /// 请求正下方归属行展示的会话标题（避免与正文重复）。
   var session: String? { shown.text == nil ? nil : shown.title }
-
   var platform: String? { localPlatform ?? host?.platform }
 
-  /// 展开态请求头部的短动词（根据 actionKind 或正文前缀判断，严控字符长度避免在摄像头左侧截断）。
+  /// Short semantic header verb on the leading side of the expanded Dynamic Island.
   var requestHeading: String {
     if isPrivacyHidden { return "Kettu" }
     switch shown.facts.actionKind {
@@ -214,10 +237,10 @@ struct LiveShown {
     }
   }
 
-  /// 请求动作对应的语义图标与是否为代码/路径等宽格式。
+  /// Semantic icon matching the waiting request kind.
   var requestIcon: ImageResource {
     switch shown.facts.actionKind {
-    case "question": return .review
+    case "question": return .chatQuestion
     case "edit": return .fileEdit
     case "review": return .review
     case "execute": return .terminal
@@ -227,7 +250,7 @@ struct LiveShown {
     }
   }
 
-  /// 去掉 "Run " / "Edit " 前缀后的净命令或路径，配合语义图标更干净。
+  /// Strips redundant "Run " / "Edit " prefixes when paired with a matching semantic icon.
   var cleanAskBody: String? {
     guard let text = shown.text else { return nil }
     if text.hasPrefix("Run "), requestIcon == .terminal {
@@ -239,7 +262,7 @@ struct LiveShown {
     return text
   }
 
-  /// 完整重置提示："Resets 11:20"，跨天带星期。
+  /// Full reset label such as "Resets 11:20", including weekday when crossing midnight.
   var resetsLine: String? {
     guard let resetsAt = shown.facts.resetsAt else { return nil }
     let when =
@@ -249,7 +272,7 @@ struct LiveShown {
     return String(localized: "Resets \(when)")
   }
 
-  /// 紧凑态极短重置时刻：仅保留 "11:20" 或 "Thu"（去掉 "Resets "，彻底杜绝挤爆状态栏）。
+  /// Ultra-short reset timestamp ("11:20" or "Thu") for the compact Dynamic Island trailing slot.
   var resetsCompact: String? {
     guard let resetsAt = shown.facts.resetsAt else { return nil }
     if Calendar.current.isDateInToday(resetsAt) {
@@ -258,12 +281,21 @@ struct LiveShown {
     return resetsAt.formatted(.dateTime.weekday(.abbreviated))
   }
 
-  /// 限额标题："5-hour limit reached" 或 "Plan limit reached"。
+  /// Plan limit heading ("5-hour limit reached" or "Plan limit reached").
   var limitTitle: String {
     shown.facts.window.map { String(localized: "\($0) limit reached") } ?? String(localized: "Plan limit reached")
   }
 
-  /// 当前运行阶段的可读文案（用于无步骤名或全部步骤完成后正在收尾的提示）。
+  /// Completed turn summary line combining reply summary or changed file count.
+  var endedSummary: String? {
+    if let text = shown.text, !text.isEmpty { return text }
+    if let files = shown.facts.changedFiles, files > 0 {
+      return files == 1 ? String(localized: "1 file changed") : String(localized: "\(files) files changed")
+    }
+    return nil
+  }
+
+  /// Human-readable phase fallback when no active tool or plan step title is present.
   var phaseLabel: String? {
     switch shown.facts.phase {
     case "thinking": return String(localized: "Thinking…")
@@ -280,7 +312,7 @@ struct LiveShown {
     }
   }
 
-  /// 运行中实时动作槽的语义图标（优先工具类型，次选当前阶段）。
+  /// Icon for the live running activity slot (preferring tool kind, falling back to phase).
   var runningActivityIcon: ImageResource {
     switch shown.facts.activityKind ?? shown.facts.phase {
     case "execute": return .terminal
@@ -294,7 +326,7 @@ struct LiveShown {
     }
   }
 
-  /// 工具槽文本是否使用等宽字体（终端命令、文件编辑或文件读取）。
+  /// Whether the running activity text should render in a monospaced font.
   var isRunningMono: Bool {
     switch shown.facts.activityKind {
     case "execute", "edit", "delete", "move", "read": return true
@@ -302,7 +334,7 @@ struct LiveShown {
     }
   }
 
-  /// 同主机多会话并行时的底栏右侧计数胶囊（例如 "+1 running" / "另有 1 个运行中"）。
+  /// Trailing badge shown when more than one session is running concurrently ("+N running").
   var extraRunningText: String? {
     guard let count = shown.facts.runningCount, count > 1 else { return nil }
     return String(localized: "+\(count - 1) running")
@@ -310,14 +342,14 @@ struct LiveShown {
 }
 
 extension LiveShown {
-  /// 耗时格式化："1m 04s"、"45s"、"1h 12m"。
+  /// Compact duration string: "1m 04s", "45s", "1h 12m".
   static func duration(_ seconds: TimeInterval) -> String {
     let units: Set<Duration.UnitsFormatStyle.Unit> = seconds < 3600 ? [.minutes, .seconds] : [.hours, .minutes]
     return Duration.seconds(seconds.rounded()).formatted(.units(allowed: units, width: .narrow))
   }
 }
 
-// MARK: 锁屏实时活动卡片（Lock Screen Banner）
+// MARK: Lock Screen Banner
 
 private struct ActivityCard: View {
   let shown: LiveShown
@@ -330,32 +362,101 @@ private struct ActivityCard: View {
       case .running: running
       case .ended: ended
       case .limit: limit
-      case .unavailable: unavailable
+      case .feedback: feedbackView
+      case .paused, .unavailable: pausedView
       }
     }
     .foregroundStyle(LiveInk.primary)
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  /// Minimal neutral fallback while a state is transitioning or dismissing; avoids displaying
-  /// placeholder "Open Kettu" prompts when no actionable content is available.
-  @ViewBuilder private var unavailable: some View {
+  /// Actionable sync-paused card replacing legacy blank placeholders when stale or disconnected.
+  @ViewBuilder private var pausedView: some View {
     HStack(spacing: 8) {
-      LiveMark(agentId: nil, size: 20)
-      Text(verbatim: "Kettu")
+      LiveMark(agentId: nil, size: 20).opacity(0.75)
+      Text("Live Activity sync paused")
         .font(.system(size: 14.5, weight: .semibold))
+        .foregroundStyle(LiveInk.secondary)
         .lineLimit(1)
       Spacer(minLength: 8)
-      if let host = shown.shown.hostName {
-        Text(verbatim: host)
-          .font(.system(size: 12.5))
+      Image(icon: .wifiOff)
+        .font(.system(size: 13))
+        .foregroundStyle(LiveInk.tertiary)
+    }
+    Text("No update from host for 30m. Dismiss now or open Kettu to resync.")
+      .font(.system(size: 12.5))
+      .foregroundStyle(LiveInk.secondary)
+      .lineLimit(2)
+      .padding(.top, 8)
+    HStack(spacing: 8) {
+      Button(intent: DismissActivityIntent()) {
+        HStack(spacing: 5) {
+          Image(icon: .close).font(.system(size: 13))
+          Text("Dismiss")
+        }
+        .font(.system(size: 13.5, weight: .medium))
+        .foregroundStyle(LiveInk.secondary)
+        .frame(maxWidth: .infinity, minHeight: 34)
+        .background(LiveInk.well, in: Capsule())
+      }
+      .buttonStyle(.plain)
+
+      HStack(spacing: 5) {
+        Image(icon: .external).font(.system(size: 13))
+        Text("Sync in Kettu")
+      }
+      .font(.system(size: 13.5, weight: .medium))
+      .foregroundStyle(LiveInk.primaryText)
+      .frame(maxWidth: .infinity, minHeight: 34)
+      .background(LiveInk.primaryFill, in: Capsule())
+    }
+    .padding(.top, 10)
+  }
+
+  /// Brief 1.2s optimistic confirmation banner rendered right after tapping an interactive action.
+  @ViewBuilder private var feedbackView: some View {
+    let deny = shown.isDenyFeedback
+    HStack(spacing: 8) {
+      LiveMark(agentId: shown.shown.facts.agentId, size: 20)
+      Text(verbatim: shown.shown.title ?? (deny ? String(localized: "Denied") : String(localized: "Sent")))
+        .font(.system(size: 14.5, weight: .semibold))
+        .foregroundStyle(deny ? LiveInk.dangerText : LiveInk.success)
+        .lineLimit(1)
+      Spacer(minLength: 8)
+      if let pill = shown.shown.facts.feedbackPill {
+        Text(verbatim: pill)
+          .font(.system(size: 12.5, weight: .medium))
           .foregroundStyle(LiveInk.tertiary)
           .lineLimit(1)
       }
     }
+    if let body = shown.shown.text {
+      HStack(spacing: 7) {
+        Image(icon: deny ? .close : .checkCircle)
+          .font(.system(size: 15))
+          .foregroundStyle(deny ? LiveInk.danger : LiveInk.success)
+        Text(verbatim: body)
+          .font(.system(size: 13.5, weight: .medium))
+          .foregroundStyle(deny ? LiveInk.dangerWellText : LiveInk.successText)
+          .lineLimit(1)
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 8)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        deny ? LiveInk.dangerWell : LiveInk.successFill,
+        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+      )
+      .padding(.top, 9)
+    }
+    HostLine(
+      session: shown.shown.facts.feedbackSubnote,
+      hostName: shown.shown.hostName, platform: shown.platform
+    )
+    .padding(.top, 7)
   }
 
-  /// 等你处理卡片：严格贴右的等待时长、带图标等宽命令槽、清晰双按钮与隐私兜底态。
+  /// Waiting permission / question banner with full privacy redaction and Face ID lock support.
   @ViewBuilder private var requests: some View {
     if shown.isPrivacyHidden {
       HStack(spacing: 8) {
@@ -374,6 +475,11 @@ private struct ActivityCard: View {
         .font(.system(size: 12.5))
         .foregroundStyle(LiveInk.tertiary)
       }
+      Text("Lock Screen details hidden · Tap to open Kettu")
+        .font(.system(size: 12.5))
+        .foregroundStyle(LiveInk.secondary)
+        .lineLimit(1)
+        .padding(.top, 8)
     } else {
       HStack(spacing: 8) {
         LiveMark(agentId: shown.shown.facts.agentId, size: 20)
@@ -405,40 +511,46 @@ private struct ActivityCard: View {
       }
       HostLine(session: shown.session, hostName: shown.shown.hostName, platform: shown.platform)
         .padding(.top, 6)
-      if let quick = shown.shown.facts.quickOptions, let answer = shown.shown.answer {
+      if shown.shown.facts.requireFaceIDToAllow {
+        FaceIDLockedButtons(answer: shown.shown.answer, height: 39).padding(.top, 11)
+      } else if let quick = shown.shown.facts.quickOptions, let answer = shown.shown.answer {
         QuickOptionsView(answer: answer, quick: quick, compact: false).padding(.top, 10)
       } else if let answer = shown.shown.answer {
         AnswerButtons(answer: answer, height: 39).padding(.top, 11)
+      } else {
+        OpenInAppBannerButton(height: 39).padding(.top, 11)
       }
     }
   }
 
-  /// 运行中卡片（方案 B · 迷你步骤轨迹卡）：
-  /// - 有 Plan 时以圆角步骤轨迹卡清晰展示「上一步/最后一步完成项 + 当前进行中步骤或收尾动作 + 实时工具条」；
-  /// - 无 Plan 时展示全宽实时工具/阶段状态槽；
-  /// - 底栏右下在多会话并行时展示「另有 N 个运行中」。
+  /// Running session card with native ticking timer, mini step trail, and privacy redaction.
   @ViewBuilder private var running: some View {
     HStack(spacing: 8) {
-      LiveMark(agentId: shown.shown.facts.agentId, size: 20)
-      Text(verbatim: shown.shown.title ?? String(localized: "Running"))
-        .font(.system(size: 14.5, weight: .semibold))
-        .lineLimit(1)
+      LiveMark(agentId: shown.isPrivacyHidden ? nil : shown.shown.facts.agentId, size: 20)
+      Text(
+        verbatim: shown.isPrivacyHidden
+          ? String(localized: "Running session") : (shown.shown.title ?? String(localized: "Running"))
+      )
+      .font(.system(size: 14.5, weight: .semibold))
+      .lineLimit(1)
       Spacer(minLength: 8)
       if let started = shown.shown.facts.turnStartedAt {
         HStack(spacing: 5) {
-          RunningDots(size: 12)
+          RunPulseDot(size: 6)
           Text(timerInterval: started...Date.distantFuture, countsDown: false)
             .monospacedDigit()
             .multilineTextAlignment(.leading)
-            .frame(width: 36, alignment: .leading)
+            .frame(width: 40, alignment: .leading)
             .minimumScaleFactor(0.8)
         }
         .font(.system(size: 12.5, weight: .medium))
-        .foregroundStyle(LiveInk.tertiary)
+        .foregroundStyle(LiveInk.runText)
       }
     }
 
-    if let plan = shown.shown.facts.plan {
+    if shown.isPrivacyHidden {
+      PrivacyWell(text: String(localized: "Details hidden · Tap to view")).padding(.top, 9)
+    } else if let plan = shown.shown.facts.plan {
       PlanStepTrailCard(shown: shown, plan: plan, compact: false)
         .padding(.top, 9)
     } else if let text = shown.shown.text, !text.isEmpty {
@@ -453,68 +565,121 @@ private struct ActivityCard: View {
       session: nil,
       hostName: shown.shown.hostName,
       platform: shown.platform,
-      projectName: shown.shown.facts.projectName,
+      projectName: shown.isPrivacyHidden ? nil : shown.shown.facts.projectName,
       trailingText: shown.extraRunningText
     )
     .padding(.top, 7)
   }
 
-  /// 回合结束卡片：绿勾 + 完成摘要 + 电脑与总耗时。
+  /// Finished turn banner with duration, summary, privacy redaction, and one-tap Dismiss.
   @ViewBuilder private var ended: some View {
     HStack(spacing: 8) {
-      LiveMark(agentId: shown.shown.facts.agentId, size: 20)
-      Text(verbatim: shown.shown.title ?? String(localized: "Session"))
-        .font(.system(size: 14.5, weight: .semibold))
-        .lineLimit(1)
+      LiveMark(agentId: shown.isPrivacyHidden ? nil : shown.shown.facts.agentId, size: 20)
+      Text(
+        verbatim: shown.isPrivacyHidden
+          ? String(localized: "Turn finished") : (shown.shown.title ?? String(localized: "Session"))
+      )
+      .font(.system(size: 14.5, weight: .semibold))
+      .lineLimit(1)
       Spacer(minLength: 8)
-      Text("Now")
-        .font(.system(size: 12.5, weight: .medium))
-        .foregroundStyle(LiveInk.tertiary)
-    }
-    HStack(spacing: 7) {
-      Image(icon: .checkCircle).font(.system(size: 18)).foregroundStyle(LiveInk.success)
-      Text("Finished").fontWeight(.semibold)
-      if let text = shown.shown.text {
-        Text(verbatim: "· \(text)").foregroundStyle(LiveInk.secondary).lineLimit(1)
+      if let worked = shown.shown.facts.worked {
+        Text(verbatim: LiveShown.duration(worked))
+          .font(.system(size: 12.5, weight: .medium))
+          .monospacedDigit()
+          .foregroundStyle(LiveInk.successText)
+      } else {
+        Text("Now")
+          .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(LiveInk.tertiary)
       }
     }
-    .font(.system(size: 15))
-    .padding(.top, 9)
-    HostLine(
-      session: shown.shown.facts.worked.map { String(localized: "Worked for \(LiveShown.duration($0))") },
-      hostName: shown.shown.hostName, platform: shown.platform, sessionLast: true
-    )
-    .padding(.top, 6)
+    if shown.isPrivacyHidden {
+      PrivacyWell(text: String(localized: "A turn finished · Auto-dismisses in 2m")).padding(.top, 9)
+    } else {
+      HStack(spacing: 7) {
+        Image(icon: .checkCircle).font(.system(size: 17)).foregroundStyle(LiveInk.success)
+        Text("Finished").fontWeight(.semibold)
+        if let summary = shown.endedSummary {
+          Text(verbatim: "· \(summary)").foregroundStyle(LiveInk.secondary).lineLimit(1)
+        }
+      }
+      .font(.system(size: 14.5))
+      .padding(.top, 9)
+    }
+    HStack(spacing: 8) {
+      HostLine(
+        session: nil,
+        hostName: shown.shown.hostName,
+        platform: shown.platform,
+        projectName: shown.isPrivacyHidden ? nil : shown.shown.facts.projectName)
+      Spacer(minLength: 6)
+      DismissPillButton(title: String(localized: "Dismiss"), dismissKey: shown.shown.facts.dismissKey)
+    }
+    .padding(.top, 7)
   }
 
-  /// 运行出错卡片（新增）：红标警示 + 失败原因单行 + 点击排查引导。
+  /// Failed turn banner with exit code, error summary, privacy redaction, and one-tap Dismiss.
   @ViewBuilder private var errorView: some View {
     HStack(spacing: 8) {
-      LiveMark(agentId: shown.shown.facts.agentId, size: 20)
-      Text(verbatim: shown.shown.title ?? String(localized: "Session"))
-        .font(.system(size: 14.5, weight: .semibold))
-        .lineLimit(1)
+      LiveMark(agentId: shown.isPrivacyHidden ? nil : shown.shown.facts.agentId, size: 20)
+      Text(
+        verbatim: shown.isPrivacyHidden
+          ? String(localized: "Session failed") : (shown.shown.title ?? String(localized: "Session"))
+      )
+      .font(.system(size: 14.5, weight: .semibold))
+      .lineLimit(1)
       Spacer(minLength: 8)
-      Text("Failed")
-        .font(.system(size: 12.5, weight: .semibold))
-        .foregroundStyle(LiveInk.danger)
+      if let code = shown.shown.facts.exitCode {
+        Text("Exit \(code)")
+          .font(.system(size: 12.5, weight: .semibold))
+          .monospacedDigit()
+          .foregroundStyle(LiveInk.danger)
+      } else {
+        Text("Failed")
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(LiveInk.danger)
+      }
     }
-    HStack(spacing: 7) {
-      Image(icon: .alert).font(.system(size: 17)).foregroundStyle(LiveInk.danger)
-      Text(verbatim: shown.shown.text ?? String(localized: "Turn failed"))
-        .foregroundStyle(LiveInk.dangerWellText)
-        .lineLimit(1)
+    if shown.isPrivacyHidden {
+      HStack(spacing: 7) {
+        Image(icon: .lock).font(.system(size: 14)).foregroundStyle(LiveInk.dangerText)
+        Text("A session failed · Tap to inspect")
+          .font(.system(size: 13))
+          .foregroundStyle(LiveInk.dangerWellText)
+          .lineLimit(1)
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 7)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(LiveInk.dangerWell, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+      .padding(.top, 9)
+    } else {
+      HStack(spacing: 7) {
+        Image(icon: .alert).font(.system(size: 15)).foregroundStyle(LiveInk.danger)
+        Text(verbatim: shown.shown.text ?? String(localized: "Turn failed"))
+          .font(.system(size: 13, design: .monospaced))
+          .foregroundStyle(LiveInk.dangerWellText)
+          .lineLimit(1)
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 7)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(LiveInk.dangerWell, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+      .padding(.top, 9)
     }
-    .font(.system(size: 14))
-    .padding(.top, 8)
-    HostLine(
-      session: String(localized: "Tap to inspect"),
-      hostName: shown.shown.hostName, platform: shown.platform, sessionLast: true
-    )
-    .padding(.top, 6)
+    HStack(spacing: 8) {
+      HostLine(
+        session: nil,
+        hostName: shown.shown.hostName,
+        platform: shown.platform,
+        projectName: shown.isPrivacyHidden ? nil : shown.shown.facts.projectName)
+      Spacer(minLength: 6)
+      DismissPillButton(title: String(localized: "Dismiss"), dismissKey: shown.shown.facts.dismissKey)
+    }
+    .padding(.top, 7)
   }
 
-  /// 套餐限额用完卡片：红环 + 重置时刻 + 账号/受阻数 + 满格红色进度条。
+  /// Session-blocking plan limit banner with reset time, paused count, and one-tap Got it dismiss.
   @ViewBuilder private var limit: some View {
     HStack(spacing: 8) {
       LimitRing(percent: 100, size: 19, width: 2.8)
@@ -530,7 +695,7 @@ private struct ActivityCard: View {
           .fixedSize(horizontal: true, vertical: false)
       }
     }
-    if shown.shown.facts.planLabel != nil || shown.shown.facts.agentId != nil {
+    if !shown.isPrivacyHidden, shown.shown.facts.planLabel != nil || shown.shown.facts.agentId != nil {
       HStack(spacing: 7) {
         if let agentId = shown.shown.facts.agentId {
           AgentMark(agentId, size: 17)
@@ -540,7 +705,7 @@ private struct ActivityCard: View {
           .lineLimit(1)
         Spacer(minLength: 8)
         if let paused = shown.shown.facts.pausedSessions {
-          Text("\(paused) sessions paused")
+          Text(paused == 1 ? String(localized: "1 session paused") : String(localized: "\(paused) sessions paused"))
             .font(.system(size: 12.5))
             .foregroundStyle(LiveInk.secondary)
         }
@@ -551,17 +716,20 @@ private struct ActivityCard: View {
       .fill(LiveInk.bad)
       .frame(height: 5)
       .padding(.top, 8)
-    HostLine(
-      session: String(localized: "Tap to open Usage"),
-      hostName: shown.shown.hostName, platform: shown.platform, sessionLast: true
-    )
-    .padding(.top, 7)
+    HStack(spacing: 8) {
+      HostLine(
+        session: String(localized: "Tap to open Usage"),
+        hostName: shown.shown.hostName, platform: shown.platform, sessionLast: true)
+      Spacer(minLength: 6)
+      DismissPillButton(title: String(localized: "Got it"), dismissKey: shown.shown.facts.dismissKey)
+    }
+    .padding(.top, 8)
   }
 }
 
-// MARK: 灵动岛展开态四区对称结构（Dynamic Island Expanded）
+// MARK: Dynamic Island Expanded Regions
 
-/// 展开态左上区域（摄像头左侧）：所有 5 种状态统一呈现标志 + 简洁状态动词。
+/// Expanded top-leading region beside the camera cutout.
 private struct IslandExpandedLeading: View {
   let shown: LiveShown
 
@@ -573,25 +741,32 @@ private struct IslandExpandedLeading: View {
         Text(shown.requestHeading)
           .foregroundStyle(LiveInk.primary)
       case .running:
-        LiveMark(agentId: shown.shown.facts.agentId, size: 19)
+        LiveMark(agentId: shown.isPrivacyHidden ? nil : shown.shown.facts.agentId, size: 19)
         Text("Running")
           .foregroundStyle(LiveInk.primary)
       case .ended:
-        LiveMark(agentId: shown.shown.facts.agentId, size: 19)
+        LiveMark(agentId: shown.isPrivacyHidden ? nil : shown.shown.facts.agentId, size: 19)
         Text("Finished")
           .foregroundStyle(LiveInk.success)
       case .error:
-        LiveMark(agentId: shown.shown.facts.agentId, size: 19)
+        LiveMark(agentId: shown.isPrivacyHidden ? nil : shown.shown.facts.agentId, size: 19)
         Text("Failed")
           .foregroundStyle(LiveInk.danger)
       case .limit:
         LimitRing(percent: 100, size: 18, width: 2.6)
         Text("Limit hit")
           .foregroundStyle(LiveInk.primary)
-      case .unavailable:
-        LiveMark(agentId: nil, size: 19)
-        Text(verbatim: "Kettu")
-          .foregroundStyle(LiveInk.primary)
+      case .feedback:
+        LiveMark(agentId: shown.shown.facts.agentId, size: 19)
+        Text(
+          verbatim: shown.shown.title
+            ?? (shown.isDenyFeedback ? String(localized: "Denied") : String(localized: "Sent"))
+        )
+        .foregroundStyle(shown.isDenyFeedback ? LiveInk.dangerText : LiveInk.success)
+      case .paused, .unavailable:
+        LiveMark(agentId: nil, size: 19).opacity(0.75)
+        Text("Sync paused")
+          .foregroundStyle(LiveInk.secondary)
       }
     }
     .font(.system(size: 14, weight: .semibold))
@@ -600,7 +775,7 @@ private struct IslandExpandedLeading: View {
   }
 }
 
-/// 展开态右上区域（摄像头右侧）：所有 5 种状态统一呈现语义胶囊，消除黑洞。
+/// Expanded top-trailing region beside the camera cutout.
 private struct IslandExpandedTrailing: View {
   let shown: LiveShown
 
@@ -620,12 +795,12 @@ private struct IslandExpandedTrailing: View {
       .lineLimit(1)
     case .running:
       HStack(spacing: 5) {
-        RunningDots(size: 11)
+        RunPulseDot(size: 6)
         if let started = shown.shown.facts.turnStartedAt {
           Text(timerInterval: started...Date.distantFuture, countsDown: false)
             .monospacedDigit()
             .multilineTextAlignment(.leading)
-            .frame(width: 36, alignment: .leading)
+            .frame(width: 38, alignment: .leading)
             .minimumScaleFactor(0.8)
         } else if let plan = shown.shown.facts.plan {
           Text(verbatim: "\(min(plan.done + 1, plan.total))/\(plan.total)").monospacedDigit()
@@ -679,18 +854,34 @@ private struct IslandExpandedTrailing: View {
           .lineLimit(1)
           .minimumScaleFactor(0.8)
       }
-    case .unavailable:
-      if let host = shown.shown.hostName {
-        Text(verbatim: host)
-          .font(.system(size: 12, weight: .medium))
-          .foregroundStyle(LiveInk.tertiary)
-          .lineLimit(1)
+    case .feedback:
+      let deny = shown.isDenyFeedback
+      HStack(spacing: 4) {
+        Image(icon: deny ? .close : .checkCircle).font(.system(size: 11.5))
+        Text(verbatim: shown.shown.facts.feedbackPill ?? String(localized: "Sent"))
       }
+      .font(.system(size: 12, weight: .semibold))
+      .foregroundStyle(deny ? LiveInk.dangerText : LiveInk.successText)
+      .padding(.horizontal, 8)
+      .padding(.vertical, 3.5)
+      .background(deny ? LiveInk.dangerFill : LiveInk.successFill, in: Capsule())
+      .lineLimit(1)
+    case .paused, .unavailable:
+      HStack(spacing: 4) {
+        Image(icon: .wifiOff).font(.system(size: 11.5))
+        Text("Stale")
+      }
+      .font(.system(size: 11.5, weight: .semibold))
+      .foregroundStyle(LiveInk.secondary)
+      .padding(.horizontal, 8)
+      .padding(.vertical, 3.5)
+      .background(LiveInk.surface, in: Capsule())
+      .lineLimit(1)
     }
   }
 }
 
-/// 展开态下方全宽内容区（严格控制在系统 160pt 高度预算内）。
+/// Expanded full-width bottom region (strictly budgeted within iOS's ~160pt expanded height limit).
 private struct IslandExpandedBottom: View {
   let shown: LiveShown
 
@@ -699,19 +890,12 @@ private struct IslandExpandedBottom: View {
       switch shown.effectiveKind {
       case .requests:
         if shown.isPrivacyHidden {
-          HStack(spacing: 6) {
-            Image(icon: .lock).font(.system(size: 13)).foregroundStyle(LiveInk.tertiary)
-            Text("Details hidden · Tap to open Kettu")
-              .font(.system(size: 13))
-              .foregroundStyle(LiveInk.secondary)
-              .lineLimit(1)
-          }
-          .padding(.top, 2)
+          PrivacyWell(text: String(localized: "Details hidden · Tap to open Kettu"))
+          HostLine(session: nil, hostName: shown.shown.hostName, platform: shown.platform)
         } else {
           let quick = shown.shown.facts.quickOptions
           let compactQuestion = quick?.target == .question
           if compactQuestion, let body = shown.cleanAskBody ?? shown.ask {
-            // 提问快捷选择态采用精简正文行，为 2–3 条全宽选项腾出垂直空间，严守 160pt 高度红线。
             Text(verbatim: body)
               .font(.system(size: 13, weight: .semibold))
               .foregroundStyle(LiveInk.primary)
@@ -726,86 +910,147 @@ private struct IslandExpandedBottom: View {
               compact: true
             )
           }
-          // 超过 2 行选项时在灵动岛展开态省略次要归属行，避免总高突破系统上限被截断。
-          if quick == nil || (quick?.items.count ?? 0) <= 1 {
+          if quick == nil || (quick?.items.count ?? 0) <= 1 || shown.shown.facts.requireFaceIDToAllow {
             HostLine(session: shown.session, hostName: shown.shown.hostName, platform: shown.platform)
           }
-          if let quick, let answer = shown.shown.answer {
+          if shown.shown.facts.requireFaceIDToAllow {
+            FaceIDLockedButtons(answer: shown.shown.answer, height: 35)
+          } else if let quick, let answer = shown.shown.answer {
             QuickOptionsView(answer: answer, quick: quick, compact: true)
           } else if let answer = shown.shown.answer {
             AnswerButtons(answer: answer, height: 35)
           } else {
-            HStack(spacing: 6) {
-              Image(icon: .external).font(.system(size: 14))
-              Text("Open in Kettu")
-            }
-            .font(.system(size: 14.5, weight: .medium))
-            .foregroundStyle(LiveInk.primaryText)
-            .frame(maxWidth: .infinity, minHeight: 35)
-            .background(LiveInk.primaryFill, in: Capsule())
+            OpenInAppBannerButton(height: 35)
           }
         }
 
-      case .running:
-        Text(verbatim: shown.shown.title ?? String(localized: "Running"))
-          .font(.system(size: 15, weight: .semibold))
-          .lineLimit(1)
-        if let plan = shown.shown.facts.plan {
-          PlanStepTrailCard(shown: shown, plan: plan, compact: true)
-        } else if let text = shown.shown.text, !text.isEmpty {
-          RunningActivityWell(icon: shown.runningActivityIcon, text: text, mono: shown.isRunningMono, compact: true)
-        } else if let phase = shown.phaseLabel {
-          RunningActivityWell(icon: shown.runningActivityIcon, text: phase, mono: false, compact: true)
+      case .feedback:
+        let deny = shown.isDenyFeedback
+        if let body = shown.shown.text {
+          HStack(spacing: 7) {
+            Image(icon: deny ? .close : .checkCircle)
+              .font(.system(size: 14))
+              .foregroundStyle(deny ? LiveInk.danger : LiveInk.success)
+            Text(verbatim: body)
+              .font(.system(size: 13, weight: .medium))
+              .foregroundStyle(deny ? LiveInk.dangerWellText : LiveInk.successText)
+              .lineLimit(1)
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 7)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(
+            deny ? LiveInk.dangerWell : LiveInk.successFill,
+            in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         HostLine(
-          session: nil,
-          hostName: shown.shown.hostName,
-          platform: shown.platform,
-          projectName: shown.shown.facts.projectName,
-          trailingText: shown.extraRunningText)
+          session: shown.shown.facts.feedbackSubnote,
+          hostName: shown.shown.hostName, platform: shown.platform)
+
+      case .running:
+        if shown.isPrivacyHidden {
+          PrivacyWell(text: String(localized: "Session running · Details hidden"))
+          HostLine(
+            session: nil,
+            hostName: shown.shown.hostName,
+            platform: shown.platform,
+            trailingText: shown.extraRunningText)
+        } else {
+          Text(verbatim: shown.shown.title ?? String(localized: "Running"))
+            .font(.system(size: 15, weight: .semibold))
+            .lineLimit(1)
+          if let plan = shown.shown.facts.plan {
+            PlanStepTrailCard(shown: shown, plan: plan, compact: true)
+          } else if let text = shown.shown.text, !text.isEmpty {
+            RunningActivityWell(icon: shown.runningActivityIcon, text: text, mono: shown.isRunningMono, compact: true)
+          } else if let phase = shown.phaseLabel {
+            RunningActivityWell(icon: shown.runningActivityIcon, text: phase, mono: false, compact: true)
+          }
+          HostLine(
+            session: nil,
+            hostName: shown.shown.hostName,
+            platform: shown.platform,
+            projectName: shown.shown.facts.projectName,
+            trailingText: shown.extraRunningText)
+        }
 
       case .ended:
-        Text(verbatim: shown.shown.title ?? String(localized: "Session"))
-          .font(.system(size: 15, weight: .semibold))
-          .lineLimit(1)
-        HStack(spacing: 6) {
-          if let text = shown.shown.text {
-            Text(verbatim: text).foregroundStyle(LiveInk.secondary).lineLimit(1)
+        if shown.isPrivacyHidden {
+          PrivacyWell(text: String(localized: "A turn finished · Auto-dismisses in 2m"))
+          HStack(spacing: 8) {
+            HostLine(session: nil, hostName: shown.shown.hostName, platform: shown.platform)
+            Spacer(minLength: 6)
+            DismissPillButton(title: String(localized: "Dismiss"), dismissKey: shown.shown.facts.dismissKey)
           }
-          Spacer(minLength: 6)
-          if let host = shown.shown.hostName {
-            HStack(spacing: 4) {
-              PlatformLogo(platform: shown.platform, size: 11)
-              Text(verbatim: host).lineLimit(1)
-            }
-            .foregroundStyle(LiveInk.tertiary)
+        } else {
+          Text(verbatim: shown.shown.title ?? String(localized: "Session"))
+            .font(.system(size: 15, weight: .semibold))
+            .lineLimit(1)
+          HStack(spacing: 8) {
+            Text(verbatim: shown.endedSummary ?? String(localized: "Turn finished"))
+              .font(.system(size: 12.5))
+              .foregroundStyle(LiveInk.secondary)
+              .lineLimit(1)
+            Spacer(minLength: 6)
+            DismissPillButton(title: String(localized: "Dismiss"), dismissKey: shown.shown.facts.dismissKey)
           }
+          HostLine(
+            session: nil,
+            hostName: shown.shown.hostName,
+            platform: shown.platform,
+            projectName: shown.shown.facts.projectName)
         }
-        .font(.system(size: 13))
 
       case .error:
-        Text(verbatim: shown.shown.title ?? String(localized: "Session"))
-          .font(.system(size: 15, weight: .semibold))
-          .lineLimit(1)
-        Text(verbatim: shown.shown.text ?? String(localized: "Turn failed"))
-          .font(.system(size: 13))
-          .foregroundStyle(LiveInk.dangerWellText)
-          .lineLimit(1)
+        if shown.isPrivacyHidden {
+          HStack(spacing: 7) {
+            Image(icon: .lock).font(.system(size: 13.5)).foregroundStyle(LiveInk.dangerText)
+            Text("A session failed · Tap to inspect")
+              .font(.system(size: 13))
+              .foregroundStyle(LiveInk.dangerWellText)
+              .lineLimit(1)
+          }
           .padding(.horizontal, 10)
           .padding(.vertical, 6)
           .frame(maxWidth: .infinity, alignment: .leading)
           .background(LiveInk.dangerWell, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        HostLine(
-          session: String(localized: "Tap to inspect"),
-          hostName: shown.shown.hostName, platform: shown.platform, sessionLast: true)
+          HStack(spacing: 8) {
+            HostLine(session: nil, hostName: shown.shown.hostName, platform: shown.platform)
+            Spacer(minLength: 6)
+            DismissPillButton(title: String(localized: "Dismiss"), dismissKey: shown.shown.facts.dismissKey)
+          }
+        } else {
+          Text(verbatim: shown.shown.title ?? String(localized: "Session"))
+            .font(.system(size: 15, weight: .semibold))
+            .lineLimit(1)
+          Text(verbatim: shown.shown.text ?? String(localized: "Turn failed"))
+            .font(.system(size: 12.5, design: .monospaced))
+            .foregroundStyle(LiveInk.dangerWellText)
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LiveInk.dangerWell, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+          HStack(spacing: 8) {
+            HostLine(
+              session: nil,
+              hostName: shown.shown.hostName,
+              platform: shown.platform,
+              projectName: shown.shown.facts.projectName)
+            Spacer(minLength: 6)
+            DismissPillButton(title: String(localized: "Dismiss"), dismissKey: shown.shown.facts.dismissKey)
+          }
+        }
 
       case .limit:
         HStack(spacing: 7) {
-          if let agentId = shown.shown.facts.agentId {
+          if !shown.isPrivacyHidden, let agentId = shown.shown.facts.agentId {
             AgentMark(agentId, size: 16)
           }
-          let detail = [shown.shown.facts.planLabel, shown.shown.facts.window].compactMap(\.self).joined(
-            separator: " · ")
+          let detail =
+            shown.isPrivacyHidden
+            ? shown.limitTitle
+            : [shown.shown.facts.planLabel, shown.shown.facts.window].compactMap(\.self).joined(separator: " · ")
           Text(verbatim: detail.isEmpty ? shown.limitTitle : detail)
             .font(.system(size: 14, weight: .semibold))
             .lineLimit(1)
@@ -816,13 +1061,43 @@ private struct IslandExpandedBottom: View {
             .foregroundStyle(LiveInk.bad)
         }
         Capsule().fill(LiveInk.bad).frame(height: 5)
-        HostLine(
-          session: shown.shown.facts.pausedSessions.map { String(localized: "\($0) sessions paused") }
-            ?? String(localized: "Tap to open Usage"),
-          hostName: shown.shown.hostName, platform: shown.platform, sessionLast: true)
+        HStack(spacing: 8) {
+          HostLine(
+            session: shown.shown.facts.pausedSessions.map {
+              $0 == 1 ? String(localized: "1 session paused") : String(localized: "\($0) sessions paused")
+            } ?? String(localized: "Tap to open Usage"),
+            hostName: shown.shown.hostName, platform: shown.platform, sessionLast: true)
+          Spacer(minLength: 6)
+          DismissPillButton(title: String(localized: "Got it"), dismissKey: shown.shown.facts.dismissKey)
+        }
 
-      case .unavailable:
-        EmptyView()
+      case .paused, .unavailable:
+        Text("No host update for 30m. Live timer paused to avoid stale status.")
+          .font(.system(size: 12.5))
+          .foregroundStyle(LiveInk.secondary)
+          .lineLimit(2)
+        HStack(spacing: 8) {
+          Button(intent: DismissActivityIntent()) {
+            HStack(spacing: 5) {
+              Image(icon: .close).font(.system(size: 13))
+              Text("Dismiss")
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(LiveInk.secondary)
+            .frame(maxWidth: .infinity, minHeight: 33)
+            .background(LiveInk.well, in: Capsule())
+          }
+          .buttonStyle(.plain)
+
+          HStack(spacing: 5) {
+            Image(icon: .external).font(.system(size: 13))
+            Text("Sync in Kettu")
+          }
+          .font(.system(size: 13, weight: .medium))
+          .foregroundStyle(LiveInk.primaryText)
+          .frame(maxWidth: .infinity, minHeight: 33)
+          .background(LiveInk.primaryFill, in: Capsule())
+        }
       }
     }
     .foregroundStyle(LiveInk.primary)
@@ -831,24 +1106,25 @@ private struct IslandExpandedBottom: View {
   }
 }
 
-// MARK: 灵动岛紧凑态与最小态（Compact & Minimal）
+// MARK: Dynamic Island Compact & Minimal
 
-/// 紧凑态左侧：展示会话智能体标志，限额态展示满格红环。
+/// Compact leading slot: agent mark (or Kettu mark when privacy-hidden/paused, red ring for limit).
 private struct IslandLeading: View {
   let shown: LiveShown
 
   var body: some View {
     if shown.effectiveKind == .limit {
       LimitRing(percent: 100, size: 16, width: 2.5).padding(.leading, 2)
-    } else if shown.effectiveKind == .unavailable {
-      LiveMark(agentId: nil, size: 19).padding(.leading, 2)
+    } else if shown.effectiveKind == .paused || shown.effectiveKind == .unavailable {
+      LiveMark(agentId: nil, size: 18).opacity(0.65).padding(.leading, 2)
     } else {
-      LiveMark(agentId: shown.isPrivacyHidden ? nil : shown.shown.facts.agentId, size: 19).padding(.leading, 2)
+      LiveMark(agentId: shown.isPrivacyHidden ? nil : shown.shown.facts.agentId, size: 18).padding(.leading, 2)
     }
   }
 }
 
-/// 紧凑态右侧：所有状态字符严格收敛（最多 5 字符），绝不挤占状态栏时间与电量。
+/// Compact trailing slot: strictly bounded to <= 5 characters so the status bar time is never squeezed.
+/// D2: uses a blue status dot + native ticking timer when running without a Plan.
 private struct IslandTrailing: View {
   let shown: LiveShown
 
@@ -863,12 +1139,25 @@ private struct IslandTrailing: View {
         Image(icon: .alert).font(.system(size: 15.5)).foregroundStyle(LiveInk.bad)
       case .running:
         if let plan = shown.shown.facts.plan {
+          let label =
+            plan.done >= plan.total ? "\(plan.total)/\(plan.total)" : "\(min(plan.done + 1, plan.total))/\(plan.total)"
           HStack(spacing: 4.5) {
             ProgressRing(share: Double(plan.done) / Double(plan.total), color: LiveInk.control, size: 14.5, width: 2.2)
-            Text(verbatim: "\(min(plan.done + 1, plan.total))/\(plan.total)")
+            Text(verbatim: label)
+          }
+        } else if let started = shown.shown.facts.turnStartedAt {
+          HStack(spacing: 4) {
+            RunPulseDot(size: 6)
+            Text(timerInterval: started...Date.distantFuture, countsDown: false)
+              .font(.system(size: 12.5, weight: .semibold))
+              .monospacedDigit()
+              .foregroundStyle(LiveInk.runText)
+              .multilineTextAlignment(.leading)
+              .frame(maxWidth: 40, alignment: .leading)
+              .minimumScaleFactor(0.8)
           }
         } else {
-          RunningDots(size: 14)
+          RunPulseDot(size: 7)
         }
       case .ended:
         Image(icon: .checkCircle).font(.system(size: 15.5)).foregroundStyle(LiveInk.success)
@@ -879,9 +1168,19 @@ private struct IslandTrailing: View {
             .foregroundStyle(LiveInk.dangerText)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
+        } else {
+          Text(verbatim: "100%")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(LiveInk.dangerText)
         }
-      case .unavailable:
-        Circle().fill(LiveInk.faint).frame(width: 6, height: 6)
+      case .feedback:
+        Image(icon: shown.isDenyFeedback ? .close : .checkCircle)
+          .font(.system(size: 15.5))
+          .foregroundStyle(shown.isDenyFeedback ? LiveInk.danger : LiveInk.success)
+      case .paused, .unavailable:
+        Image(icon: .wifiOff)
+          .font(.system(size: 14))
+          .foregroundStyle(LiveInk.tertiary)
       }
     }
     .font(.system(size: 13, weight: .semibold))
@@ -891,7 +1190,7 @@ private struct IslandTrailing: View {
   }
 }
 
-/// 最小态（其他 App 占岛时的独立小圆）：居中展示最强语义徽标，永不留空黑圆。
+/// Minimal circular badge shown when another app occupies the main Dynamic Island pill.
 private struct IslandMinimal: View {
   let shown: LiveShown
 
@@ -901,18 +1200,31 @@ private struct IslandMinimal: View {
       if let count = shown.shown.count, count > 0 {
         WaitingCount(count: count, compact: true)
       }
-    case .error: Image(icon: .alert).font(.system(size: 15.5)).foregroundStyle(LiveInk.bad)
-    case .running: RunningDots(size: 14)
-    case .ended: Image(icon: .checkCircle).font(.system(size: 15.5)).foregroundStyle(LiveInk.success)
-    case .limit: LimitRing(percent: 100, size: 16, width: 2.4)
-    case .unavailable: LiveMark(agentId: nil, size: 16)
+    case .error:
+      Image(icon: .alert).font(.system(size: 15.5)).foregroundStyle(LiveInk.bad)
+    case .running:
+      if let plan = shown.shown.facts.plan {
+        ProgressRing(share: Double(plan.done) / Double(plan.total), color: LiveInk.control, size: 16, width: 2.4)
+      } else {
+        RunPulseDot(size: 8)
+      }
+    case .ended:
+      Image(icon: .checkCircle).font(.system(size: 15.5)).foregroundStyle(LiveInk.success)
+    case .limit:
+      LimitRing(percent: 100, size: 16, width: 2.4)
+    case .feedback:
+      Image(icon: shown.isDenyFeedback ? .close : .checkCircle)
+        .font(.system(size: 15.5))
+        .foregroundStyle(shown.isDenyFeedback ? LiveInk.danger : LiveInk.success)
+    case .paused, .unavailable:
+      Image(icon: .wifiOff).font(.system(size: 14.5)).foregroundStyle(LiveInk.tertiary)
     }
   }
 }
 
-// MARK: 共享局部子组件
+// MARK: Shared Subcomponents
 
-/// 静态狐狸橙光圈圆点（用于实时活动暗色表面）。
+/// Static fox-orange halo dot for pending requests on dark surfaces.
 private struct WaitHaloDot: View {
   let size: CGFloat
   let color: Color
@@ -927,7 +1239,110 @@ private struct WaitHaloDot: View {
   }
 }
 
-/// 请求详情槽：左侧语义图标 + 等宽命令或正文 + 可选文件 Diff 行数统计。
+/// Crisp blue status dot with subtle halo for active running states (replaces static dot matrix).
+private struct RunPulseDot: View {
+  let size: CGFloat
+
+  var body: some View {
+    Circle()
+      .fill(LiveInk.control)
+      .frame(width: size, height: size)
+      .padding(2)
+      .background(LiveInk.control.opacity(0.26), in: Circle())
+      .accessibilityHidden(true)
+  }
+}
+
+/// Privacy-hidden detail well shared across waiting, running, and ended states.
+private struct PrivacyWell: View {
+  let text: String
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Image(icon: .lock).font(.system(size: 13)).foregroundStyle(LiveInk.tertiary)
+      Text(verbatim: text)
+        .font(.system(size: 12.5))
+        .foregroundStyle(LiveInk.secondary)
+        .lineLimit(1)
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 7)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(LiveInk.well, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .strokeBorder(LiveInk.wellBorder, lineWidth: 0.5)
+    )
+  }
+}
+
+/// Compact pill button invoking `DismissActivityIntent` on terminal states (`error`, `ended`, `limit`).
+private struct DismissPillButton: View {
+  let title: String
+  let dismissKey: String?
+
+  var body: some View {
+    Button(intent: DismissActivityIntent(dismissKey: dismissKey)) {
+      Text(verbatim: title)
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(LiveInk.secondary)
+        .padding(.horizontal, 9)
+        .frame(minHeight: 24)
+        .background(LiveInk.well, in: Capsule())
+    }
+    .buttonStyle(.plain)
+    .fixedSize(horizontal: true, vertical: false)
+  }
+}
+
+/// Fallback full-width capsule guiding the user into Kettu when inline buttons are unavailable.
+private struct OpenInAppBannerButton: View {
+  let height: CGFloat
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Image(icon: .external).font(.system(size: 14))
+      Text("Open in Kettu")
+    }
+    .font(.system(size: 14, weight: .medium))
+    .foregroundStyle(LiveInk.primaryText)
+    .frame(maxWidth: .infinity, minHeight: height)
+    .background(LiveInk.primaryFill, in: Capsule())
+  }
+}
+
+/// Action row when Face ID approval lock is enabled: keeps Deny unlocked and turns Allow into
+/// "Open to allow" (deep-linking into the app where Face ID gates the approval).
+private struct FaceIDLockedButtons: View {
+  let answer: PushNotice?
+  let height: CGFloat
+
+  var body: some View {
+    HStack(spacing: 8) {
+      if let answer, answer.deny != nil {
+        Button(intent: DenyRequestIntent(answer)) {
+          HStack(spacing: 5) {
+            Image(icon: .close).font(.system(size: 14.5)).foregroundStyle(LiveInk.danger)
+            Text("Deny")
+          }
+          .frame(maxWidth: .infinity, minHeight: height)
+          .background(LiveInk.surface, in: Capsule())
+        }
+        .buttonStyle(.plain)
+      }
+      HStack(spacing: 5) {
+        Image(icon: .lock).font(.system(size: 13.5))
+        Text("Open to allow")
+      }
+      .foregroundStyle(LiveInk.primaryText)
+      .frame(maxWidth: .infinity, minHeight: height)
+      .background(LiveInk.primaryFill, in: Capsule())
+    }
+    .font(.system(size: 14, weight: .medium))
+  }
+}
+
+/// Request detail well: semantic icon + command/file/question text + optional diff line counts.
 private struct RequestWell: View {
   let icon: ImageResource
   let text: String
@@ -970,7 +1385,7 @@ private struct RequestWell: View {
   }
 }
 
-/// 运行中实时工具/阶段状态槽：精致微底 + 语义图标 + 等宽命令或状态文案。
+/// Live tool/phase well shown while a session runs without a Plan.
 private struct RunningActivityWell: View {
   let icon: ImageResource
   let text: String
@@ -998,9 +1413,7 @@ private struct RunningActivityWell: View {
   }
 }
 
-/// 方案 B · 迷你步骤轨迹卡：
-/// - 全部步骤标完仍在收尾（如 4/4）：第 1 行展示刚完成的最后一步（带绿勾与 4/4），第 2 行展示此刻正在执行的收尾动作或阶段（带「收尾中」标记）；
-/// - 步骤进行中（如 2/4）：展示最近完成步骤（若有）+ 当前步骤编号与标题 + 底部可选实时命令条（compact 模式严控 2 行适配灵动岛高度）。
+/// Mini step trail card for running sessions with a Plan (including 4/4 wrap-up rendering).
 private struct PlanStepTrailCard: View {
   let shown: LiveShown
   let plan: ActivityFacts.Plan
@@ -1010,7 +1423,9 @@ private struct PlanStepTrailCard: View {
   private var activeStepNumber: Int { min(plan.done + 1, plan.total) }
   private var ratioText: String { allDone ? "\(plan.total)/\(plan.total)" : "\(activeStepNumber)/\(plan.total)" }
   private var liveToolText: String? {
-    guard let text = shown.shown.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+    guard let text = shown.shown.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+      return nil
+    }
     return text
   }
   private var lastDoneText: String? {
@@ -1029,7 +1444,6 @@ private struct PlanStepTrailCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: compact ? 5 : 6) {
       if allDone {
-        // 第 1 行：最后完成的步骤（旧主机未传 lastCompleted 时优雅回退为「全部 N 步已完成」）
         HStack(spacing: 7) {
           ZStack {
             Circle().fill(LiveInk.success.opacity(0.22))
@@ -1051,7 +1465,6 @@ private struct PlanStepTrailCard: View {
             .foregroundStyle(LiveInk.success)
         }
 
-        // 第 2 行：此刻正在做的收尾工具或阶段（如「正在撰写回复…」或实时命令）
         HStack(spacing: 7) {
           ZStack {
             Circle().fill(LiveInk.control.opacity(0.22))
@@ -1078,7 +1491,6 @@ private struct PlanStepTrailCard: View {
             .fixedSize(horizontal: true, vertical: false)
         }
       } else {
-        // 进行中态：锁屏大卡或灵动岛无工具行时，先呈现最近完成的上一步，建立清晰步骤轨迹感
         if let prev = lastDoneText, !compact || liveToolText == nil {
           HStack(spacing: 7) {
             ZStack {
@@ -1102,7 +1514,6 @@ private struct PlanStepTrailCard: View {
           }
         }
 
-        // 主高亮行：当前正在推进的步骤编号与步骤标题
         HStack(spacing: 7) {
           ZStack {
             Circle().fill(LiveInk.fox.opacity(0.26))
@@ -1124,7 +1535,6 @@ private struct PlanStepTrailCard: View {
             .foregroundStyle(LiveInk.attentionText)
         }
 
-        // 若此刻同时正在跑具体工具/命令，底部用极细分割线附加实时动作行
         if let tool = liveToolText {
           HStack(spacing: 6) {
             Image(icon: shown.runningActivityIcon)
@@ -1158,7 +1568,7 @@ private struct PlanStepTrailCard: View {
   }
 }
 
-/// 归属事实行：支持会话标题、电脑系统图标 + 名称、可选项目文件夹名，以及右对齐多任务计数胶囊。
+/// Attribution footer row showing session title, host platform + name, project folder, and "+N" badge.
 private struct HostLine: View {
   let session: String?
   let hostName: String?
@@ -1203,7 +1613,7 @@ private struct HostLine: View {
   }
 }
 
-/// 锁屏与灵动岛展开态的一次性审批胶囊按钮（拒绝 / 允许一次）。
+/// Binary permission capsules (Deny without unlock / Allow once with unlock).
 private struct AnswerButtons: View {
   let answer: PushNotice
   let height: CGFloat
@@ -1236,18 +1646,14 @@ private struct AnswerButtons: View {
   }
 }
 
-/// 灵动岛与锁屏实时活动的快捷选项视图（v2 克制可读策略 X）：
-/// - 2 项短文案：左右双大胶囊；2 项长文案：上下全宽编号行；
-/// - 3 项单选：上下 3 条编号全宽行（对齐 Mac 岛心智）；
-/// - 权限三选一：上行拒绝/允许一次 + 下行全宽始终允许；
-/// - 4+ 项单选：1 条全宽推荐首选 + 下方「查看全部 N 个选项」；
-/// - 多题 / 多选：直接引导打开 Kettu 完整回答。
+/// Quick options layout for single-select questions (2-3 inline, 4+ overflow) and 3-way permissions.
+/// Uses unlocked `DenyPermissionOptionIntent` for permission deny buttons.
 private struct QuickOptionsView: View {
   let answer: PushNotice
   let quick: LiveQuickOptions
   let compact: Bool
 
-  /// 按 CJK 双宽、ASCII 单宽估算短文案阈值（≤ 8 个中文字符或 16 个英文字符可并排展示）。
+  /// Estimates label display width (CJK = 2, ASCII = 1) to pick side-by-side vs stacked 2-option layout.
   private static func isShortLabel(_ text: String) -> Bool {
     var width = 0
     for scalar in text.unicodeScalars {
@@ -1319,8 +1725,14 @@ private struct QuickOptionsView: View {
         optionLabel(item, index: index, centered: centered, height: height)
       }
       .buttonStyle(.plain)
+    } else if item.style == .deny {
+      // Permission deny never requires unlocking the phone.
+      Button(intent: DenyPermissionOptionIntent(answer, optionId: item.id)) {
+        optionLabel(item, index: index, centered: centered, height: height)
+      }
+      .buttonStyle(.plain)
     } else {
-      Button(intent: AnswerPermissionOptionIntent(answer, optionId: item.id, allows: item.style != .deny)) {
+      Button(intent: AnswerPermissionOptionIntent(answer, optionId: item.id, allows: true)) {
         optionLabel(item, index: index, centered: centered, height: height)
       }
       .buttonStyle(.plain)
@@ -1354,6 +1766,8 @@ private struct QuickOptionsView: View {
         Image(icon: .close).font(.system(size: 13.5)).foregroundStyle(LiveInk.danger)
       } else if item.style == .allow {
         Image(icon: .check).font(.system(size: 13.5))
+      } else if item.style == .recommended, quick.target == .permission {
+        Image(icon: .check).font(.system(size: 12.5))
       }
 
       Text(verbatim: item.label)
@@ -1373,7 +1787,7 @@ private struct QuickOptionsView: View {
       }
     }
     .foregroundStyle(fg)
-    .padding(.horizontal, centered ? 10 : 10)
+    .padding(.horizontal, 10)
     .frame(maxWidth: .infinity, minHeight: height)
     .background(bg, in: RoundedRectangle(cornerRadius: centered ? height / 2 : 10, style: .continuous))
   }
@@ -1410,11 +1824,11 @@ private struct WaitingCount: View {
         .foregroundStyle(LiveInk.primary)
     }
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text("\(count) need you"))
+    .accessibilityLabel(count == 1 ? Text("1 needs you") : Text("\(count) need you"))
   }
 }
 
-/// 智能体图标，未携带智能体标识时回退为 Kettu 应用图标。
+/// Agent brand icon, falling back to the Kettu app icon when redacted or unspecified.
 private struct LiveMark: View {
   let agentId: String?
   let size: CGFloat
@@ -1432,16 +1846,7 @@ private struct LiveMark: View {
   }
 }
 
-/// 运行中静态九点阵（Live Activity 不支持连续自定义帧动画）。
-private struct RunningDots: View {
-  let size: CGFloat
-
-  var body: some View {
-    DotMatrix(phase: .chase, size: size)
-  }
-}
-
-/// 电脑操作系统图标映射。
+/// Host operating system glyph mapping.
 struct PlatformLogo: View {
   let platform: String?
   let size: CGFloat

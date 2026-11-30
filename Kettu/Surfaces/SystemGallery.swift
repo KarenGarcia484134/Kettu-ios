@@ -36,12 +36,15 @@
         await activity.end(nil, dismissalPolicy: .immediate)
       }
       for state in states {
+        let isStale = state == "paused"
         guard let content = content(state, now: now) else { continue }
         let attributes = WaitingRequestsAttributes(sealed: sealed(["kind": "activity"], now: now))
         do {
           _ = try Activity.request(
             attributes: attributes,
-            content: ActivityContent(state: .init(sealed: sealed(content, now: now)), staleDate: nil))
+            content: ActivityContent(
+              state: .init(sealed: sealed(content, now: now)),
+              staleDate: isStale ? Date.now.addingTimeInterval(-60) : nil))
         } catch {
           print("Could not start the gallery's \(state) activity: \(error)")
         }
@@ -54,7 +57,7 @@
       ]
       switch state {
       case "count", "privacy":
-        return ["kind": "waiting", "count": 2]
+        return ["kind": "waiting", "count": 2, "redacted": true]
       case "request":
         return session.merging(["kind": "waiting", "count": 2, "since": .double(now - 64_000)]) { _, b in b }
       case "answer":
@@ -66,38 +69,86 @@
             "allow": ["optionId": "allow", "label": "Allow"], "deny": ["optionId": "deny", "label": "Deny"],
           ],
         ]) { _, b in b }
-      case "edit":
+      case "faceid":
+        return session.merging([
+          "kind": "waiting", "count": 1, "since": .double(now - 45_000),
+          "body": "Run pnpm deploy --prod", "actionKind": "execute",
+          "requestId": "gallery-faceid", "requireFaceIDToAllow": true,
+          "denyOnly": ["optionId": "deny", "label": "Deny"],
+        ]) { _, b in b }
+      case "edit", "triple":
         return session.merging([
           "kind": "waiting", "count": 1, "agentId": "codex", "title": "Fix midnight streak reset",
           "since": .double(now - 120_000), "body": "Edit src/streak/reset.ts", "actionKind": "edit",
           "diffAdded": 14, "diffRemoved": 3, "requestId": "gallery-edit",
-          "actions": [
-            "allow": ["optionId": "allow", "label": "Allow"], "deny": ["optionId": "deny", "label": "Deny"],
+          "quickOptions": [
+            "target": "permission", "total": 3, "questionCount": 1, "multiSelect": false,
+            "items": [
+              ["id": "allow", "label": "Allow once", "style": "allow"],
+              ["id": "deny", "label": "Deny", "style": "deny"],
+              ["id": "always", "label": "Always allow in project", "style": "recommended"],
+            ],
           ],
+        ]) { _, b in b }
+      case "q3":
+        return session.merging([
+          "kind": "waiting", "count": 1, "since": .double(now - 35_000),
+          "body": "Which storage engine should cache sessions?", "actionKind": "question",
+          "requestId": "gallery-q3",
+          "quickOptions": [
+            "target": "question", "total": 3, "questionCount": 1, "multiSelect": false,
+            "items": [
+              ["id": "0", "label": "SQLite WAL", "style": "recommended"],
+              ["id": "1", "label": "JSON Snapshot", "style": "normal"],
+              ["id": "2", "label": "In-memory only", "style": "normal"],
+            ],
+          ],
+        ]) { _, b in b }
+      case "feedback":
+        return [
+          "kind": "feedback", "tone": "allow", "agentId": "claude-code",
+          "title": "Allowed once", "body": "pnpm test streak --watch=false",
+          "feedbackPill": "Sent", "feedbackSubnote": "1 more waiting…",
+        ]
+      case "paused":
+        return session.merging([
+          "kind": "running", "turnStartedAt": .double(now - 2_000_000), "project": "habit-tracker",
         ]) { _, b in b }
       case "running":
         return session.merging([
           "kind": "running", "turnStartedAt": .double(now - 72_000), "project": "habit-tracker",
-          "plan": ["done": 2, "total": 5, "current": "Run the test suite"],
+          "plan": [
+            "done": 2, "total": 5, "current": "Run the test suite",
+            "lastCompleted": "Update LiveActivityKeyStore",
+          ],
+          "runningCount": 2,
         ]) { _, b in b }
       case "running-tool":
         return session.merging([
           "kind": "running", "agentId": "codex", "title": "Speed up the sync job",
-          "body": "cargo bench --workspace", "turnStartedAt": .double(now - 46_000), "project": "notes-api",
+          "body": "cargo bench --workspace", "activityKind": "execute",
+          "turnStartedAt": .double(now - 46_000), "project": "notes-api",
         ]) { _, b in b }
+      case "running-privacy":
+        return [
+          "kind": "running", "sessionId": "gallery-session", "turnStartedAt": .double(now - 72_000),
+          "redacted": true, "runningCount": 2,
+        ]
       case "ended":
         return session.merging([
           "kind": "turn-ended", "body": "3 files changed", "workedMs": 64_000, "project": "habit-tracker",
+          "dismissKey": "gallery-ended",
         ]) { _, b in b }
       case "error":
         return session.merging([
           "kind": "error", "agentId": "codex", "title": "Speed up the sync job",
           "body": "Command exited with code 1", "exitCode": 1, "project": "notes-api",
+          "dismissKey": "gallery-error",
         ]) { _, b in b }
       case "limit":
         return [
           "kind": "limit", "agentId": "claude-code", "planLabel": "Claude Max", "label": "5-hour",
-          "pausedSessions": 2, "resetsAt": .double(now + 98 * 60_000),
+          "pausedSessions": 2, "resetsAt": .double(now + 98 * 60_000), "dismissKey": "gallery-limit",
         ]
       default: return nil
       }

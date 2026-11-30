@@ -8,7 +8,7 @@ public enum ApnsEnvironment: String, Codable, Hashable, Sendable {
 /// Where a host sends this device's notifications: its APNs token, and the Live Activity's tokens,
 /// each its bytes in lowercase hex.
 public struct PushTarget: Hashable, Sendable {
-  /// 当前客户端支持的最高多态实时活动协议版本（2 = 支持 waiting/error/running/limit/turn-ended）。
+  /// Highest multi-state Live Activity payload version supported by this client (2 = waiting/error/running/limit/turn-ended).
   public static let liveActivityVersion = 2
 
   public var token: String
@@ -17,18 +17,21 @@ public struct PushTarget: Hashable, Sendable {
   public var activityStart: String?
   /// Reaches the Live Activity this host started, once it runs.
   public var activityUpdate: String?
-  /// 向主机声明本设备支持的最高实时活动负载版本（空或 1 仅支持 waiting，2 支持多态实时活动）。
+  /// Highest Live Activity payload version advertised to the host (nil or 1 = waiting-only, 2 = multi-state).
   public var activityVersion: Int?
+  /// Dedicated 32-byte X25519 public key (base64url) used solely for sealing Live Activity envelopes.
+  public var activityKey: String?
 
   public init(
     token: String, environment: ApnsEnvironment, activityStart: String? = nil, activityUpdate: String? = nil,
-    activityVersion: Int? = nil
+    activityVersion: Int? = nil, activityKey: String? = nil
   ) {
     self.token = token
     self.environment = environment
     self.activityStart = activityStart
     self.activityUpdate = activityUpdate
     self.activityVersion = activityVersion
+    self.activityKey = activityKey
   }
 
   /// A token's bytes in lowercase hex, as the hosts take it.
@@ -40,6 +43,7 @@ public struct PushTarget: Hashable, Sendable {
     if let activityStart { activity["start"] = .string(activityStart) }
     if let activityUpdate { activity["update"] = .string(activityUpdate) }
     if let activityVersion { activity["version"] = .int(activityVersion) }
+    if let activityKey { activity["key"] = .string(activityKey) }
     if !activity.isEmpty { target["activity"] = .object(activity) }
     return .object(target)
   }
@@ -66,6 +70,9 @@ public struct NotificationChoices: Codable, Hashable, Sendable {
   /// A plan limit window reached 90%, was used up, or reset after it was. Nil from a host that
   /// does not send it.
   public var planLimits: Bool?
+  /// Opt-in for running/ended/limit progress updates on v2 Live Activities; false limits the island
+  /// to waiting requests and errors.
+  public var liveActivityProgress: Bool?
   /// A workflow task waits for the user's step, or ended. Nil from a host that does not send it.
   public var tasks: Bool?
   /// A device of the account asks to join the host, or a device joined it. Nil from a host that
@@ -92,13 +99,15 @@ public struct NotificationsUpdate: Hashable, Sendable {
   public var muted: [String]?
   public var updates: Bool?
   public var planLimits: Bool?
+  public var liveActivityProgress: Bool?
   public var tasks: Bool?
   public var device: Bool?
 
   public init(
     target: Target = .keep, permission: Bool? = nil, turnEnded: Bool? = nil, errors: Bool? = nil,
     routines: Bool? = nil, onlyAway: Bool? = nil, details: Bool? = nil, muted: [String]? = nil,
-    updates: Bool? = nil, planLimits: Bool? = nil, tasks: Bool? = nil, device: Bool? = nil
+    updates: Bool? = nil, planLimits: Bool? = nil, liveActivityProgress: Bool? = nil, tasks: Bool? = nil,
+    device: Bool? = nil
   ) {
     self.target = target
     self.permission = permission
@@ -110,6 +119,7 @@ public struct NotificationsUpdate: Hashable, Sendable {
     self.muted = muted
     self.updates = updates
     self.planLimits = planLimits
+    self.liveActivityProgress = liveActivityProgress
     self.tasks = tasks
     self.device = device
   }
@@ -125,7 +135,7 @@ public struct NotificationsUpdate: Hashable, Sendable {
     let switches: [(String, Bool?)] = [
       ("permission", permission), ("turnEnded", turnEnded), ("errors", errors), ("routines", routines),
       ("onlyAway", onlyAway), ("details", details), ("updates", updates), ("planLimits", planLimits),
-      ("tasks", tasks), ("device", device),
+      ("liveActivityProgress", liveActivityProgress), ("tasks", tasks), ("device", device),
     ]
     for (key, value) in switches { if let value { choices[key] = .bool(value) } }
     if let muted { choices["muted"] = .array(muted.map(JSONValue.string)) }
@@ -141,8 +151,10 @@ public struct NotificationsState: Hashable, Sendable {
   public var hasTarget: Bool
   public var hasActivityStart: Bool
   public var hasActivityUpdate: Bool
-  /// 主机当前为本设备记录的实时活动协议版本；旧主机或未声明时为空。
+  /// Highest Live Activity payload version recorded by the host; nil on older hosts.
   public var activityVersion: Int?
+  /// Whether the host has a dedicated Live Activity key for this device; nil on older hosts that do not support it.
+  public var hasActivityKey: Bool?
   /// Whether the host is signed in to a Kettu account, without which it sends no notifications.
   public var signedIn: Bool
   /// The host's id and its Ed25519 public key, which signs what it sends; the id is checked to be
@@ -163,20 +175,26 @@ public struct NotificationsState: Hashable, Sendable {
     hasActivityStart = start
     hasActivityUpdate = update
     activityVersion = json["target"]?["activityVersion"]?.intValue
+    hasActivityKey =
+      if case .bool(let flag) = json["target"]?["activityKey"] { flag } else { nil }
     self.signedIn = signedIn
     hostId = id
     hostKey = key
   }
 
-  /// 判断主机记录的推送目标（含实时活动令牌与版本能力）是否已与本地期望目标一致。
+  /// Whether the host's recorded push target (including Live Activity tokens, version, and key) matches `target`.
   public func matches(_ target: NotificationsUpdate.Target) -> Bool {
     switch target {
-    case .keep: true
-    case .clear: !hasTarget
+    case .keep:
+      return true
+    case .clear:
+      return !hasTarget
     case .set(let target):
-      hasTarget && hasActivityStart == (target.activityStart != nil)
+      let keyMatches = hasActivityKey.map { $0 == (target.activityKey != nil) } ?? true
+      return hasTarget && hasActivityStart == (target.activityStart != nil)
         && hasActivityUpdate == (target.activityUpdate != nil)
         && activityVersion == target.activityVersion
+        && keyMatches
     }
   }
 }

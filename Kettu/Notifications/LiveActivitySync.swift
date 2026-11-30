@@ -1,122 +1,223 @@
 import Foundation
 import KettuKit
 
-/// 根据主机当前的实时会话、待审批请求与用量限额，按统一优先级挑选要在灵动岛和锁屏实时活动展示的状态。
-/// 优先级顺序与桌面端和设计稿严格一致：
-/// 1. waiting（待审批请求）> 2. error（最近出错）> 3. running（正在运行中）> 4. limit（套餐限额用完）> 5. turn-ended（刚完成未读回合）。
+/// Selects the single global highest-priority Live Activity draft across all live paired hosts.
+///
+/// Unified priority order matching desktop `Notifier` and the high-fidelity design spec:
+/// 1. `waiting` (pending permissions/questions, 30m stale horizon)
+/// 2. `error` (recent unread failed turn, 15m TTL)
+/// 3. `running` (active session, 30m rolling stale horizon; hidden in needs-you-only mode)
+/// 4. `turn-ended` (recently completed unread turn, 2m TTL; hidden in needs-you-only mode)
+/// 5. `limit` (only when at least one session was paused by a reached limit within 30m; hidden in needs-you-only mode)
 enum LiveActivityPicker {
-  /// 最近出错态在灵动岛保留的最长时长（秒），避免陈旧报错长期占位。
+  private static let activeStaleHorizon: TimeInterval = 30 * 60
   private static let errorMaxAge: TimeInterval = 15 * 60
-  /// 刚完成未读回合在灵动岛短暂展示的时长（秒）。
   private static let endedMaxAge: TimeInterval = 2 * 60
-  /// 因限额暂停的会话触发限额态的回溯窗口（秒）。
   private static let limitSessionMaxAge: TimeInterval = 30 * 60
 
+  /// Aggregates across all live paired hosts and returns the single global winning draft, or nil
+  /// when no host has actionable content to display.
   @MainActor
-  static func pick(
-    host: HostModel,
-    knownHost: KnownHost?,
+  static func pickGlobal(
+    hosts: [HostModel],
+    knownById: [String: KnownHost],
+    states: [String: NotificationsState],
     asks: PendingAsks,
     showDetails: Bool,
+    includeProgress: Bool,
     requireFaceIDToAllow: Bool,
-    muted: Set<String>,
+    dismissed: LocalActivitySnapshot,
     now: Date = .now
   ) -> LocalActivityDraft? {
-    guard !host.wasRemoved, host.isLive else { return nil }
+    let liveHosts = hosts.filter { !$0.wasRemoved && $0.isLive }
+    guard !liveHosts.isEmpty else { return nil }
+
+    // Cross-host totals used to keep multi-computer "+N" counters accurate on the single island.
+    var totalWaiting = 0
+    var totalRunning = 0
+    for host in liveHosts {
+      let choices = states[host.id]?.choices ?? NotificationChoices()
+      let muted = Set(choices.muted)
+      let visible = host.summaries.values.filter {
+        $0.archivedAt == nil && $0.prepared == nil && !muted.contains($0.id)
+      }
+      if choices.permission {
+        totalWaiting += visible.reduce(0) { $0 + $1.permissionCount }
+      }
+      if includeProgress {
+        totalRunning += visible.count { $0.status.isRunning }
+      }
+    }
+
+    var best: LocalActivityDraft?
+    for host in liveHosts {
+      let choices = states[host.id]?.choices ?? NotificationChoices()
+      guard
+        let candidate = pickForHost(
+          host: host,
+          knownHost: knownById[host.id],
+          choices: choices,
+          asks: asks,
+          showDetails: showDetails,
+          includeProgress: includeProgress,
+          requireFaceIDToAllow: requireFaceIDToAllow,
+          dismissed: dismissed,
+          globalWaitingCount: totalWaiting,
+          globalRunningCount: totalRunning,
+          now: now
+        )
+      else { continue }
+      if let current = best {
+        if candidate.priority < current.priority
+          || (candidate.priority == current.priority && candidate.sortTimestamp > current.sortTimestamp)
+        {
+          best = candidate
+        }
+      } else {
+        best = candidate
+      }
+    }
+    return best
+  }
+
+  @MainActor
+  private static func pickForHost(
+    host: HostModel,
+    knownHost: KnownHost?,
+    choices: NotificationChoices,
+    asks: PendingAsks,
+    showDetails: Bool,
+    includeProgress: Bool,
+    requireFaceIDToAllow: Bool,
+    dismissed: LocalActivitySnapshot,
+    globalWaitingCount: Int,
+    globalRunningCount: Int,
+    now: Date
+  ) -> LocalActivityDraft? {
     let nowMs = now.timeIntervalSince1970 * 1000
     let signingId = knownHost?.signingId ?? Relay.hostId(publicKey: Data(host.id.utf8))
     let hostName = host.displayName
     let platform = host.info.system
+    let muted = Set(choices.muted)
 
     let visible = host.summaries.values.filter {
       $0.archivedAt == nil && $0.prepared == nil && !muted.contains($0.id)
     }
 
-    // P1：等待用户处理的审批请求（优先级最高）
-    let waiting = visible.filter { $0.permissionCount > 0 }
-    if !waiting.isEmpty {
-      let totalCount = waiting.reduce(0) { $0 + $1.permissionCount }
-      let latest = waiting.max { $0.updatedAt < $1.updatedAt }!
-      var fields: [String: JSONValue] = [
-        "kind": "waiting",
-        "count": .int(totalCount),
-      ]
-      if showDetails {
-        fields["sessionId"] = .string(latest.id)
-        fields["title"] = .string(latest.shownTitle)
-        fields["agentId"] = .string(latest.agentId)
-        let since = asks.askedAt(host, latest.id) ?? latest.updatedAt
-        fields["since"] = .double(since)
+    // P1: waiting permission / question requests (highest priority)
+    if choices.permission {
+      let waiting = visible.filter { $0.permissionCount > 0 }
+      if let latest = waiting.max(by: { $0.updatedAt < $1.updatedAt }) {
+        let hostCount = waiting.reduce(0) { $0 + $1.permissionCount }
+        var fields: [String: JSONValue] = [
+          "kind": "waiting",
+          "count": .int(max(hostCount, globalWaitingCount)),
+        ]
+        if showDetails {
+          fields["sessionId"] = .string(latest.id)
+          fields["title"] = .string(latest.shownTitle)
+          fields["agentId"] = .string(latest.agentId)
+          let since = asks.askedAt(host, latest.id) ?? latest.updatedAt
+          fields["since"] = .double(since)
 
-        if let ask = asks.ask(host, latest.id) {
-          if let line = requestLine(ask, folder: latest.folder) {
-            fields["body"] = .string(line)
-          }
-          switch ask {
-          case .permission(let tool):
-            fields["actionKind"] = .string(actionKind(for: tool.toolKind))
-            let diff = diffCounts(in: tool.content)
-            if let added = diff.added { fields["diffAdded"] = .int(added) }
-            if let removed = diff.removed { fields["diffRemoved"] = .int(removed) }
-            if !requireFaceIDToAllow, let perm = tool.permission {
-              if let actions = pushActionsJSON(from: perm) {
-                fields["requestId"] = .string(perm.requestId)
-                fields["actions"] = actions
-              }
-              if let quick = permissionQuickOptionsJSON(from: perm, risky: tool.toolKind == .delete) {
-                fields["requestId"] = .string(perm.requestId)
-                fields["quickOptions"] = quick
-              }
+          if let ask = asks.ask(host, latest.id) {
+            if let line = requestLine(ask, folder: latest.folder) {
+              fields["body"] = .string(line)
             }
-          case .questions(let tool):
-            fields["actionKind"] = "question"
-            if let perm = tool.permission, let questions = perm.questions, !questions.isEmpty {
-              if let first = questions.first, !first.question.isEmpty {
-                fields["body"] = .string(first.question)
+            switch ask {
+            case .permission(let tool):
+              fields["actionKind"] = .string(actionKind(for: tool.toolKind))
+              let diff = diffCounts(in: tool.content)
+              if let added = diff.added { fields["diffAdded"] = .int(added) }
+              if let removed = diff.removed { fields["diffRemoved"] = .int(removed) }
+              if let perm = tool.permission, fitsInlineApproval(tool) {
+                fields["requestId"] = .string(perm.requestId)
+                if requireFaceIDToAllow {
+                  // Face ID approval lock hides Allow while keeping Deny available without unlocking.
+                  fields["requireFaceIDToAllow"] = .bool(true)
+                  if let deny = denyOptionJSON(from: perm) {
+                    fields["denyOnly"] = deny
+                  }
+                } else {
+                  if let actions = pushActionsJSON(from: perm) {
+                    fields["actions"] = actions
+                  }
+                  if let quick = permissionQuickOptionsJSON(from: perm, risky: tool.toolKind == .delete) {
+                    fields["quickOptions"] = quick
+                  }
+                }
               }
-              fields["requestId"] = .string(perm.requestId)
-              if let quick = questionQuickOptionsJSON(from: questions) {
-                fields["quickOptions"] = quick
+            case .questions(let tool):
+              fields["actionKind"] = "question"
+              if let perm = tool.permission, let questions = perm.questions, !questions.isEmpty {
+                if let first = questions.first, !first.question.isEmpty {
+                  fields["body"] = .string(first.question)
+                }
+                fields["requestId"] = .string(perm.requestId)
+                if let quick = questionQuickOptionsJSON(from: questions) {
+                  fields["quickOptions"] = quick
+                }
               }
+            default:
+              fields["actionKind"] = "review"
             }
-          default:
-            fields["actionKind"] = "review"
           }
+        } else {
+          fields["redacted"] = .bool(true)
         }
+        return makeDraft(
+          priority: 1, sortTimestamp: latest.updatedAt,
+          hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
+          fields: fields, nowMs: nowMs, staleDate: now.addingTimeInterval(activeStaleHorizon),
+          dismissKey: nil)
       }
-      return makeDraft(
-        hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
-        fields: fields, nowMs: nowMs, staleDate: nil)
     }
 
-    // P2：最近发生且未读的运行错误（排除套餐限额用完，后者由 P4 专属态呈现）
-    let errored = visible.filter { summary in
-      guard summary.attention == .error, summary.lastTurn?.reason != .limit else { return false }
-      let at = summary.lastTurn?.endedAt ?? summary.updatedAt
-      return (nowMs - at) <= errorMaxAge * 1000
-    }
-    if let latest = errored.max(by: { ($0.lastTurn?.endedAt ?? $0.updatedAt) < ($1.lastTurn?.endedAt ?? $1.updatedAt) })
-    {
-      var fields: [String: JSONValue] = [
-        "kind": "error",
-        "sessionId": .string(latest.id),
-      ]
-      if showDetails {
-        fields["agentId"] = .string(latest.agentId)
-        fields["title"] = .string(latest.shownTitle)
-        if let err = latest.lastTurn?.error, !err.isEmpty {
-          fields["body"] = .string(err)
-        }
-        let project = host.projectName(latest.projectPath)
-        if !project.isEmpty { fields["project"] = .string(project) }
+    // P2: recent unread error session within the 15-minute window
+    if choices.errors {
+      let errored = visible.filter { summary in
+        guard summary.attention == .error, summary.lastTurn?.reason != .limit else { return false }
+        let at = summary.lastTurn?.endedAt ?? summary.updatedAt
+        guard (nowMs - at) <= errorMaxAge * 1000 else { return false }
+        let key = "error:\(host.id):\(summary.id):\(Int(at))"
+        return !dismissed.isDismissed(key, now: now)
       }
-      let stale = Date(timeIntervalSince1970: ((latest.lastTurn?.endedAt ?? latest.updatedAt) / 1000) + errorMaxAge)
-      return makeDraft(
-        hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
-        fields: fields, nowMs: nowMs, staleDate: stale)
+      if let latest = errored.max(by: {
+        ($0.lastTurn?.endedAt ?? $0.updatedAt) < ($1.lastTurn?.endedAt ?? $1.updatedAt)
+      }) {
+        let endedAt = latest.lastTurn?.endedAt ?? latest.updatedAt
+        let dismissKey = "error:\(host.id):\(latest.id):\(Int(endedAt))"
+        var fields: [String: JSONValue] = [
+          "kind": "error",
+          "sessionId": .string(latest.id),
+          "dismissKey": .string(dismissKey),
+        ]
+        if showDetails {
+          fields["agentId"] = .string(latest.agentId)
+          fields["title"] = .string(latest.shownTitle)
+          if let err = latest.lastTurn?.error, !err.isEmpty {
+            fields["body"] = .string(err)
+          }
+          if let code = latest.lastTurn?.exitCode {
+            fields["exitCode"] = .int(code)
+          }
+          let project = host.projectName(latest.projectPath)
+          if !project.isEmpty { fields["project"] = .string(project) }
+        } else {
+          fields["redacted"] = .bool(true)
+        }
+        let stale = Date(timeIntervalSince1970: (endedAt / 1000) + errorMaxAge)
+        return makeDraft(
+          priority: 2, sortTimestamp: endedAt,
+          hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
+          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey)
+      }
     }
 
-    // P3：正在运行中的会话（优先展示顶层主会话，同级按本轮启动时间或最新活跃时间选出主焦点）
+    // D4: when the user selected "Needs you only", stop after waiting + error.
+    guard includeProgress else { return nil }
+
+    // P3: running session (prefer top-level session over subagent)
     let running = visible.filter { $0.status.isRunning }
     if let active = running.max(by: { lhs, rhs in
       let lhsTop = lhs.parentId == nil
@@ -124,11 +225,12 @@ enum LiveActivityPicker {
       if lhsTop != rhsTop { return !lhsTop && rhsTop }
       return (lhs.turnStartedAt ?? lhs.updatedAt) < (rhs.turnStartedAt ?? rhs.updatedAt)
     }) {
+      let started = active.turnStartedAt ?? active.updatedAt
       var fields: [String: JSONValue] = [
         "kind": "running",
         "sessionId": .string(active.id),
-        "turnStartedAt": .double(active.turnStartedAt ?? active.updatedAt),
-        "runningCount": .int(running.count),
+        "turnStartedAt": .double(started),
+        "runningCount": .int(max(running.count, globalRunningCount)),
       ]
       if showDetails {
         fields["agentId"] = .string(active.agentId)
@@ -157,95 +259,111 @@ enum LiveActivityPicker {
           }
           fields["plan"] = .object(planObj)
         }
+      } else {
+        fields["redacted"] = .bool(true)
       }
       return makeDraft(
+        priority: 3, sortTimestamp: started,
         hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
-        fields: fields, nowMs: nowMs, staleDate: nil)
+        fields: fields, nowMs: nowMs, staleDate: now.addingTimeInterval(activeStaleHorizon),
+        dismissKey: nil)
     }
 
-    // P4：套餐限额已用完（有会话刚因限额暂停，或任一智能体窗口已到 100% 且尚未重置）
-    let limitPaused = visible.filter { summary in
-      guard summary.lastTurn?.reason == .limit else { return false }
-      let at = summary.lastTurn?.endedAt ?? summary.updatedAt
-      return (nowMs - at) <= limitSessionMaxAge * 1000
-    }
-    if let paused = limitPaused.max(by: {
-      ($0.lastTurn?.endedAt ?? $0.updatedAt) < ($1.lastTurn?.endedAt ?? $1.updatedAt)
-    }) {
-      var fields: [String: JSONValue] = [
-        "kind": "limit",
-        "agentId": .string(paused.agentId),
-        "pausedSessions": .int(limitPaused.count),
-      ]
-      if let lim = paused.lastTurn?.limit {
-        if !lim.label.isEmpty { fields["label"] = .string(lim.label) }
-        if !lim.account.isEmpty { fields["planLabel"] = .string(lim.account) }
-        if let resetsAt = lim.resetsAt { fields["resetsAt"] = .double(resetsAt) }
+    // P4: recently finished unread turn within the 2-minute window (outranks plan limits)
+    if choices.turnEnded {
+      let ended = visible.filter { summary in
+        guard summary.attention == .unread,
+          let last = summary.lastTurn,
+          last.reason != .failed && last.reason != .limit && last.reason != .cancelled,
+          (nowMs - last.endedAt) <= endedMaxAge * 1000
+        else { return false }
+        let key = "ended:\(host.id):\(summary.id):\(Int(last.endedAt))"
+        return !dismissed.isDismissed(key, now: now)
       }
-      let stale = paused.lastTurn?.limit?.resetsAt.map { Date(timeIntervalSince1970: $0 / 1000) }
-      return makeDraft(
-        hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
-        fields: fields, nowMs: nowMs, staleDate: stale)
+      if let latest = ended.max(by: { ($0.lastTurn?.endedAt ?? 0) < ($1.lastTurn?.endedAt ?? 0) }),
+        let last = latest.lastTurn
+      {
+        let dismissKey = "ended:\(host.id):\(latest.id):\(Int(last.endedAt))"
+        var fields: [String: JSONValue] = [
+          "kind": "turn-ended",
+          "sessionId": .string(latest.id),
+          "dismissKey": .string(dismissKey),
+        ]
+        if showDetails {
+          fields["agentId"] = .string(latest.agentId)
+          fields["title"] = .string(latest.shownTitle)
+          if let workedMs = last.workedMs, workedMs >= 0 {
+            fields["workedMs"] = .double(workedMs)
+          }
+          if let changed = last.changedFiles, changed > 0 {
+            fields["changedFiles"] = .int(changed)
+          }
+          if let summary = last.summary, !summary.isEmpty {
+            fields["body"] = .string(summary)
+          } else if let changed = last.changedFiles, changed > 0 {
+            fields["body"] = .string(
+              changed == 1 ? String(localized: "1 file changed") : String(localized: "\(changed) files changed"))
+          }
+          let project = host.projectName(latest.projectPath)
+          if !project.isEmpty { fields["project"] = .string(project) }
+        } else {
+          fields["redacted"] = .bool(true)
+        }
+        let stale = Date(timeIntervalSince1970: (last.endedAt / 1000) + endedMaxAge)
+        return makeDraft(
+          priority: 4, sortTimestamp: last.endedAt,
+          hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
+          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey)
+      }
     }
 
-    // 检查是否存在已触发限额且未来将重置的代理账号（仅在有重置时刻且在未来时展示）
-    for agent in host.agents {
-      if let reached = agent.limits.first(where: { limit in
-        limit.state == .reached && (limit.resetsAt.map { $0 > nowMs } ?? false)
+    // P5 (D3): plan limit ONLY when at least one session was recently paused by a reached limit (30m cap).
+    // Never displays idle accounts with exhausted weekly limits that did not interrupt active work.
+    if choices.planLimits != false {
+      let limitPaused = visible.filter { summary in
+        guard summary.lastTurn?.reason == .limit else { return false }
+        let at = summary.lastTurn?.endedAt ?? summary.updatedAt
+        guard (nowMs - at) <= limitSessionMaxAge * 1000 else { return false }
+        if let resetsAt = summary.lastTurn?.limit?.resetsAt, resetsAt <= nowMs { return false }
+        let key = "limit:\(host.id):\(summary.agentId):\(Int(at))"
+        return !dismissed.isDismissed(key, now: now)
+      }
+      if let paused = limitPaused.max(by: {
+        ($0.lastTurn?.endedAt ?? $0.updatedAt) < ($1.lastTurn?.endedAt ?? $1.updatedAt)
       }) {
+        let pausedAt = paused.lastTurn?.endedAt ?? paused.updatedAt
+        let dismissKey = "limit:\(host.id):\(paused.agentId):\(Int(pausedAt))"
         var fields: [String: JSONValue] = [
           "kind": "limit",
-          "agentId": .string(agent.id),
-          "label": .string(reached.label),
+          "agentId": .string(paused.agentId),
+          "pausedSessions": .int(limitPaused.count),
+          "dismissKey": .string(dismissKey),
         ]
-        if let label = agent.account?.label, !label.isEmpty {
-          fields["planLabel"] = .string(label)
-        } else if !agent.name.isEmpty {
-          fields["planLabel"] = .string(agent.name)
+        if let lim = paused.lastTurn?.limit {
+          if !lim.label.isEmpty { fields["label"] = .string(lim.label) }
+          if showDetails, !lim.account.isEmpty { fields["planLabel"] = .string(lim.account) }
+          if let resetsAt = lim.resetsAt { fields["resetsAt"] = .double(resetsAt) }
         }
-        if let resetsAt = reached.resetsAt {
-          fields["resetsAt"] = .double(resetsAt)
+        if !showDetails {
+          fields["redacted"] = .bool(true)
         }
-        let stale = reached.resetsAt.map { Date(timeIntervalSince1970: $0 / 1000) }
+        let capDate = Date(timeIntervalSince1970: (pausedAt / 1000) + limitSessionMaxAge)
+        let resetsDate = paused.lastTurn?.limit?.resetsAt.map { Date(timeIntervalSince1970: $0 / 1000) }
+        let stale = resetsDate.map { min(capDate, $0) } ?? capDate
         return makeDraft(
+          priority: 5, sortTimestamp: pausedAt,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
-          fields: fields, nowMs: nowMs, staleDate: stale)
+          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey)
       }
-    }
-
-    // P5：刚刚完成且用户未读的回合（短暂保留 2 分钟，随后自动收起）
-    let ended = visible.filter { summary in
-      guard summary.attention == .unread,
-        let last = summary.lastTurn,
-        last.reason != .failed && last.reason != .limit && last.reason != .cancelled
-      else { return false }
-      return (nowMs - last.endedAt) <= endedMaxAge * 1000
-    }
-    if let latest = ended.max(by: { ($0.lastTurn?.endedAt ?? 0) < ($1.lastTurn?.endedAt ?? 0) }),
-      let last = latest.lastTurn
-    {
-      var fields: [String: JSONValue] = [
-        "kind": "turn-ended",
-        "sessionId": .string(latest.id),
-      ]
-      if showDetails {
-        fields["agentId"] = .string(latest.agentId)
-        fields["title"] = .string(latest.shownTitle)
-        let project = host.projectName(latest.projectPath)
-        if !project.isEmpty { fields["project"] = .string(project) }
-      }
-      let stale = Date(timeIntervalSince1970: (last.endedAt / 1000) + endedMaxAge)
-      return makeDraft(
-        hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
-        fields: fields, nowMs: nowMs, staleDate: stale)
     }
 
     return nil
   }
 
   private static func makeDraft(
+    priority: Int, sortTimestamp: Double,
     hostId: String, signingId: String, hostName: String, platform: String?,
-    fields: [String: JSONValue], nowMs: Double, staleDate: Date?
+    fields: [String: JSONValue], nowMs: Double, staleDate: Date?, dismissKey: String?
   ) -> LocalActivityDraft {
     var fingerprint = fields
     fingerprint["host"] = .string(signingId)
@@ -268,9 +386,24 @@ enum LiveActivityPicker {
     payload["tag"] = "local-activity"
 
     return LocalActivityDraft(
+      priority: priority, sortTimestamp: sortTimestamp,
       appHostId: hostId, platform: platform, fingerprint: .object(fingerprint),
       urgentFingerprint: .object(urgent), isRunning: isRunning,
-      payload: .object(payload), staleDate: staleDate)
+      payload: .object(payload), staleDate: staleDate, dismissKey: dismissKey)
+  }
+
+  /// Aligns local inline-approval eligibility with desktop `allowOnceOption` so buttons never
+  /// appear locally and vanish when background APNs takes over.
+  private static func fitsInlineApproval(_ tool: ToolEntry) -> Bool {
+    switch tool.toolKind {
+    case .execute:
+      let raw = (tool.rawInput ?? tool.title).trimmingCharacters(in: .whitespacesAndNewlines)
+      return !raw.isEmpty && !raw.contains("\n") && raw.count <= 100
+    case .edit, .delete, .move:
+      return true
+    default:
+      return false
+    }
   }
 
   private static func actionKind(for kind: ToolEntry.Kind) -> String {
@@ -327,6 +460,14 @@ enum LiveActivityPicker {
     return hasDiff ? (added, removed) : (nil, nil)
   }
 
+  private static func denyOptionJSON(from perm: PendingPermission) -> JSONValue? {
+    guard
+      let deny = perm.options.first(where: { $0.kind == .rejectOnce })
+        ?? perm.options.first(where: { !$0.kind.allows })
+    else { return nil }
+    return ["optionId": .string(deny.id), "label": .string(deny.name)]
+  }
+
   private static func pushActionsJSON(from perm: PendingPermission) -> JSONValue? {
     guard
       let allow = perm.options.first(where: { $0.kind == .allowOnce }) ?? perm.options.first(where: { $0.kind.allows })
@@ -334,18 +475,14 @@ enum LiveActivityPicker {
     var obj: [String: JSONValue] = [
       "allow": ["optionId": .string(allow.id), "label": .string(allow.name)]
     ]
-    if let deny = perm.options.first(where: { $0.kind == .rejectOnce })
-      ?? perm.options.first(where: { !$0.kind.allows })
-    {
-      obj["deny"] = ["optionId": .string(deny.id), "label": .string(deny.name)]
+    if let deny = denyOptionJSON(from: perm) {
+      obj["deny"] = deny
     }
     return .object(obj)
   }
 
-  /// 按 v2 克制可读策略 X 构造单选提问的灵动岛快捷选项：
-  /// - 多题 / 多选 / 密码题：不直选，items 为空以引导进 App；
-  /// - 2–3 项单选：全部直选；
-  /// - 4+ 项单选：只放 1 条推荐首选（无推荐则首项）+ 附带 total 引导进 App 查看全部。
+  /// Builds single-select question quick options (2-3 inline options; 4+ shows 1 recommended option
+  /// plus "View all N options"; multi-question/multi-select/secret routes straight to the app).
   private static func questionQuickOptionsJSON(from questions: [PendingQuestion]) -> JSONValue? {
     guard let first = questions.first else { return nil }
     let count = questions.count
@@ -369,7 +506,6 @@ enum LiveActivityPicker {
       if parsed.count <= LiveQuickOptions.maxItems {
         parsed
       } else {
-        // 策略 X：4 项及以上仅展示 1 条首推项，其余收口至「查看全部 N 项」。
         [parsed.first(where: \.recommended) ?? parsed[0]]
       }
 
@@ -389,7 +525,8 @@ enum LiveActivityPicker {
     ])
   }
 
-  /// 非高危命令/文件权限存在 allow_always 时，组装三选一快捷选项（拒绝 / 允许一次 / 始终允许）。
+  /// Builds a 3-way permission option layout (Deny / Allow once / Always allow) for non-destructive
+  /// requests that offer `allow_always`.
   private static func permissionQuickOptionsJSON(from perm: PendingPermission, risky: Bool) -> JSONValue? {
     guard !risky,
       let allowOnce = perm.options.first(where: { $0.kind == .allowOnce }),

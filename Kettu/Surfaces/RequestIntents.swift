@@ -1,13 +1,16 @@
+import ActivityKit
 import AppIntents
 import Foundation
 import KettuKit
 
-/// What answers a request from the Live Activity, set by the app at launch: the intents run in the
-/// app, as a notification's actions do, so the widgets never reach a host.
+/// Bridges interactive Live Activity buttons to the main app process so widget extensions never
+/// open network connections directly.
 enum LiveAnswers {
   nonisolated(unsafe) static var answer: (@MainActor (PushNotice, Bool) async -> Void)?
-  /// 灵动岛与锁屏快捷选项回调（支持单选提问索引提交与权限任意 optionId 提交）。
+  /// Callback for quick option selection (single-select question index or permission optionId).
   nonisolated(unsafe) static var answerOption: (@MainActor (PushNotice, String, Bool, Bool) async -> Void)?
+  /// Callback for explicitly dismissing the current Live Activity and recording its dismiss key.
+  nonisolated(unsafe) static var dismiss: (@MainActor (String?) async -> Void)?
 
   /// The request as the intents carry it.
   nonisolated static func encode(_ notice: PushNotice) -> String {
@@ -22,6 +25,27 @@ enum LiveAnswers {
   @MainActor static func performOption(_ text: String, optionId: String, isQuestion: Bool, allows: Bool) async {
     guard let notice = try? JSONDecoder().decode(PushNotice.self, from: Data(text.utf8)) else { return }
     await answerOption?(notice, optionId, isQuestion, allows)
+  }
+
+  @MainActor static func performDismiss(_ dismissKey: String?) async {
+    if let dismiss {
+      await dismiss(dismissKey)
+      return
+    }
+    // Cold-launch fallback before AppDelegate wires hooks: record dismissKey and end directly.
+    if let folder = AppGroup.container {
+      let file = AppGroupFile.liveActivity(in: folder)
+      var snapshot = file.read() ?? LocalActivitySnapshot()
+      if let dismissKey, !dismissKey.isEmpty {
+        snapshot.markDismissed(dismissKey)
+      }
+      snapshot.entries.removeAll()
+      snapshot.previous.removeAll()
+      try? file.write(snapshot)
+    }
+    for activity in Activity<WaitingRequestsAttributes>.activities {
+      await activity.end(nil, dismissalPolicy: .immediate)
+    }
   }
 }
 
@@ -64,7 +88,7 @@ struct DenyRequestIntent: LiveActivityIntent {
   }
 }
 
-/// 在灵动岛或锁屏实时活动中直接提交单选提问卡片的某个选项（无需打开 App）。
+/// Submits a single-select question option from the Live Activity or Lock Screen without opening the app.
 struct AnswerQuestionOptionIntent: LiveActivityIntent {
   static let title: LocalizedStringResource = "Answer question"
   static let isDiscoverable = false
@@ -86,7 +110,7 @@ struct AnswerQuestionOptionIntent: LiveActivityIntent {
   }
 }
 
-/// 在灵动岛或锁屏实时活动中提交指定权限选项（如允许一次、本项目始终允许）；允许类操作要求系统解锁。
+/// Submits an allowing permission option (Allow once / Always allow); requires unlocking the phone.
 struct AnswerPermissionOptionIntent: LiveActivityIntent {
   static let title: LocalizedStringResource = "Answer permission"
   static let isDiscoverable = false
@@ -106,6 +130,47 @@ struct AnswerPermissionOptionIntent: LiveActivityIntent {
 
   func perform() async throws -> some IntentResult {
     await LiveAnswers.performOption(request, optionId: optionId, isQuestion: false, allows: allows)
+    return .result()
+  }
+}
+
+/// Submits a denying permission option from 3-way quick options without requiring phone unlock.
+struct DenyPermissionOptionIntent: LiveActivityIntent {
+  static let title: LocalizedStringResource = "Deny permission"
+  static let isDiscoverable = false
+
+  @Parameter(title: "Request") var request: String
+  @Parameter(title: "Option") var optionId: String
+
+  init() {}
+
+  init(_ notice: PushNotice, optionId: String) {
+    self.request = LiveAnswers.encode(notice)
+    self.optionId = optionId
+  }
+
+  func perform() async throws -> some IntentResult {
+    await LiveAnswers.performOption(request, optionId: optionId, isQuestion: false, allows: false)
+    return .result()
+  }
+}
+
+/// Immediately dismisses the current Live Activity (used on error, ended, limit, and sync-paused states)
+/// without unlocking the phone.
+struct DismissActivityIntent: LiveActivityIntent {
+  static let title: LocalizedStringResource = "Dismiss Live Activity"
+  static let isDiscoverable = false
+
+  @Parameter(title: "Dismiss key", default: "") var dismissKey: String
+
+  init() {}
+
+  init(dismissKey: String? = nil) {
+    self.dismissKey = dismissKey ?? ""
+  }
+
+  func perform() async throws -> some IntentResult {
+    await LiveAnswers.performDismiss(dismissKey.isEmpty ? nil : dismissKey)
     return .result()
   }
 }

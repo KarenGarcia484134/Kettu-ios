@@ -460,9 +460,10 @@ final class AppModel {
     deviceCache.flush()
     draftStore.flush()
     if !foreground {
-      // Synchronously flush host signing keys to the App Group container BEFORE informing hosts
-      // that the app entered the background so incoming APNs Live Activity updates can verify them.
-      NotificationsModel.shared.flushPushHosts()
+      // Flush host signing keys, ensure dedicated Live Activity key, write the final local Live
+      // Activity snapshot, and lock local writes BEFORE informing hosts that the app entered the
+      // background so incoming APNs handover updates never race local writes.
+      NotificationsModel.shared.prepareForBackground()
     }
     allHosts.forEach { $0.setForeground(foreground) }
     Task { [regions = account.regions] in await regions.setForeground(foreground) }
@@ -472,10 +473,8 @@ final class AppModel {
       if account.isSignedIn { Task { await account.refresh() } }
       Task.detached(priority: .utility) { DeviceKeyStore.shared.ensureSharedKeychain() }
       Task { await NotificationsModel.shared.cameForward() }
+      NotificationsModel.shared.syncLiveActivitiesNow(force: false)
     }
-    // Refresh local Live Activities immediately across foreground/background transitions;
-    // force a fresh write when backgrounding so the latest state is visible before suspension.
-    NotificationsModel.shared.syncLiveActivitiesNow(force: !foreground)
   }
 
   private func holdBackgroundTask() {

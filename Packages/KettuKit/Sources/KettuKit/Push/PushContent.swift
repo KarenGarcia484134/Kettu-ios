@@ -128,7 +128,9 @@ public struct PushContent: Hashable, Sendable {
     case running(sessionId: String)
     /// A Live Activity's state: a plan limit window of the agent is used up.
     case limit(agentId: String)
-    /// 套餐额度锁屏推送通知（90% 预警、100% 触顶或窗口重置）。
+    /// Local-only optimistic feedback state shown briefly (~1.2s) after an interactive tap.
+    case feedback(tone: String)
+    /// Lock Screen plan limit notification (90% warning, 100% reached, or window reset).
     case planLimit(agentId: String)
     /// A Live Activity's attributes, fixed while it runs.
     case activity
@@ -157,6 +159,7 @@ public struct PushContent: Hashable, Sendable {
     switch kind {
     case .permission(let id, _, _), .turnEnded(let id), .error(let id), .routineEnded(let id), .running(let id): id
     case .withdraw(let id), .waiting(_, let id): id
+    case .feedback: nil
     case .routinePaused, .limit, .planLimit, .activity, .deviceRequest, .deviceJoined: nil
     }
   }
@@ -204,6 +207,9 @@ public struct PushContent: Hashable, Sendable {
     case "running": return sessionId.map { .running(sessionId: $0) }
     case "limit":
       return json["agentId"]?.stringValue.flatMap { isPushId($0) ? .limit(agentId: $0) : nil }
+    case "feedback":
+      let tone = json["tone"]?.stringValue ?? "allow"
+      return .feedback(tone: tone)
     case "plan-limit":
       return json["agentId"]?.stringValue.flatMap { isPushId($0) ? .planLimit(agentId: $0) : nil }
     case "activity": return .activity
@@ -273,8 +279,20 @@ public struct ActivityFacts: Hashable, Sendable {
   public var phase: String?
   /// 运行中会话当前工具类型（如 execute / edit / read / search / fetch）。
   public var activityKind: String?
-  /// 同主机当前同时运行中的会话总数（>1 时在锁屏卡片底栏展示「另有 N 个运行中」）。
+  /// Number of concurrent running sessions across visible hosts (>1 shows "+N running").
   public var runningCount: Int?
+  /// Deny-only option carried when Face ID approval lock hides Allow while keeping Deny available.
+  public var denyOnly: PushAnswer?
+  /// True when Face ID approval lock requires opening Kettu to allow a waiting permission.
+  public var requireFaceIDToAllow = false
+  /// True when details are intentionally redacted for Lock Screen privacy across any state.
+  public var redacted = false
+  /// Secondary status line shown in the 1.2s optimistic feedback state (e.g. "1 more waiting...").
+  public var feedbackSubnote: String?
+  /// Short status pill shown on the trailing side of the optimistic feedback state.
+  public var feedbackPill: String?
+  /// Stable dismiss key for user-dismissible terminal states (`error`, `ended`, `limit`).
+  public var dismissKey: String?
 
   public init() {}
 
@@ -284,6 +302,12 @@ public struct ActivityFacts: Hashable, Sendable {
     actions = PushAnswer(json: json["actions"]?["allow"]).map {
       PushActions(allow: $0, deny: PushAnswer(json: json["actions"]?["deny"]))
     }
+    denyOnly = PushAnswer(json: json["denyOnly"])
+    if case .bool(let flag) = json["requireFaceIDToAllow"] { requireFaceIDToAllow = flag }
+    if case .bool(let flag) = json["redacted"] { redacted = flag }
+    feedbackSubnote = json["feedbackSubnote"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    feedbackPill = json["feedbackPill"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    dismissKey = json["dismissKey"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     since = Self.date(json["since"])
     if let done = json["plan"]?["done"]?.intValue, let total = json["plan"]?["total"]?.intValue, total > 0,
       (0...total).contains(done)
