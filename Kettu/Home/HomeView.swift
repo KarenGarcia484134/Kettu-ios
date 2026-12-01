@@ -105,7 +105,7 @@ struct HomeView: View {
       }
       .plainRow()
     }
-    // A folded parent's children take no room at all.
+    // Allow compact rows without forcing a minimum list row height.
     .environment(\.defaultMinListRowHeight, 0)
     .plainList()
     .contentMargins(.bottom, 24, for: .scrollContent)
@@ -160,8 +160,8 @@ struct HomeView: View {
         app.folds.set(node, open: !open)
       }
     }
-    if !node.children.isEmpty {
-      TreeKidsRow(node: node, open: open, views: views, runs: runs)
+    if open, !node.children.isEmpty {
+      TreeKidsRow(node: node, views: views, runs: runs)
     }
   }
 

@@ -20,102 +20,7 @@ private enum TreeMetrics {
 
 private let treeLine = Palette.lineStrong
 
-/// Content that opens downward and folds away under a parent, its height moved frame by frame on
-/// a clock of its own: a list animates a row whose height changes inside an animation in its own
-/// way, while a height that is simply different on each frame carries the rows below along.
-/// Folding fades the content first, then closes over it. Reduce Motion only fades.
-struct TreeFold<Content: View>: View {
-  let open: Bool
-  var opening = 0.4
-  var closing = 0.3
-  @ViewBuilder let content: () -> Content
-  @State private var state: TreeFoldState
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  init(open: Bool, opening: Double = 0.4, closing: Double = 0.3, @ViewBuilder content: @escaping () -> Content) {
-    self.open = open
-    self.opening = opening
-    self.closing = closing
-    self.content = content
-    _state = State(initialValue: TreeFoldState(open: open))
-  }
-
-  var body: some View {
-    VStack(spacing: 0) {
-      if state.mounted {
-        let folded =
-          inner
-          .opacity(state.fading ? 0 : 1)
-          .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: state.fading)
-        // 展开、静止与收起全程保持在单一 TimelineView 结构分支内，避免切换分支销毁子树状态并重播入场动画；
-        // 静止时暂停 30fps 时钟，并用矩形裁剪路径替代离屏 `.mask`。
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !state.isAnimating)) { context in
-          folded
-            .frame(height: height(at: context.date), alignment: .top)
-            .clipShape(TreeFoldClip(active: state.isAnimating))
-        }
-        .transition(reduceMotion ? .opacity : .identity)
-      }
-    }
-    .onChange(of: open) { _, now in toggle(now) }
-  }
-
-  private var inner: some View {
-    content()
-      .fixedSize(horizontal: false, vertical: true)
-      .onGeometryChange(for: CGFloat.self) {
-        $0.size.height
-      } action: {
-        state.measured(Double($0))
-      }
-  }
-
-  private func toggle(_ now: Bool) {
-    var next = state
-    let transition = next.setOpen(now, opening: opening, closing: closing, reduceMotion: reduceMotion, at: .now)
-    if transition.animateReduceMotion {
-      withAnimation(.easeInOut(duration: 0.2)) { state = next }
-    } else {
-      state = next
-    }
-    if let started = transition.started { scheduleFinish(started) }
-  }
-
-  private func scheduleFinish(_ next: TreeFoldState.Run) {
-    let delay = TreeFoldState.completionDelay(for: next, at: .now)
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-      state.finish(next)
-    }
-  }
-
-  /// 静止展开态返回 `nil`；过渡期间返回插值后的高度。
-  private func height(at date: Date) -> CGFloat? {
-    state.height(at: date).map { CGFloat($0) }
-  }
-}
-
-/// 过渡期间仅裁剪底部溢出高度的矩形裁切路径（上方与两侧留出树线、徽章及模糊光晕空间），
-/// 以几何裁剪替代离屏 `.mask` 并保持单分支视图结构身份不变。
-nonisolated private struct TreeFoldClip: Shape {
-  let active: Bool
-
-  func path(in rect: CGRect) -> Path {
-    Path(
-      CGRect(
-        x: rect.minX - 40,
-        y: rect.minY - 60,
-        width: rect.width + 80,
-        height: rect.height + (active ? 60 : 120)))
-  }
-}
-
 extension View {
-  /// The i-th of a parent's children coming in out of a soft blur, after the ones above it.
-  fileprivate func treeRise(_ shown: Bool, _ index: Int) -> some View {
-    modifier(BlurRise(hidden: !shown))
-      .animation(.smooth(duration: 0.32).delay(0.035 * Double(index)), value: shown)
-  }
-
   /// The chevron in a parent's left margin, before its mark: right while what hangs under it is
   /// folded away, down while it hangs open. The margin and the mark are its target; a tap
   /// anywhere else on the row opens the parent.
@@ -127,7 +32,6 @@ extension View {
             .font(Typography.icon(12))
             .foregroundStyle(.tertiary)
             .rotationEffect(.degrees(open ? 90 : 0))
-            .animation(.smooth(duration: 0.3), value: open)
             .frame(width: 22, height: 30)
             .padding(.leading, 1)
             .padding(.top, 9)
@@ -144,68 +48,39 @@ extension View {
   /// The start of the tree line under an open parent's mark, down to its row's end.
   func treeStub(_ shown: Bool) -> some View {
     background(alignment: .topLeading) {
-      GeometryReader { geo in
-        Path { p in
-          p.move(to: CGPoint(x: TreeMetrics.rail, y: TreeMetrics.parentMarkBottom + 2))
-          p.addLine(to: CGPoint(x: TreeMetrics.rail, y: geo.size.height))
+      if shown {
+        GeometryReader { geo in
+          Path { p in
+            p.move(to: CGPoint(x: TreeMetrics.rail, y: TreeMetrics.parentMarkBottom + 2))
+            p.addLine(to: CGPoint(x: TreeMetrics.rail, y: geo.size.height))
+          }
+          .stroke(treeLine, style: StrokeStyle(lineWidth: 1, lineCap: .round))
         }
-        .stroke(treeLine, style: StrokeStyle(lineWidth: 1, lineCap: .round))
+        .accessibilityHidden(true)
       }
-      .opacity(shown ? 1 : 0)
-      .animation(.easeOut(duration: shown ? 0.3 : 0.12), value: shown)
-      .accessibilityHidden(true)
     }
   }
 }
 
-/// What hangs under a parent, as one row of the list under the parent's: open, its children come
-/// in one after another out of a soft blur; folded, it takes no room.
+/// What hangs under an open parent, rendered directly as one list row without fold-height or
+/// blur-rise animations.
 struct TreeKidsRow: View {
   let node: HomeNode
-  let open: Bool
   let views: TaskViews
   let runs: RunLines
-  /// The row was on screen before it opened, so its children rise in instead of being there.
-  @State private var appeared = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  var body: some View {
-    TreeFold(open: open) {
-      TreeKids(node: node, views: views, runs: runs, rise: appeared && !reduceMotion)
-    }
-    .onAppear { appeared = true }
-  }
-}
-
-private struct TreeKids: View {
-  let node: HomeNode
-  let views: TaskViews
-  let runs: RunLines
-  @State private var shown: Bool
-
-  init(node: HomeNode, views: TaskViews, runs: RunLines, rise: Bool) {
-    self.node = node
-    self.views = views
-    self.runs = runs
-    _shown = State(initialValue: !rise)
-  }
 
   var body: some View {
     let children = node.children
+    let view = node.task.flatMap { views.view(node.host, $0.id) }
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(children.enumerated()), id: \.element.id) { index, child in
         TreeChildRow(
           node: node, child: child, place: TreePlace(children, index),
-          view: node.task.flatMap { views.view(node.host, $0.id) }, runs: runs
+          view: view, runs: runs
         )
-        .treeRise(shown, index)
       }
     }
     .padding(.bottom, 6)
-    .onAppear {
-      guard !shown else { return }
-      shown = true
-    }
   }
 }
 
