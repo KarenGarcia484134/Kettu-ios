@@ -71,17 +71,29 @@ struct TaskNodeRow: View {
   /// The project, the step it is at, or its pull request once it ended and else its workflow,
   /// and the computer; the branch is left to the task's page.
   private var facts: some View {
-    HStack(spacing: 10) {
-      HomeFact(icon: .folder, text: Text(verbatim: host.projectName(task.projectPath))).layoutPriority(3)
+    let gap: CGFloat = 8
+    return HStack(spacing: 0) {
+      HomeFact(icon: .folder, text: Text(verbatim: host.projectName(task.projectPath)))
+        .layoutPriority(1)
       if task.status == .running {
-        if let at = atSteps { HomeFact(icon: .flowchart, text: at).layoutPriority(1) }
+        if let at = atSteps {
+          HomeFact(icon: .flowchart, text: at)
+            .padding(.leading, gap)
+            .layoutPriority(0)
+        }
       } else if let pr = pullRequest {
-        HomeFact(pr: pr).layoutPriority(3)
+        HomeFact(pr: pr)
+          .padding(.leading, gap)
+          .layoutPriority(1)
       } else {
-        HomeFact(icon: .flowchart, text: Text(verbatim: workflowName)).layoutPriority(1)
+        HomeFact(icon: .flowchart, text: Text(verbatim: workflowName))
+          .padding(.leading, gap)
+          .layoutPriority(-1)
       }
       Spacer(minLength: 0)
-      HomeHostFact(host: host)
+        .layoutPriority(-2)
+      HomeHostFact(host: host, leadingSpacing: gap)
+        .layoutPriority(0)
     }
     .font(.footnote)
     .padding(.top, 1)

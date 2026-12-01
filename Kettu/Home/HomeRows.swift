@@ -103,9 +103,8 @@ extension SessionSummary {
 }
 
 /// A session row's line of facts, each behind its symbol: the project, the branch or the pull
-/// request in its state's color, and at the end the computer when more than one is paired, with
-/// its state while it is not connected. A folded parent counts what hangs under it in the
-/// branch's place.
+/// request in its state's color, and at the end the computer pill when more than one is paired.
+/// A folded parent counts what hangs under it in the branch's place.
 struct SessionFacts: View {
   let host: HostModel
   let summary: SessionSummary
@@ -113,31 +112,52 @@ struct SessionFacts: View {
   var folded: Int?
   /// How its last turn ended, in the branch's place.
   var ending: Text?
+  /// Narrow sidebar row layout: uses tighter spacing and omits the git branch when the host pill
+  /// is also shown so the project name always keeps readable width without crowding or overlap.
+  var compact = false
   @Environment(AppModel.self) private var app
 
+  private var showsHost: Bool { app.hosts.count > 1 && app.hostFilter == nil }
+
   var body: some View {
-    // The computer at the end; a spacer before it would add a second gap and cut the branch early.
-    HStack(spacing: 10) {
-      HStack(spacing: 10) {
-        if summary.scratch {
-          HomeFact(icon: .chat, text: Text("No project")).layoutPriority(2)
-        } else {
-          HomeFact(icon: .folder, text: Text(verbatim: host.projectName(summary.projectPath))).layoutPriority(2)
-        }
-        if let pr = summary.pr {
-          HomeFact(pr: pr).layoutPriority(2)
-        }
-        if let folded {
-          HomeFact.below(folded).layoutPriority(2)
-        }
-        if let ending {
-          ending.lineLimit(1)
-        } else if folded == nil, summary.pr == nil, let branch = summary.branch, !branch.isEmpty {
-          HomeFact(icon: .branch, text: Text(verbatim: branch))
-        }
+    let gap: CGFloat = compact ? 6 : 8
+    // Keep facts in a single flat HStack with explicit priorities: project name and short badges
+    // take priority over the trailing host pill and git branch, and Spacer has the lowest priority.
+    HStack(spacing: 0) {
+      if summary.scratch {
+        HomeFact(icon: .chat, text: Text("No project"))
+          .layoutPriority(1)
+      } else {
+        HomeFact(icon: .folder, text: Text(verbatim: host.projectName(summary.projectPath)))
+          .layoutPriority(1)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      HomeHostFact(host: host)
+      if let pr = summary.pr {
+        HomeFact(pr: pr)
+          .padding(.leading, gap)
+          .layoutPriority(1)
+      }
+      if let folded {
+        HomeFact.below(folded)
+          .padding(.leading, gap)
+          .layoutPriority(1)
+      }
+      if let ending {
+        ending
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .padding(.leading, gap)
+          .layoutPriority(0)
+      } else if !(compact && showsHost), folded == nil, summary.pr == nil, let branch = summary.branch,
+        !branch.isEmpty
+      {
+        HomeFact(icon: .branch, text: Text(verbatim: branch))
+          .padding(.leading, gap)
+          .layoutPriority(-1)
+      }
+      Spacer(minLength: 0)
+        .layoutPriority(-2)
+      HomeHostFact(host: host, compact: compact, leadingSpacing: gap)
+        .layoutPriority(0)
     }
     .font(.footnote)
     .padding(.top, 1)
@@ -171,8 +191,12 @@ struct HomeFact: View {
       Image(icon: icon)
         .font(Typography.icon(13))
         .foregroundStyle(color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.tertiary))
+        .fixedSize()
         .accessibilityHidden(true)
-      text.foregroundStyle(color == nil ? AnyShapeStyle(Palette.ink3) : AnyShapeStyle(.primary)).lineLimit(1)
+      text
+        .foregroundStyle(color == nil ? AnyShapeStyle(Palette.ink3) : AnyShapeStyle(.primary))
+        .lineLimit(1)
+        .truncationMode(.tail)
     }
   }
 }
@@ -203,24 +227,77 @@ extension HomeFact {
   }
 }
 
-/// The computer at a row's end, when more than one is paired and Home shows them all, with its
-/// state while it is not connected.
+/// The computer pill at a row's end when more than one host is paired and Home shows them all.
+/// Uses lower layout priority and a non-expanding width cap so host names truncate cleanly and
+/// never collide with the project name in narrow split sidebars.
 struct HomeHostFact: View {
   let host: HostModel
+  /// Tighter maximum width for narrow sidebar rows.
+  var compact = false
+  /// Leading gap applied only when the pill is actually rendered.
+  var leadingSpacing: CGFloat = 0
   @Environment(AppModel.self) private var app
+  @ScaledMetric(relativeTo: .caption2) private var compactMaxWidth: CGFloat = 92
+  @ScaledMetric(relativeTo: .caption2) private var regularMaxWidth: CGFloat = 132
+
+  private var maxPillWidth: CGFloat {
+    compact ? min(compactMaxWidth, 124) : min(regularMaxWidth, 176)
+  }
 
   var body: some View {
     if app.hosts.count > 1 && app.hostFilter == nil {
-      HStack(spacing: 3) {
-        HostIcon(host.info, size: 11, relativeTo: .footnote).foregroundStyle(.tertiary)
-        if host.state.isConnected {
-          Text(verbatim: host.displayName).foregroundStyle(.secondary).lineLimit(1)
-        } else {
-          Text(verbatim: "\(host.displayName) · \(host.signal.name)").foregroundStyle(.secondary).lineLimit(1)
+      HostPillMaxWidthLayout(maxWidth: maxPillWidth) {
+        HStack(spacing: 3) {
+          HostIcon(host.info, size: 10.5, relativeTo: .caption2)
+            .foregroundStyle(Palette.ink3)
+            .fixedSize()
+          Text(verbatim: host.displayName)
+            .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+            .truncationMode(.tail)
+          if !host.state.isConnected {
+            ConnectionMark(signal: host.signal, size: 5.5)
+              .fixedSize()
+          }
         }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 1.5)
+        .background(Palette.subtle, in: Capsule())
+        .clipped()
       }
-      .layoutPriority(1)
+      .padding(.leading, leadingSpacing)
+      .layoutPriority(0)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(
+        host.state.isConnected
+          ? Text(verbatim: host.displayName)
+          : Text(verbatim: "\(host.displayName), \(host.signal.name)")
+      )
     }
+  }
+}
+
+/// Caps a host pill's width to `maxWidth` without stretching shorter names up to the cap,
+/// while still shrinking cleanly when the parent proposes less than `maxWidth`.
+private struct HostPillMaxWidthLayout: Layout {
+  let maxWidth: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let child = subviews.first else { return .zero }
+    let cap = max(0, maxWidth.isFinite ? maxWidth : 0)
+    let cappedWidth = proposal.width.map { min($0, cap) } ?? cap
+    let size = child.sizeThatFits(ProposedViewSize(width: cappedWidth, height: proposal.height))
+    return CGSize(width: min(size.width, cap), height: size.height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard let child = subviews.first else { return }
+    child.place(
+      at: CGPoint(x: bounds.midX, y: bounds.midY),
+      anchor: .center,
+      proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+    )
   }
 }
 
@@ -247,7 +324,8 @@ struct RunDots: View {
     Group {
       if live && !reduceMotion {
         // A 1.2 s breath reads smooth at 20 fps, so the list's rows are not rebuilt at 120 Hz.
-        TimelineView(.periodic(from: .now, by: 0.05)) { context in dots(at: context.date.timeIntervalSinceReferenceDate) }
+        TimelineView(.periodic(from: .now, by: 0.05)) { context in dots(at: context.date.timeIntervalSinceReferenceDate)
+        }
       } else {
         dots(at: nil)
       }

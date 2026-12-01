@@ -418,6 +418,22 @@ enum SidebarItem: Hashable {
 /// The iPad: the sections and every session in the sidebar, the page or the session beside it.
 private struct SplitMain: View {
   @Environment(AppModel.self) private var app
+  @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+  @State private var splitFrame: CGRect = .zero
+  /// Whether the sidebar column view is currently mounted on screen.
+  @State private var sidebarMounted = false
+  /// Whether the sidebar's global frame intersects the split container's visible bounds.
+  @State private var sidebarInBounds: Bool?
+
+  /// True while the sidebar column is visible beside or over the detail column, so detail-column
+  /// root views suppress their duplicate `AccountToolbarItem`.
+  private var sidebarVisible: Bool {
+    if columnVisibility == .detailOnly { return false }
+    guard sidebarMounted else {
+      return columnVisibility == .all || columnVisibility == .doubleColumn
+    }
+    return sidebarInBounds ?? true
+  }
 
   private var selection: Binding<SidebarItem?> {
     Binding {
@@ -438,11 +454,34 @@ private struct SplitMain: View {
   }
 
   var body: some View {
-    NavigationSplitView {
+    let containerFrame = splitFrame
+    NavigationSplitView(columnVisibility: $columnVisibility) {
       SessionListView(sidebar: selection)
+        .onAppear { sidebarMounted = true }
+        .onDisappear { sidebarMounted = false }
+        .onGeometryChange(for: Bool?.self) { proxy in
+          guard containerFrame.width > 0, containerFrame.height > 0 else { return nil }
+          let frame = proxy.frame(in: .global)
+          return frame.width > 1 && frame.intersection(containerFrame).width > 1
+        } action: { visible in
+          guard let visible else { return }
+          sidebarInBounds = visible
+        }
     } detail: {
       SectionStack(section: .sessions) { detail }
         .id(app.selection.map { "\($0.hostId)/\($0.sessionId)" } ?? "\(app.section)")
+    }
+    .environment(\.splitSidebarVisible, sidebarVisible)
+    .onGeometryChange(for: CGRect.self) {
+      $0.frame(in: .global)
+    } action: { frame in
+      if abs(splitFrame.origin.x - frame.origin.x) > 0.5
+        || abs(splitFrame.origin.y - frame.origin.y) > 0.5
+        || abs(splitFrame.width - frame.width) > 0.5
+        || abs(splitFrame.height - frame.height) > 0.5
+      {
+        splitFrame = frame
+      }
     }
   }
 
@@ -465,15 +504,38 @@ extension EnvironmentValues {
   /// `horizontalSizeClass` is overridden to `.compact` (such as the sidebar column or narrow
   /// split detail panes on iPhone Duo's inner screen).
   @Entry var inSplitLayout = false
+
+  /// True while `SplitMain`'s sidebar column is visible alongside or over the detail column.
+  /// Detail-column root views hide their `AccountToolbarItem` when this is true so two settings
+  /// avatars never appear side by side, and restore it when the sidebar collapses.
+  @Entry var splitSidebarVisible = false
 }
 
 /// The account avatar shown in regular-width split layout (`SplitMain`), opening You/Settings.
 /// On compact screens the tabs' own top bar draws it instead.
 struct AccountToolbarItem: ToolbarContent {
+  /// Which split column owns this toolbar entry.
+  enum Column {
+    /// Sidebar column in `SplitMain`: always shown in split layout.
+    case sidebar
+    /// Detail-column root view in `SplitMain`: shown only while the sidebar is hidden.
+    case detail
+  }
+
+  var column: Column = .detail
   @Environment(\.inSplitLayout) private var inSplitLayout
+  @Environment(\.splitSidebarVisible) private var splitSidebarVisible
+
+  private var shown: Bool {
+    guard inSplitLayout else { return false }
+    switch column {
+    case .sidebar: return true
+    case .detail: return !splitSidebarVisible
+    }
+  }
 
   var body: some ToolbarContent {
-    if inSplitLayout {
+    if shown {
       ToolbarItem(placement: .topBarLeading) { SettingsButton() }
         .kettuSharedBackgroundHidden()
     }

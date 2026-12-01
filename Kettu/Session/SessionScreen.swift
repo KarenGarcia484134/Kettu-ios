@@ -20,6 +20,7 @@ struct SessionScreen: View {
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @Environment(\.inSplitLayout) private var inSplitLayout
+  @Environment(\.splitSidebarVisible) private var splitSidebarVisible
   @Namespace private var mediaZoom
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// The bar's menu that is open over the page: the session's, under the title, or the panel's.
@@ -204,7 +205,8 @@ struct SessionScreen: View {
           .accessibilityLabel(Text("\(waitingElsewhere) waiting for you"))
         }
         .kettuSharedBackgroundHidden()
-      } else if !hasBackButton {
+      } else if !hasBackButton && !splitSidebarVisible {
+        // Show the settings avatar in the detail bar only when the split sidebar is collapsed.
         AccountToolbarItem()
       }
       ToolbarItem(placement: .principal) {

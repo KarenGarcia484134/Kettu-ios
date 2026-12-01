@@ -139,7 +139,7 @@ struct SessionListView: View {
       if loaded { ensureSelectedParentExpanded(for: app.selection) }
     }
     .toolbar {
-      AccountToolbarItem()
+      AccountToolbarItem(column: .sidebar)
       ToolbarItem(placement: .topBarTrailing) { SearchButton() }
       KettuToolbarSpacer(placement: .topBarTrailing)
       ToolbarItem(placement: .topBarTrailing) { NewSessionButton() }

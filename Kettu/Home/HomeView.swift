@@ -335,7 +335,7 @@ struct HomeView: View {
 }
 
 /// Home's bars: the tabs' own top bar on iPhone; on iPad, where Home is the detail column, the
-/// navigation bar with the account and search.
+/// navigation bar with search and, when the split sidebar is collapsed, the account entry.
 private struct HomeBars: ViewModifier {
   @Environment(AppModel.self) private var app
   @Environment(\.inSplitLayout) private var inSplitLayout

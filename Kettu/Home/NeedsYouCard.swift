@@ -209,43 +209,61 @@ private struct NeedRow: View {
 
   /// A session's own facts, or the row it hangs under, and the computer.
   @ViewBuilder private var facts: some View {
+    let gap: CGFloat = 8
     switch item.kind {
     case .session(let summary) where item.parentTitle == nil:
       if let botRef = summary.bot {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
           BotOriginBadge(ref: botRef, bot: host.bot(botRef.botId), sourceLabel: host.botSourceLabel(for: summary))
-          HomeFact(icon: .folder, text: Text(verbatim: host.projectName(summary.projectPath))).layoutPriority(2)
+            .layoutPriority(1)
+          HomeFact(icon: .folder, text: Text(verbatim: host.projectName(summary.projectPath)))
+            .padding(.leading, gap)
+            .layoutPriority(1)
           Spacer(minLength: 0)
-          HomeHostFact(host: host)
+            .layoutPriority(-2)
+          HomeHostFact(host: host, leadingSpacing: gap)
+            .layoutPriority(0)
         }
         .font(.footnote)
       } else {
         SessionFacts(host: host, summary: summary)
       }
     case .task(let task):
-      HStack(spacing: 10) {
-        HomeFact(icon: .folder, text: Text(verbatim: host.projectName(task.projectPath))).layoutPriority(2)
+      HStack(spacing: 0) {
+        HomeFact(icon: .folder, text: Text(verbatim: host.projectName(task.projectPath)))
+          .layoutPriority(1)
         Spacer(minLength: 0)
-        HomeHostFact(host: host)
+          .layoutPriority(-2)
+        HomeHostFact(host: host, leadingSpacing: gap)
+          .layoutPriority(0)
       }
       .font(.footnote)
     case .run(let need):
-      HStack(spacing: 10) {
+      HStack(spacing: 0) {
         if let path = need.routine.projectPath {
-          HomeFact(icon: .folder, text: Text(verbatim: host.projectName(path))).layoutPriority(2)
+          HomeFact(icon: .folder, text: Text(verbatim: host.projectName(path)))
+            .layoutPriority(1)
         } else {
-          HomeFact(icon: .chat, text: Text("No project")).layoutPriority(2)
+          HomeFact(icon: .chat, text: Text("No project"))
+            .layoutPriority(1)
         }
-        HomeFact(icon: .clock, text: RoutineFormat.runOf(need.run)).layoutPriority(1)
+        HomeFact(icon: .clock, text: RoutineFormat.runOf(need.run))
+          .padding(.leading, gap)
+          .layoutPriority(0)
         Spacer(minLength: 0)
-        HomeHostFact(host: host)
+          .layoutPriority(-2)
+        HomeHostFact(host: host, leadingSpacing: gap)
+          .layoutPriority(0)
       }
       .font(.footnote)
     default:
-      HStack(spacing: 10) {
-        HomeFact(icon: .subsession, text: Text(verbatim: item.parentTitle ?? "")).layoutPriority(2)
+      HStack(spacing: 0) {
+        HomeFact(icon: .subsession, text: Text(verbatim: item.parentTitle ?? ""))
+          .layoutPriority(1)
         Spacer(minLength: 0)
-        HomeHostFact(host: host)
+          .layoutPriority(-2)
+        HomeHostFact(host: host, leadingSpacing: gap)
+          .layoutPriority(0)
       }
       .font(.footnote)
     }

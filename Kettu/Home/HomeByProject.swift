@@ -85,8 +85,13 @@ private struct HostHeading: View {
           .foregroundStyle(Palette.ink)
           .opacity(offline ? 0.5 : 1)
           .lineLimit(1)
+          .truncationMode(.tail)
+          .layoutPriority(1)
         ConnectionMark(signal: host.signal, size: 7).padding(.leading, 3)
-        Text(verbatim: host.homeConnection).foregroundStyle(Palette.ink3).lineLimit(1)
+        Text(verbatim: host.homeConnection)
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+          .truncationMode(.tail)
         Spacer(minLength: 4)
         if folded {
           let nodes = host.homeTree
@@ -124,6 +129,8 @@ private struct ProjectHeading: View {
         .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
         .foregroundStyle(Palette.ink)
         .lineLimit(1)
+        .truncationMode(.tail)
+        .layoutPriority(1)
       if count > 0 {
         Text(count, format: .number).font(Typography.facts).foregroundStyle(Palette.faint).monospacedDigit()
       }
