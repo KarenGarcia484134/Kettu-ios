@@ -1,0 +1,359 @@
+import Foundation
+
+/// Base visual styling parameters of a `PlainTextEditor` that apply across the whole document.
+public struct PlainTextBaseStyle: Equatable, Sendable {
+  public var enabled: Bool
+  public var dark: Bool
+  public var fontPointSize: Double
+  public var hasChipLineSpacing: Bool
+
+  public init(enabled: Bool, dark: Bool, fontPointSize: Double, hasChipLineSpacing: Bool) {
+    self.enabled = enabled
+    self.dark = dark
+    self.fontPointSize = fontPointSize
+    self.hasChipLineSpacing = hasChipLineSpacing
+  }
+}
+
+/// A single chip token span in UTF-16 coordinates along with its rendered text identity.
+public struct PlainTextChipSpan: Equatable, Hashable, Sendable {
+  public var range: NSRange
+  public var token: String
+  public var title: String?
+
+  public init(range: NSRange, token: String, title: String? = nil) {
+    self.range = range
+    self.token = token
+    self.title = title
+  }
+}
+
+/// Normalized inline highlight spans (references, live tinted ranges, and chips) in a document.
+public struct PlainTextStyledSpans: Equatable, Sendable {
+  public var references: [NSRange]
+  public var tinted: [NSRange]
+  public var chips: [PlainTextChipSpan]
+
+  public static let empty = PlainTextStyledSpans()
+
+  public init(references: [NSRange] = [], tinted: [NSRange] = [], chips: [PlainTextChipSpan] = []) {
+    self.references = Self.normalizeRanges(references)
+    self.tinted = Self.normalizeRanges(tinted)
+    self.chips = Self.normalizeChips(chips)
+  }
+
+  public var isEmpty: Bool {
+    references.isEmpty && tinted.isEmpty && chips.isEmpty
+  }
+
+  public var hasChips: Bool {
+    !chips.isEmpty
+  }
+
+  private static func normalizeRanges(_ ranges: [NSRange]) -> [NSRange] {
+    let valid = ranges.filter { $0.location >= 0 && $0.length > 0 }
+    guard valid.count > 1 else { return valid }
+    let sorted = valid.sorted { lhs, rhs in
+      lhs.location != rhs.location ? lhs.location < rhs.location : lhs.length < rhs.length
+    }
+    var unique: [NSRange] = []
+    unique.reserveCapacity(sorted.count)
+    for range in sorted where unique.last != range {
+      unique.append(range)
+    }
+    return unique
+  }
+
+  private static func normalizeChips(_ chips: [PlainTextChipSpan]) -> [PlainTextChipSpan] {
+    let valid = chips.filter { $0.range.location >= 0 && $0.range.length > 0 }
+    guard valid.count > 1 else { return valid }
+    let sorted = valid.sorted { lhs, rhs in
+      if lhs.range.location != rhs.range.location { return lhs.range.location < rhs.range.location }
+      if lhs.range.length != rhs.range.length { return lhs.range.length < rhs.range.length }
+      return lhs.token < rhs.token
+    }
+    var unique: [PlainTextChipSpan] = []
+    unique.reserveCapacity(sorted.count)
+    for chip in sorted where unique.last != chip {
+      unique.append(chip)
+    }
+    return unique
+  }
+}
+
+/// Minimal `NSTextStorage` edit operation required to reconcile applied and desired inline styles.
+public enum PlainTextStyleUpdate: Equatable, Sendable {
+  /// No storage edit is needed; typing attributes already cover newly typed plain text.
+  case none
+  /// Rewrite base attributes across the whole document and apply all desired styled spans.
+  case fullRewrite(PlainTextStyledSpans)
+  /// Reset only `resetRanges` back to base attributes and apply only `apply` spans.
+  case incremental(resetRanges: [NSRange], apply: PlainTextStyledSpans)
+}
+
+/// Pure planner that computes whole-word token ranges and minimal text storage style updates.
+///
+/// Avoiding whole-document `NSTextStorage` rewrites on every keystroke prevents TextKit 2 from
+/// invalidating all layout fragments and resetting `contentOffset` upward during long-text or
+/// IME typing.
+public enum PlainTextStylePlanner {
+  /// Finds each word where it stands as a whole word in `text`: after the start or whitespace,
+  /// and before the end, whitespace, or trailing sentence punctuation.
+  public static func wholeWordRanges(of words: [String], in text: String) -> [NSRange] {
+    let string = text as NSString
+    guard string.length > 0 else { return [] }
+    var found: [NSRange] = []
+    for word in Set(words) where !word.isEmpty {
+      var from = 0
+      while from < string.length {
+        let range = string.range(of: word, range: NSRange(location: from, length: string.length - from))
+        guard range.location != NSNotFound else { break }
+        from = range.location + range.length
+        let before =
+          range.location == 0 ? " " : string.substring(with: NSRange(location: range.location - 1, length: 1))
+        let after = from >= string.length ? " " : string.substring(with: NSRange(location: from, length: 1))
+        if before.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
+          && (after.rangeOfCharacter(from: .whitespacesAndNewlines) != nil || ".,;:!?)".contains(after))
+        {
+          found.append(range)
+        }
+      }
+    }
+    found.sort { lhs, rhs in
+      lhs.location != rhs.location ? lhs.location < rhs.location : lhs.length < rhs.length
+    }
+    return found
+  }
+
+  /// Computes the desired styled spans for `text` given reference words, chip words/links,
+  /// optional resolved chip titles, and an optional live tinted range.
+  public static func desiredSpans(
+    in text: String,
+    references: [String],
+    chips: [String],
+    links: [String],
+    chipTitles: [String: String],
+    tinted: NSRange?
+  ) -> PlainTextStyledSpans {
+    let nsText = text as NSString
+    let length = nsText.length
+    guard length > 0 else { return .empty }
+
+    let refRanges = references.isEmpty ? [] : wholeWordRanges(of: references, in: text)
+
+    let tintedRanges: [NSRange]
+    if let tinted, tinted.location >= 0, tinted.length > 0, NSMaxRange(tinted) <= length {
+      tintedRanges = [tinted]
+    } else {
+      tintedRanges = []
+    }
+
+    let chipSpans: [PlainTextChipSpan]
+    if chips.isEmpty && links.isEmpty {
+      chipSpans = []
+    } else {
+      let chipRanges = wholeWordRanges(of: chips + links, in: text)
+      chipSpans = chipRanges.map { range in
+        let token = nsText.substring(with: range)
+        return PlainTextChipSpan(range: range, token: token, title: chipTitles[token])
+      }
+    }
+
+    return PlainTextStyledSpans(references: refRanges, tinted: tintedRanges, chips: chipSpans)
+  }
+
+  /// Plans the smallest storage mutation needed to move from `actualSpans` to `desiredSpans`.
+  public static func planUpdate(
+    previousBase: PlainTextBaseStyle?,
+    nextBase: PlainTextBaseStyle,
+    actualSpans: PlainTextStyledSpans,
+    desiredSpans: PlainTextStyledSpans,
+    textLength: Int,
+    forceFullRewrite: Bool
+  ) -> PlainTextStyleUpdate {
+    guard textLength > 0 else { return .none }
+
+    if forceFullRewrite || previousBase == nil || previousBase != nextBase {
+      return .fullRewrite(desiredSpans)
+    }
+
+    if actualSpans == desiredSpans {
+      return .none
+    }
+
+    let documentRange = NSRange(location: 0, length: textLength)
+    let actualRefs = Set(actualSpans.references.compactMap { clamped($0, to: documentRange) })
+    let desiredRefs = Set(desiredSpans.references.compactMap { clamped($0, to: documentRange) })
+
+    let actualTinted = Set(actualSpans.tinted.compactMap { clamped($0, to: documentRange) })
+    let desiredTinted = Set(desiredSpans.tinted.compactMap { clamped($0, to: documentRange) })
+
+    let actualChips = Set(actualSpans.chips.compactMap { clampedChip($0, to: documentRange) })
+    let desiredChips = Set(desiredSpans.chips.compactMap { clampedChip($0, to: documentRange) })
+
+    var dirtyRanges: [NSRange] = []
+    for range in actualRefs.symmetricDifference(desiredRefs) {
+      dirtyRanges.append(range)
+    }
+    for range in actualTinted.symmetricDifference(desiredTinted) {
+      dirtyRanges.append(range)
+    }
+    for chip in actualChips.symmetricDifference(desiredChips) {
+      dirtyRanges.append(chip.range)
+    }
+
+    let resetRanges = mergeRanges(dirtyRanges)
+    guard !resetRanges.isEmpty else { return .none }
+
+    // Re-apply every desired span that overlaps any reset range so overlapping layers keep
+    // their precedence (references -> tinted -> chips) without touching unrelated text.
+    let refsToApply = desiredSpans.references.filter { intersectsAny($0, in: resetRanges) }
+    let tintedToApply = desiredSpans.tinted.filter { intersectsAny($0, in: resetRanges) }
+    let chipsToApply = desiredSpans.chips.filter { intersectsAny($0.range, in: resetRanges) }
+
+    return .incremental(
+      resetRanges: resetRanges,
+      apply: PlainTextStyledSpans(references: refsToApply, tinted: tintedToApply, chips: chipsToApply)
+    )
+  }
+
+  /// Merges overlapping or adjacent UTF-16 ranges into sorted disjoint ranges.
+  public static func mergeRanges(_ ranges: [NSRange]) -> [NSRange] {
+    let valid = ranges.filter { $0.location >= 0 && $0.length > 0 }
+    guard !valid.isEmpty else { return [] }
+    let sorted = valid.sorted { lhs, rhs in
+      lhs.location != rhs.location ? lhs.location < rhs.location : lhs.length < rhs.length
+    }
+    var merged: [NSRange] = [sorted[0]]
+    for range in sorted.dropFirst() {
+      let last = merged[merged.count - 1]
+      if range.location <= NSMaxRange(last) {
+        let newEnd = max(NSMaxRange(last), NSMaxRange(range))
+        merged[merged.count - 1] = NSRange(location: last.location, length: newEnd - last.location)
+      } else {
+        merged.append(range)
+      }
+    }
+    return merged
+  }
+
+  private static func clamped(_ range: NSRange, to bounds: NSRange) -> NSRange? {
+    let clipped = NSIntersectionRange(range, bounds)
+    return clipped.length > 0 ? clipped : nil
+  }
+
+  private static func clampedChip(_ chip: PlainTextChipSpan, to bounds: NSRange) -> PlainTextChipSpan? {
+    guard let clipped = clamped(chip.range, to: bounds) else { return nil }
+    return PlainTextChipSpan(range: clipped, token: chip.token, title: chip.title)
+  }
+
+  private static func intersectsAny(_ range: NSRange, in targets: [NSRange]) -> Bool {
+    targets.contains { NSIntersectionRange(range, $0).length > 0 }
+  }
+}
+
+/// Result of computing whether a scrollable text view should adjust `contentOffset.y` to keep
+/// the caret or active IME composition visible.
+public struct PlainTextCaretScrollResult: Equatable, Sendable {
+  /// New `contentOffset.y` to apply, or `nil` when the caret is already visible.
+  public var targetOffsetY: Double?
+  /// True when the caret extends past `contentSize.height` (e.g. a newly inserted trailing
+  /// newline whose TextKit 2 layout height has not propagated into `contentSize` yet).
+  public var needsDeferredPass: Bool
+
+  public init(targetOffsetY: Double?, needsDeferredPass: Bool) {
+    self.targetOffsetY = targetOffsetY
+    self.needsDeferredPass = needsDeferredPass
+  }
+}
+
+/// Pure scroll and sizing helpers for `PlainTextEditor`.
+public enum PlainTextScrollMath {
+  /// Computes the target `contentOffset.y` needed to keep the caret rectangle inside the visible
+  /// viewport without disturbing `contentOffset` when the caret is already comfortably visible.
+  public static func caretScroll(
+    caretMinY: Double,
+    caretMaxY: Double,
+    currentOffsetY: Double,
+    viewportHeight: Double,
+    contentHeight: Double,
+    topInset: Double,
+    textTopInset: Double,
+    textBottomInset: Double,
+    margin: Double = 2
+  ) -> PlainTextCaretScrollResult {
+    guard viewportHeight > 0 else {
+      return PlainTextCaretScrollResult(targetOffsetY: nil, needsDeferredPass: false)
+    }
+
+    let minOffsetY = -topInset
+    let caretBottom = caretMaxY + textBottomInset
+    let effectiveContentHeight = max(contentHeight, caretBottom)
+    let needsDeferredPass = caretBottom > contentHeight + 0.5
+
+    // When all content fits inside the viewport, reset any stale non-zero scroll offset left over
+    // from deleting text back below the maximum line count.
+    if effectiveContentHeight <= viewportHeight + 0.5 {
+      let reset = abs(currentOffsetY - minOffsetY) > 0.5 ? minOffsetY : nil
+      return PlainTextCaretScrollResult(targetOffsetY: reset, needsDeferredPass: false)
+    }
+
+    let maxOffsetY = max(minOffsetY, contentHeight - viewportHeight - topInset)
+    let visibleMinY = currentOffsetY + topInset
+    let visibleMaxY = visibleMinY + viewportHeight
+
+    let desiredY: Double?
+    if caretBottom > visibleMaxY - margin {
+      desiredY = caretBottom + margin - viewportHeight - topInset
+    } else if caretMinY - textTopInset < visibleMinY + margin {
+      desiredY = caretMinY - textTopInset - margin - topInset
+    } else {
+      desiredY = nil
+    }
+
+    guard let desiredY else {
+      return PlainTextCaretScrollResult(targetOffsetY: nil, needsDeferredPass: needsDeferredPass)
+    }
+
+    let clampedY = min(max(desiredY, minOffsetY), maxOffsetY)
+    let targetOffsetY = abs(clampedY - currentOffsetY) > 0.5 ? clampedY : nil
+    return PlainTextCaretScrollResult(targetOffsetY: targetOffsetY, needsDeferredPass: needsDeferredPass)
+  }
+
+  /// Returns `true` when a text view already clamped at its maximum height (`lines.upperBound`)
+  /// can safely reuse that maximum height without invoking live `UITextView.sizeThatFits(_:)`.
+  public static func canReuseMaxHeight(
+    cachedWidth: Double,
+    proposedWidth: Double,
+    cachedLines: ClosedRange<Int>,
+    lines: ClosedRange<Int>,
+    cachedFontSize: Double,
+    fontSize: Double,
+    cachedHasChipLineSpacing: Bool,
+    hasChipLineSpacing: Bool,
+    cachedClampedAtMax: Bool,
+    cachedTextLength: Int,
+    currentTextLength: Int,
+    cachedChipCount: Int,
+    currentChipCount: Int,
+    isComposing: Bool,
+    hadDeletionSinceCache: Bool
+  ) -> Bool {
+    guard cachedClampedAtMax,
+      cachedWidth == proposedWidth,
+      cachedLines == lines,
+      cachedFontSize == fontSize,
+      cachedHasChipLineSpacing == hasChipLineSpacing
+    else {
+      return false
+    }
+
+    // Never trigger a live `sizeThatFits` re-measurement during active IME composition once the
+    // field is already at its maximum height.
+    if isComposing {
+      return true
+    }
+
+    return !hadDeletionSinceCache && currentTextLength >= cachedTextLength && currentChipCount <= cachedChipCount
+  }
+}

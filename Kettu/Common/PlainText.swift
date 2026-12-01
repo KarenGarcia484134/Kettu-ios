@@ -6,6 +6,13 @@ import UIKit
 // into an em dash, and its smart quotes curl the quotes around an argument. SwiftUI's TextField
 // and alert cannot turn either off, so prompts and renames are typed in UIKit's fields.
 
+private extension NSAttributedString.Key {
+  /// Marks ranges styled as inline references so incremental diffing can inspect applied spans.
+  nonisolated static let plainTextReference = NSAttributedString.Key("KettuPlainTextReference")
+  /// Marks ranges styled as live tinted tokens (such as an in-progress `@` mention or `/` command).
+  nonisolated static let plainTextTinted = NSAttributedString.Key("KettuPlainTextTinted")
+}
+
 /// A growing multi-line field, as `TextField(axis: .vertical)` with `lineLimit(lines)` draws it.
 struct PlainTextEditor: View {
   let placeholder: LocalizedStringResource
@@ -41,7 +48,7 @@ struct PlainTextEditor: View {
 
   /// Where each of `words` stands whole in `text`, as references are found.
   static func references(_ words: [String], in text: String) -> [NSRange] {
-    PlainTextView.ranges(of: words, in: text)
+    PlainTextStylePlanner.wholeWordRanges(of: words, in: text)
   }
 
   var body: some View {
@@ -93,8 +100,13 @@ private struct PlainTextView: UIViewRepresentable {
     view.textLayoutManager?.delegate = context.coordinator
     view.smartDashesType = .no
     view.smartQuotesType = .no
+    view.allowsEditingTextAttributes = false
     view.returnKeyType = (returnToSend && onSubmit != nil) ? .send : .default
-    view.font = Typography.preferred(style)
+    let font = Typography.preferred(style)
+    view.font = font
+    view.textColor = UIColor(Palette.ink)
+    view.tintColor = UIColor(Palette.ink)
+    view.typingAttributes = [.font: font, .foregroundColor: UIColor(Palette.ink)]
     view.adjustsFontForContentSizeCategory = true
     view.backgroundColor = .clear
     view.textContainerInset = .zero
@@ -104,14 +116,52 @@ private struct PlainTextView: UIViewRepresentable {
   }
 
   func updateUIView(_ view: KeyTextView, context: Context) {
-    context.coordinator.parent = self
+    let coordinator = context.coordinator
+    coordinator.parent = self
+    let isComposing = view.markedTextRange != nil
+
     // Text being composed with an input method is in the view only; setting it would end that.
-    if view.text != text && view.markedTextRange == nil { view.text = text }
+    var textReplacedExternally = false
+    if view.text != text && !isComposing {
+      view.text = text
+      textReplacedExternally = true
+      coordinator.noteExternalTextReplacement()
+      if text.isEmpty {
+        let minOffsetY = -view.adjustedContentInset.top
+        if abs(view.contentOffset.y - minOffsetY) > 0.5 {
+          view.setContentOffset(CGPoint(x: view.contentOffset.x, y: minOffsetY), animated: false)
+        }
+      }
+    }
+
     let enabled = context.environment.isEnabled
     let colorScheme = context.environment.colorScheme
-    view.textColor = UIColor(enabled ? Palette.ink : Palette.disabled)
-    view.tintColor = UIColor(Palette.ink)
-    view.accessibilityLabel = placeholder
+    let isDark = colorScheme == .dark
+    let colorChanged =
+      coordinator.lastBaseStyle?.enabled != enabled || coordinator.lastBaseStyle?.dark != isDark
+    let textColor: UIColor =
+      if !colorChanged, let cached = coordinator.baseTypingColor {
+        cached
+      } else {
+        UIColor(enabled ? Palette.ink : Palette.disabled)
+      }
+    let font = view.font ?? Typography.preferred(style)
+
+    // Only reassign `textColor` / `tintColor` when color inputs actually change and no IME
+    // composition is active; setting `UITextView.textColor` writes across the full storage and
+    // can reset TextKit 2's viewport scroll offset.
+    if !isComposing && colorChanged {
+      let savedOffset = view.contentOffset
+      view.textColor = textColor
+      view.tintColor = UIColor(Palette.ink)
+      if view.contentOffset != savedOffset {
+        view.setContentOffset(savedOffset, animated: false)
+      }
+    }
+
+    if view.accessibilityLabel != placeholder {
+      view.accessibilityLabel = placeholder
+    }
     view.onKey = onKey
     view.onPaste = onPaste
     view.returnToSend = returnToSend
@@ -122,22 +172,31 @@ private struct PlainTextView: UIViewRepresentable {
       view.returnKeyType = desiredReturnKey
       if view.isFirstResponder { view.reloadInputViews() }
     }
-    let font = view.font ?? Typography.preferred(style)
-    let markKey = Coordinator.MarkKey(
-      text: view.text ?? "", references: references, chips: chips, tinted: tinted, chipTitles: chipTitles,
-      enabled: enabled, dark: colorScheme == .dark, fontSize: font.pointSize)
-    // 仅在内容或高亮样式真正变化时才重写 textStorage，避免无关父视图刷新强制 TextKit 2 全量重排。
-    if view.markedTextRange == nil && context.coordinator.lastMark != markKey {
-      context.coordinator.lastMark = markKey
-      context.coordinator.cachedSize = nil
-      mark(view)
+
+    // Never mutate `textStorage` attributes while an IME composition session is active.
+    if !isComposing {
+      syncStyles(
+        in: view,
+        coordinator: coordinator,
+        font: font,
+        textColor: textColor,
+        enabled: enabled,
+        dark: isDark,
+        forceFullRewrite: textReplacedExternally
+      )
     }
-    if let target = moveCaret?.wrappedValue, view.markedTextRange == nil {
+
+    if let target = moveCaret?.wrappedValue, !isComposing {
       let length = (view.text as NSString).length
-      view.selectedRange = NSRange(location: min(max(0, target), length), length: 0)
+      let targetRange = NSRange(location: min(max(0, target), length), length: 0)
+      if view.selectedRange != targetRange {
+        view.selectedRange = targetRange
+      }
+      view.scheduleEnsureCaretVisible()
       DispatchQueue.main.async { moveCaret?.wrappedValue = nil }
     }
-    view.onFocusCleared = { [weak coordinator = context.coordinator] in
+
+    view.onFocusCleared = { [weak coordinator] in
       DispatchQueue.main.async {
         if coordinator?.parent.isFocused == true { coordinator?.parent.isFocused = false }
       }
@@ -145,7 +204,7 @@ private struct PlainTextView: UIViewRepresentable {
     view.wantsEditable = enabled
     let effect = view.focus.update(isFocused: isFocused, isEnabled: enabled)
     if effect.shouldClearBinding {
-      DispatchQueue.main.async { [weak coordinator = context.coordinator] in
+      DispatchQueue.main.async { [weak coordinator] in
         if coordinator?.parent.isFocused == true { coordinator?.parent.isFocused = false }
       }
     }
@@ -156,116 +215,465 @@ private struct PlainTextView: UIViewRepresentable {
 
   func sizeThatFits(_ proposal: ProposedViewSize, uiView view: KeyTextView, context: Context) -> CGSize? {
     guard let width = proposal.width, width > 0 else { return nil }
+    let coordinator = context.coordinator
     let textNow = view.text ?? ""
-    if let cached = context.coordinator.cachedSize, cached.width == width, cached.text == textNow,
-      cached.lines == lines
-    {
-      return cached.size
+    let font = view.font ?? Typography.preferred(style)
+    let lineHeight = font.lineHeight
+    let minHeight = lineHeight * CGFloat(lines.lowerBound)
+    let maxHeight = lineHeight * CGFloat(lines.upperBound)
+    let hasChipLineSpacing = coordinator.lastBaseStyle?.hasChipLineSpacing ?? false
+    let currentTextLength = (textNow as NSString).length
+
+    if let cached = coordinator.cachedSize {
+      if cached.width == width,
+        cached.text == textNow,
+        cached.lines == lines,
+        cached.fontSize == font.pointSize,
+        cached.hasChipLineSpacing == hasChipLineSpacing,
+        cached.chipCount == coordinator.currentChipCount
+      {
+        return cached.size
+      }
+
+      // Once clamped at `lines.upperBound`, avoid calling live `UITextView.sizeThatFits(_:)` on
+      // monotonic inserts or during IME composition so TextKit 2 never resets the scroll viewport.
+      let isComposing = view.markedTextRange != nil
+      if PlainTextScrollMath.canReuseMaxHeight(
+        cachedWidth: Double(cached.width),
+        proposedWidth: Double(width),
+        cachedLines: cached.lines,
+        lines: lines,
+        cachedFontSize: Double(cached.fontSize),
+        fontSize: Double(font.pointSize),
+        cachedHasChipLineSpacing: cached.hasChipLineSpacing,
+        hasChipLineSpacing: hasChipLineSpacing,
+        cachedClampedAtMax: cached.clampedAtMax,
+        cachedTextLength: cached.textLength,
+        currentTextLength: currentTextLength,
+        cachedChipCount: cached.chipCount,
+        currentChipCount: coordinator.currentChipCount,
+        isComposing: isComposing,
+        hadDeletionSinceCache: coordinator.hadDeletionSinceSizeCache
+      ) {
+        let size = CGSize(width: width, height: ceil(maxHeight))
+        // Do not overwrite the cached measured text while composing, so a deletion during IME
+        // composition still re-evaluates height once composition commits.
+        if !isComposing {
+          coordinator.cachedSize = Coordinator.SizeCache(
+            width: width,
+            text: textNow,
+            textLength: currentTextLength,
+            lines: lines,
+            fontSize: font.pointSize,
+            hasChipLineSpacing: hasChipLineSpacing,
+            chipCount: coordinator.currentChipCount,
+            clampedAtMax: true,
+            size: size
+          )
+        }
+        return size
+      }
     }
-    let lineHeight = view.font?.lineHeight ?? Typography.preferred(.body).lineHeight
+
+    if textNow.isEmpty {
+      let size = CGSize(width: width, height: ceil(minHeight))
+      coordinator.cachedSize = Coordinator.SizeCache(
+        width: width,
+        text: textNow,
+        textLength: 0,
+        lines: lines,
+        fontSize: font.pointSize,
+        hasChipLineSpacing: hasChipLineSpacing,
+        chipCount: coordinator.currentChipCount,
+        clampedAtMax: minHeight >= maxHeight,
+        size: size
+      )
+      coordinator.hadDeletionSinceSizeCache = false
+      return size
+    }
+
+    // For plain text well past the max height (e.g. deleting characters in a 15-line prompt),
+    // measure offscreen first so live TextKit 2 layout and `contentOffset` remain untouched.
+    if !hasChipLineSpacing && coordinator.currentChipCount == 0 {
+      let estimated = (textNow as NSString).boundingRect(
+        with: CGSize(width: width, height: .greatestFiniteMagnitude),
+        options: [.usesLineFragmentOrigin, .usesFontLeading],
+        attributes: [.font: font],
+        context: nil
+      ).height
+      if estimated >= maxHeight + lineHeight * 2 {
+        let size = CGSize(width: width, height: ceil(maxHeight))
+        coordinator.cachedSize = Coordinator.SizeCache(
+          width: width,
+          text: textNow,
+          textLength: currentTextLength,
+          lines: lines,
+          fontSize: font.pointSize,
+          hasChipLineSpacing: false,
+          chipCount: 0,
+          clampedAtMax: true,
+          size: size
+        )
+        coordinator.hadDeletionSinceSizeCache = false
+        return size
+      }
+    }
+
+    let savedOffset = view.contentOffset
     let fitting = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-    let height = min(max(fitting, lineHeight * CGFloat(lines.lowerBound)), lineHeight * CGFloat(lines.upperBound))
+    let clampedAtMax = fitting >= maxHeight
+    if clampedAtMax, view.contentOffset != savedOffset {
+      view.setContentOffset(savedOffset, animated: false)
+    }
+    let height = min(max(fitting, minHeight), maxHeight)
     let size = CGSize(width: width, height: ceil(height))
-    context.coordinator.cachedSize = (width, textNow, lines, size)
+    coordinator.cachedSize = Coordinator.SizeCache(
+      width: width,
+      text: textNow,
+      textLength: currentTextLength,
+      lines: lines,
+      fontSize: font.pointSize,
+      hasChipLineSpacing: hasChipLineSpacing,
+      chipCount: coordinator.currentChipCount,
+      clampedAtMax: clampedAtMax,
+      size: size
+    )
+    coordinator.hadDeletionSinceSizeCache = false
     return size
   }
 
-  /// Draws the references in the accent color over the plain text, changing no character.
-  private func mark(_ view: KeyTextView) {
+  /// Synchronizes inline reference, tinted, and chip attributes with minimal `NSTextStorage`
+  /// edits so plain typing and IME commits do not trigger full TextKit 2 relayout.
+  private func syncStyles(
+    in view: KeyTextView,
+    coordinator: Coordinator,
+    font: UIFont,
+    textColor: UIColor,
+    enabled: Bool,
+    dark: Bool,
+    forceFullRewrite: Bool
+  ) {
     let storage = view.textStorage
-    let whole = NSRange(location: 0, length: storage.length)
-    let font = view.font ?? Typography.preferred(style)
-    storage.beginEditing()
-    storage.addAttribute(.foregroundColor, value: view.textColor ?? .label, range: whole)
-    storage.addAttribute(.font, value: font, range: whole)
-    storage.removeAttribute(.composerChip, range: whole)
-    storage.removeAttribute(.kern, range: whole)
-    storage.removeAttribute(.paragraphStyle, range: whole)
-    for range in Self.ranges(of: references, in: view.text) {
-      storage.addAttribute(.foregroundColor, value: UIColor(Palette.control), range: range)
-      storage.addAttribute(
-        .font, value: UIFont.systemFont(ofSize: font.pointSize, weight: .medium), range: range)
-    }
-    if let tinted, NSMaxRange(tinted) <= storage.length {
-      storage.addAttribute(.foregroundColor, value: UIColor(Palette.control), range: tinted)
-    }
-    let chipRanges = Self.chipRanges(chips, in: view.text)
-    for range in chipRanges {
-      let token = (view.text as NSString).substring(with: range)
-      if let chip = ComposerChip.of(token, title: chipTitles[token]) {
-        ComposerChip.apply(chip, to: storage, range: range, font: font)
-      }
-    }
-    // The spell checker would underline a chip and the characters it hides, and autocorrect would
-    // change them; marks it already drew go once the text is laid out again.
-    let spelling: UITextSpellCheckingType = chipRanges.isEmpty ? .default : .no
-    let clearMarks = view.spellCheckingType != spelling && spelling == .no
-    if view.spellCheckingType != spelling {
-      view.spellCheckingType = spelling
-      view.autocorrectionType = chipRanges.isEmpty ? .default : .no
-      // A field being typed in reads its traits again only when asked.
-      if view.isFirstResponder { view.reloadInputViews() }
-    }
-    if !chipRanges.isEmpty {
-      // Room between lines for the chips' boxes.
-      let paragraph = NSMutableParagraphStyle()
-      paragraph.lineSpacing = 8
-      storage.addAttribute(.paragraphStyle, value: paragraph, range: whole)
-    }
-    storage.endEditing()
-    if clearMarks {
-      let selection = view.selectedRange
-      view.attributedText = NSAttributedString(attributedString: storage)
-      view.selectedRange = selection
-    }
-    view.typingAttributes = [.font: font, .foregroundColor: view.textColor ?? .label]
-  }
+    let textLength = storage.length
+    let textNow = storage.string
 
-  /// The chips' tokens and the web addresses in `text`, where each stands whole.
-  static func chipRanges(_ chips: [String], in text: String) -> [NSRange] {
-    guard !chips.isEmpty || text.contains("://") else { return [] }
-    return ranges(of: chips + ComposerChip.links(in: text), in: text)
-  }
+    let links = textNow.contains("://") ? ComposerChip.links(in: textNow) : []
+    let rawDesired = PlainTextStylePlanner.desiredSpans(
+      in: textNow,
+      references: references,
+      chips: chips,
+      links: links,
+      chipTitles: chipTitles,
+      tinted: tinted
+    )
 
-  /// Where each word stands as a whole word in `text`: after the start or a space, and before the
-  /// end, a space or a sentence's punctuation.
-  static func ranges(of words: [String], in text: String) -> [NSRange] {
-    let string = text as NSString
-    var found: [NSRange] = []
-    for word in Set(words) where !word.isEmpty {
-      var from = 0
-      while from < string.length {
-        let range = string.range(of: word, range: NSRange(location: from, length: string.length - from))
-        guard range.location != NSNotFound else { break }
-        from = range.location + range.length
-        let before =
-          range.location == 0 ? " " : string.substring(with: NSRange(location: range.location - 1, length: 1))
-        let after = from >= string.length ? " " : string.substring(with: NSRange(location: from, length: 1))
-        if before.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
-          && (after.rangeOfCharacter(from: .whitespacesAndNewlines) != nil || ".,;:!?)".contains(after))
+    // Resolve each candidate chip once and store its exact `trail` so desired and applied chip
+    // spans match 1:1 when diffing.
+    var resolvedChips: [PlainTextChipSpan] = []
+    var builtChips: [PlainTextChipSpan: ComposerChip] = [:]
+    if !rawDesired.chips.isEmpty {
+      resolvedChips.reserveCapacity(rawDesired.chips.count)
+      for candidate in rawDesired.chips {
+        if let chip = ComposerChip.of(candidate.token, title: candidate.title),
+          candidate.range.length > chip.hidden
         {
-          found.append(range)
+          let resolved = PlainTextChipSpan(range: candidate.range, token: candidate.token, title: chip.trail)
+          resolvedChips.append(resolved)
+          builtChips[resolved] = chip
         }
       }
     }
-    return found
+    let desiredSpans = PlainTextStyledSpans(
+      references: rawDesired.references,
+      tinted: rawDesired.tinted,
+      chips: resolvedChips
+    )
+    let nextBase = PlainTextBaseStyle(
+      enabled: enabled,
+      dark: dark,
+      fontPointSize: Double(font.pointSize),
+      hasChipLineSpacing: desiredSpans.hasChips
+    )
+
+    // Fast path: plain text with unchanged base style and no previously applied special spans.
+    if !forceFullRewrite,
+      coordinator.lastBaseStyle == nextBase,
+      desiredSpans.isEmpty,
+      !coordinator.hasAppliedSpecialSpans
+    {
+      coordinator.currentChipCount = 0
+      coordinator.baseTypingFont = font
+      coordinator.baseTypingColor = textColor
+      Self.updateTypingAttributesIfNeeded(in: view, font: font, textColor: textColor, hasChipLineSpacing: false)
+      _ = updateSpellChecking(in: view, hasChips: false)
+      return
+    }
+
+    let nsText = textNow as NSString
+    let actualSpans: PlainTextStyledSpans
+    if coordinator.hasAppliedSpecialSpans, textLength > 0, !forceFullRewrite, coordinator.lastBaseStyle == nextBase {
+      actualSpans = Self.readAppliedSpans(from: storage, text: nsText)
+    } else {
+      actualSpans = .empty
+    }
+
+    let update = PlainTextStylePlanner.planUpdate(
+      previousBase: coordinator.lastBaseStyle,
+      nextBase: nextBase,
+      actualSpans: actualSpans,
+      desiredSpans: desiredSpans,
+      textLength: textLength,
+      forceFullRewrite: forceFullRewrite
+    )
+
+    let clearMarks = updateSpellChecking(in: view, hasChips: desiredSpans.hasChips)
+
+    switch update {
+    case .none:
+      break
+    case .fullRewrite(let spans):
+      applyStorageUpdate(in: view, coordinator: coordinator) {
+        let whole = NSRange(location: 0, length: storage.length)
+        Self.resetAttributes(
+          in: storage, range: whole, font: font, textColor: textColor, hasChipLineSpacing: nextBase.hasChipLineSpacing)
+        Self.applySpans(spans, builtChips: builtChips, to: storage, font: font)
+      }
+      if coordinator.lastBaseStyle != nextBase || forceFullRewrite {
+        coordinator.invalidateCachedSize()
+      }
+    case .incremental(let resetRanges, let spansToApply):
+      applyStorageUpdate(in: view, coordinator: coordinator) {
+        for range in resetRanges {
+          Self.resetAttributes(
+            in: storage, range: range, font: font, textColor: textColor,
+            hasChipLineSpacing: nextBase.hasChipLineSpacing)
+        }
+        Self.applySpans(spansToApply, builtChips: builtChips, to: storage, font: font)
+      }
+      let touchedChip =
+        !spansToApply.chips.isEmpty
+        || resetRanges.contains { reset in
+          actualSpans.chips.contains { NSIntersectionRange($0.range, reset).length > 0 }
+        }
+      if touchedChip {
+        coordinator.invalidateCachedSize()
+      }
+    }
+
+    if clearMarks && storage.length > 0 {
+      let savedSelection = view.selectedRange
+      let savedOffset = view.contentOffset
+      view.attributedText = NSAttributedString(attributedString: storage)
+      if NSMaxRange(savedSelection) <= (view.text as NSString).length {
+        view.selectedRange = savedSelection
+      }
+      Self.restoreOffset(savedOffset, in: view)
+      if coordinator.hasRecentEdit && view.isFirstResponder {
+        view.scheduleEnsureCaretVisible()
+      }
+    }
+
+    coordinator.lastBaseStyle = nextBase
+    coordinator.hasAppliedSpecialSpans = !desiredSpans.isEmpty && textLength > 0
+    coordinator.currentChipCount = desiredSpans.chips.count
+    coordinator.baseTypingFont = font
+    coordinator.baseTypingColor = textColor
+    Self.updateTypingAttributesIfNeeded(
+      in: view, font: font, textColor: textColor, hasChipLineSpacing: nextBase.hasChipLineSpacing)
+  }
+
+  private func applyStorageUpdate(
+    in view: KeyTextView,
+    coordinator: Coordinator,
+    changes: () -> Void
+  ) {
+    let storage = view.textStorage
+    let savedSelection = view.selectedRange
+    let savedOffset = view.contentOffset
+    storage.beginEditing()
+    changes()
+    storage.endEditing()
+    if NSMaxRange(savedSelection) <= storage.length, view.selectedRange != savedSelection {
+      view.selectedRange = savedSelection
+    }
+    Self.restoreOffset(savedOffset, in: view)
+    if coordinator.hasRecentEdit && view.isFirstResponder {
+      view.scheduleEnsureCaretVisible()
+    }
+  }
+
+  private func updateSpellChecking(in view: KeyTextView, hasChips: Bool) -> Bool {
+    // The spell checker would underline a chip and the characters it hides, and autocorrect would
+    // change them; marks it already drew go once the text is laid out again.
+    let spelling: UITextSpellCheckingType = hasChips ? .no : .default
+    let autocorrection: UITextAutocorrectionType = hasChips ? .no : .default
+    let clearMarks = view.spellCheckingType != spelling && spelling == .no
+    if view.spellCheckingType != spelling || view.autocorrectionType != autocorrection {
+      view.spellCheckingType = spelling
+      view.autocorrectionType = autocorrection
+      // A field being typed in reads its traits again only when asked.
+      if view.isFirstResponder { view.reloadInputViews() }
+    }
+    return clearMarks
+  }
+
+  private static func readAppliedSpans(from storage: NSTextStorage, text: NSString) -> PlainTextStyledSpans {
+    let whole = NSRange(location: 0, length: storage.length)
+    guard whole.length > 0 else { return .empty }
+
+    var references: [NSRange] = []
+    storage.enumerateAttribute(.plainTextReference, in: whole) { value, range, _ in
+      if value != nil { references.append(range) }
+    }
+
+    var tinted: [NSRange] = []
+    storage.enumerateAttribute(.plainTextTinted, in: whole) { value, range, _ in
+      if value != nil { tinted.append(range) }
+    }
+
+    var chips: [PlainTextChipSpan] = []
+    storage.enumerateAttribute(.composerChip, in: whole) { value, range, _ in
+      guard let chip = value as? ComposerChip, NSMaxRange(range) <= text.length else { return }
+      let token = text.substring(with: range)
+      chips.append(PlainTextChipSpan(range: range, token: token, title: chip.trail))
+    }
+
+    return PlainTextStyledSpans(references: references, tinted: tinted, chips: chips)
+  }
+
+  private static func resetAttributes(
+    in storage: NSTextStorage,
+    range: NSRange,
+    font: UIFont,
+    textColor: UIColor,
+    hasChipLineSpacing: Bool
+  ) {
+    guard range.length > 0, NSMaxRange(range) <= storage.length else { return }
+    storage.addAttribute(.foregroundColor, value: textColor, range: range)
+    storage.addAttribute(.font, value: font, range: range)
+    storage.removeAttribute(.composerChip, range: range)
+    storage.removeAttribute(.kern, range: range)
+    storage.removeAttribute(.plainTextReference, range: range)
+    storage.removeAttribute(.plainTextTinted, range: range)
+    if hasChipLineSpacing {
+      storage.addAttribute(.paragraphStyle, value: chipParagraphStyle(), range: range)
+    } else {
+      storage.removeAttribute(.paragraphStyle, range: range)
+    }
+  }
+
+  private static func applySpans(
+    _ spans: PlainTextStyledSpans,
+    builtChips: [PlainTextChipSpan: ComposerChip],
+    to storage: NSTextStorage,
+    font: UIFont
+  ) {
+    let length = storage.length
+    let accent = UIColor(Palette.control)
+    let mediumFont = UIFont.systemFont(ofSize: font.pointSize, weight: .medium)
+
+    for range in spans.references where NSMaxRange(range) <= length {
+      storage.addAttribute(.foregroundColor, value: accent, range: range)
+      storage.addAttribute(.font, value: mediumFont, range: range)
+      storage.addAttribute(.plainTextReference, value: true, range: range)
+    }
+    for range in spans.tinted where NSMaxRange(range) <= length {
+      storage.addAttribute(.foregroundColor, value: accent, range: range)
+      storage.addAttribute(.plainTextTinted, value: true, range: range)
+    }
+    for chipSpan in spans.chips where NSMaxRange(chipSpan.range) <= length {
+      if let chip = builtChips[chipSpan] ?? ComposerChip.of(chipSpan.token, title: chipSpan.title) {
+        ComposerChip.apply(chip, to: storage, range: chipSpan.range, font: font)
+      }
+    }
+  }
+
+  private static func chipParagraphStyle() -> NSParagraphStyle {
+    // Room between lines for the chips' boxes.
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.lineSpacing = 8
+    return paragraph
+  }
+
+  private static func updateTypingAttributesIfNeeded(
+    in view: UITextView,
+    font: UIFont,
+    textColor: UIColor,
+    hasChipLineSpacing: Bool
+  ) {
+    let current = view.typingAttributes
+    let hasStaleSpecialKey =
+      current[.composerChip] != nil
+      || current[.plainTextReference] != nil
+      || current[.plainTextTinted] != nil
+      || current[.kern] != nil
+    let currentFont = current[.font] as? UIFont
+    let currentParagraph = current[.paragraphStyle] as? NSParagraphStyle
+    let paragraphMatches =
+      hasChipLineSpacing
+      ? (currentParagraph?.lineSpacing == 8)
+      : (currentParagraph == nil)
+    let currentColor = current[.foregroundColor] as? UIColor
+    let colorMatches = currentColor == textColor
+
+    if !hasStaleSpecialKey && currentFont == font && colorMatches && paragraphMatches {
+      return
+    }
+
+    var attributes: [NSAttributedString.Key: Any] = [
+      .font: font,
+      .foregroundColor: textColor,
+    ]
+    if hasChipLineSpacing {
+      attributes[.paragraphStyle] = chipParagraphStyle()
+    }
+    view.typingAttributes = attributes
+  }
+
+  private static func restoreOffset(_ savedOffset: CGPoint, in view: UITextView) {
+    guard view.bounds.height > 0 else { return }
+    let minY = -view.adjustedContentInset.top
+    let maxY = max(minY, view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height)
+    let clampedY = min(max(savedOffset.y, minY), maxY)
+    if abs(view.contentOffset.y - clampedY) > 0.5 || abs(view.contentOffset.x - savedOffset.x) > 0.5 {
+      view.setContentOffset(CGPoint(x: savedOffset.x, y: clampedY), animated: false)
+    }
   }
 
   final class Coordinator: NSObject, UITextViewDelegate, NSTextLayoutManagerDelegate {
-    struct MarkKey: Equatable {
+    struct SizeCache {
+      let width: CGFloat
       let text: String
-      let references: [String]
-      let chips: [String]
-      let tinted: NSRange?
-      let chipTitles: [String: String]
-      let enabled: Bool
-      let dark: Bool
+      let textLength: Int
+      let lines: ClosedRange<Int>
       let fontSize: CGFloat
+      let hasChipLineSpacing: Bool
+      let chipCount: Int
+      let clampedAtMax: Bool
+      let size: CGSize
     }
 
     var parent: PlainTextView
-    var lastMark: MarkKey?
-    var cachedSize: (width: CGFloat, text: String, lines: ClosedRange<Int>, size: CGSize)?
+    var lastBaseStyle: PlainTextBaseStyle?
+    var hasAppliedSpecialSpans = false
+    var currentChipCount = 0
+    var cachedSize: SizeCache?
+    var hadDeletionSinceSizeCache = false
+    /// True after user editing so style updates can keep the caret visible without fighting manual scrolling.
+    var hasRecentEdit = false
+    var baseTypingFont: UIFont?
+    var baseTypingColor: UIColor?
+
+    func invalidateCachedSize() {
+      cachedSize = nil
+      hadDeletionSinceSizeCache = true
+    }
+
+    func noteExternalTextReplacement() {
+      cachedSize = nil
+      hadDeletionSinceSizeCache = true
+      hasRecentEdit = false
+    }
 
     func textLayoutManager(
       _ textLayoutManager: NSTextLayoutManager, textLayoutFragmentFor location: any NSTextLocation,
@@ -294,13 +702,31 @@ private struct PlainTextView: UIViewRepresentable {
     }
 
     func textViewDidChange(_ textView: UITextView) {
+      hasRecentEdit = true
       parent.text = textView.text
+      (textView as? KeyTextView)?.scheduleEnsureCaretVisible()
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
-      guard let caret = parent.caret, textView.markedTextRange == nil else { return }
+      guard textView.markedTextRange == nil else { return }
+      if let font = baseTypingFont ?? textView.font,
+        let color = baseTypingColor ?? textView.textColor
+      {
+        PlainTextView.updateTypingAttributesIfNeeded(
+          in: textView,
+          font: font,
+          textColor: color,
+          hasChipLineSpacing: lastBaseStyle?.hasChipLineSpacing ?? false
+        )
+      }
+      guard let caret = parent.caret else { return }
       let location = textView.selectedRange.location
       if caret.wrappedValue != location { caret.wrappedValue = location }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+      hasRecentEdit = false
+      (scrollView as? KeyTextView)?.cancelPendingCaretScroll()
     }
 
     /// Submits on Return when `returnToSend` is enabled (preserving IME composition and paste),
@@ -319,14 +745,36 @@ private struct PlainTextView: UIViewRepresentable {
         return false
       }
       guard text.isEmpty, range.length <= 1, !parent.references.isEmpty || !parent.chips.isEmpty,
-        let reference = PlainTextView.ranges(of: parent.references + parent.chips, in: textView.text).first(where: {
+        let reference = PlainTextStylePlanner.wholeWordRanges(
+          of: parent.references + parent.chips, in: textView.text
+        ).first(where: {
           NSIntersectionRange($0, range).length > 0
         })
-      else { return true }
-      let next = (textView.text as NSString).replacingCharacters(in: reference, with: "")
-      textView.text = next
-      textView.selectedRange = NSRange(location: reference.location, length: 0)
-      parent.text = next
+      else {
+        if range.length > 0 { hadDeletionSinceSizeCache = true }
+        return true
+      }
+
+      hadDeletionSinceSizeCache = true
+      hasRecentEdit = true
+      if let start = textView.position(from: textView.beginningOfDocument, offset: reference.location),
+        let end = textView.position(from: start, offset: reference.length),
+        let textRange = textView.textRange(from: start, to: end)
+      {
+        textView.replace(textRange, withText: "")
+        textView.selectedRange = NSRange(location: reference.location, length: 0)
+        parent.text = textView.text
+      } else {
+        let savedOffset = textView.contentOffset
+        let next = (textView.text as NSString).replacingCharacters(in: reference, with: "")
+        textView.text = next
+        textView.selectedRange = NSRange(location: reference.location, length: 0)
+        textView.setContentOffset(savedOffset, animated: false)
+        parent.text = next
+        noteExternalTextReplacement()
+        hasRecentEdit = true
+      }
+      keyView?.scheduleEnsureCaretVisible()
       return false
     }
 
@@ -336,6 +784,8 @@ private struct PlainTextView: UIViewRepresentable {
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
+      hasRecentEdit = false
+      (textView as? KeyTextView)?.cancelPendingCaretScroll()
       (textView as? KeyTextView)?.focus.didEndEditing()
       if parent.isFocused { parent.isFocused = false }
     }
@@ -366,6 +816,109 @@ private final class KeyTextView: UITextView {
   var wantsEditable = true
   private var handled: Set<UIKeyboardHIDUsage> = []
   private var awaitingTransition = false
+
+  private var pendingCaretScroll = false
+  private var needsCaretVisibleAfterLayout = false
+  private var deferredCaretRetryCount = 0
+
+  /// Schedules a coalesced pass so the active caret or IME composition end stays scrolled inside
+  /// the visible viewport after SwiftUI and TextKit 2 finish layout.
+  func scheduleEnsureCaretVisible() {
+    needsCaretVisibleAfterLayout = true
+    deferredCaretRetryCount = 0
+    guard !pendingCaretScroll else { return }
+    pendingCaretScroll = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.pendingCaretScroll = false
+      self.ensureCaretVisibleIfNeeded(allowDeferredPass: true)
+    }
+  }
+
+  /// Cancels any pending automatic caret scroll, e.g. when the user begins scrolling manually.
+  func cancelPendingCaretScroll() {
+    pendingCaretScroll = false
+    needsCaretVisibleAfterLayout = false
+    deferredCaretRetryCount = 0
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if needsCaretVisibleAfterLayout, !isTracking, !isDragging, !isDecelerating {
+      ensureCaretVisibleIfNeeded(allowDeferredPass: false)
+    }
+  }
+
+  private func ensureCaretVisibleIfNeeded(allowDeferredPass: Bool) {
+    guard needsCaretVisibleAfterLayout else { return }
+    guard window != nil, bounds.height > 0, !isTracking, !isDragging, !isDecelerating else { return }
+
+    guard let targetPosition = markedTextRange?.end ?? selectedTextRange?.end else {
+      needsCaretVisibleAfterLayout = false
+      deferredCaretRetryCount = 0
+      return
+    }
+
+    // Ensure TextKit 2 has laid out the paragraph containing the caret (or marked text end)
+    // before reading `caretRect(for:)`.
+    if let layoutManager = textLayoutManager,
+      let contentManager = layoutManager.textContentManager
+    {
+      let utf16Offset = offset(from: beginningOfDocument, to: targetPosition)
+      let clampedOffset = max(0, min(utf16Offset, textStorage.length))
+      if let location = contentManager.location(contentManager.documentRange.location, offsetBy: clampedOffset) {
+        layoutManager.ensureLayout(for: NSTextRange(location: location))
+      } else {
+        layoutManager.ensureLayout(for: layoutManager.documentRange)
+      }
+    }
+
+    let caret = caretRect(for: targetPosition)
+    guard !caret.isNull, !caret.isInfinite else {
+      scrollRangeToVisible(selectedRange)
+      needsCaretVisibleAfterLayout = false
+      deferredCaretRetryCount = 0
+      return
+    }
+
+    let topInset = Double(adjustedContentInset.top)
+    let viewportHeight = Double(bounds.height - adjustedContentInset.top - adjustedContentInset.bottom)
+    let result = PlainTextScrollMath.caretScroll(
+      caretMinY: Double(caret.minY),
+      caretMaxY: Double(caret.maxY),
+      currentOffsetY: Double(contentOffset.y),
+      viewportHeight: viewportHeight,
+      contentHeight: Double(contentSize.height),
+      topInset: topInset,
+      textTopInset: Double(textContainerInset.top),
+      textBottomInset: Double(textContainerInset.bottom)
+    )
+
+    if let targetOffsetY = result.targetOffsetY {
+      setContentOffset(CGPoint(x: contentOffset.x, y: CGFloat(targetOffsetY)), animated: false)
+    }
+
+    if result.needsDeferredPass && allowDeferredPass && deferredCaretRetryCount < 2 {
+      // TextKit 2 has not propagated the newly wrapped line or trailing newline into `contentSize`
+      // yet. Trigger a viewport layout pass and retry on the next turn.
+      textLayoutManager?.textViewportLayoutController.layoutViewport()
+      deferredCaretRetryCount += 1
+      pendingCaretScroll = true
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.pendingCaretScroll = false
+        self.ensureCaretVisibleIfNeeded(allowDeferredPass: true)
+      }
+    } else if !result.needsDeferredPass {
+      needsCaretVisibleAfterLayout = false
+      deferredCaretRetryCount = 0
+    } else if allowDeferredPass {
+      // Final fallback if `contentSize` still lags behind `caretRect` after retries.
+      scrollRangeToVisible(selectedRange)
+      needsCaretVisibleAfterLayout = false
+      deferredCaretRetryCount = 0
+    }
+  }
 
   var needsSettling: Bool {
     isEditable != wantsEditable || isFirstResponder != (focus.wantsFocus && window != nil)
