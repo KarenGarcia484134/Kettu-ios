@@ -60,19 +60,20 @@ final class FleetUpdateModel {
     bind(hosts: hosts)
 
     let targets = hosts.filter { $0.info.sharedBy == nil && $0.state.isConnected }
-    await withTaskGroup(of: Void.self) { group in
-      for host in targets {
-        group.addTask { @MainActor [weak self] in
-          guard let self else { return }
-          if host.admin.details?.updates == false { return }
-          do {
-            self.localErrors[host.id] = nil
-            _ = try await host.admin.checkForUpdate()
-          } catch {
-            self.localErrors[host.id] = error.localizedDescription
-          }
+    let tasks = targets.map { host in
+      Task { [weak self] in
+        guard let self else { return }
+        if host.admin.details?.updates == false { return }
+        do {
+          self.localErrors[host.id] = nil
+          _ = try await host.admin.checkForUpdate()
+        } catch {
+          self.localErrors[host.id] = error.localizedDescription
         }
       }
+    }
+    for task in tasks {
+      await task.value
     }
   }
 
@@ -90,12 +91,13 @@ final class FleetUpdateModel {
     autoRestartedVersions.removeAll()
 
     let targets = hosts.filter { targetIds.contains($0.id) }
-    await withTaskGroup(of: Void.self) { group in
-      for host in targets {
-        group.addTask { @MainActor [weak self] in
-          await self?.updateOne(host: host, joinBatch: true)
-        }
+    let tasks = targets.map { host in
+      Task { [weak self] in
+        await self?.updateOne(host: host, joinBatch: true)
       }
+    }
+    for task in tasks {
+      await task.value
     }
   }
 
@@ -172,12 +174,13 @@ final class FleetUpdateModel {
     let snap = summary(for: hosts)
     let failedIds = Set(snap.primaryHosts.filter { $0.phase == .failed }.map(\.id))
     let targets = hosts.filter { failedIds.contains($0.id) }
-    await withTaskGroup(of: Void.self) { group in
-      for host in targets {
-        group.addTask { @MainActor [weak self] in
-          await self?.updateOne(host: host, joinBatch: true)
-        }
+    let tasks = targets.map { host in
+      Task { [weak self] in
+        await self?.updateOne(host: host, joinBatch: true)
       }
+    }
+    for task in tasks {
+      await task.value
     }
   }
 
