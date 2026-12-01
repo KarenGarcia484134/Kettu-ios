@@ -5,13 +5,27 @@ import SwiftUI
 /// what runs there, then adding one and how many devices the account uses.
 struct HostsView: View {
   @Environment(AppModel.self) private var app
+  @State private var showFleetUpdates = false
 
   /// Reached or on its way; one that cannot be reached is listed with the offline ones.
   private var online: [HostModel] { app.hosts.filter { $0.signal != .offline && $0.signal != .failed } }
   private var others: [HostModel] { app.hosts.filter { $0.signal == .offline || $0.signal == .failed } }
 
   var body: some View {
+    let fleetSummary = app.fleetUpdates.summary(for: app.hosts)
     Form {
+      if !app.hosts.isEmpty && (fleetSummary.overallPhase != .idle || !fleetSummary.primaryHosts.isEmpty) {
+        Section {
+          FleetUpdateBanner(
+            summary: fleetSummary,
+            onOpen: { showFleetUpdates = true },
+            onUpdateAll: {
+              showFleetUpdates = true
+              Task { await app.fleetUpdates.startUpdateAll(hosts: app.hosts) }
+            }
+          )
+        }
+      }
       if !online.isEmpty {
         Section {
           ForEach(online) { row($0) }
@@ -62,6 +76,20 @@ struct HostsView: View {
     }
     .formPage(Text("Computers"), density: .compact)
     .toolbar {
+      if !online.isEmpty {
+        ToolbarItem(placement: .topBarTrailing) {
+          if app.fleetUpdates.checkingAll {
+            DotMatrix(phase: .think, size: 15, tint: Palette.ink3)
+          } else {
+            Button {
+              Task { await app.fleetUpdates.checkAll(hosts: app.hosts) }
+            } label: {
+              Image(icon: .refresh)
+            }
+            .accessibilityLabel("Check all updates")
+          }
+        }
+      }
       ToolbarItem(placement: .topBarTrailing) {
         NavigationLink(value: AppRoute.addComputer) {
           Image(icon: .plus)
@@ -69,8 +97,11 @@ struct HostsView: View {
         .accessibilityLabel("Add a computer")
       }
     }
+    .sheet(isPresented: $showFleetUpdates) {
+      FleetUpdateSheet()
+    }
     .task {
-      for host in app.hosts where host.info.sharedBy == nil { host.admin.start() }
+      app.fleetUpdates.bind(hosts: app.hosts)
     }
   }
 

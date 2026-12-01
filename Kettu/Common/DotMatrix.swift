@@ -10,6 +10,8 @@ struct DotMatrix: View {
   var phase: Phase = .chase
   /// The side of the square the nine dots fill.
   var size: CGFloat = 16
+  /// Dot tint; defaults to Kettu's fox orange, or secondary ink for calm background/waiting work.
+  var tint: Color = Palette.fox
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
@@ -37,7 +39,7 @@ struct DotMatrix: View {
         let rect = CGRect(
           x: (2 + Double(x) * 4 - 1.4) * scale, y: (2 + Double(y) * 4 - 1.4) * scale, width: 2.8 * scale,
           height: 2.8 * scale)
-        context.fill(Path(ellipseIn: rect), with: .color(Palette.fox.opacity(Self.opacity(phase, x: x, y: y, at: t))))
+        context.fill(Path(ellipseIn: rect), with: .color(tint.opacity(Self.opacity(phase, x: x, y: y, at: t))))
       }
     }
   }

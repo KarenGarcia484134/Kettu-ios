@@ -963,6 +963,16 @@
         }
       }
     },
+    "%@ has ^[%lld unsaved file](inflect: true). Save on the computer first, skip it, or restart without saving.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 上有 %2$lld 个未保存文件。请先在电脑上保存，或选择跳过 / 放弃保存重启。"
+          }
+        }
+      }
+    },
     "%@ has an update that asks for more. Review it to update.": {
       "localizations": {
         "zh-Hans": {
@@ -3503,6 +3513,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ · 输入时不显示，%2$@ 也看不到"
+          }
+        }
+      }
+    },
+    "%@ · Reconnected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 已重连"
           }
         }
       }
@@ -9415,6 +9435,16 @@
         }
       }
     },
+    "All computers are up to date": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有电脑已是最新"
+          }
+        }
+      }
+    },
     "All files": {
       "localizations": {
         "zh-Hans": {
@@ -10355,6 +10385,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "批准计划"
+          }
+        }
+      }
+    },
+    "Approve the Windows UAC / SmartScreen prompt on %@ to finish installing.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 %@ 上同意 Windows UAC / SmartScreen 系统弹窗以完成安装。"
+          }
+        }
+      }
+    },
+    "Approve the system authorization prompt on %@ to continue.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 %@ 上同意系统授权提示以继续安装。"
           }
         }
       }
@@ -11635,6 +11685,16 @@
         }
       }
     },
+    "Busy computers finish running turns first by default.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认等待忙碌电脑完成当前回合后自动重启。"
+          }
+        }
+      }
+    },
     "Busy weekend?": {
       "localizations": {
         "zh-Hans": {
@@ -12801,6 +12861,16 @@
         }
       }
     },
+    "Check all updates": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查全部更新"
+          }
+        }
+      }
+    },
     "Check before publishing": {
       "localizations": {
         "zh-Hans": {
@@ -13043,12 +13113,32 @@
         }
       }
     },
+    "Checking computers for updates…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查全部电脑的更新…"
+          }
+        }
+      }
+    },
     "Checking for updates…": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "正在检查更新…"
+          }
+        }
+      }
+    },
+    "Checking online computers in parallel.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在并行检查在线电脑的新版本。"
           }
         }
       }
@@ -14147,12 +14237,32 @@
         }
       }
     },
+    "Computers with unsaved files are never restarted automatically.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有未保存文件的电脑绝不会自动重启。"
+          }
+        }
+      }
+    },
     "Computers you pair with from now on show this name. To change it on a computer this %@ already reaches, open that computer's page.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "之后配对的电脑会显示这个名称。要在这台 %@ 已经连接的电脑上修改，请打开那台电脑的页面。"
+          }
+        }
+      }
+    },
+    "Computers · %lld/%lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑 · %1$lld/%2$lld"
           }
         }
       }
@@ -14177,6 +14287,16 @@
         }
       }
     },
+    "Confirm": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需确认"
+          }
+        }
+      }
+    },
     "Confirm on %@": {
       "localizations": {
         "zh-Hans": {
@@ -14193,6 +14313,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "请在电脑上确认"
+          }
+        }
+      }
+    },
+    "Confirm on host": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上确认"
           }
         }
       }
@@ -14735,6 +14865,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "继续"
+          }
+        }
+      }
+    },
+    "Continue in background": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台继续"
           }
         }
       }
@@ -17155,6 +17295,16 @@
         }
       }
     },
+    "Development build": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开发版"
+          }
+        }
+      }
+    },
     "Development builds aren't updated from Settings": {
       "localizations": {
         "zh-Hans": {
@@ -17907,6 +18057,16 @@
         }
       }
     },
+    "Download only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅下载"
+          }
+        }
+      }
+    },
     "Download updates automatically": {
       "localizations": {
         "zh-Hans": {
@@ -17943,6 +18103,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在下载 Kettu %@"
+          }
+        }
+      }
+    },
+    "Downloads and restarts run in parallel across online computers.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "各台在线电脑正在并行下载并重启安装。"
           }
         }
       }
@@ -25661,6 +25831,16 @@
         }
       }
     },
+    "Legacy daemon · run kettu update": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版守护进程 · 需运行 kettu update"
+          }
+        }
+      }
+    },
     "Less": {
       "localizations": {
         "zh-Hans": {
@@ -26667,12 +26847,32 @@
         }
       }
     },
+    "Managed by package manager": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由包管理器维护"
+          }
+        }
+      }
+    },
     "Managed targets": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "受管目标"
+          }
+        }
+      }
+    },
+    "Manual DMG download required": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需手动下载 DMG 安装"
           }
         }
       }
@@ -29411,6 +29611,16 @@
         }
       }
     },
+    "Not included (%lld)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过 · 不包含（%lld）"
+          }
+        }
+      }
+    },
     "Not installed": {
       "localizations": {
         "zh-Hans": {
@@ -29907,6 +30117,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这里还没有内容"
+          }
+        }
+      }
+    },
+    "Nothing pending.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无待处理更新。"
           }
         }
       }
@@ -32093,6 +32313,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "其他评论"
+          }
+        }
+      }
+    },
+    "Other computers continue updating normally.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其余电脑的更新不受影响，继续进行中。"
           }
         }
       }
@@ -37067,6 +37297,16 @@
         }
       }
     },
+    "Retry failed (%lld)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试失败项（%lld）"
+          }
+        }
+      }
+    },
     "Retry now": {
       "localizations": {
         "zh-Hans": {
@@ -39367,6 +39607,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "会话和提示词"
+          }
+        }
+      }
+    },
+    "Sessions come back automatically after restarting.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重启后所有会话会自动恢复。"
           }
         }
       }
@@ -42751,6 +43001,16 @@
         }
       }
     },
+    "Taking longer than usual. Check %@ for a system prompt.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重启耗时较久，请检查 %@ 是否有系统弹窗等待确认。"
+          }
+        }
+      }
+    },
     "Talk with one agent, as a session does": {
       "localizations": {
         "zh-Hans": {
@@ -43117,6 +43377,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "刷新测速"
+          }
+        }
+      }
+    },
+    "TestFlight": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TestFlight"
           }
         }
       }
@@ -45561,6 +45831,16 @@
         }
       }
     },
+    "This device": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机"
+          }
+        }
+      }
+    },
     "This device has no camera that can read the code, so paste the link from Add a device instead.": {
       "localizations": {
         "zh-Hans": {
@@ -47951,6 +48231,16 @@
         }
       }
     },
+    "Unsaved files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未保存文件"
+          }
+        }
+      }
+    },
     "Unsupported block (%@)": {
       "localizations": {
         "zh-Hans": {
@@ -48227,6 +48517,36 @@
         }
       }
     },
+    "Update all (%lld)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部更新（%lld）"
+          }
+        }
+      }
+    },
+    "Update all clients": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新全部客户端"
+          }
+        }
+      }
+    },
+    "Update all computers (%lld)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一键更新全部电脑（%lld）"
+          }
+        }
+      }
+    },
     "Update artifact": {
       "localizations": {
         "zh-Hans": {
@@ -48253,6 +48573,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "更新失败。"
+          }
+        }
+      }
+    },
+    "Update failed. Other computers continue normally.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新失败，其余电脑继续正常更新。"
           }
         }
       }
@@ -48463,6 +48793,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在更新 %@"
+          }
+        }
+      }
+    },
+    "Updating computers · %lld/%lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在更新电脑 · %1$lld/%2$lld"
           }
         }
       }
@@ -49547,6 +49887,16 @@
         }
       }
     },
+    "Waiting for confirmation on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待 %@ 上确认更新。"
+          }
+        }
+      }
+    },
     "Waiting for confirmation on the device that started this update.": {
       "localizations": {
         "zh-Hans": {
@@ -50457,6 +50807,16 @@
         }
       }
     },
+    "When a computer has running sessions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有任务正在运行时"
+          }
+        }
+      }
+    },
     "When a page asks to read project files or ask your agent and you allow it, it shows here.": {
       "localizations": {
         "zh-Hans": {
@@ -50503,6 +50863,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "当一轮对话或定时任务失败时"
+          }
+        }
+      }
+    },
+    "When idle": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成后重启"
           }
         }
       }
@@ -51013,6 +51383,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 上仍有任务正在运行"
+          }
+        }
+      }
+    },
+    "Work is still running on %@. Choose when to restart.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上仍有任务在运行，请选择何时重启。"
           }
         }
       }
@@ -52347,12 +52727,42 @@
         }
       }
     },
+    "^[%lld computer](inflect: true) can update to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld 台电脑可更新到 %2$@"
+          }
+        }
+      }
+    },
+    "^[%lld computer](inflect: true) needs attention": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 台电脑需要处理"
+          }
+        }
+      }
+    },
     "^[%lld computer](inflect: true) of another account": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "另一个账号的 %lld 台电脑"
+          }
+        }
+      }
+    },
+    "^[%lld computer](inflect: true) updated to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld 台电脑已更新到 %2$@"
           }
         }
       }
@@ -52555,6 +52965,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 个运行中的终端"
+          }
+        }
+      }
+    },
+    "^[%lld running](inflect: true)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个运行中"
           }
         }
       }
@@ -53367,6 +53787,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "https://"
+          }
+        }
+      }
+    },
+    "iOS %@ · Updated via TestFlight or App Store": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS %@ · 通过 TestFlight 或 App Store 更新"
           }
         }
       }

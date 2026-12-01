@@ -70,6 +70,8 @@ final class AppModel {
   let star = StarPrompt()
   /// Requests of the account to join one of these computers, which this iPhone answers too.
   let pairingRequests = PairingRequests()
+  /// Coordinates one-click updates across all paired computers from this device.
+  let fleetUpdates = FleetUpdateModel()
   /// The note at the bottom of the screen, such as an archive the user can still undo.
   var toast: Toast?
   /// Where something shared from another app went, for the navigation to open and then clear.
