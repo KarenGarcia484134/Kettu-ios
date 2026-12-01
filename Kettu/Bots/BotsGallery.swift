@@ -136,8 +136,14 @@
             "currentPath": "inbox",
             "totalBytes": 25190,
             "entries": [
-              ["name": "tg-note-1128.txt", "path": "inbox/tg-note-1128.txt", "kind": "file", "size": 512, "updatedAt": .double(now - 600_000)],
-              ["name": "feishu-bug-log.txt", "path": "inbox/feishu-bug-log.txt", "kind": "file", "size": 3120, "updatedAt": .double(now - 2_400_000)],
+              [
+                "name": "tg-note-1128.txt", "path": "inbox/tg-note-1128.txt", "kind": "file", "size": 512,
+                "updatedAt": .double(now - 600_000),
+              ],
+              [
+                "name": "feishu-bug-log.txt", "path": "inbox/feishu-bug-log.txt", "kind": "file", "size": 3120,
+                "updatedAt": .double(now - 2_400_000),
+              ],
             ],
           ]
         }
@@ -147,10 +153,22 @@
           "currentPath": "",
           "totalBytes": 25190,
           "entries": [
-            ["name": "inbox", "path": "inbox", "kind": "folder", "size": 0, "itemCount": 4, "updatedAt": .double(now - 600_000)],
-            ["name": "reports", "path": "reports", "kind": "folder", "size": 0, "itemCount": 6, "updatedAt": .double(now - 1_800_000)],
-            ["name": "v0.1.36-release-checklist.md", "path": "v0.1.36-release-checklist.md", "kind": "file", "size": 4301, "updatedAt": .double(now - 720_000)],
-            ["name": "flaky-tests-scratch.json", "path": "flaky-tests-scratch.json", "kind": "file", "size": 1843, "updatedAt": .double(now - 3_600_000)],
+            [
+              "name": "inbox", "path": "inbox", "kind": "folder", "size": 0, "itemCount": 4,
+              "updatedAt": .double(now - 600_000),
+            ],
+            [
+              "name": "reports", "path": "reports", "kind": "folder", "size": 0, "itemCount": 6,
+              "updatedAt": .double(now - 1_800_000),
+            ],
+            [
+              "name": "v0.1.36-release-checklist.md", "path": "v0.1.36-release-checklist.md", "kind": "file",
+              "size": 4301, "updatedAt": .double(now - 720_000),
+            ],
+            [
+              "name": "flaky-tests-scratch.json", "path": "flaky-tests-scratch.json", "kind": "file", "size": 1843,
+              "updatedAt": .double(now - 3_600_000),
+            ],
           ],
         ]
 
@@ -158,7 +176,8 @@
         let filePath = params["path"]?.stringValue ?? "v0.1.36-release-checklist.md"
         return [
           "path": .string(filePath),
-          "content": "# v0.1.36 Release Checklist\n\n- [x] Bot workspace read/write sandbox\n- [x] Desktop 5-tab Bot Workbench\n- [x] iOS 15-screen Hi-Fi Bots redesign\n",
+          "content":
+            "# v0.1.36 Release Checklist\n\n- [x] Bot workspace read/write sandbox\n- [x] Desktop 5-tab Bot Workbench\n- [x] iOS 15-screen Hi-Fi Bots redesign\n",
           "truncated": false,
           "size": 146,
           "binary": false,
@@ -196,19 +215,96 @@
       case "bots.archiveDone":
         return ["archived": 2]
 
+      case "bots.dispatch":
+        let now = Date.now.timeIntervalSince1970 * 1000
+        let targetHostId = params["targetHostId"]?.stringValue
+        let projectPath = params["projectPath"]?.stringValue ?? "/Users/me/Dev/habit-tracker"
+        let title = params["title"]?.stringValue ?? "Dispatched task"
+        let prompt = params["prompt"]?.stringValue ?? ""
+        let isRemoteOffline = state.withLock { s in
+          guard let targetHostId else { return false }
+          return s.targets.first(where: { $0["hostId"]?.stringValue == targetHostId })?["online"]?.boolValue == false
+        }
+        let targetName = state.withLock { s in
+          if let targetHostId {
+            return s.targets.first(where: { $0["hostId"]?.stringValue == targetHostId })?["name"]?.stringValue
+              ?? targetHostId
+          }
+          return "MacBook Pro"
+        }
+        let projectName = (projectPath as NSString).lastPathComponent
+        let reqId = "req-\(Int(now) % 100000)"
+        let req: JSONValue = [
+          "id": .string(reqId),
+          "botId": .string(botId),
+          "title": .string(title),
+          "prompt": .string(prompt),
+          "source": ["kind": "main"],
+          "targetHostId": targetHostId.map(JSONValue.string) ?? .null,
+          "targetHostName": .string(targetName),
+          "targetPlatform": .string(targetHostId == nil ? "darwin" : "linux"),
+          "projectPath": .string(projectPath),
+          "projectName": .string(projectName),
+          "agentId": params["agentId"] ?? .string("claude-code"),
+          "model": params["model"] ?? .null,
+          "scope": ["level": "commands", "web": true],
+          "worktree": params["worktree"] ?? .bool(false),
+          "branch": .null,
+          "sessionId": isRemoteOffline ? .null : .string("sess-\(reqId)"),
+          "status": .string(isRemoteOffline ? "waiting_host" : "running"),
+          "summary": isRemoteOffline
+            ? .string("\(targetName) is offline. Saved locally on Home Host until it comes back online.")
+            : .null,
+          "error": .null,
+          "dedupKey": .null,
+          "createdAt": .double(now),
+          "updatedAt": .double(now),
+          "startedAt": isRemoteOffline ? .null : .double(now),
+          "endedAt": .null,
+          "archivedAt": .null,
+        ]
+        state.withLock { $0.requests.insert(req, at: 0) }
+        return req
+
+      case "bots.detachSession":
+        let now = Date.now.timeIntervalSince1970 * 1000
+        state.withLock { s in
+          for idx in s.requests.indices where s.requests[idx]["sessionId"]?.stringValue == sessionId {
+            if case .object(var obj) = s.requests[idx] {
+              obj["archivedAt"] = .double(now)
+              s.requests[idx] = .object(obj)
+            }
+          }
+        }
+        return ["ok": true]
+
       case "sessions.list":
         return .array(state.withLock { $0.sessions })
 
       case "sessions.requests":
-        return state.withLock { $0.permissionRequests[sessionId] } ?? ["entries": [], "askedAt": [:], "suggestions": []]
+        return state.withLock { $0.permissionRequests[sessionId] } ?? [
+          "entries": [], "askedAt": [:], "suggestions": [],
+        ]
 
       case "projects.list":
         let now = Date.now.timeIntervalSince1970 * 1000
         return [
-          ["path": "/Users/me/Dev/habit-tracker", "name": "habit-tracker", "missing": false, "lastOpenedAt": .double(now - 60_000)],
-          ["path": "/Users/me/Dev/habits-ios", "name": "habits-ios", "missing": false, "lastOpenedAt": .double(now - 120_000)],
-          ["path": "/Users/me/Dev/habits-plugins", "name": "habits-plugins", "missing": false, "lastOpenedAt": .double(now - 300_000)],
-          ["path": "/Users/me/Dev/habits-web", "name": "habits-web", "missing": false, "lastOpenedAt": .double(now - 600_000)],
+          [
+            "path": "/Users/me/Dev/habit-tracker", "name": "habit-tracker", "missing": false,
+            "lastOpenedAt": .double(now - 60_000),
+          ],
+          [
+            "path": "/Users/me/Dev/habits-ios", "name": "habits-ios", "missing": false,
+            "lastOpenedAt": .double(now - 120_000),
+          ],
+          [
+            "path": "/Users/me/Dev/habits-plugins", "name": "habits-plugins", "missing": false,
+            "lastOpenedAt": .double(now - 300_000),
+          ],
+          [
+            "path": "/Users/me/Dev/habits-web", "name": "habits-web", "missing": false,
+            "lastOpenedAt": .double(now - 600_000),
+          ],
         ]
 
       case "routines.list":
@@ -264,10 +360,16 @@
           "pluginIcon": .null, "channelId": "telegram",
           "title": ["en": "Telegram"], "description": ["en": "DM & group @mentions via Kettu Cloud"],
           "shortLabel": "TG",
-          "capabilities": ["direct": true, "group": true, "pairing": true, "replyModes": ["summary", "full", "kettu_only"], "scopes": false],
+          "capabilities": [
+            "direct": true, "group": true, "pairing": true, "replyModes": ["summary", "full", "kettu_only"],
+            "scopes": false,
+          ],
           "howToAsk": "@{{handle}} <task>",
           "missingRequiredSettings": [],
-          "config": ["enabled": true, "defaultBotId": "bot-devmgr01", "ownerIds": ["owner-1"], "allowGroupMention": false, "allowedChatIds": []],
+          "config": [
+            "enabled": true, "defaultBotId": "bot-devmgr01", "ownerIds": ["owner-1"], "allowGroupMention": false,
+            "allowedChatIds": [],
+          ],
           "state": "connected", "detail": "Paired owner DM", "connectedAt": .double(now - 3_600_000),
           "pairingCode": ["code": "482917", "expiresAt": .double(now + 292_000)],
         ],
@@ -277,10 +379,15 @@
           "pluginIcon": .null, "channelId": "feishu",
           "title": ["en": "Feishu / Lark"], "description": ["en": "WebSocket long connection"],
           "shortLabel": "FS",
-          "capabilities": ["direct": true, "group": true, "pairing": true, "replyModes": ["summary", "full"], "scopes": false],
+          "capabilities": [
+            "direct": true, "group": true, "pairing": true, "replyModes": ["summary", "full"], "scopes": false,
+          ],
           "howToAsk": "@{{handle}} <task>",
           "missingRequiredSettings": [],
-          "config": ["enabled": true, "defaultBotId": "bot-devmgr01", "ownerIds": ["owner-1"], "allowGroupMention": false, "allowedChatIds": []],
+          "config": [
+            "enabled": true, "defaultBotId": "bot-devmgr01", "ownerIds": ["owner-1"], "allowGroupMention": false,
+            "allowedChatIds": [],
+          ],
           "state": "connected", "detail": "WebSocket long conn", "connectedAt": .double(now - 7_200_000),
           "pairingCode": .null,
         ],
@@ -290,10 +397,15 @@
           "pluginIcon": .null, "channelId": "github",
           "title": ["en": "GitHub"], "description": ["en": "Issues & PR review triggers"],
           "shortLabel": "GH",
-          "capabilities": ["direct": false, "group": true, "pairing": false, "replyModes": ["review_first", "auto"], "scopes": true],
+          "capabilities": [
+            "direct": false, "group": true, "pairing": false, "replyModes": ["review_first", "auto"], "scopes": true,
+          ],
           "howToAsk": "@{{handle}} review",
           "missingRequiredSettings": ["github_token"],
-          "config": ["enabled": false, "defaultBotId": "bot-review02", "ownerIds": [], "allowGroupMention": true, "allowedChatIds": []],
+          "config": [
+            "enabled": false, "defaultBotId": "bot-review02", "ownerIds": [], "allowGroupMention": true,
+            "allowedChatIds": [],
+          ],
           "state": "off", "detail": "Sign in on MacBook Pro", "connectedAt": .null,
           "pairingCode": .null,
         ],
@@ -303,10 +415,14 @@
           "pluginIcon": .null, "channelId": "webhook",
           "title": ["en": "Custom Bridge"], "description": ["en": "Self-hosted HTTP/WS"],
           "shortLabel": "WS",
-          "capabilities": ["direct": true, "group": false, "pairing": false, "replyModes": ["summary", "full"], "scopes": false],
+          "capabilities": [
+            "direct": true, "group": false, "pairing": false, "replyModes": ["summary", "full"], "scopes": false,
+          ],
           "howToAsk": "@{{handle}} <task>",
           "missingRequiredSettings": [],
-          "config": ["enabled": false, "defaultBotId": .null, "ownerIds": [], "allowGroupMention": false, "allowedChatIds": []],
+          "config": [
+            "enabled": false, "defaultBotId": .null, "ownerIds": [], "allowGroupMention": false, "allowedChatIds": [],
+          ],
           "state": "off", "detail": "Self-hosted HTTP/WS", "connectedAt": .null,
           "pairingCode": .null,
         ],
@@ -356,7 +472,8 @@
           ],
           "paused": false, "mainSessionId": .null,
           "createdAt": .double(now - 86_400_000), "updatedAt": .double(now - 60_000),
-          "roleMarkdown": "# Dev Manager\n\nCoordinate coding, test sweeps, and releases across habit-tracker, habits-ios, and habits-plugins.\n\n- Keep drafts and checklists in workspace/.\n- Dispatch scoped work sessions for code changes.",
+          "roleMarkdown":
+            "# Dev Manager\n\nCoordinate coding, test sweeps, and releases across habit-tracker, habits-ios, and habits-plugins.\n\n- Keep drafts and checklists in workspace/.\n- Dispatch scoped work sessions for code changes.",
           "status": "needs_you", "activeCount": 2, "needsYouCount": 1, "pendingHostCount": 1,
           "todayCount": 6, "memoryCount": 4, "lastActivityAt": .double(now - 30_000),
         ],
@@ -372,7 +489,9 @@
           "scope": ["level": "read", "web": false],
           "limits": ["maxConcurrent": 2, "maxDaily": 30, "timeLimitMinutes": 30, "maxUnattendedRounds": 6],
           "channels": [
-            "plugin:github-bot:github": ["enabled": true, "replyMode": "review_first", "scope": ["acme/habit-tracker", "acme/habits-ios"]],
+            "plugin:github-bot:github": [
+              "enabled": true, "replyMode": "review_first", "scope": ["acme/habit-tracker", "acme/habits-ios"],
+            ]
           ],
           "paused": false, "mainSessionId": .null,
           "createdAt": .double(now - 72_000_000), "updatedAt": .double(now - 120_000),
@@ -404,7 +523,10 @@
           "id": "req-001", "botId": "bot-devmgr01",
           "title": "Fix relay reconnect race",
           "prompt": "Fix relay reconnect race condition after Mac wake",
-          "source": ["kind": "channel", "channelKey": "plugin:telegram-bot:telegram", "channelTitle": "Telegram", "channelShortLabel": "TG"],
+          "source": [
+            "kind": "channel", "channelKey": "plugin:telegram-bot:telegram", "channelTitle": "Telegram",
+            "channelShortLabel": "TG",
+          ],
           "targetHostId": .null, "targetHostName": "MacBook Pro", "targetPlatform": "darwin",
           "projectPath": "/Users/me/Dev/habit-tracker", "projectName": "habit-tracker",
           "agentId": "claude-code", "model": "claude-opus-4-7",
@@ -446,7 +568,10 @@
           "id": "req-004", "botId": "bot-devmgr01",
           "title": "Draft v0.1.36 release checklist",
           "prompt": "Draft release checklist in workspace",
-          "source": ["kind": "channel", "channelKey": "plugin:feishu-bot:feishu", "channelTitle": "Feishu", "channelShortLabel": "FS"],
+          "source": [
+            "kind": "channel", "channelKey": "plugin:feishu-bot:feishu", "channelTitle": "Feishu",
+            "channelShortLabel": "FS",
+          ],
           "targetHostId": .null, "targetHostName": "MacBook Pro", "targetPlatform": "darwin",
           "projectPath": "/Users/me/Dev/habit-tracker", "projectName": "habit-tracker",
           "agentId": "claude-code", "model": "claude-opus-4-7",
@@ -465,7 +590,10 @@
           "title": "Fix relay reconnect race", "status": "running", "attention": "permission",
           "permissionCount": 1, "createdAt": .double(now - 300_000), "updatedAt": .double(now - 20_000),
           "parentId": .null, "origin": "bot_work",
-          "bot": ["botId": "bot-devmgr01", "role": "work", "botName": "Dev Manager", "botHandle": "dev", "requestId": "req-001", "sourceKind": "channel", "sourceLabel": "TG"],
+          "bot": [
+            "botId": "bot-devmgr01", "role": "work", "botName": "Dev Manager", "botHandle": "dev",
+            "requestId": "req-001", "sourceKind": "channel", "sourceLabel": "TG",
+          ],
           "description": "Edit src/remote-host/direct.ts", "missing": false, "branch": "fix/reconnect-race",
           "pr": .null, "pinnedAt": .null, "archivedAt": .null,
         ],
@@ -506,7 +634,10 @@
               "kind": "tool", "id": "tool-edit-01", "name": "Edit", "toolKind": "edit",
               "title": "Edit src/remote-host/direct.ts", "status": "running",
               "locations": [["path": "/Users/me/Dev/habit-tracker/src/remote-host/direct.ts", "line": 142]],
-              "rawInput": ["file_path": "src/remote-host/direct.ts", "old_string": "scheduleReconnect()", "new_string": "clearPendingTimer(); scheduleReconnect()"],
+              "rawInput": [
+                "file_path": "src/remote-host/direct.ts", "old_string": "scheduleReconnect()",
+                "new_string": "clearPendingTimer(); scheduleReconnect()",
+              ],
               "permission": [
                 "requestId": "perm-001", "risky": false,
                 "reason": "Cancel pending reconnect timer on wake before re-dialing",

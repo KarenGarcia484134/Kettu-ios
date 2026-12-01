@@ -50,11 +50,14 @@ extension HostClient {
     try await call("bots.resetMain", ["botId": .string(botId)])
   }
 
-  /// 拉取当前宿主机与所有已配对远端电脑的可用项目目标列表（`bots.listTargets`）。
-  /// 兼容不支持该 RPC 的旧版宿主机，自动降级为空数组。
-  public func botTargets() async throws -> [BotHostTarget] {
+  /// Fetches available local and paired remote computer targets (`bots.listTargets`).
+  /// Pass `botId` to restrict results to targets authorized for that Bot.
+  /// Degrades to an empty array on older hosts without Bots target RPC support.
+  public func botTargets(botId: String? = nil) async throws -> [BotHostTarget] {
+    var params: JSONObject = [:]
+    if let botId, !botId.isEmpty { params["botId"] = .string(botId) }
     do {
-      let result = try await channel.request("bots.listTargets", .object([:]))
+      let result = try await channel.request("bots.listTargets", .object(params))
       return try (result["targets"] ?? .array([])).decode()
     } catch let error as HostRequestError where error.isMethodUnavailable {
       return []
@@ -132,6 +135,11 @@ extension HostClient {
   public func detachBotSession(_ sessionId: String) async throws -> Bool {
     let result = try await channel.request("bots.detachSession", ["sessionId": .string(sessionId)])
     return result["ok"]?.boolValue ?? true
+  }
+
+  /// Dispatches a new Bot work session on the Home Host or an authorized paired remote computer (`bots.dispatch`).
+  public func dispatchBot(_ params: BotDispatchParams) async throws -> BotRequest {
+    try await call("bots.dispatch", params.json)
   }
 
   /// Retries an offline pending or failed Bot dispatch request immediately.

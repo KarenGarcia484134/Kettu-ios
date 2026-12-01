@@ -431,10 +431,19 @@ struct ComposerArea: View {
         addCommand: { model.draft = "/\($0.name) " + model.draft }, choosePhotos: { choosingPhotos = true },
         takePhoto: { takingPhoto = true }, chooseFiles: { choosingFiles = true }, mention: mentionAction,
         history: historyAction, command: commandAction,
-        sideChat: session.sideChat == nil ? nil : { model.sideChatOpen = true }
+        sideChat: session.sideChat == nil ? nil : { model.sideChatOpen = true },
+        quickDispatch: isBotMainComposer ? botContext?.onQuickDispatch : nil
       )
       .offline(!connected)
-      if let mode {
+      if isBotMainComposer, let onQuickDispatch = botContext?.onQuickDispatch {
+        Button(action: onQuickDispatch) {
+          BotQuickDispatchChip()
+        }
+        .buttonStyle(ComposerChipStyle(filled: true))
+        .layoutPriority(1)
+        .offline(!connected)
+        .accessibilityLabel(Text("Quick dispatch"))
+      } else if let mode {
         Button {
           toggle(.mode)
         } label: {
@@ -1160,9 +1169,22 @@ struct AttachMenu: View {
   var sideChat: (() -> Void)?
   /// Opens New session's Workflow sheet; nil elsewhere.
   var workflow: (() -> Void)?
+  /// Opens Bot quick dispatch from a Bot main conversation; nil elsewhere.
+  var quickDispatch: (() -> Void)?
 
   var body: some View {
     Menu {
+      if let quickDispatch {
+        Section {
+          Button(action: quickDispatch) {
+            Label {
+              Text("Quick dispatch")
+            } icon: {
+              Image(icon: .bolt)
+            }
+          }
+        }
+      }
       Section {
         Button(action: choosePhotos) {
           Label {

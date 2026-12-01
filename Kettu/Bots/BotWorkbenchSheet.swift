@@ -33,10 +33,15 @@ struct BotWorkbenchSheet: View {
 
   @State private var tab: Tab
   @State private var archivingDone = false
+  @State private var quickDispatchOpen = false
   @State private var projectsSheetOpen = false
   @State private var editorOpen = false
   @State private var roleEditorOpen = false
   @State private var selectedChannel: BotChannelView?
+  @State private var busyRequestIds: Set<String> = []
+  @State private var rowErrors: [String: String] = [:]
+  @State private var detachingRequest: BotRequest?
+  @State private var detachedSessionIds: Set<String> = []
 
   // Files 工作域状态
   @State private var workspacePath = ""
@@ -120,6 +125,16 @@ struct BotWorkbenchSheet: View {
     }
     .kettuSheet(desk: true)
     .presentationDetents([.large])
+    .sheet(isPresented: $quickDispatchOpen) {
+      BotQuickDispatchSheet(host: host, bot: liveBot) { request in
+        let place = request.projectName.isEmpty ? request.targetHostName : request.projectName
+        let message =
+          request.status == .queued
+          ? String(localized: "Queued for \(place)")
+          : String(localized: "Dispatched to \(place)")
+        app.toast = Toast(message: message) {}
+      }
+    }
     .sheet(isPresented: $projectsSheetOpen) {
       BotProjectsSheet(host: host, bot: liveBot)
     }
@@ -134,6 +149,26 @@ struct BotWorkbenchSheet: View {
     }
     .sheet(item: $previewEntry) { entry in
       BotWorkspaceFilePreviewSheet(host: host, botId: liveBot.id, entry: entry)
+    }
+    .confirmationDialog(
+      "Move to regular session?",
+      isPresented: Binding(
+        get: { detachingRequest != nil },
+        set: { if !$0 { detachingRequest = nil } }
+      ),
+      titleVisibility: .visible
+    ) {
+      Button("Move to regular session") {
+        if let req = detachingRequest {
+          detachingRequest = nil
+          detachWorkRequest(req)
+        }
+      }
+      Button("Cancel", role: .cancel) {
+        detachingRequest = nil
+      }
+    } message: {
+      Text("Removes Bot ownership and moves this session into your regular project list.")
     }
     .confirmationDialog(
       "Clean temporary workspace files?",
@@ -233,16 +268,12 @@ struct BotWorkbenchSheet: View {
   private var managedComputers: [ManagedComputerRow] {
     var rows: [ManagedComputerRow] = []
     var seen: Set<String> = []
-
-    // 按目标收集主机
-    let targetsByHost: [String: [BotTargetRef]] = Dictionary(grouping: liveBot.targets) { ref in
-      (ref.hostId == nil || ref.hostId == host.id) ? "__self__" : (ref.hostId ?? "__self__")
-    }
+    let discovered = BotDisplay.allDiscoveredTargets(for: host, app: app)
+    let authorized = BotTargetAuthorization.authorizedTargets(for: liveBot, from: discovered, homeHostId: host.id)
 
     func makeRow(
-      id: String, name: String, platform: String, online: Bool, isHome: Bool, refs: [BotTargetRef]
+      id: String, name: String, platform: String, online: Bool, isHome: Bool, projectNames: [String]
     ) -> ManagedComputerRow {
-      let names = refs.map(BotDisplay.targetDisplayName)
       let working = activeRequests.count { req in
         (isHome && (req.targetHostId == nil || req.targetHostId == host.id))
           || (!isHome && req.targetHostId == id)
@@ -253,31 +284,29 @@ struct BotWorkbenchSheet: View {
       }
       return ManagedComputerRow(
         id: id, name: name, platform: platform, online: online, isHome: isHome,
-        projectNames: names, workingCount: working, queuedCount: queued
+        projectNames: projectNames, workingCount: working, queuedCount: queued
       )
     }
 
-    // Home Host 始终排第一
-    seen.insert("__self__")
-    let homeTarget = host.botTargets.first { $0.isSelf || $0.hostId == nil || $0.hostId == host.id }
-    rows.append(
-      makeRow(
-        id: "__self__",
-        name: homeTarget?.name.isEmpty == false ? (homeTarget?.name ?? host.displayName) : host.displayName,
-        platform: homeTarget?.platform ?? (host.info.system ?? "darwin"),
-        online: host.state.isConnected,
-        isHome: true,
-        refs: targetsByHost["__self__"] ?? []
+    for target in authorized {
+      let id = target.isSelf ? "__self__" : (target.hostId ?? "__self__")
+      guard seen.insert(id).inserted else { continue }
+      rows.append(
+        makeRow(
+          id: id,
+          name: target.name.isEmpty ? host.displayName : target.name,
+          platform: target.platform,
+          online: target.online,
+          isHome: target.isSelf,
+          projectNames: target.projects.map(\.name)
+        )
       )
-    )
+    }
 
-    // 其他关联远端主机（被 targets 引用或有待派发任务的主机）
-    let referencedRemoteIds = Set(
-      liveBot.targets.compactMap { $0.hostId }.filter { $0 != host.id }
-        + requests.compactMap { $0.targetHostId }.filter { $0 != host.id }
-    )
-    for remoteId in referencedRemoteIds.sorted() where seen.insert(remoteId).inserted {
-      let target = host.botTargets.first { $0.hostId == remoteId }
+    // Keep any remote host that still has active or queued requests visible even if scope changed.
+    let requestRemoteIds = Set(requests.compactMap(\.targetHostId).filter { $0 != host.id })
+    for remoteId in requestRemoteIds.sorted() where seen.insert(remoteId).inserted {
+      let target = discovered.first { $0.hostId == remoteId }
       let peer = app.host(remoteId)
       let reqName = requests.first { $0.targetHostId == remoteId }?.targetHostName
       rows.append(
@@ -287,7 +316,21 @@ struct BotWorkbenchSheet: View {
           platform: target?.platform ?? peer?.info.system ?? "linux",
           online: target?.online ?? peer?.state.isConnected ?? false,
           isHome: false,
-          refs: targetsByHost[remoteId] ?? []
+          projectNames: []
+        )
+      )
+    }
+
+    if rows.isEmpty {
+      let homeTarget = discovered.first { $0.isSelf }
+      rows.append(
+        makeRow(
+          id: "__self__",
+          name: homeTarget?.name.isEmpty == false ? (homeTarget?.name ?? host.displayName) : host.displayName,
+          platform: homeTarget?.platform ?? (host.info.system ?? "darwin"),
+          online: host.state.isConnected,
+          isHome: true,
+          projectNames: []
         )
       )
     }
@@ -298,6 +341,19 @@ struct BotWorkbenchSheet: View {
   private var workTab: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: 8) {
+          Button {
+            quickDispatchOpen = true
+          } label: {
+            Label("Quick dispatch", image: .bolt)
+          }
+          .buttonStyle(.primary(.regular, fill: true))
+          .disabled(!host.state.isConnected)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 2)
+        .padding(.bottom, 4)
+
         sheetSection(title: "Managed computers", count: managedComputers.count) {
           Button("Edit scope") { projectsSheetOpen = true }
             .font(Typography.scaled(12.5, .medium, relativeTo: .footnote))
@@ -418,18 +474,27 @@ struct BotWorkbenchSheet: View {
         }
 
         if waitingHostRequests.isEmpty && activeRequests.isEmpty && completedRequests.isEmpty {
-          VStack(spacing: 6) {
-            Text("No dispatched work yet")
-              .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
-            Text("Send a message to \(liveBot.name) to dispatch tasks across your managed projects.")
-              .font(Typography.facts)
-              .foregroundStyle(Palette.ink3)
-              .multilineTextAlignment(.center)
+          VStack(spacing: 10) {
+            VStack(spacing: 5) {
+              Text("No dispatched work yet")
+                .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
+                .foregroundStyle(Palette.ink)
+              Text("Send a message to \(liveBot.name) or use Quick dispatch to start a scoped project session.")
+                .font(Typography.facts)
+                .foregroundStyle(Palette.ink3)
+                .multilineTextAlignment(.center)
+            }
+            Button {
+              quickDispatchOpen = true
+            } label: {
+              Label("Quick dispatch", image: .bolt)
+            }
+            .buttonStyle(.secondary(.small))
+            .disabled(!host.state.isConnected)
           }
           .frame(maxWidth: .infinity)
           .padding(.horizontal, 20)
-          .padding(.vertical, 24)
+          .padding(.vertical, 22)
           .hairlineCard(radius: 18)
           .padding(.horizontal, 16)
           .padding(.top, 16)
@@ -447,7 +512,7 @@ struct BotWorkbenchSheet: View {
     }
     if !computer.projectNames.isEmpty {
       parts.append(computer.projectNames.prefix(3).joined(separator: ", "))
-    } else if computer.isHome && liveBot.targets.isEmpty {
+    } else if computer.isHome && liveBot.targets.isEmpty && liveBot.authorizedHosts == nil {
       parts.append(String(localized: "Any project"))
     }
     if computer.workingCount > 0 {
@@ -459,18 +524,38 @@ struct BotWorkbenchSheet: View {
     return parts.isEmpty ? String(localized: "Ready") : parts.joined(separator: " · ")
   }
 
+  private func isDetachEligible(_ req: BotRequest) -> Bool {
+    if let sid = req.sessionId, detachedSessionIds.contains(sid) {
+      return false
+    }
+    let summary = req.sessionId.flatMap { host.summary($0) }
+    return BotSessionDetachPolicy.isEligible(request: req, homeHostId: host.id, sessionSummary: summary)
+  }
+
   private func waitingHostRow(_ req: BotRequest) -> some View {
     let ago = req.createdAt > 0 ? RelativeTime.short(req.createdAt, now: .now) : ""
-    return HStack(spacing: 11) {
+    let busy = busyRequestIds.contains(req.id)
+    let hostName = req.targetHostName.isEmpty ? host.displayName : req.targetHostName
+    let note =
+      (req.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+      ? req.summary!
+      : String(localized: "Saved locally on \(host.displayName). Dispatch once \(hostName) is back online.")
+    let errorText = rowErrors[req.id] ?? req.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    return VStack(alignment: .leading, spacing: 8) {
       VStack(alignment: .leading, spacing: 2.5) {
         Text(verbatim: req.title.isEmpty ? req.projectName : req.title)
           .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
           .foregroundStyle(Palette.ink)
-          .lineLimit(1)
+          .lineLimit(2)
         HStack(spacing: 5) {
           Circle().fill(Palette.warning).frame(width: 6.5, height: 6.5)
-          Text("\(req.targetHostName.isEmpty ? host.displayName : req.targetHostName) offline")
+          Text("\(hostName) offline")
             .foregroundStyle(Palette.warning)
+          if !req.projectName.isEmpty {
+            Text(verbatim: "·").foregroundStyle(Palette.ink3)
+            Text(verbatim: req.projectName).foregroundStyle(Palette.ink3)
+          }
           if !ago.isEmpty {
             Text(verbatim: "·").foregroundStyle(Palette.ink3)
             Text("Queued \(ago)").foregroundStyle(Palette.ink3)
@@ -481,14 +566,51 @@ struct BotWorkbenchSheet: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
 
-      Button("Dispatch") {
-        Task { await host.retryPendingBotRequest(req.id) }
+      Text(verbatim: note)
+        .font(Typography.scaled(12, relativeTo: .caption))
+        .foregroundStyle(Palette.warning)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.warningTint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+      if let errorText, !errorText.isEmpty {
+        Text(verbatim: errorText)
+          .font(Typography.scaled(12, relativeTo: .caption))
+          .foregroundStyle(Palette.danger)
+          .lineLimit(3)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 7)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(Palette.dangerTint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
       }
-      .buttonStyle(.primary(.small))
-      .disabled(!host.state.isConnected)
+
+      BotChipFlow(spacing: 7) {
+        Button {
+          retryWorkRequest(req)
+        } label: {
+          if busy {
+            ProgressView().controlSize(.mini)
+          } else {
+            Label("Dispatch now", image: .play)
+          }
+        }
+        .buttonStyle(.primary(.small))
+        .disabled(!host.state.isConnected || busy)
+
+        Button {
+          cancelWorkRequest(req)
+        } label: {
+          Text("Cancel")
+        }
+        .buttonStyle(.quiet(.small))
+        .disabled(!host.state.isConnected || busy)
+      }
     }
     .padding(.horizontal, 14)
-    .padding(.vertical, 10)
+    .padding(.vertical, 11)
     .frame(minHeight: 56)
   }
 
@@ -497,93 +619,208 @@ struct BotWorkbenchSheet: View {
     let canOpen = req.sessionId != nil && targetHost != nil
     let hostLabel = req.targetHostName.isEmpty ? (targetHost?.displayName ?? host.displayName) : req.targetHostName
     let place = [hostLabel, req.projectName].filter { !$0.isEmpty }.joined(separator: " · ")
+    let busy = busyRequestIds.contains(req.id)
+    let canDetach = isDetachEligible(req)
+    let canRetry = req.status == .failed
+    let failureText: String? = {
+      if let err = rowErrors[req.id], !err.isEmpty { return err }
+      if let err = req.error?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty { return err }
+      return nil
+    }()
 
-    return Button {
-      guard let sid = req.sessionId, let targetHost else { return }
-      dismiss()
-      app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: sizeClass == .regular)
-    } label: {
-      HStack(spacing: 10) {
-        if req.source.kind.isExternal {
-          BotSourceBadge(kind: req.source.kind, label: req.source.badgeLabel, compact: true)
-        }
+    return VStack(alignment: .leading, spacing: 8) {
+      Button {
+        guard let sid = req.sessionId, let targetHost else { return }
+        dismiss()
+        app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: sizeClass == .regular)
+      } label: {
+        HStack(spacing: 10) {
+          if req.source.kind.isExternal {
+            BotSourceBadge(kind: req.source.kind, label: req.source.badgeLabel, compact: true)
+          }
 
-        VStack(alignment: .leading, spacing: 2.5) {
-          Text(verbatim: req.title.isEmpty ? req.projectName : req.title)
-            .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
-            .foregroundStyle(Palette.ink)
-            .lineLimit(1)
+          VStack(alignment: .leading, spacing: 2.5) {
+            Text(verbatim: req.title.isEmpty ? req.projectName : req.title)
+              .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
+              .foregroundStyle(Palette.ink)
+              .lineLimit(2)
+              .multilineTextAlignment(.leading)
+
+            if completed {
+              let ago = req.endedAt ?? req.updatedAt
+              let timePart = ago > 0 ? RelativeTime.short(ago, now: .now) : nil
+              let line = [place, timePart].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+              Text(verbatim: line)
+                .font(Typography.scaled(12.5, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink3)
+                .lineLimit(1)
+            } else {
+              HStack(spacing: 5) {
+                Circle()
+                  .fill(req.status == .waitingUser ? Palette.attDot : Palette.online)
+                  .frame(width: 6.5, height: 6.5)
+                Text(req.status == .waitingUser ? "Needs approval" : "Running")
+                  .foregroundStyle(req.status == .waitingUser ? Palette.att : Palette.success)
+                  .fontWeight(req.status == .waitingUser ? .medium : .regular)
+                  .fixedSize()
+                if !place.isEmpty {
+                  Text(verbatim: "·").foregroundStyle(Palette.ink3).fixedSize()
+                  Text(verbatim: place).foregroundStyle(Palette.ink3).lineLimit(1)
+                }
+              }
+              .font(Typography.scaled(12.5, relativeTo: .footnote))
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
 
           if completed {
-            let ago = req.endedAt ?? req.updatedAt
-            let timePart = ago > 0 ? RelativeTime.short(ago, now: .now) : nil
-            let line = [place, timePart].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            Text(verbatim: line)
-              .font(Typography.scaled(12.5, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink3)
-              .lineLimit(1)
+            Image(icon: req.status == .failed ? .xCircle : .check)
+              .font(Typography.icon(14, .semibold))
+              .foregroundStyle(req.status == .failed ? Palette.dangerStrong : Palette.ok)
+          } else if req.status == .waitingUser {
+            Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.faint)
           } else {
-            HStack(spacing: 5) {
-              Circle()
-                .fill(req.status == .waitingUser ? Palette.attDot : Palette.online)
-                .frame(width: 6.5, height: 6.5)
-              Text(req.status == .waitingUser ? "Needs approval" : "Running")
-                .foregroundStyle(req.status == .waitingUser ? Palette.att : Palette.success)
-                .fontWeight(req.status == .waitingUser ? .medium : .regular)
-                .fixedSize()
-              if !place.isEmpty {
-                Text(verbatim: "·").foregroundStyle(Palette.ink3).fixedSize()
-                Text(verbatim: place).foregroundStyle(Palette.ink3).lineLimit(1)
+            DotMatrix(phase: .chase, size: 13).frame(width: 16, height: 16)
+          }
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(!canOpen)
+
+      if let failureText {
+        HStack(alignment: .top, spacing: 6) {
+          Image(icon: .alertCircle)
+            .font(Typography.icon(12.5))
+            .foregroundStyle(Palette.dangerStrong)
+            .padding(.top, 1)
+          Text(verbatim: failureText)
+            .font(Typography.scaled(12, relativeTo: .caption))
+            .foregroundStyle(Palette.danger)
+            .lineLimit(3)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Palette.dangerTint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      }
+
+      if canDetach || canRetry {
+        BotChipFlow(spacing: 7) {
+          if canDetach {
+            Button {
+              detachingRequest = req
+            } label: {
+              if busy {
+                ProgressView().controlSize(.mini)
+              } else {
+                Label("Move to regular session", image: .unlink)
               }
             }
-            .font(Typography.scaled(12.5, relativeTo: .footnote))
+            .buttonStyle(.quiet(.small))
+            .disabled(!host.state.isConnected || busy)
           }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
 
-        if completed {
-          Image(icon: req.status == .failed ? .xCircle : .check)
-            .font(Typography.icon(14, .semibold))
-            .foregroundStyle(req.status == .failed ? Palette.dangerStrong : Palette.ok)
-        } else if req.status == .waitingUser {
-          Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.faint)
-        } else {
-          DotMatrix(phase: .chase, size: 13).frame(width: 16, height: 16)
+          if canRetry {
+            Button {
+              retryWorkRequest(req)
+            } label: {
+              if busy {
+                ProgressView().controlSize(.mini)
+              } else {
+                Label("Retry", image: .refresh)
+              }
+            }
+            .buttonStyle(.secondary(.small))
+            .disabled(!host.state.isConnected || busy)
+          }
         }
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 10)
-      .frame(minHeight: 56)
-      .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .disabled(!canOpen)
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+    .frame(minHeight: 56)
     .contextMenu {
-      if let sid = req.sessionId, let targetHost {
+      if canOpen, let sid = req.sessionId, let targetHost {
         Button {
-          Task {
-            let ok = await targetHost.detachBotSession(sid)
-            if ok { app.toast = Toast(message: String(localized: "Moved to normal sessions")) {} }
-          }
+          dismiss()
+          app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: sizeClass == .regular)
         } label: {
-          Label("Detach to normal session", image: .unlink)
+          Label("Open session", image: .external)
         }
+      }
+      if canDetach {
+        Button {
+          detachingRequest = req
+        } label: {
+          Label("Move to regular session", image: .unlink)
+        }
+        .disabled(!host.state.isConnected || busy)
       }
       if req.status == .waitingHost || req.status == .failed {
         Button {
-          Task { await host.retryPendingBotRequest(req.id) }
+          retryWorkRequest(req)
         } label: {
-          Label("Retry now", image: .refresh)
+          Label(
+            req.status == .waitingHost ? "Dispatch now" : "Retry", image: req.status == .waitingHost ? .play : .refresh)
         }
+        .disabled(!host.state.isConnected || busy)
       }
       if req.status.isWorking || req.status == .waitingHost {
         Button(role: .destructive) {
-          Task { await host.cancelBotRequest(req.id) }
+          cancelWorkRequest(req)
         } label: {
           Label("Cancel request", image: .stopCircle)
         }
         .destructiveMenuIcon()
+        .disabled(!host.state.isConnected || busy)
       }
+    }
+  }
+
+  private func detachWorkRequest(_ req: BotRequest) {
+    guard let sid = req.sessionId else { return }
+    busyRequestIds.insert(req.id)
+    rowErrors[req.id] = nil
+    Task {
+      do {
+        let ok = try await host.detachBotSessionThrowing(sid)
+        if ok {
+          detachedSessionIds.insert(sid)
+          app.toast = Toast(message: String(localized: "Moved to regular sessions")) {}
+        } else {
+          rowErrors[req.id] = String(localized: "This session is no longer managed by the Bot.")
+        }
+      } catch {
+        rowErrors[req.id] = host.words(for: error)
+      }
+      busyRequestIds.remove(req.id)
+    }
+  }
+
+  private func retryWorkRequest(_ req: BotRequest) {
+    busyRequestIds.insert(req.id)
+    rowErrors[req.id] = nil
+    Task {
+      do {
+        let updated = try await host.retryBotRequest(req.id)
+        if updated.status == .failed, let err = updated.error, !err.isEmpty {
+          rowErrors[req.id] = err
+        }
+      } catch {
+        rowErrors[req.id] = host.words(for: error)
+      }
+      busyRequestIds.remove(req.id)
+    }
+  }
+
+  private func cancelWorkRequest(_ req: BotRequest) {
+    busyRequestIds.insert(req.id)
+    rowErrors[req.id] = nil
+    Task {
+      await host.cancelBotRequest(req.id)
+      busyRequestIds.remove(req.id)
     }
   }
 
@@ -592,7 +829,8 @@ struct BotWorkbenchSheet: View {
   private var filesTab: some View {
     let list = workspaceList
     let entries = list?.entries ?? []
-    let displayPath = list?.displayPath.isEmpty == false
+    let displayPath =
+      list?.displayPath.isEmpty == false
       ? (list?.displayPath ?? "")
       : "bots/\(liveBot.handle.isEmpty ? liveBot.id : liveBot.handle)/workspace"
 
@@ -1023,8 +1261,11 @@ struct BotWorkbenchSheet: View {
           } label: {
             kvRow(first: true, key: "Managed projects") {
               HStack(spacing: 4) {
-                Text(verbatim: liveBot.targets.isEmpty ? String(localized: "Any project") : String(localized: "\(liveBot.targets.count) selected"))
-                  .foregroundStyle(Palette.ink)
+                Text(
+                  verbatim: liveBot.targets.isEmpty
+                    ? String(localized: "Any project") : String(localized: "\(liveBot.targets.count) selected")
+                )
+                .foregroundStyle(Palette.ink)
                 Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(Palette.faint)
               }
             }
@@ -1099,7 +1340,8 @@ struct BotWorkbenchSheet: View {
   private var resolvedModelDisplay: String {
     if let model = liveBot.model, !model.isEmpty {
       if let options = host.agentOptions.first(where: { $0.agentId == liveBot.agentId }),
-        let choice = options.config.first(where: { $0.category == .model })?.choices?.first(where: { $0.value == model })
+        let choice = options.config.first(where: { $0.category == .model })?.choices?.first(where: { $0.value == model }
+        )
       {
         return choice.name
       }
@@ -1187,8 +1429,10 @@ struct BotWorkbenchSheet: View {
     bannerMessage = nil
     Task {
       defer { revealing = false }
-      let ok = (try? await host.botWorkspaceReveal(liveBot.id, path: workspacePath.isEmpty ? nil : workspacePath)) ?? false
-      bannerMessage = ok
+      let ok =
+        (try? await host.botWorkspaceReveal(liveBot.id, path: workspacePath.isEmpty ? nil : workspacePath)) ?? false
+      bannerMessage =
+        ok
         ? String(localized: "Opened workspace on \(host.displayName)")
         : String(localized: "Could not reveal workspace on \(host.displayName)")
     }
@@ -1202,7 +1446,8 @@ struct BotWorkbenchSheet: View {
       do {
         let removed = try await host.botWorkspaceClean(liveBot.id, path: workspacePath.isEmpty ? nil : workspacePath)
         let removedText = BotDisplay.pluralized(removed, singular: "file", plural: "files")
-        bannerMessage = removed > 0
+        bannerMessage =
+          removed > 0
           ? String(localized: "Removed \(removedText)")
           : String(localized: "No temporary files to clean")
         await loadWorkspace(path: workspacePath)
@@ -1306,7 +1551,8 @@ private struct BotWorkspaceFilePreviewSheet: View {
                   .frame(maxWidth: .infinity, alignment: .leading)
                   .padding(14)
                   .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                  .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+                  .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
               }
               .padding(.horizontal, 16)
               .padding(.bottom, 24)

@@ -1,15 +1,24 @@
 import KettuKit
 import SwiftUI
 
-/// Compact two-line dispatch card inside a Bot's main conversation tracking a local or
-/// cross-computer work session. Merges live updates from `host.botRequests` so status changes
-/// stream in immediately.
+/// Dispatch card inside a Bot's main conversation tracking a local or cross-computer work session.
+/// Merges live updates from `host.botRequests`, surfaces offline-queued and failure details, and
+/// exposes direct actions to open, retry, or move eligible sessions to regular project sessions.
 struct BotDispatchCard: View {
   let entry: BotDispatchEntry
   let model: SessionModel
   @Environment(AppModel.self) private var app
   @Environment(\.horizontalSizeClass) private var sizeClass
-  @State private var busy = false
+  @State private var busyAction: BusyAction?
+  @State private var confirmingDetach = false
+  @State private var detachedLocally = false
+  @State private var actionError: String?
+
+  private enum BusyAction {
+    case detach
+    case retry
+    case cancel
+  }
 
   private var liveRequest: BotRequest? {
     model.host.botRequests.first { $0.id == entry.requestId }
@@ -18,10 +27,20 @@ struct BotDispatchCard: View {
   private var status: BotRequestStatus { liveRequest?.status ?? entry.status }
   private var sessionId: String? { liveRequest?.sessionId ?? entry.sessionId }
   private var summaryText: String? { liveRequest?.summary ?? entry.summary }
-  private var errorText: String? { liveRequest?.error ?? entry.error }
+  private var errorText: String? {
+    let live = liveRequest?.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let live, !live.isEmpty { return live }
+    let staticErr = entry.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let staticErr, !staticErr.isEmpty { return staticErr }
+    return nil
+  }
   private var sourceKind: BotRequestSourceKind? { liveRequest?.source.kind ?? entry.sourceKind }
   private var sourceBadgeLabel: String? { liveRequest?.source.badgeLabel ?? entry.sourceLabel }
   private var repliedAt: Double? { liveRequest?.source.repliedAt ?? entry.repliedAt }
+  private var branchName: String? {
+    let value = (liveRequest?.branch ?? entry.branch)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    return value?.isEmpty == false ? value : nil
+  }
   private var targetHostName: String {
     let live = liveRequest?.targetHostName ?? ""
     return !live.isEmpty ? live : (entry.targetHostName.isEmpty ? model.host.displayName : entry.targetHostName)
@@ -32,70 +51,224 @@ struct BotDispatchCard: View {
     if !entry.projectName.isEmpty { return entry.projectName }
     return (entry.projectPath as NSString).lastPathComponent
   }
-  private var targetHostId: String {
-    liveRequest?.targetHostId ?? entry.targetHostId ?? model.host.id
+  private var rawTargetHostId: String? {
+    liveRequest?.targetHostId ?? entry.targetHostId
   }
   private var resolvedTargetHost: HostModel? {
-    app.host(targetHostId) ?? (entry.targetHostId == nil ? model.host : nil)
+    if let rawTargetHostId {
+      if rawTargetHostId == model.host.id { return model.host }
+      return app.host(rawTargetHostId)
+    }
+    return model.host
   }
   private var canOpenSession: Bool {
     sessionId != nil && resolvedTargetHost != nil
   }
+  private var canDetachToRegularSession: Bool {
+    guard !detachedLocally else { return false }
+    let summary = sessionId.flatMap { model.host.summary($0) }
+    return BotSessionDetachPolicy.isEligible(
+      entry: entry,
+      liveRequest: liveRequest,
+      homeHostId: model.host.id,
+      sessionSummary: summary
+    )
+  }
+  private var canRetry: Bool {
+    status == .waitingHost || status == .failed
+  }
+  private var showsActionBar: Bool {
+    canOpenSession || canDetachToRegularSession || canRetry
+  }
+  private var isBusy: Bool { busyAction != nil }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
     let needsApproval = status == .waitingUser
-    Button(action: openWorkSession) {
-      VStack(alignment: .leading, spacing: 6) {
-        HStack(alignment: .center, spacing: 6) {
-          if let sourceKind, sourceKind.isExternal {
-            BotSourceBadge(kind: sourceKind, label: sourceBadgeLabel, compact: true)
-          }
-          Text(verbatim: entry.title.isEmpty ? projectName : entry.title)
-            .threadFont(14.5, .semibold, relativeTo: .subheadline)
-            .foregroundStyle(Palette.ink)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-          BotRequestStatusPill(status: status)
-        }
+    let borderColor: Color =
+      if needsApproval {
+        Palette.attRing
+      } else if status == .waitingHost {
+        Palette.warning.opacity(0.45)
+      } else if status == .failed {
+        Palette.dangerBorder
+      } else {
+        Palette.line
+      }
+    let borderWidth: CGFloat = (needsApproval || status == .waitingHost || status == .failed) ? 1 : 0.5
 
-        HStack(alignment: .center, spacing: 5) {
+    VStack(alignment: .leading, spacing: 8) {
+      Button(action: openWorkSession) {
+        VStack(alignment: .leading, spacing: 5) {
+          HStack(alignment: .center, spacing: 6) {
+            if let sourceKind, sourceKind.isExternal {
+              BotSourceBadge(kind: sourceKind, label: sourceBadgeLabel, compact: true)
+            }
+            Text(verbatim: entry.title.isEmpty ? projectName : entry.title)
+              .threadFont(14.5, .semibold, relativeTo: .subheadline)
+              .foregroundStyle(Palette.ink)
+              .lineLimit(2)
+              .multilineTextAlignment(.leading)
+              .frame(maxWidth: .infinity, alignment: .leading)
+            BotRequestStatusPill(status: status)
+          }
+
           Text(verbatim: metaLine)
             .threadFont(12.5, relativeTo: .footnote)
             .foregroundStyle(Palette.ink3)
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(!canOpenSession)
+
+      if status == .waitingHost {
+        HStack(alignment: .top, spacing: 7) {
+          Image(icon: .wifiOff)
+            .font(Typography.icon(13))
+            .foregroundStyle(Palette.warning)
+            .padding(.top, 1)
+          Text(verbatim: offlineNote)
+            .threadFont(12.5, relativeTo: .footnote)
+            .foregroundStyle(Palette.warning)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Palette.warningTint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      }
+
+      if let failure = actionError ?? errorText {
+        HStack(alignment: .top, spacing: 7) {
+          Image(icon: .alertCircle)
+            .font(Typography.icon(13))
+            .foregroundStyle(Palette.dangerStrong)
+            .padding(.top, 1)
+          Text(verbatim: failure)
+            .threadFont(12.5, relativeTo: .footnote)
+            .foregroundStyle(Palette.danger)
+            .lineLimit(3)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Palette.dangerTint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      }
+
+      if let summary = summaryText?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !summary.isEmpty,
+        status != .waitingHost,
+        summary != errorText
+      {
+        Text(verbatim: summary)
+          .threadFont(12.5, relativeTo: .footnote)
+          .foregroundStyle(Palette.ink2)
+          .lineLimit(2)
+      }
+
+      if detachedLocally {
+        HStack(spacing: 5) {
+          Image(icon: .checkCircle)
+            .font(Typography.icon(12))
+            .foregroundStyle(Palette.ok)
+          Text("Moved to regular sessions")
+            .font(Typography.scaled(12, .medium, relativeTo: .caption))
+            .foregroundStyle(Palette.success)
+        }
+      }
+
+      if showsActionBar {
+        BotChipFlow(spacing: 7) {
           if canOpenSession {
-            HStack(spacing: 2) {
-              Text("View")
-              Image(icon: .chevronRight).font(Typography.icon(11, .semibold))
+            if needsApproval {
+              Button(action: openWorkSession) {
+                Label("Open session", image: .external)
+              }
+              .buttonStyle(.primary(.small))
+            } else {
+              Button(action: openWorkSession) {
+                Label("Open session", image: .external)
+              }
+              .buttonStyle(.secondary(.small))
             }
-            .font(Typography.scaled(12.5, .medium, relativeTo: .footnote))
-            .foregroundStyle(Palette.primaryInk)
-            .fixedSize()
+          }
+
+          if canDetachToRegularSession {
+            Button {
+              confirmingDetach = true
+            } label: {
+              if busyAction == .detach {
+                ProgressView().controlSize(.mini)
+              } else {
+                Label("Move to regular session", image: .unlink)
+              }
+            }
+            .buttonStyle(.quiet(.small))
+            .disabled(!model.host.state.isConnected || isBusy)
+          }
+
+          if canRetry {
+            if status == .waitingHost {
+              Button(action: retryRequest) {
+                if busyAction == .retry {
+                  ProgressView().controlSize(.mini)
+                } else {
+                  Label("Dispatch now", image: .play)
+                }
+              }
+              .buttonStyle(.primary(.small))
+              .disabled(!model.host.state.isConnected || isBusy)
+            } else {
+              Button(action: retryRequest) {
+                if busyAction == .retry {
+                  ProgressView().controlSize(.mini)
+                } else {
+                  Label("Retry", image: .refresh)
+                }
+              }
+              .buttonStyle(.secondary(.small))
+              .disabled(!model.host.state.isConnected || isBusy)
+            }
           }
         }
-
-        if let detail = detailLine {
-          Text(verbatim: detail)
-            .threadFont(12.5, relativeTo: .footnote)
-            .foregroundStyle(status == .failed ? Palette.danger : Palette.ink2)
-            .lineLimit(2)
-        }
+        .padding(.top, 2)
       }
-      .padding(.horizontal, 12)
-      .padding(.vertical, 10)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(Palette.card, in: shape)
-      .overlay {
-        shape.strokeBorder(needsApproval ? Palette.attRing : Palette.line, lineWidth: needsApproval ? 1 : 0.5)
-      }
-      .shadow(color: needsApproval ? Palette.attDot.opacity(0.08) : .black.opacity(0.03), radius: 6, y: 2)
     }
-    .buttonStyle(.plain)
-    .disabled(!canOpenSession && !busy)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(Palette.card, in: shape)
+    .overlay {
+      shape.strokeBorder(borderColor, lineWidth: borderWidth)
+    }
+    .shadow(color: needsApproval ? Palette.attDot.opacity(0.08) : .black.opacity(0.03), radius: 6, y: 2)
     .contextMenu { contextMenuItems }
+    .confirmationDialog(
+      "Move to regular session?",
+      isPresented: $confirmingDetach,
+      titleVisibility: .visible
+    ) {
+      Button("Move to regular session") {
+        if let sid = sessionId { detach(sessionId: sid) }
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("Removes Bot ownership and moves this session into your regular project list.")
+    }
     .padding(.vertical, 2)
+  }
+
+  private var offlineNote: String {
+    if let summary = summaryText?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+      return summary
+    }
+    return String(
+      localized: "Saved locally on \(model.host.displayName). Dispatch once \(targetHostName) is back online."
+    )
   }
 
   private var metaLine: String {
@@ -104,14 +277,9 @@ struct BotDispatchCard: View {
     if !projectName.isEmpty { parts.append(projectName) }
     let agent = resolvedTargetHost?.agentName(entry.agentId) ?? model.host.agentName(entry.agentId)
     if !agent.isEmpty { parts.append(agent) }
+    if let branchName { parts.append(branchName) }
     if repliedAt != nil { parts.append(String(localized: "Replied")) }
     return parts.joined(separator: " · ")
-  }
-
-  private var detailLine: String? {
-    if status == .failed, let errorText, !errorText.isEmpty { return errorText }
-    if let summaryText, !summaryText.isEmpty { return summaryText }
-    return nil
   }
 
   @ViewBuilder private var contextMenuItems: some View {
@@ -120,21 +288,19 @@ struct BotDispatchCard: View {
         Label("Open session", image: .external)
       }
     }
-    if let sid = sessionId, let host = resolvedTargetHost {
+    if canDetachToRegularSession {
       Button {
-        detach(sessionId: sid, on: host)
+        confirmingDetach = true
       } label: {
-        Label("Detach to normal session", image: .unlink)
+        Label("Move to regular session", image: .unlink)
       }
-      .disabled(!host.state.isConnected || busy)
+      .disabled(!model.host.state.isConnected || isBusy)
     }
-    if status == .waitingHost || status == .failed {
-      Button {
-        retryRequest()
-      } label: {
-        Label("Retry now", image: .refresh)
+    if canRetry {
+      Button(action: retryRequest) {
+        Label(status == .waitingHost ? "Dispatch now" : "Retry", image: status == .waitingHost ? .play : .refresh)
       }
-      .disabled(!model.host.state.isConnected || busy)
+      .disabled(!model.host.state.isConnected || isBusy)
     }
     if status.isWorking || status == .waitingHost {
       Button(role: .destructive) {
@@ -143,7 +309,7 @@ struct BotDispatchCard: View {
         Label("Cancel request", image: .stopCircle)
       }
       .destructiveMenuIcon()
-      .disabled(!model.host.state.isConnected || busy)
+      .disabled(!model.host.state.isConnected || isBusy)
     }
   }
 
@@ -152,30 +318,47 @@ struct BotDispatchCard: View {
     app.open(SessionRef(hostId: targetHost.id, sessionId: sessionId), regular: sizeClass == .regular)
   }
 
-  private func detach(sessionId: String, on host: HostModel) {
-    busy = true
+  private func detach(sessionId: String) {
+    busyAction = .detach
+    actionError = nil
     Task {
-      let ok = await host.detachBotSession(sessionId)
-      busy = false
-      if ok {
-        app.toast = Toast(message: String(localized: "Moved to normal sessions")) {}
+      do {
+        let ok = try await model.host.detachBotSessionThrowing(sessionId)
+        if ok {
+          detachedLocally = true
+          app.toast = Toast(message: String(localized: "Moved to regular sessions")) {}
+        } else {
+          actionError = String(localized: "This session is no longer managed by the Bot.")
+        }
+      } catch {
+        actionError = model.host.words(for: error)
       }
+      busyAction = nil
     }
   }
 
   private func retryRequest() {
-    busy = true
+    busyAction = .retry
+    actionError = nil
     Task {
-      await model.host.retryPendingBotRequest(entry.requestId)
-      busy = false
+      do {
+        let updated = try await model.host.retryBotRequest(entry.requestId)
+        if updated.status == .failed, let err = updated.error, !err.isEmpty {
+          actionError = err
+        }
+      } catch {
+        actionError = model.host.words(for: error)
+      }
+      busyAction = nil
     }
   }
 
   private func cancelRequest() {
-    busy = true
+    busyAction = .cancel
+    actionError = nil
     Task {
       await model.host.cancelBotRequest(entry.requestId)
-      busy = false
+      busyAction = nil
     }
   }
 }

@@ -437,6 +437,189 @@ public struct BotChannelBindingPatch: Hashable, Sendable {
   }
 }
 
+/// Target authorization mode controlling which computers and projects a Bot may dispatch to.
+public enum BotTargetMode: Hashable, Sendable, Codable {
+  case local
+  case selected
+  case all
+  case other(String)
+
+  public var rawValue: String {
+    switch self {
+    case .local: "local"
+    case .selected: "selected"
+    case .all: "all"
+    case .other(let value): value
+    }
+  }
+
+  public init(rawValue: String) {
+    switch rawValue {
+    case "local": self = .local
+    case "selected": self = .selected
+    case "all": self = .all
+    default: self = .other(rawValue)
+    }
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let value = try decoder.singleValueContainer().decode(String.self)
+    self.init(rawValue: value)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
+  }
+}
+
+/// Per-computer project authorization granularity for explicit Bot host allowlists.
+public enum BotHostProjectMode: String, Codable, Hashable, Sendable {
+  case allProjects = "all_projects"
+  case selectedProjects = "selected_projects"
+
+  public init(from decoder: any Decoder) throws {
+    let value = try decoder.singleValueContainer().decode(String.self)
+    self = BotHostProjectMode(rawValue: value) ?? .selectedProjects
+  }
+}
+
+/// Policy applied when a Bot targets an unauthorized computer or project.
+public enum BotUnassignedTargetPolicy: Hashable, Sendable, Codable {
+  case ask
+  case deny
+  case other(String)
+
+  public var rawValue: String {
+    switch self {
+    case .ask: "ask"
+    case .deny: "deny"
+    case .other(let value): value
+    }
+  }
+
+  public init(rawValue: String) {
+    switch rawValue {
+    case "ask": self = .ask
+    case "deny": self = .deny
+    default: self = .other(rawValue)
+    }
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let value = try decoder.singleValueContainer().decode(String.self)
+    self.init(rawValue: value)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
+  }
+}
+
+/// Single authorized project entry under a Bot's explicit computer authorization record.
+public struct BotAuthorizedProject: Codable, Hashable, Sendable {
+  public var path: String
+  public var name: String?
+
+  public init(path: String, name: String? = nil) {
+    self.path = path
+    self.name = name
+  }
+}
+
+/// Explicit authorization record for one computer (`hostId == nil` refers to the local Home Host).
+public struct BotAuthorizedHost: Codable, Hashable, Sendable {
+  public var hostId: String?
+  public var hostName: String?
+  public var projectMode: BotHostProjectMode
+  public var projects: [BotAuthorizedProject]
+
+  enum CodingKeys: String, CodingKey {
+    case hostId, hostName, projectMode, projects
+  }
+
+  public init(
+    hostId: String? = nil, hostName: String? = nil, projectMode: BotHostProjectMode,
+    projects: [BotAuthorizedProject] = []
+  ) {
+    self.hostId = hostId
+    self.hostName = hostName
+    self.projectMode = projectMode
+    self.projects = projects
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    hostId = try c.decodeIfPresent(String.self, forKey: .hostId)
+    hostName = try c.decodeIfPresent(String.self, forKey: .hostName)
+    projectMode = try c.decodeIfPresent(BotHostProjectMode.self, forKey: .projectMode) ?? .selectedProjects
+    projects = try c.decodeIfPresent([BotAuthorizedProject].self, forKey: .projects) ?? []
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    if let hostId {
+      try c.encode(hostId, forKey: .hostId)
+    } else {
+      try c.encodeNil(forKey: .hostId)
+    }
+    try c.encodeIfPresent(hostName, forKey: .hostName)
+    try c.encode(projectMode, forKey: .projectMode)
+    try c.encode(projects, forKey: .projects)
+  }
+}
+
+/// Payload for `bots.dispatch` to start or queue a Bot work session on a local or paired computer.
+public struct BotDispatchParams: Hashable, Sendable {
+  public var botId: String
+  /// Nil encodes as JSON `null` to target the Bot's local Home Host.
+  public var targetHostId: String?
+  public var projectPath: String
+  public var title: String
+  public var prompt: String
+  public var agentId: String?
+  /// Outer nil omits `model` (inherits the Bot's configured model); `.some(nil)` encodes JSON `null`.
+  public var model: String??
+  public var worktree: Bool?
+  public var sourceSessionId: String?
+  /// Outer nil omits `sourceHostId`; `.some(nil)` encodes JSON `null`.
+  public var sourceHostId: String??
+
+  public init(
+    botId: String, targetHostId: String? = nil, projectPath: String, title: String, prompt: String,
+    agentId: String? = nil, model: String?? = nil, worktree: Bool? = nil, sourceSessionId: String? = nil,
+    sourceHostId: String?? = nil
+  ) {
+    self.botId = botId
+    self.targetHostId = targetHostId
+    self.projectPath = projectPath
+    self.title = title
+    self.prompt = prompt
+    self.agentId = agentId
+    self.model = model
+    self.worktree = worktree
+    self.sourceSessionId = sourceSessionId
+    self.sourceHostId = sourceHostId
+  }
+
+  public var json: JSONValue {
+    var obj: JSONObject = [
+      "botId": .string(botId),
+      "targetHostId": targetHostId.map(JSONValue.string) ?? .null,
+      "projectPath": .string(projectPath),
+      "title": .string(title),
+      "prompt": .string(prompt),
+    ]
+    if let agentId { obj["agentId"] = .string(agentId) }
+    if let model { obj["model"] = model.map(JSONValue.string) ?? .null }
+    if let worktree { obj["worktree"] = .bool(worktree) }
+    if let sourceSessionId { obj["sourceSessionId"] = .string(sourceSessionId) }
+    if let sourceHostId { obj["sourceHostId"] = sourceHostId.map(JSONValue.string) ?? .null }
+    return .object(obj)
+  }
+}
+
 /// Single managed project target; nil `hostId` refers to the Bot's local Home Host.
 public struct BotTargetRef: Codable, Hashable, Sendable {
   public var hostId: String?
@@ -489,6 +672,12 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   public var agentId: String
   public var model: String?
   public var effort: String?
+  /// Explicit computer and project allowlist sent by newer hosts (source of truth when present).
+  public var authorizedHosts: [BotAuthorizedHost]?
+  /// Policy when targeting an unauthorized computer or project.
+  public var unassignedTargetPolicy: BotUnassignedTargetPolicy?
+  /// Legacy target scope mode kept synced for backward compatibility.
+  public var targetMode: BotTargetMode?
   public var targets: [BotTargetRef]
   public var scope: PermissionScope
   public var limits: BotLimits
@@ -510,7 +699,9 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   public init(
     id: String, name: String, handle: String, description: String = "",
     avatar: BotAvatar = .preset(preset: .architect, palette: .fox), agentId: String = "claude-code",
-    model: String? = nil, effort: String? = nil, targets: [BotTargetRef] = [],
+    model: String? = nil, effort: String? = nil, authorizedHosts: [BotAuthorizedHost]? = nil,
+    unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
+    targets: [BotTargetRef] = [],
     scope: PermissionScope = .standard, limits: BotLimits = .standard, channels: BotChannelsConfig? = nil,
     paused: Bool = false, mainSessionId: String? = nil, createdAt: Double = 0, updatedAt: Double = 0,
     roleMarkdown: String = "", status: BotStatus = .idle, activeCount: Int = 0, needsYouCount: Int = 0,
@@ -524,6 +715,9 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     self.agentId = agentId
     self.model = model
     self.effort = effort
+    self.authorizedHosts = authorizedHosts
+    self.unassignedTargetPolicy = unassignedTargetPolicy
+    self.targetMode = targetMode
     self.targets = targets
     self.scope = scope
     self.limits = limits
@@ -552,6 +746,9 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? "claude-code"
     model = try c.decodeIfPresent(String.self, forKey: .model)
     effort = try c.decodeIfPresent(String.self, forKey: .effort)
+    authorizedHosts = try c.decodeIfPresent([BotAuthorizedHost].self, forKey: .authorizedHosts)
+    unassignedTargetPolicy = try c.decodeIfPresent(BotUnassignedTargetPolicy.self, forKey: .unassignedTargetPolicy)
+    targetMode = try c.decodeIfPresent(BotTargetMode.self, forKey: .targetMode)
     targets = try c.decodeIfPresent([BotTargetRef].self, forKey: .targets) ?? []
     scope = try c.decodeIfPresent(PermissionScope.self, forKey: .scope) ?? .standard
     limits = try c.decodeIfPresent(BotLimits.self, forKey: .limits) ?? .standard
@@ -617,6 +814,9 @@ public struct BotDraft: Codable, Hashable, Sendable {
   public var agentId: String
   public var model: String?
   public var effort: String?
+  public var authorizedHosts: [BotAuthorizedHost]?
+  public var unassignedTargetPolicy: BotUnassignedTargetPolicy?
+  public var targetMode: BotTargetMode?
   public var targets: [BotTargetRef]?
   public var scope: PermissionScope?
   public var limits: BotLimits?
@@ -626,8 +826,9 @@ public struct BotDraft: Codable, Hashable, Sendable {
   public init(
     name: String, handle: String? = nil, description: String? = nil, avatar: BotAvatar? = nil,
     agentId: String = "claude-code", model: String? = nil, effort: String? = nil,
-    targets: [BotTargetRef]? = nil, scope: PermissionScope? = nil, limits: BotLimits? = nil,
-    channels: BotChannelsConfig? = nil, roleMarkdown: String? = nil
+    authorizedHosts: [BotAuthorizedHost]? = nil, unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil,
+    targetMode: BotTargetMode? = nil, targets: [BotTargetRef]? = nil, scope: PermissionScope? = nil,
+    limits: BotLimits? = nil, channels: BotChannelsConfig? = nil, roleMarkdown: String? = nil
   ) {
     self.name = name
     self.handle = handle
@@ -636,6 +837,9 @@ public struct BotDraft: Codable, Hashable, Sendable {
     self.agentId = agentId
     self.model = model
     self.effort = effort
+    self.authorizedHosts = authorizedHosts
+    self.unassignedTargetPolicy = unassignedTargetPolicy
+    self.targetMode = targetMode
     self.targets = targets
     self.scope = scope
     self.limits = limits
@@ -644,7 +848,7 @@ public struct BotDraft: Codable, Hashable, Sendable {
   }
 }
 
-/// 通过 `bots.update` 增量修改已有 Bot 的请求载荷（全部字段可选，支持显式清空 model / effort）。
+/// Partial update payload for `bots.update` supporting explicit null clearing for model and effort.
 public struct BotChanges: Codable, Hashable, Sendable {
   public var name: String?
   public var handle: String?
@@ -653,10 +857,13 @@ public struct BotChanges: Codable, Hashable, Sendable {
   public var agentId: String?
   public var model: String?
   public var effort: String?
-  /// 为 true 时在编码中显式输出 `"model": null`，用于恢复默认模型。
+  /// When true, explicitly encodes `"model": null` to reset to the agent default.
   public var clearModel: Bool
-  /// 为 true 时在编码中显式输出 `"effort": null`，用于恢复默认思考档位。
+  /// When true, explicitly encodes `"effort": null` to reset to the default effort level.
   public var clearEffort: Bool
+  public var authorizedHosts: [BotAuthorizedHost]?
+  public var unassignedTargetPolicy: BotUnassignedTargetPolicy?
+  public var targetMode: BotTargetMode?
   public var targets: [BotTargetRef]?
   public var scope: PermissionScope?
   public var limits: BotLimits?
@@ -665,14 +872,16 @@ public struct BotChanges: Codable, Hashable, Sendable {
   public var paused: Bool?
 
   enum CodingKeys: String, CodingKey {
-    case name, handle, description, avatar, agentId, model, effort, targets, scope, limits, channels, roleMarkdown,
-      paused
+    case name, handle, description, avatar, agentId, model, effort, authorizedHosts, unassignedTargetPolicy,
+      targetMode, targets, scope, limits, channels, roleMarkdown, paused
   }
 
   public init(
     name: String? = nil, handle: String? = nil, description: String? = nil, avatar: BotAvatar? = nil,
     agentId: String? = nil, model: String? = nil, effort: String? = nil, clearModel: Bool = false,
-    clearEffort: Bool = false, targets: [BotTargetRef]? = nil, scope: PermissionScope? = nil,
+    clearEffort: Bool = false, authorizedHosts: [BotAuthorizedHost]? = nil,
+    unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
+    targets: [BotTargetRef]? = nil, scope: PermissionScope? = nil,
     limits: BotLimits? = nil, channels: BotChannelsConfig? = nil, roleMarkdown: String? = nil, paused: Bool? = nil
   ) {
     self.name = name
@@ -684,6 +893,9 @@ public struct BotChanges: Codable, Hashable, Sendable {
     self.effort = effort
     self.clearModel = clearModel
     self.clearEffort = clearEffort
+    self.authorizedHosts = authorizedHosts
+    self.unassignedTargetPolicy = unassignedTargetPolicy
+    self.targetMode = targetMode
     self.targets = targets
     self.scope = scope
     self.limits = limits
@@ -703,6 +915,9 @@ public struct BotChanges: Codable, Hashable, Sendable {
     effort = try c.decodeIfPresent(String.self, forKey: .effort)
     clearModel = (try? c.decodeNil(forKey: .model)) == true && model == nil
     clearEffort = (try? c.decodeNil(forKey: .effort)) == true && effort == nil
+    authorizedHosts = try c.decodeIfPresent([BotAuthorizedHost].self, forKey: .authorizedHosts)
+    unassignedTargetPolicy = try c.decodeIfPresent(BotUnassignedTargetPolicy.self, forKey: .unassignedTargetPolicy)
+    targetMode = try c.decodeIfPresent(BotTargetMode.self, forKey: .targetMode)
     targets = try c.decodeIfPresent([BotTargetRef].self, forKey: .targets)
     scope = try c.decodeIfPresent(PermissionScope.self, forKey: .scope)
     limits = try c.decodeIfPresent(BotLimits.self, forKey: .limits)
@@ -728,6 +943,9 @@ public struct BotChanges: Codable, Hashable, Sendable {
     } else {
       try c.encodeIfPresent(effort, forKey: .effort)
     }
+    try c.encodeIfPresent(authorizedHosts, forKey: .authorizedHosts)
+    try c.encodeIfPresent(unassignedTargetPolicy, forKey: .unassignedTargetPolicy)
+    try c.encodeIfPresent(targetMode, forKey: .targetMode)
     try c.encodeIfPresent(targets, forKey: .targets)
     try c.encodeIfPresent(scope, forKey: .scope)
     try c.encodeIfPresent(limits, forKey: .limits)

@@ -1453,6 +1453,16 @@
         }
       }
     },
+    "%@ is offline. This dispatch will queue locally on %@ until it comes back online.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 已离线。该派发将先保存在 %2$@ 本地，待其重新上线后执行。"
+          }
+        }
+      }
+    },
     "%@ is offline: its artifacts are this iPhone's copy from %@ and open once it is back. Published pages still open in Safari from their link.": {
       "localizations": {
         "zh-Hans": {
@@ -2175,6 +2185,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "全年限额的 %@"
+          }
+        }
+      }
+    },
+    "%@ offline": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已离线"
           }
         }
       }
@@ -6681,6 +6701,16 @@
         }
       }
     },
+    "%lld working": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个执行中"
+          }
+        }
+      }
+    },
     "%lld · read only": {
       "localizations": {
         "zh-Hans": {
@@ -6741,6 +6771,16 @@
         }
       }
     },
+    "%lld/%lld today": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日 %1$lld/%2$lld"
+          }
+        }
+      }
+    },
     "%lldd": {
       "localizations": {
         "zh-Hans": {
@@ -6767,6 +6807,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lldm"
+          }
+        }
+      }
+    },
+    "%lldm limit": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 分钟超时"
           }
         }
       }
@@ -6923,6 +6973,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "0 9 * * 1-5"
+          }
+        }
+      }
+    },
+    "0 computers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 台电脑"
+          }
+        }
+      }
+    },
+    "0 projects": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 个项目"
           }
         }
       }
@@ -9077,12 +9147,32 @@
         }
       }
     },
+    "Agent & model": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 与模型"
+          }
+        }
+      }
+    },
     "Agent Plugins": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "Agent Plugins"
+          }
+        }
+      }
+    },
+    "Agent default": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随 Agent 默认"
           }
         }
       }
@@ -10157,6 +10247,16 @@
         }
       }
     },
+    "Approvals always stay inside Kettu.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限审批始终仅在 Kettu 内完成。"
+          }
+        }
+      }
+    },
     "Approvals, running progress, finished turns and limits": {
       "localizations": {
         "zh-Hans": {
@@ -10759,6 +10859,26 @@
         }
       }
     },
+    "Authorize": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去授权"
+          }
+        }
+      }
+    },
+    "Authorize at least one project on this computer or a paired remote computer before dispatching a work session.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "派发工作会话前，请先在本机或已配对的远端电脑上至少授权一个项目。"
+          }
+        }
+      }
+    },
     "Auto": {
       "localizations": {
         "zh-Hans": {
@@ -11269,12 +11389,32 @@
         }
       }
     },
+    "Bot default (%@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 默认（%@）"
+          }
+        }
+      }
+    },
     "Bot details & work": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "Bot 详情与工作"
+          }
+        }
+      }
+    },
+    "Bot is paused": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 已暂停"
           }
         }
       }
@@ -16375,6 +16515,16 @@
         }
       }
     },
+    "Daily dispatch limit reached": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已达今日派发上限"
+          }
+        }
+      }
+    },
     "Danger zone": {
       "localizations": {
         "zh-Hans": {
@@ -16551,6 +16701,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "默认：%@"
+          }
+        }
+      }
+    },
+    "Defaults to first line of instructions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留空则默认取指令首行"
           }
         }
       }
@@ -16861,6 +17021,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "描述一个任务…"
+          }
+        }
+      }
+    },
+    "Describe what this work session should do…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "描述这条工作会话要完成的具体任务…"
           }
         }
       }
@@ -17413,6 +17583,56 @@
           "stringUnit": {
             "state": "translated",
             "value": "即将收起"
+          }
+        }
+      }
+    },
+    "Dispatch": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "派发"
+          }
+        }
+      }
+    },
+    "Dispatch failed. Check the target computer and try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "派发失败，请检查目标电脑状态后重试。"
+          }
+        }
+      }
+    },
+    "Dispatch now": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即派发"
+          }
+        }
+      }
+    },
+    "Dispatch work session": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "派发工作会话"
+          }
+        }
+      }
+    },
+    "Dispatched to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已派发至 %@"
           }
         }
       }
@@ -18083,6 +18303,26 @@
         }
       }
     },
+    "Edit & run commands": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读写项目文件并执行命令"
+          }
+        }
+      }
+    },
+    "Edit Bot": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑 Bot"
+          }
+        }
+      }
+    },
     "Edit and run commands": {
       "localizations": {
         "zh-Hans": {
@@ -18113,6 +18353,16 @@
         }
       }
     },
+    "Edit files and run builds or tests; sensitive actions still ask for approval.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许编辑代码并运行构建或测试命令；敏感操作仍需手动审批。"
+          }
+        }
+      }
+    },
     "Edit memory": {
       "localizations": {
         "zh-Hans": {
@@ -18129,6 +18379,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "编辑资料"
+          }
+        }
+      }
+    },
+    "Edit project files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读写项目文件"
           }
         }
       }
@@ -22153,6 +22413,16 @@
         }
       }
     },
+    "Inspect code, diffs, and logs without modifying project files.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅读取代码、变更与日志，不能修改项目文件。"
+          }
+        }
+      }
+    },
     "Install": {
       "localizations": {
         "zh-Hans": {
@@ -22709,6 +22979,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "YAML 格式有误"
+          }
+        }
+      }
+    },
+    "Isolate in git worktree": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在独立 Git Worktree 中隔离执行"
           }
         }
       }
@@ -25809,6 +26089,16 @@
         }
       }
     },
+    "Loading authorized projects…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载已授权项目…"
+          }
+        }
+      }
+    },
     "Loading earlier turns…": {
       "localizations": {
         "zh-Hans": {
@@ -26311,6 +26601,16 @@
         }
       }
     },
+    "Manage authorized projects": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理已授权项目"
+          }
+        }
+      }
+    },
     "Manage devices on kettu.sh": {
       "localizations": {
         "zh-Hans": {
@@ -26443,6 +26743,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "市场请求"
+          }
+        }
+      }
+    },
+    "Max %lld concurrent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "并发上限 %lld"
           }
         }
       }
@@ -26849,6 +27159,16 @@
         }
       }
     },
+    "Modify files inside authorized projects; shell commands stay disabled.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许在已授权项目内修改文件，禁止运行终端命令。"
+          }
+        }
+      }
+    },
     "Mondays at %@": {
       "localizations": {
         "zh-Hans": {
@@ -27009,6 +27329,26 @@
         }
       }
     },
+    "Move to regular session": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转为普通会话"
+          }
+        }
+      }
+    },
+    "Move to regular session?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转为普通会话？"
+          }
+        }
+      }
+    },
     "Moved": {
       "localizations": {
         "zh-Hans": {
@@ -27020,6 +27360,16 @@
       }
     },
     "Moved to normal sessions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已转为普通会话"
+          }
+        }
+      }
+    },
+    "Moved to regular sessions": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
@@ -27899,6 +28249,16 @@
         }
       }
     },
+    "No authorized projects available": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无已授权的项目"
+          }
+        }
+      }
+    },
     "No calls in this time.": {
       "localizations": {
         "zh-Hans": {
@@ -28379,6 +28739,16 @@
         }
       }
     },
+    "No projects authorized on this computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此电脑上尚未授权任何项目"
+          }
+        }
+      }
+    },
     "No projects on this computer yet.": {
       "localizations": {
         "zh-Hans": {
@@ -28435,6 +28805,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有远程仓库"
+          }
+        }
+      }
+    },
+    "No remote computers are authorized for this Bot yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该 Bot 尚未授权任何远端电脑。"
           }
         }
       }
@@ -29903,6 +30283,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "离线 · %@"
+          }
+        }
+      }
+    },
+    "Offline · Queues locally": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线 · 将本地排队"
           }
         }
       }
@@ -31957,6 +32347,16 @@
         }
       }
     },
+    "Paired remote computers not authorized yet: %@%@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另有未授权的已配对远端电脑：%1$@%2$@"
+          }
+        }
+      }
+    },
     "Pairing code": {
       "localizations": {
         "zh-Hans": {
@@ -32183,6 +32583,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "每个活跃小时"
+          }
+        }
+      }
+    },
+    "Permission ceiling": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限上限"
           }
         }
       }
@@ -33991,12 +34401,32 @@
         }
       }
     },
+    "Queue offline": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加入离线待派发"
+          }
+        }
+      }
+    },
     "Queued": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "排队中"
+          }
+        }
+      }
+    },
+    "Queued for %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入 %@ 排队"
           }
         }
       }
@@ -34011,12 +34441,32 @@
         }
       }
     },
+    "Queued until %@ is online": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已暂存，等待 %@ 上线"
+          }
+        }
+      }
+    },
     "Quick": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "快速"
+          }
+        }
+      }
+    },
+    "Quick dispatch": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速派发"
           }
         }
       }
@@ -35767,6 +36217,16 @@
         }
       }
     },
+    "Removes Bot ownership and moves this session into your regular project list.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解除该会话的 Bot 关联，并将其移回所属项目的普通会话列表中。"
+          }
+        }
+      }
+    },
     "Removes every device and makes new keys. This %@ has to pair again.": {
       "localizations": {
         "zh-Hans": {
@@ -36567,6 +37027,16 @@
         }
       }
     },
+    "Resume this Bot before dispatching a new work session.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先恢复该 Bot，再派发新的工作会话。"
+          }
+        }
+      }
+    },
     "Retention": {
       "localizations": {
         "zh-Hans": {
@@ -37009,6 +37479,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "由智能体运行"
+          }
+        }
+      }
+    },
+    "Run changes on a separate branch without touching the main checkout": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在独立分支中执行改动，不影响当前主工作区"
           }
         }
       }
@@ -37641,6 +38121,26 @@
         }
       }
     },
+    "Saved locally on %@. Confirm or dispatch once %@ is back online.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存在 %1$@ 本地待办中，待 %2$@ 重新上线后即可确认派发。"
+          }
+        }
+      }
+    },
+    "Saved locally on %@. Dispatch once %@ is back online.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存在 %1$@ 本地待办中，待 %2$@ 重新上线后派发。"
+          }
+        }
+      }
+    },
     "Saved sessions": {
       "localizations": {
         "zh-Hans": {
@@ -38261,6 +38761,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "发送 %1$lld 条给 %2$@"
+          }
+        }
+      }
+    },
+    "Send a message to %@ or use Quick dispatch to start a scoped project session.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直接给 %@ 发消息，或使用「快速派发」在受管项目中启动工作会话。"
           }
         }
       }
@@ -42321,6 +42831,16 @@
         }
       }
     },
+    "Target computer & project": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标电脑与项目"
+          }
+        }
+      }
+    },
     "Task": {
       "localizations": {
         "zh-Hans": {
@@ -42377,6 +42897,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "需求面板"
+          }
+        }
+      }
+    },
+    "Task title (optional)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务标题（可选）"
           }
         }
       }
@@ -44671,6 +45201,16 @@
         }
       }
     },
+    "This Bot has already used %lld/%lld dispatches today.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该 Bot 今日已使用 %1$lld/%2$lld 次派发额度。"
+          }
+        }
+      }
+    },
     "This Bot is paused. Resume it to let it dispatch new work.": {
       "localizations": {
         "zh-Hans": {
@@ -45647,6 +46187,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这个会话已归档，不再接收消息。"
+          }
+        }
+      }
+    },
+    "This session is no longer managed by the Bot.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该会话已不再由 Bot 托管。"
           }
         }
       }
@@ -48027,6 +48577,16 @@
         }
       }
     },
+    "Use Bot default": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随 Bot 默认配置"
+          }
+        }
+      }
+    },
     "Use Kettu’s MCP servers in %@": {
       "localizations": {
         "zh-Hans": {
@@ -49403,6 +49963,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "监控对象"
+          }
+        }
+      }
+    },
+    "Web access off": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "禁用联网"
+          }
+        }
+      }
+    },
+    "Web access on": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许联网"
           }
         }
       }

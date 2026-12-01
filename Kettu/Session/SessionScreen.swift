@@ -223,6 +223,7 @@ struct SessionScreen: View {
             host: model.host,
             activeBadgeCount: botHeader.activeBadgeCount,
             onOpenInfo: botHeader.onOpenInfo,
+            onQuickDispatch: botHeader.onQuickDispatch,
             onOpenProjects: botHeader.onOpenProjects,
             onEditBot: botHeader.onEditBot,
             onTogglePause: botHeader.onTogglePause,
@@ -1435,11 +1436,11 @@ struct SessionScreen: View {
             app.open(BotRef(hostId: model.host.id, botId: botId))
           }
         }
-        row(Text("Detach to normal session"), .unlink) {
+        row(Text("Move to regular session"), .unlink) {
           Task {
             let ok = await model.host.detachBotSession(summary.id)
             if ok {
-              toast = MarketToast(text: String(localized: "Moved to normal sessions"), ok: true)
+              toast = MarketToast(text: String(localized: "Moved to regular sessions"), ok: true)
             }
           }
         }

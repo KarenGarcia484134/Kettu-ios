@@ -30,6 +30,7 @@ struct BotChatView: View {
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
 
   @State private var workbenchTab: BotWorkbenchSheet.Tab?
+  @State private var quickDispatchOpen = false
   @State private var projectsOpen = false
   @State private var editorOpen = false
   @State private var asks = PendingAsks()
@@ -147,6 +148,7 @@ struct BotChatView: View {
               waitingCount: waitingWorkItems.count,
               activeWorkRequest: activeWorkRequest,
               onOpenInfo: { workbenchTab = .work },
+              onQuickDispatch: { quickDispatchOpen = true },
               onOpenProjects: { projectsOpen = true },
               onOpenActiveWork: { openActiveWork() },
               onTogglePause: { host.setBotPaused(bot.id, paused: !bot.paused) },
@@ -177,6 +179,18 @@ struct BotChatView: View {
           onDeleted: { dismiss() },
           onResetMain: { updated in activeSessionId = updated.mainSessionId }
         )
+      }
+    }
+    .sheet(isPresented: $quickDispatchOpen) {
+      if let bot {
+        BotQuickDispatchSheet(host: host, bot: bot) { request in
+          let place = request.projectName.isEmpty ? request.targetHostName : request.projectName
+          let message =
+            request.status == .queued
+            ? String(localized: "Queued for \(place)")
+            : String(localized: "Dispatched to \(place)")
+          app.toast = Toast(message: message) {}
+        }
       }
     }
     .sheet(isPresented: $projectsOpen) {
@@ -327,6 +341,7 @@ struct BotChatView: View {
           host: host,
           activeBadgeCount: max(bot.activeCount, waitingWorkItems.count),
           onOpenInfo: { workbenchTab = .work },
+          onQuickDispatch: { quickDispatchOpen = true },
           onOpenProjects: { projectsOpen = true },
           onEditBot: { editorOpen = true },
           onTogglePause: { host.setBotPaused(bot.id, paused: !bot.paused) },
@@ -428,6 +443,15 @@ struct BotChatView: View {
         HStack(spacing: 6) {
           Menu {
             Button {
+              quickDispatchOpen = true
+            } label: {
+              Label {
+                Text("Quick dispatch")
+              } icon: {
+                Image(icon: .bolt)
+              }
+            }
+            Button {
               projectsOpen = true
             } label: {
               Label {
@@ -463,6 +487,17 @@ struct BotChatView: View {
           .disabled(!connected)
           .opacity(connected ? 1 : 0.38)
           .accessibilityLabel("More actions")
+
+          Button {
+            quickDispatchOpen = true
+          } label: {
+            BotQuickDispatchChip()
+          }
+          .buttonStyle(ComposerChipStyle(filled: true))
+          .layoutPriority(1)
+          .disabled(!connected)
+          .opacity(connected ? 1 : 0.38)
+          .accessibilityLabel(Text("Quick dispatch"))
 
           Spacer(minLength: 0)
 
@@ -781,11 +816,37 @@ struct BotChatHeaderContext {
   let waitingCount: Int
   let activeWorkRequest: BotRequest?
   let onOpenInfo: () -> Void
+  let onQuickDispatch: () -> Void
   let onOpenProjects: () -> Void
   let onOpenActiveWork: () -> Void
   let onTogglePause: () -> Void
   let onArchiveDone: () -> Void
   let onEditBot: () -> Void
+}
+
+/// Adaptive composer chip label for opening the Bot quick-dispatch sheet without crowding narrow widths.
+struct BotQuickDispatchChip: View {
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 5) {
+        Image(icon: .bolt)
+          .font(Typography.icon(15, .medium))
+        Text("Quick dispatch")
+          .fontWeight(.medium)
+          .fixedSize()
+      }
+      HStack(spacing: 4) {
+        Image(icon: .bolt)
+          .font(Typography.icon(15, .medium))
+        Text("Dispatch")
+          .fontWeight(.medium)
+          .fixedSize()
+      }
+      Image(icon: .bolt)
+        .font(Typography.icon(16, .medium))
+    }
+    .foregroundStyle(Palette.ink)
+  }
 }
 
 /// Single-line live status strip floating above the composer while a Bot work session is active.
@@ -871,6 +932,7 @@ struct BotNavTrailingActions: View {
   let host: HostModel
   let activeBadgeCount: Int
   let onOpenInfo: () -> Void
+  var onQuickDispatch: (() -> Void)? = nil
   var onOpenProjects: (() -> Void)? = nil
   var onEditBot: (() -> Void)? = nil
   let onTogglePause: () -> Void
@@ -897,6 +959,12 @@ struct BotNavTrailingActions: View {
       .accessibilityLabel(Text("Bot workbench"))
 
       Menu {
+        if let onQuickDispatch {
+          Button(action: onQuickDispatch) {
+            Label("Quick dispatch", image: .bolt)
+          }
+          .disabled(!host.state.isConnected)
+        }
         Button(action: onOpenInfo) {
           Label("Workbench", image: .panel)
         }

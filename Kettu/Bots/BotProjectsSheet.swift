@@ -22,11 +22,12 @@ struct BotProjectsSheet: View {
 
   @State private var anyProject: Bool
   @State private var selectedKeys: Set<TargetKey>
+  @State private var hydratedAllProjectHosts = false
   @State private var saving = false
   @State private var errorMessage: String?
 
   private struct TargetKey: Hashable {
-    /// nil 表示当前 Bot 的 Home Host。
+    /// Nil refers to the Bot's local Home Host.
     let hostId: String?
     let projectPath: String
   }
@@ -44,11 +45,23 @@ struct BotProjectsSheet: View {
     self.host = host
     self.mode = .live(bot: bot)
     self.onMentionProject = onMentionProject
-    let initial = bot.targets
-    _anyProject = State(initialValue: initial.isEmpty)
-    _selectedKeys = State(
-      initialValue: Set(initial.map { Self.key(for: $0, homeHostId: host.id) })
-    )
+    if let authorizedHosts = bot.authorizedHosts {
+      let initialKeys: Set<TargetKey> = Set(
+        authorizedHosts.flatMap { entry -> [TargetKey] in
+          guard entry.projectMode == .selectedProjects else { return [] }
+          let normalizedHost = BotTargetAuthorization.normalizeHostId(entry.hostId, homeHostId: host.id)
+          return entry.projects.map { TargetKey(hostId: normalizedHost, projectPath: $0.path) }
+        }
+      )
+      _anyProject = State(initialValue: false)
+      _selectedKeys = State(initialValue: initialKeys)
+    } else {
+      let initial = bot.targets
+      _anyProject = State(initialValue: initial.isEmpty && bot.targetMode != .selected)
+      _selectedKeys = State(
+        initialValue: Set(initial.map { Self.key(for: $0, homeHostId: host.id) })
+      )
+    }
   }
 
   init(host: HostModel, selected: [BotTargetRef], onApply: @escaping ([BotTargetRef]) -> Void) {
@@ -78,7 +91,8 @@ struct BotProjectsSheet: View {
 
     if !host.botTargets.isEmpty {
       for target in host.botTargets {
-        let normalizedHostId: String? = (target.isSelf || target.hostId == nil || target.hostId == host.id)
+        let normalizedHostId: String? =
+          (target.isSelf || target.hostId == nil || target.hostId == host.id)
           ? nil : target.hostId
         let id = normalizedHostId ?? "__self__"
         guard seenHosts.insert(id).inserted else { continue }
@@ -226,6 +240,7 @@ struct BotProjectsSheet: View {
       if host.state.isConnected {
         await host.refreshBotTargets()
       }
+      hydrateAllProjectsSelectionsIfNeeded()
     }
   }
 
@@ -448,7 +463,8 @@ struct BotProjectsSheet: View {
         nameMap[TargetKey(hostId: section.hostId, projectPath: project.path)] = project.name
       }
     }
-    return selectedKeys
+    return
+      selectedKeys
       .sorted { lhs, rhs in
         if lhs.hostId != rhs.hostId { return (lhs.hostId ?? "") < (rhs.hostId ?? "") }
         return lhs.projectPath < rhs.projectPath
@@ -462,6 +478,61 @@ struct BotProjectsSheet: View {
       }
   }
 
+  private func hydrateAllProjectsSelectionsIfNeeded() {
+    guard !hydratedAllProjectHosts, let bot = liveBot, let authorizedHosts = bot.authorizedHosts else { return }
+    hydratedAllProjectHosts = true
+    let allProjectHostIds = Set(
+      authorizedHosts
+        .filter { $0.projectMode == .allProjects }
+        .map { BotTargetAuthorization.normalizeHostId($0.hostId, homeHostId: host.id) ?? "__self__" }
+    )
+    guard !allProjectHostIds.isEmpty else { return }
+    if !sections.isEmpty && sections.allSatisfy({ allProjectHostIds.contains($0.id) }) {
+      anyProject = true
+      return
+    }
+    for section in sections where allProjectHostIds.contains(section.id) {
+      for project in section.projects {
+        selectedKeys.insert(TargetKey(hostId: section.hostId, projectPath: project.path))
+      }
+    }
+  }
+
+  private func resolvedAuthorizedHosts() -> [BotAuthorizedHost] {
+    if anyProject {
+      return sections.map { section in
+        BotAuthorizedHost(
+          hostId: section.hostId,
+          hostName: section.name,
+          projectMode: .allProjects,
+          projects: []
+        )
+      }
+    }
+    var result: [BotAuthorizedHost] = []
+    for section in sections {
+      let picked = section.projects.filter {
+        selectedKeys.contains(TargetKey(hostId: section.hostId, projectPath: $0.path))
+      }
+      guard !picked.isEmpty else { continue }
+      let mode: BotHostProjectMode =
+        (!section.projects.isEmpty && picked.count == section.projects.count)
+        ? .allProjects
+        : .selectedProjects
+      result.append(
+        BotAuthorizedHost(
+          hostId: section.hostId,
+          hostName: section.name,
+          projectMode: mode,
+          projects: mode == .allProjects
+            ? []
+            : picked.map { BotAuthorizedProject(path: $0.path, name: $0.name) }
+        )
+      )
+    }
+    return result
+  }
+
   private func save() {
     let targets = resolvedTargets()
     switch mode {
@@ -471,9 +542,15 @@ struct BotProjectsSheet: View {
     case .live(let bot):
       saving = true
       errorMessage = nil
+      let changes: BotChanges =
+        if (host.bot(bot.id) ?? bot).authorizedHosts != nil {
+          BotChanges(authorizedHosts: resolvedAuthorizedHosts())
+        } else {
+          BotChanges(targets: targets)
+        }
       Task {
         do {
-          _ = try await host.updateBot(bot.id, changes: BotChanges(targets: targets))
+          _ = try await host.updateBot(bot.id, changes: changes)
           dismiss()
         } catch {
           errorMessage = host.words(for: error)

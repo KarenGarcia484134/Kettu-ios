@@ -177,7 +177,8 @@ struct BotChannelPill: View {
       BotChannelMicroTag(channel: channel)
     } else {
       let label = channel.badgeLabel(locale: WorkflowLocale.code)
-      let style = channel.state == .error
+      let style =
+        channel.state == .error
         ? (ink: Palette.danger, tint: Palette.dangerTint)
         : BotChannelTone.style(for: channel.channelKey)
       HStack(spacing: 4) {
@@ -347,7 +348,9 @@ enum BotDisplay {
   }
 
   /// 生成联系人行第 2 行的最新状态摘要（优先待审批 > 运行中 > 等主机 > 最新完成 > 暂停 > 描述）。
-  static func contactSubtitle(for bot: BotView, requests: [BotRequest]) -> (prefix: String?, text: String, attention: Bool) {
+  static func contactSubtitle(for bot: BotView, requests: [BotRequest]) -> (
+    prefix: String?, text: String, attention: Bool
+  ) {
     let sorted = requests.filter { $0.archivedAt == nil }.sorted { $0.updatedAt > $1.updatedAt }
     if let waiting = sorted.first(where: { $0.status == .waitingUser }) {
       let detail = waiting.projectName.isEmpty ? waiting.title : "\(waiting.projectName) · \(waiting.title)"
@@ -389,7 +392,9 @@ enum BotDisplay {
 
   /// Builds line 3's managed projects summary (e.g. `MacBook Pro` with `habit-tracker, habits-ios` or `Any project`).
   @MainActor
-  static func managedProjectsSummary(for bot: BotView, host: HostModel) -> (hostName: String, projectsText: String, isAny: Bool) {
+  static func managedProjectsSummary(for bot: BotView, host: HostModel) -> (
+    hostName: String, projectsText: String, isAny: Bool
+  ) {
     let hostName = host.displayName
     guard !bot.targets.isEmpty else {
       return (hostName, String(localized: "Any project"), true)
@@ -426,13 +431,107 @@ enum BotDisplay {
     count == 1 ? "1 \(singular)" : "\(count) \(plural)"
   }
 
-  /// 输入框左下受管项目芯片文案（`Any project` 或 `N projects`）。
+  /// Compact managed scope label shown in the composer tray and Bot header.
   static func projectsChipText(for bot: BotView) -> String {
+    if let authorizedHosts = bot.authorizedHosts {
+      if authorizedHosts.isEmpty {
+        return String(localized: "0 computers")
+      }
+      if authorizedHosts.count == 1, authorizedHosts[0].hostId == nil, authorizedHosts[0].projectMode == .allProjects {
+        return String(localized: "This computer")
+      }
+      let hasAllProjectsHost = authorizedHosts.contains { $0.projectMode == .allProjects }
+      if hasAllProjectsHost {
+        return pluralized(authorizedHosts.count, singular: "computer", plural: "computers")
+      }
+      let totalProjects = authorizedHosts.reduce(0) { $0 + $1.projects.count }
+      return pluralized(totalProjects, singular: "project", plural: "projects")
+    }
+    if bot.targetMode == .local {
+      return String(localized: "This computer")
+    }
+    if bot.targetMode == .selected, bot.targets.isEmpty {
+      return String(localized: "0 projects")
+    }
     let count = bot.targets.count
     if count == 0 {
       return String(localized: "Any project")
     }
     return pluralized(count, singular: "project", plural: "projects")
+  }
+
+  /// Combines `host.botTargets` with locally cached `app.hosts` so local and paired remote hosts
+  /// stay inspectable even before `bots.listTargets` finishes or on older host builds.
+  @MainActor
+  static func allDiscoveredTargets(for host: HostModel, app: AppModel) -> [BotHostTarget] {
+    var result: [BotHostTarget] = []
+    var seen: Set<String> = []
+
+    for target in host.botTargets {
+      let normalizedId: String? =
+        (target.isSelf || target.hostId == nil || target.hostId == host.id) ? nil : target.hostId
+      let key = normalizedId ?? "__self__"
+      guard seen.insert(key).inserted else { continue }
+      var projects = target.projects
+      if projects.isEmpty, normalizedId == nil {
+        projects = host.projects.filter { !$0.missing }.map { BotHostProject(path: $0.path, name: $0.name) }
+      } else if projects.isEmpty, let remoteId = normalizedId, let peer = app.host(remoteId) {
+        projects = peer.projects.filter { !$0.missing }.map { BotHostProject(path: $0.path, name: $0.name) }
+      }
+      var agents = target.agents
+      if agents.isEmpty, normalizedId == nil {
+        agents = host.agents.menuAgents.map { BotHostAgent(id: $0.id, name: $0.name, ready: true, mcp: true) }
+      }
+      result.append(
+        BotHostTarget(
+          hostId: normalizedId,
+          name: target.name.isEmpty
+            ? (normalizedId == nil ? host.displayName : (app.host(normalizedId!)?.displayName ?? normalizedId!))
+            : target.name,
+          platform: target.platform,
+          online: target.online,
+          isSelf: normalizedId == nil,
+          projects: projects,
+          agents: agents,
+          load: target.load
+        )
+      )
+    }
+
+    if !seen.contains("__self__") {
+      seen.insert("__self__")
+      result.insert(
+        BotHostTarget(
+          hostId: nil,
+          name: host.displayName,
+          platform: host.info.system ?? "darwin",
+          online: host.state.isConnected,
+          isSelf: true,
+          projects: host.projects.filter { !$0.missing }.map { BotHostProject(path: $0.path, name: $0.name) },
+          agents: host.agents.menuAgents.map { BotHostAgent(id: $0.id, name: $0.name, ready: true, mcp: true) }
+        ),
+        at: 0
+      )
+    }
+
+    for peer in app.hosts where peer.id != host.id {
+      guard seen.insert(peer.id).inserted else { continue }
+      let peerProjects = peer.projects.filter { !$0.missing }.map { BotHostProject(path: $0.path, name: $0.name) }
+      let peerAgents = peer.agents.menuAgents.map { BotHostAgent(id: $0.id, name: $0.name, ready: true, mcp: true) }
+      result.append(
+        BotHostTarget(
+          hostId: peer.id,
+          name: peer.displayName,
+          platform: peer.info.system ?? "linux",
+          online: peer.state.isConnected,
+          isSelf: false,
+          projects: peerProjects,
+          agents: peerAgents
+        )
+      )
+    }
+
+    return result
   }
 
   /// 对话页顶栏副标题（帧 05 / 06 / 07）：有审批标橙、有运行报活、否则展示宿主机与受管项目数。
@@ -472,7 +571,9 @@ enum BotDisplay {
 
   /// 为首次对话空态生成 3 条结合当前 Bot 项目与渠道的起手建议。
   @MainActor
-  static func starterSuggestions(for bot: BotView, host: HostModel, channels: [BotChannelView]) -> [(icon: ImageResource, text: String)] {
+  static func starterSuggestions(for bot: BotView, host: HostModel, channels: [BotChannelView]) -> [(
+    icon: ImageResource, text: String
+  )] {
     let firstProject = bot.targets.first.map(targetDisplayName)
     let firstChannel = channels.first?.shownTitle(locale: WorkflowLocale.code)
     let first: String
@@ -519,7 +620,7 @@ enum BotDisplay {
     }
   }
 
-  /// 权限上限级别的人类可读标签（帧 04 / 12 / 14）。
+  /// Human-readable permission ceiling label used in compact rows and badges.
   static func permissionCeilingLabel(_ level: PermissionScope.Level) -> String {
     switch level {
     case .read: String(localized: "Read only")
@@ -528,7 +629,28 @@ enum BotDisplay {
     }
   }
 
-  /// 3 段权限上限分段器短标签（帧 14）。
+  /// Full permission ceiling title shown in quick dispatch and guardrail cards.
+  static func permissionCeilingTitle(_ level: PermissionScope.Level) -> String {
+    switch level {
+    case .read: String(localized: "Read only")
+    case .edit: String(localized: "Edit project files")
+    case .commands: String(localized: "Edit & run commands")
+    }
+  }
+
+  /// Concise boundary description for a Bot's permission ceiling level.
+  static func permissionCeilingDetail(_ level: PermissionScope.Level) -> String {
+    switch level {
+    case .read:
+      String(localized: "Inspect code, diffs, and logs without modifying project files.")
+    case .edit:
+      String(localized: "Modify files inside authorized projects; shell commands stay disabled.")
+    case .commands:
+      String(localized: "Edit files and run builds or tests; sensitive actions still ask for approval.")
+    }
+  }
+
+  /// 3-segment permission ceiling label for editor controls.
   static func permissionSegmentLabel(_ level: PermissionScope.Level) -> String {
     switch level {
     case .read: String(localized: "Read")

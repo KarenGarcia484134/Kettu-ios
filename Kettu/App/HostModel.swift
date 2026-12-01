@@ -702,9 +702,10 @@ final class HostModel: Identifiable {
   func waitingBotWorkCount(for botId: String) -> Int {
     let allHosts = app?.hosts ?? [self]
     return allHosts.reduce(0) { total, host in
-      total + host.summaries.values.count {
-        $0.archivedAt == nil && $0.origin == .botWork && $0.bot?.botId == botId && $0.waits
-      }
+      total
+        + host.summaries.values.count {
+          $0.archivedAt == nil && $0.origin == .botWork && $0.bot?.botId == botId && $0.waits
+        }
     }
   }
 
@@ -833,21 +834,41 @@ final class HostModel: Identifiable {
     return result
   }
 
+  /// Dispatches a Bot work session to the Home Host or an authorized paired remote computer.
+  func dispatchBot(_ params: BotDispatchParams) async throws -> BotRequest {
+    let request = try await client.dispatchBot(params)
+    cache.apply(.botRequest(request))
+    saveLists()
+    return request
+  }
+
+  /// Detaches a Bot work session on this host and throws on failure so callers can show inline errors.
+  func detachBotSessionThrowing(_ sessionId: String) async throws -> Bool {
+    let ok = try await client.detachBotSession(sessionId)
+    if ok { await refreshBots() }
+    return ok
+  }
+
   func detachBotSession(_ sessionId: String) async -> Bool {
     do {
-      let ok = try await client.detachBotSession(sessionId)
-      if ok { await refreshBots() }
-      return ok
+      return try await detachBotSessionThrowing(sessionId)
     } catch {
       actionError = words(for: error)
       return false
     }
   }
 
+  /// Retries an offline-queued or failed Bot dispatch request and returns the updated request.
+  func retryBotRequest(_ requestId: String) async throws -> BotRequest {
+    let updated = try await client.retryPendingBotRequest(requestId)
+    cache.apply(.botRequest(updated))
+    saveLists()
+    return updated
+  }
+
   func retryPendingBotRequest(_ requestId: String) async {
     do {
-      let updated = try await client.retryPendingBotRequest(requestId)
-      cache.apply(.botRequest(updated))
+      _ = try await retryBotRequest(requestId)
     } catch {
       actionError = words(for: error)
     }
