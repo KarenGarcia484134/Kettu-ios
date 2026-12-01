@@ -891,7 +891,9 @@ private struct IslandExpandedBottom: View {
       case .requests:
         if shown.isPrivacyHidden {
           PrivacyWell(text: String(localized: "Details hidden · Tap to open Kettu"))
-          HostLine(session: nil, hostName: shown.shown.hostName, platform: shown.platform)
+          footerRow {
+            HostLine(session: nil, hostName: shown.shown.hostName, platform: shown.platform)
+          }
         } else {
           let quick = shown.shown.facts.quickOptions
           let compactQuestion = quick?.target == .question
@@ -943,18 +945,22 @@ private struct IslandExpandedBottom: View {
             deny ? LiveInk.dangerWell : LiveInk.successFill,
             in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
-        HostLine(
-          session: shown.shown.facts.feedbackSubnote,
-          hostName: shown.shown.hostName, platform: shown.platform)
+        footerRow {
+          HostLine(
+            session: shown.shown.facts.feedbackSubnote,
+            hostName: shown.shown.hostName, platform: shown.platform)
+        }
 
       case .running:
         if shown.isPrivacyHidden {
           PrivacyWell(text: String(localized: "Session running · Details hidden"))
-          HostLine(
-            session: nil,
-            hostName: shown.shown.hostName,
-            platform: shown.platform,
-            trailingText: shown.extraRunningText)
+          footerRow {
+            HostLine(
+              session: nil,
+              hostName: shown.shown.hostName,
+              platform: shown.platform,
+              trailingText: shown.extraRunningText)
+          }
         } else {
           Text(verbatim: shown.shown.title ?? String(localized: "Running"))
             .font(.system(size: 15, weight: .semibold))
@@ -966,21 +972,25 @@ private struct IslandExpandedBottom: View {
           } else if let phase = shown.phaseLabel {
             RunningActivityWell(icon: shown.runningActivityIcon, text: phase, mono: false, compact: true)
           }
-          HostLine(
-            session: nil,
-            hostName: shown.shown.hostName,
-            platform: shown.platform,
-            projectName: shown.shown.facts.projectName,
-            trailingText: shown.extraRunningText)
+          footerRow {
+            HostLine(
+              session: nil,
+              hostName: shown.shown.hostName,
+              platform: shown.platform,
+              projectName: shown.shown.facts.projectName,
+              trailingText: shown.extraRunningText)
+          }
         }
 
       case .ended:
         if shown.isPrivacyHidden {
           PrivacyWell(text: String(localized: "A turn finished · Auto-dismisses in 2m"))
-          HStack(spacing: 8) {
-            HostLine(session: nil, hostName: shown.shown.hostName, platform: shown.platform)
-            Spacer(minLength: 6)
-            DismissPillButton(title: String(localized: "Dismiss"), dismissKey: shown.shown.facts.dismissKey)
+          footerRow {
+            HStack(spacing: 8) {
+              HostLine(session: nil, hostName: shown.shown.hostName, platform: shown.platform)
+              Spacer(minLength: 6)
+              DismissPillButton(title: String(localized: "Dismiss"), dismissKey: shown.shown.facts.dismissKey)
+            }
           }
         } else {
           Text(verbatim: shown.shown.title ?? String(localized: "Session"))
@@ -994,11 +1004,13 @@ private struct IslandExpandedBottom: View {
             Spacer(minLength: 6)
             DismissPillButton(title: String(localized: "Dismiss"), dismissKey: shown.shown.facts.dismissKey)
           }
-          HostLine(
-            session: nil,
-            hostName: shown.shown.hostName,
-            platform: shown.platform,
-            projectName: shown.shown.facts.projectName)
+          footerRow {
+            HostLine(
+              session: nil,
+              hostName: shown.shown.hostName,
+              platform: shown.platform,
+              projectName: shown.shown.facts.projectName)
+          }
         }
 
       case .error:
@@ -1014,10 +1026,12 @@ private struct IslandExpandedBottom: View {
           .padding(.vertical, 6)
           .frame(maxWidth: .infinity, alignment: .leading)
           .background(LiveInk.dangerWell, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-          HStack(spacing: 8) {
-            HostLine(session: nil, hostName: shown.shown.hostName, platform: shown.platform)
-            Spacer(minLength: 6)
-            DismissPillButton(title: String(localized: "Dismiss"), dismissKey: shown.shown.facts.dismissKey)
+          footerRow {
+            HStack(spacing: 8) {
+              HostLine(session: nil, hostName: shown.shown.hostName, platform: shown.platform)
+              Spacer(minLength: 6)
+              DismissPillButton(title: String(localized: "Dismiss"), dismissKey: shown.shown.facts.dismissKey)
+            }
           }
         } else {
           Text(verbatim: shown.shown.title ?? String(localized: "Session"))
@@ -1031,14 +1045,16 @@ private struct IslandExpandedBottom: View {
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(LiveInk.dangerWell, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-          HStack(spacing: 8) {
-            HostLine(
-              session: nil,
-              hostName: shown.shown.hostName,
-              platform: shown.platform,
-              projectName: shown.shown.facts.projectName)
-            Spacer(minLength: 6)
-            DismissPillButton(title: String(localized: "Dismiss"), dismissKey: shown.shown.facts.dismissKey)
+          footerRow {
+            HStack(spacing: 8) {
+              HostLine(
+                session: nil,
+                hostName: shown.shown.hostName,
+                platform: shown.platform,
+                projectName: shown.shown.facts.projectName)
+              Spacer(minLength: 6)
+              DismissPillButton(title: String(localized: "Dismiss"), dismissKey: shown.shown.facts.dismissKey)
+            }
           }
         }
 
@@ -1061,14 +1077,16 @@ private struct IslandExpandedBottom: View {
             .foregroundStyle(LiveInk.bad)
         }
         Capsule().fill(LiveInk.bad).frame(height: 5)
-        HStack(spacing: 8) {
-          HostLine(
-            session: shown.shown.facts.pausedSessions.map {
-              $0 == 1 ? String(localized: "1 session paused") : String(localized: "\($0) sessions paused")
-            } ?? String(localized: "Tap to open Usage"),
-            hostName: shown.shown.hostName, platform: shown.platform, sessionLast: true)
-          Spacer(minLength: 6)
-          DismissPillButton(title: String(localized: "Got it"), dismissKey: shown.shown.facts.dismissKey)
+        footerRow {
+          HStack(spacing: 8) {
+            HostLine(
+              session: shown.shown.facts.pausedSessions.map {
+                $0 == 1 ? String(localized: "1 session paused") : String(localized: "\($0) sessions paused")
+              } ?? String(localized: "Tap to open Usage"),
+              hostName: shown.shown.hostName, platform: shown.platform, sessionLast: true)
+            Spacer(minLength: 6)
+            DismissPillButton(title: String(localized: "Got it"), dismissKey: shown.shown.facts.dismissKey)
+          }
         }
 
       case .paused, .unavailable:
@@ -1102,7 +1120,16 @@ private struct IslandExpandedBottom: View {
     }
     .foregroundStyle(LiveInk.primary)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(.top, 4)
+    .padding(.top, 2)
+  }
+
+  /// Insets bottom footer rows inward and slightly upward so leading OS glyphs and trailing pills
+  /// stay clear of the Dynamic Island's continuous bottom corner clip mask without squeezing taller
+  /// interactive button stacks.
+  private func footerRow<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    content()
+      .padding(.horizontal, 8)
+      .padding(.bottom, 4)
   }
 }
 
