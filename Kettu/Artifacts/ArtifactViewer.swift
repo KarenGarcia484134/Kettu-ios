@@ -499,10 +499,14 @@ struct ArtifactViewer: View {
       }
     }
     .animation(.easeOut(duration: 0.2), value: offline)
+    .allowsHitTesting(!(menuOpen && !menuHidden))
     .overlay {
-      // A tap outside the open menu closes it and does not reach the page.
+      // A tap or drag outside the open menu closes it and does not reach the page.
       if menuOpen && !menuHidden {
-        Color.black.opacity(0.06).ignoresSafeArea().onTapGesture(perform: closeMenu).accessibilityHidden(true)
+        Color.black.opacity(0.06).ignoresSafeArea()
+          .onTapGesture(perform: closeMenu)
+          .simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in closeMenu() })
+          .accessibilityHidden(true)
           .transition(.opacity)
       }
     }
@@ -556,6 +560,8 @@ struct ArtifactViewer: View {
     .navigationDestination(item: $openSession) { ref in
       if let host = app.host(ref.hostId) { SessionScreen(model: host.session(ref.sessionId)) }
     }
+    .onChange(of: openSession) { _, next in if next != nil { menuOpen = false } }
+    .onDisappear { menuOpen = false }
     .sheet(item: $sheet) { sheet in
       switch sheet {
       case .versions: VersionsSheet(model: model)

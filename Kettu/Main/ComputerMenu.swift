@@ -10,26 +10,59 @@ final class ComputerMenu {
     case all, host(String), manage, add
   }
 
-  var open = false
+  private(set) var state = ComputerMenuState()
   /// The pill's frame in the window; the card hangs under it.
   var anchor: CGRect = .zero
   var pressed: Row?
   /// Each row's frame in the window, for the slide from the pill.
   @ObservationIgnored var frames: [Row: CGRect] = [:]
 
+  var open: Bool { state.isOpen }
+  var blocksBackground: Bool { state.blocksBackground }
+
   func row(at point: CGPoint) -> Row? {
     frames.first { $0.value.contains(point) }?.key
   }
 
-  func close() {
+  func beginPillPress() -> Bool {
+    withAnimation(.snappy) {
+      state.beginPillPress()
+    }
+  }
+
+  func endPillPress(sliding: Bool, wasOpen: Bool) {
     pressed = nil
-    withAnimation(.snappy) { open = false }
+    withAnimation(.snappy) {
+      _ = state.endPillPress(sliding: sliding, pickedRow: false, wasOpen: wasOpen)
+    }
+  }
+
+  func cancelPillPress() {
+    pressed = nil
+    state.cancelPillPress()
+  }
+
+  func toggle() {
+    pressed = nil
+    withAnimation(.snappy) {
+      _ = state.toggle()
+    }
+  }
+
+  func close(animated: Bool = true) {
+    pressed = nil
+    guard state.isOpen || state.isTrackingPill else { return }
+    if animated {
+      withAnimation(.snappy) { _ = state.dismiss() }
+    } else {
+      _ = state.dismiss()
+    }
   }
 
   func pick(_ row: Row, in app: AppModel) {
     pressed = nil
     withAnimation(.snappy) {
-      open = false
+      _ = state.dismiss()
       switch row {
       case .all: app.hostFilter = nil
       case .host(let id): app.hostFilter = id
@@ -64,6 +97,9 @@ struct ComputerMenuLayer: View {
           Color.black.opacity(scheme == .dark ? 0.4 : 0.12)
             .contentShape(Rectangle())
             .onTapGesture { menu.close() }
+            .simultaneousGesture(
+              DragGesture(minimumDistance: 6).onChanged { _ in menu.close() }
+            )
             .accessibilityHidden(true)
             .transition(.opacity)
           ComputerMenuCard(maxHeight: maxHeight)
@@ -188,7 +224,9 @@ private struct ComputerMenuRow<Icon: View, Title: View, Line: View>: View {
           .foregroundStyle(Palette.ink)
           .frame(width: Typography.iconSpace(36), height: Typography.iconSpace(36))
           .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-          .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.lineSubtle, lineWidth: 0.5))
+          .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.lineSubtle, lineWidth: 0.5)
+          )
           .opacity(dim ? 0.5 : 1)
         VStack(alignment: .leading, spacing: 2) {
           title
@@ -229,7 +267,11 @@ private struct ComputerMenuRow<Icon: View, Title: View, Line: View>: View {
       .background(on ? Palette.hover : .clear, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
     }
     .buttonStyle(ComputerMenuPress(lifted: menu.pressed == row, radius: 15))
-    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { menu.frames[row] = $0 }
+    .onGeometryChange(for: CGRect.self) {
+      $0.frame(in: .global)
+    } action: {
+      menu.frames[row] = $0
+    }
     .accessibilityAddTraits(on ? .isSelected : [])
   }
 }
@@ -255,7 +297,11 @@ private struct ComputerMenuFootButton: View {
       .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
     .buttonStyle(ComputerMenuPress(lifted: menu.pressed == row, radius: 13))
-    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { menu.frames[row] = $0 }
+    .onGeometryChange(for: CGRect.self) {
+      $0.frame(in: .global)
+    } action: {
+      menu.frames[row] = $0
+    }
   }
 }
 

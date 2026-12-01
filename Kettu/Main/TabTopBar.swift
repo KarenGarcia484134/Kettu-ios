@@ -143,6 +143,8 @@ struct ComputerScope: View {
   @State private var wasOpen = false
   /// Set once the touch has moved off the spot, so its release chooses instead of toggling.
   @State private var sliding = false
+  /// Tracks whether the pill's drag gesture is still live, resetting automatically if cancelled.
+  @GestureState private var pillGestureActive = false
 
   var body: some View {
     let menu = app.computerMenu
@@ -168,8 +170,24 @@ struct ComputerScope: View {
     .frame(height: 38)
     .contentShape(Capsule())
     .kettuGlass(in: Capsule(), interactive: true)
-    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { menu.anchor = $0 }
+    .onGeometryChange(for: CGRect.self) {
+      $0.frame(in: .global)
+    } action: {
+      menu.anchor = $0
+    }
     .gesture(press)
+    .onChange(of: pillGestureActive) { _, active in
+      if !active && touching {
+        touching = false
+        sliding = false
+        app.computerMenu.cancelPillPress()
+      }
+    }
+    .onDisappear {
+      touching = false
+      sliding = false
+      app.computerMenu.close()
+    }
     .sensoryFeedback(.selection, trigger: app.hostFilter)
     .sensoryFeedback(.selection, trigger: menu.pressed) { _, now in now != nil }
     .accessibilityElement(children: .ignore)
@@ -183,13 +201,15 @@ struct ComputerScope: View {
 
   private var press: some Gesture {
     DragGesture(minimumDistance: 0, coordinateSpace: .global)
+      .updating($pillGestureActive) { _, active, _ in
+        active = true
+      }
       .onChanged { drag in
         let menu = app.computerMenu
         if !touching {
           touching = true
-          wasOpen = menu.open
           sliding = false
-          if !menu.open { withAnimation(.snappy) { menu.open = true } }
+          wasOpen = menu.beginPillPress()
         }
         if !sliding && hypot(drag.translation.width, drag.translation.height) > 10 { sliding = true }
         if sliding { menu.pressed = menu.row(at: drag.location) }
@@ -197,17 +217,17 @@ struct ComputerScope: View {
       .onEnded { drag in
         let menu = app.computerMenu
         touching = false
-        if sliding {
-          if let row = menu.row(at: drag.location) { menu.pick(row, in: app) } else { menu.close() }
-        } else if wasOpen {
-          menu.close()
+        if sliding, let row = menu.row(at: drag.location) {
+          menu.pick(row, in: app)
+        } else {
+          menu.endPillPress(sliding: sliding, wasOpen: wasOpen)
         }
+        sliding = false
       }
   }
 
   private func toggle() {
-    let menu = app.computerMenu
-    if menu.open { menu.close() } else { withAnimation(.snappy) { menu.open = true } }
+    app.computerMenu.toggle()
   }
 }
 

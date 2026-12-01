@@ -552,6 +552,7 @@ final class AppModel {
 
   /// Pushes a page on the stack in front.
   func open(_ route: AppRoute) {
+    computerMenu.close()
     // Dismiss any active keyboard before pushing so it does not linger over the pushed screen
     // or collide with SwiftUI keyboard safe-area layout when popping back.
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -560,16 +561,19 @@ final class AppModel {
 
   /// Pops the stack in front to its root.
   func popToRoot() {
+    computerMenu.close()
     paths[stack] = NavigationPath()
   }
 
   /// Opens New session: a pushed page on iPhone, a sheet over the page in front on iPad.
   func startNewSession(_ target: NewSessionTarget = NewSessionTarget()) {
+    computerMenu.close()
     if regular { newSession = target } else { open(.newSession(target)) }
   }
 
   /// Opens the session New session started, in place of New session itself.
   func openStarted(_ ref: SessionRef) {
+    computerMenu.close()
     prefetch(ref)
     if regular {
       newSession = nil
@@ -584,6 +588,7 @@ final class AppModel {
 
   /// Opens a session: beside the list on iPad, pushed on the section in front on iPhone.
   func open(_ ref: SessionRef, regular: Bool) {
+    computerMenu.close()
     prefetch(ref)
     if regular {
       paths[.sessions] = NavigationPath()
@@ -624,6 +629,7 @@ final class AppModel {
   func handle(_ url: URL, regular: Bool) {
     if openPairing(url) { return }
     guard url.scheme == "kettu", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+    computerMenu.close()
     let query = Dictionary(
       (parts.queryItems ?? []).compactMap { item in item.value.map { (item.name, $0) } },
       uniquingKeysWith: { a, _ in a })
@@ -657,6 +663,7 @@ final class AppModel {
   func openPairing(_ url: URL) -> Bool {
     guard url.scheme == "https", url.host() == "kettu.sh", url.path() == "/pair" || url.path().hasPrefix("/pair/")
     else { return false }
+    computerMenu.close()
     openedPairing = PairingStart(link: url.fragment().flatMap { $0.isEmpty ? nil : $0 })
     return true
   }

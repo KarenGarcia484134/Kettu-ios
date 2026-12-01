@@ -191,11 +191,15 @@ private struct MarketplacePage: View {
         if model.tab == .published { PublishMenu(model: model, sheet: $sheet) } else { addButton }
       }
     }
+    .allowsHitTesting(!adding)
     .overlay {
-      // A tap outside the open menu closes it and does not reach what is under it.
+      // A tap or drag outside the open menu closes it and does not reach what is under it.
       if adding {
         Color.black.opacity(0.06).ignoresSafeArea()
           .onTapGesture { withAnimation(.snappy) { adding = false } }
+          .simultaneousGesture(
+            DragGesture(minimumDistance: 6).onChanged { _ in withAnimation(.snappy) { adding = false } }
+          )
           .accessibilityHidden(true)
           .transition(.opacity)
       }
@@ -227,6 +231,8 @@ private struct MarketplacePage: View {
     } content: {
       MarketSheetView(model: model, sheet: $0) { nextSheet = $0 }
     }
+    .onChange(of: sheet != nil) { _, open in if open { adding = false } }
+    .onDisappear { adding = false }
     .overlay(alignment: .bottom) {
       if let toast = model.toast, sheet == nil {
         MarketToastView(toast: toast) { model.toast = nil }

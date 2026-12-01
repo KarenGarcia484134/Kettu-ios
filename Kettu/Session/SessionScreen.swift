@@ -236,10 +236,14 @@ struct SessionScreen: View {
     }
     .navigationBarTitleDisplayMode(.inline)
     .provideMenuSafeTop()
+    .allowsHitTesting(menu == nil)
     .overlay {
-      // A tap outside an open menu closes it and does not reach what is under it.
+      // A tap or drag outside an open menu closes it and does not reach what is under it.
       if menu != nil {
-        Color.black.opacity(0.001).ignoresSafeArea().onTapGesture(perform: closeMenu).accessibilityHidden(true)
+        Color.black.opacity(0.001).ignoresSafeArea()
+          .onTapGesture(perform: closeMenu)
+          .simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in closeMenu() })
+          .accessibilityHidden(true)
       }
     }
     .overlay(alignment: .top) {
@@ -489,6 +493,8 @@ struct SessionScreen: View {
           app.sessionFocused(screen, ref: ref)
           Task { await model.appear(screen) }
         } else {
+          menu = nil
+          planOpen = false
           app.sessionUnfocused(screen)
           model.disappear(screen)
           // A sound stops when its session leaves the screen, as on the desktop.

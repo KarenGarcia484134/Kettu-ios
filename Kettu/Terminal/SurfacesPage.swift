@@ -115,6 +115,7 @@ struct SurfacesPage: View {
       surface
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .allowsHitTesting(!adding)
     .overlay(alignment: .topTrailing) {
       if adding {
         GeometryReader { geometry in
@@ -123,7 +124,9 @@ struct SurfacesPage: View {
             topOffset: 42
           )
           ZStack(alignment: .topTrailing) {
-            Color.clear.contentShape(Rectangle()).onTapGesture { closeAdd() }
+            Color.clear.contentShape(Rectangle())
+              .onTapGesture { closeAdd() }
+              .simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in closeAdd() })
             addMenu(maxHeight: maxHeight)
               // Opaque under the glass, so the menu reads the same over a dark terminal.
               .background(Palette.raised, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -136,6 +139,7 @@ struct SurfacesPage: View {
         }
       }
     }
+    .onDisappear { adding = false }
     .overlay(alignment: .bottom) {
       if let toast {
         MarketToastView(toast: toast) { self.toast = nil }

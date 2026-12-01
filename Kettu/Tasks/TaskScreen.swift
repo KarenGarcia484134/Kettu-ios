@@ -82,9 +82,13 @@ struct TaskScreen: View {
       }
     }
     .navigationBarTitleDisplayMode(.inline)
+    .allowsHitTesting(menu == nil)
     .overlay {
       if menu != nil {
-        Color.black.opacity(0.001).ignoresSafeArea().onTapGesture(perform: closeMenu).accessibilityHidden(true)
+        Color.black.opacity(0.001).ignoresSafeArea()
+          .onTapGesture(perform: closeMenu)
+          .simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in closeMenu() })
+          .accessibilityHidden(true)
       }
     }
     .overlay(alignment: .topTrailing) {
@@ -108,6 +112,9 @@ struct TaskScreen: View {
     .navigationDestination(item: $stepOpened) { opened in
       SessionScreen(model: host.session(opened.id)).environment(\.taskBelow, model.taskId)
     }
+    .onChange(of: panel) { _, next in if next != nil { menu = nil } }
+    .onChange(of: stepOpened) { _, next in if next != nil { menu = nil } }
+    .onDisappear { menu = nil }
     .sheet(item: $picking) { target in pickSheet(target) }
     .task { await model.start() }
     .task(id: worktree) {

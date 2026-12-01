@@ -218,10 +218,14 @@ struct ArtifactsView: View {
     }
     .scrollDismissesKeyboard(.immediately)
     .coordinateSpace(.named(Self.space))
+    .allowsHitTesting(toolMenu == nil)
     .overlay {
-      // A tap outside an open menu closes it and does not reach what is under it.
+      // A tap or drag outside an open menu closes it and does not reach what is under it.
       if toolMenu != nil {
-        Color.black.opacity(0.06).ignoresSafeArea().onTapGesture(perform: closeMenu).accessibilityHidden(true)
+        Color.black.opacity(0.06).ignoresSafeArea()
+          .onTapGesture(perform: closeMenu)
+          .simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in closeMenu() })
+          .accessibilityHidden(true)
           .transition(.opacity)
       }
     }
@@ -255,6 +259,13 @@ struct ArtifactsView: View {
     .navigationDestination(item: $openSession) { ref in
       if let host = app.host(ref.hostId) { SessionScreen(model: host.session(ref.sessionId)) }
     }
+    .onChange(of: opened) { _, next in if next != nil { toolMenu = nil } }
+    .onChange(of: showDeleted) { _, shown in if shown { toolMenu = nil } }
+    .onChange(of: openSession) { _, next in if next != nil { toolMenu = nil } }
+    .onChange(of: app.hostFilter) { toolMenu = nil }
+    .onChange(of: app.section) { toolMenu = nil }
+    .onChange(of: app.computerMenu.open) { _, open in if open { toolMenu = nil } }
+    .onDisappear { toolMenu = nil }
     .task(id: connected.map(\.id)) { await model.follow(connected) }
     .onChange(of: offline.map(\.id), initial: true) { model.readCopies(offline) }
     .textAlert("Rename artifact", isPresented: renamingShown, text: newTitle, placeholder: "Title", confirm: "Rename") {

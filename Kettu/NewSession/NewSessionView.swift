@@ -281,6 +281,7 @@ struct NewSessionView: View {
     .defaultScrollAnchor(workflow == nil ? .top : .bottom)
     .scrollDismissesKeyboard(.interactively)
     .listGround()
+    .allowsHitTesting(card == nil)
     .safeAreaInset(edge: .bottom, spacing: 0) {
       VStack(spacing: 10) {
         if let host, noAgent {
@@ -306,6 +307,11 @@ struct NewSessionView: View {
     .navigationBarTitleDisplayMode(.inline)
     .measureMenuSafeTop($safeTop)
     .navigationDestination(item: $route) { RouteView(route: $0) }
+    .onChange(of: route) { _, next in if next != nil { card = nil } }
+    .onChange(of: openingFolder) { _, open in if open { card = nil } }
+    .onChange(of: choosingWorktree) { _, open in if open { card = nil } }
+    .onChange(of: choosingWorkflow) { _, open in if open { card = nil } }
+    .onDisappear { card = nil }
     .animation(.easeOut(duration: 0.2), value: prompt.isEmpty)
     .task { if app.star.shown(app) { await app.star.refresh(app) } }
     .onChange(of: prompt) { keepDraft() }
@@ -484,6 +490,7 @@ struct NewSessionView: View {
         Color.clear
           .contentShape(Rectangle())
           .onTapGesture(perform: closeCard)
+          .simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in closeCard() })
           .accessibilityHidden(true)
       }
       if card == .model, let agent, let host {

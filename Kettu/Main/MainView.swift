@@ -104,8 +104,9 @@ struct MainView: View {
       }
     }
     .animation(.snappy, value: app.toast?.id)
+    .allowsHitTesting(!app.computerMenu.blocksBackground)
     .overlay { ComputerMenuLayer() }
-    .onChange(of: app.section) { app.computerMenu.close() }
+    .onChange(of: computerMenuDismissKey) { app.computerMenu.close() }
     .sheet(item: $app.newSession) { target in
       NewSessionView(target: target)
     }
@@ -131,6 +132,30 @@ struct MainView: View {
 }
 
 extension MainView {
+  /// Tracks every root navigation or presentation change that must dismiss the computer switcher
+  /// overlay so it can never remain stranded above a pushed screen, split detail, or modal cover.
+  private struct ComputerMenuDismissKey: Equatable {
+    let section: AppSection
+    let selection: SessionRef?
+    let paths: [AppSection: NavigationPath]
+    let hasNewSession: Bool
+    let hasPairing: Bool
+    let regular: Bool
+    let locked: Bool
+  }
+
+  private var computerMenuDismissKey: ComputerMenuDismissKey {
+    ComputerMenuDismissKey(
+      section: app.section,
+      selection: app.selection,
+      paths: app.paths,
+      hasNewSession: app.newSession != nil,
+      hasPairing: app.pairing != nil,
+      regular: sizeClass == .regular,
+      locked: app.lock.locked
+    )
+  }
+
   /// Changes with each share the inbox hands over.
   private var sharedKey: String? {
     switch app.shared {
