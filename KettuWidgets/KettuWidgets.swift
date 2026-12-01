@@ -77,16 +77,84 @@ struct PlanLimitsWidget: Widget {
   }
 }
 
-/// Which account the widget shows; the tightest while none is picked.
+/// Account, quota window, metric mode, and Medium layout chosen for the Plan Limits widget.
 struct PlanLimitsIntent: WidgetConfigurationIntent {
   static let title: LocalizedStringResource = "Plan limits"
-  static let description = IntentDescription("Pick the account, display mode, and layout style.")
+  static let description = IntentDescription("Pick the account, quota window, display mode, and layout style.")
 
   @Parameter(title: "Account") var account: LimitAccount?
+  @Parameter(title: "Window", optionsProvider: LimitWindowOptionsProvider()) var window: LimitWindowChoice?
   @Parameter(title: "Display", default: .used) var metric: LimitMetricMode
   @Parameter(title: "Medium layout", default: .auto) var mediumStyle: LimitMediumStyle
 
   init() {}
+}
+
+/// One selectable quota window (or model-pool window) for the Plan Limits widget.
+struct LimitWindowChoice: AppEntity {
+  static let typeDisplayRepresentation: TypeDisplayRepresentation = "Window"
+  static let defaultQuery = LimitWindowQuery()
+
+  let id: String
+  let name: String
+
+  var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
+
+  init(_ selection: WidgetWindowSelection) {
+    id = selection.id
+    name = Self.displayName(for: selection)
+  }
+
+  static func displayName(for selection: WidgetWindowSelection) -> String {
+    let modeLabel: String =
+      switch selection.kind {
+      case .dual: String(localized: "Dual rings (7d + 5h)")
+      case .fiveHour: String(localized: "5-hour")
+      case .weekly: String(localized: "Weekly")
+      case .other:
+        switch selection.windowId {
+        case "monthly": String(localized: "Monthly")
+        case "annual": String(localized: "Annual")
+        default: selection.windowId ?? String(localized: "Plan limits")
+        }
+      }
+    if let scope = selection.scope, !scope.isEmpty {
+      return "\(WidgetWindowSelection.shortScope(scope)) · \(modeLabel)"
+    }
+    return modeLabel
+  }
+}
+
+/// Fallback entity query that reconstructs saved window choices from their canonical ids.
+struct LimitWindowQuery: EntityQuery {
+  func entities(for identifiers: [LimitWindowChoice.ID]) async throws -> [LimitWindowChoice] {
+    identifiers.compactMap { WidgetWindowSelection(id: $0).map(LimitWindowChoice.init) }
+  }
+
+  func suggestedEntities() async throws -> [LimitWindowChoice] {
+    [WidgetWindowSelection.dual, .fiveHour, .weekly].map(LimitWindowChoice.init)
+  }
+}
+
+/// Cascading options provider for `PlanLimitsIntent.window` based on the currently selected
+/// `account`. Plan-wide accounts (Claude, Codex) offer Dual rings / 5-hour / Weekly; multi-pool
+/// accounts (Antigravity) offer each model pool's own Dual rings / 5-hour / Weekly so rings never
+/// mix pools.
+struct LimitWindowOptionsProvider: DynamicOptionsProvider {
+  @IntentParameterDependency<PlanLimitsIntent>(\.$account)
+  var intent
+
+  func results() async throws -> [LimitWindowChoice] {
+    let snapshot = AppGroup.container.flatMap { AppGroupFile.usage(in: $0).read() } ?? UsageSnapshot()
+    let now = Date.now.timeIntervalSince1970 * 1000
+    return snapshot.widgetWindowOptions(accountKey: intent?.account.id, now: now).map(LimitWindowChoice.init)
+  }
+
+  func defaultResult() async -> LimitWindowChoice? {
+    let snapshot = AppGroup.container.flatMap { AppGroupFile.usage(in: $0).read() } ?? UsageSnapshot()
+    let now = Date.now.timeIntervalSince1970 * 1000
+    return LimitWindowChoice(snapshot.defaultWidgetWindow(accountKey: intent?.account.id, now: now))
+  }
 }
 
 /// An account as the widget's settings list it, from the app's snapshot.
@@ -122,9 +190,11 @@ nonisolated struct UsageEntry: TimelineEntry {
   let snapshot: UsageSnapshot
   /// The picked account's key, nil for the tightest.
   var account: String?
-  /// 展示已用百分比或剩余百分比。
+  /// The picked quota window (or model-pool window), nil for the default dual-ring mode.
+  var windowSelection: WidgetWindowSelection? = nil
+  /// Whether percentages and arcs display used or remaining quota.
   var metric: LimitMetricMode = .used
-  /// Medium 布局策略（自动 / 双环 / 三账号横条）。
+  /// Medium widget layout strategy (auto / concentric rings / compact bars).
   var mediumStyle: LimitMediumStyle = .auto
 }
 
@@ -137,24 +207,28 @@ nonisolated struct UsageProvider: AppIntentTimelineProvider {
 
   func snapshot(for configuration: PlanLimitsIntent, in context: Context) async -> UsageEntry {
     let snapshot = context.isPreview ? .sample(now: .now) : read()
+    let selection = configuration.window.flatMap { WidgetWindowSelection(id: $0.id) }
     return UsageEntry(
       date: .now, snapshot: snapshot, account: configuration.account?.id,
-      metric: configuration.metric, mediumStyle: configuration.mediumStyle)
+      windowSelection: selection, metric: configuration.metric, mediumStyle: configuration.mediumStyle)
   }
 
   func timeline(for configuration: PlanLimitsIntent, in context: Context) async -> Timeline<UsageEntry> {
     let now = Date.now
     let snapshot = read()
     let account = configuration.account?.id
+    let selection = configuration.window.flatMap { WidgetWindowSelection(id: $0.id) }
     let metric = configuration.metric
     let mediumStyle = configuration.mediumStyle
-    let resets = snapshot.leading(account).prefix(PlanLimitsView.mostShown)
+    let resets = snapshot.leading(account, now: now).prefix(PlanLimitsView.mostShown)
       .flatMap(\.allLimits)
       .compactMap(\.resetsAt)
       .map { Date(timeIntervalSince1970: $0 / 1000) }
       .filter { $0 > now }
     let entries = ([now] + Set(resets).sorted()).map {
-      UsageEntry(date: $0, snapshot: snapshot, account: account, metric: metric, mediumStyle: mediumStyle)
+      UsageEntry(
+        date: $0, snapshot: snapshot, account: account, windowSelection: selection,
+        metric: metric, mediumStyle: mediumStyle)
     }
     return Timeline(entries: entries, policy: .never)
   }

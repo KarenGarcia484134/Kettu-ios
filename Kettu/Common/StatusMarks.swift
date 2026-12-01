@@ -36,16 +36,23 @@ struct LimitRing: View {
   var level: PlanLimit.Level?
   var size: CGFloat = 16
   var width: CGFloat?
+  var showRemaining = false
 
-  init(percent: Int, level: PlanLimit.Level? = nil, size: CGFloat = 16, width: CGFloat? = nil) {
+  init(
+    percent: Int, level: PlanLimit.Level? = nil, size: CGFloat = 16, width: CGFloat? = nil,
+    showRemaining: Bool = false
+  ) {
     self.percent = percent
     self.level = level
     self.size = size
     self.width = width
+    self.showRemaining = showRemaining
   }
 
-  init(window: CardWindow, size: CGFloat = 16, width: CGFloat? = nil) {
-    self.init(percent: window.reached ? 100 : window.percent, level: window.level, size: size, width: width)
+  init(window: CardWindow, size: CGFloat = 16, width: CGFloat? = nil, showRemaining: Bool = false) {
+    self.init(
+      percent: window.reached ? 100 : window.percent, level: window.level, size: size, width: width,
+      showRemaining: showRemaining)
   }
 
   var body: some View {
@@ -56,7 +63,8 @@ struct LimitRing: View {
       case .warn: Palette.limitWarn
       case .bad: Palette.limitBad
       }
-    ProgressRing(share: Double(percent) / 100, color: color, size: size, width: width)
+    let display = showRemaining ? max(0, 100 - min(100, max(0, percent))) : min(100, max(0, percent))
+    ProgressRing(share: Double(display) / 100, color: color, size: size, width: width)
   }
 }
 
@@ -66,12 +74,13 @@ struct PlanRings: View {
   var size: CGFloat = 56
   var stroke: CGFloat = 5
   var gap: CGFloat = 2.5
+  var showRemaining = false
 
   var body: some View {
     ZStack {
       ForEach(Array(windows.enumerated()), id: \.offset) { index, window in
         let inset = CGFloat(index) * (stroke + gap)
-        LimitRing(window: window, size: size - inset * 2, width: stroke)
+        LimitRing(window: window, size: size - inset * 2, width: stroke, showRemaining: showRemaining)
       }
     }
     .frame(width: size, height: size)

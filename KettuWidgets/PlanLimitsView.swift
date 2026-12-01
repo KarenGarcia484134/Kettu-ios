@@ -15,14 +15,26 @@ struct PlanLimitsView: View {
   @Environment(\.widgetRenderingMode) private var renderingMode
 
   private var accounts: [LimitCardModel] {
-    let ordered = entry.snapshot.leading(entry.account)
+    let ordered = entry.snapshot.leading(entry.account, now: entry.date)
     let cap: Int =
       switch family {
       case .systemLarge: 4
       case .systemMedium: useMediumBars(count: ordered.count) ? 3 : 2
       default: 1
       }
-    return ordered.prefix(cap).map { LimitCardModel(account: $0, now: entry.date) }
+    return ordered.prefix(cap).enumerated().map { index, account in
+      // Apply the exact scoped selection to the focused leading account; secondary cards in
+      // Medium/Large inherit only the cycle kind so another account's pool scope is never forced.
+      let selection: WidgetWindowSelection? =
+        if index == 0 {
+          entry.windowSelection
+        } else if let picked = entry.windowSelection {
+          WidgetWindowSelection(scope: nil, kind: picked.kind, windowId: picked.windowId)
+        } else {
+          nil
+        }
+      return LimitCardModel(account: account, now: entry.date, windowSelection: selection)
+    }
   }
 
   /// 判断 Medium 尺寸是否采用 3 账号紧凑进度条布局（自动模式下 ≥3 账号启用）。
@@ -87,33 +99,56 @@ struct PlanLimitsView: View {
   }
 }
 
-/// 单个订阅账号在小组件中的多窗口展示模型，复用 KettuKit 的 `cardWindows(now:)` 排序规则。
+/// Presentation model for one subscription account inside widgets, resolving deterministic
+/// same-pool windows from `WidgetWindowSelection`.
 struct LimitCardModel: Identifiable {
   let account: UsageSnapshot.Account
   let now: Date
   let windows: [CardWindow]
+  let resolved: ResolvedWidgetLimits
   let tightest: CardWindow?
 
   var id: String { account.key }
 
-  init(account: UsageSnapshot.Account, now: Date) {
+  init(account: UsageSnapshot.Account, now: Date, windowSelection: WidgetWindowSelection? = nil) {
     self.account = account
     self.now = now
     let nowMs = now.timeIntervalSince1970 * 1000
     let sorted = account.allLimits.cardWindows(now: nowMs)
+    let resolved = account.resolveWidgetLimits(selection: windowSelection, now: nowMs)
     self.windows = sorted
-    self.tightest = sorted.max { a, b in
+    self.resolved = resolved
+    let pool = resolved.poolWindows.isEmpty ? sorted : resolved.poolWindows
+    self.tightest = pool.max { a, b in
       a.reached != b.reached ? !a.reached : a.percent < b.percent
     }
   }
 
-  /// 同心环最多绘制 3 层（外环长周期，内环短周期）。
-  var ringWindows: [CardWindow] { Array(windows.prefix(3)) }
+  /// True when rendering concentric dual rings (outer 7d, inner 5h) from the same pool.
+  var isDual: Bool { resolved.isDual }
 
-  /// 小组件明细行最多展示 2 行（优先 7d 与 5h，或按紧迫程度排前两个窗口）。
-  var detailWindows: [CardWindow] { Array(windows.prefix(2)) }
+  /// Headline window driven by the chosen configuration (always 5h in dual mode, never jumping to 7d).
+  var primaryWindow: CardWindow? { resolved.primaryWindow ?? tightest }
 
-  /// 账号精简标题：优先自定义非邮箱标签，其次智能体名。
+  /// Outer ring window (7d / longest) in dual mode.
+  var outerWindow: CardWindow? { resolved.outerWindow }
+
+  /// Inner ring window (5h / shorter) in dual mode.
+  var innerWindow: CardWindow? { resolved.innerWindow }
+
+  /// Concentric ring windows (outermost = longest).
+  var ringWindows: [CardWindow] { resolved.ringWindows }
+
+  /// Up to two detail rows (preserving main 7d + 5h in dual mode, or the single selected window).
+  var detailWindows: [CardWindow] { resolved.detailWindows }
+
+  /// Side-by-side model-pool sections for multi-pool accounts when no single pool is pinned.
+  var multiPoolSections: [WidgetPoolSection] { resolved.multiPoolSections }
+
+  /// Human-readable scoped pool name when the card targets a specific model pool (e.g. "Gemini").
+  var scopedLabel: String? { resolved.scope.map(WidgetWindowSelection.shortScope) }
+
+  /// Compact account title: custom non-email label first, then shortened agent name.
   var title: String {
     if let label = account.account, !label.isEmpty, !label.contains("@") {
       return label
@@ -123,7 +158,20 @@ struct LimitCardModel: Identifiable {
     return account.agentName
   }
 
-  /// 套餐档位胶囊（如 "Plus"、"Max"、"Pro"）。
+  /// Header title for rectangular Lock Screen widgets, surfacing the pinned pool when present.
+  var displayHeaderTitle: String {
+    if let scoped = scopedLabel {
+      return "\(title) · \(scoped)"
+    }
+    return tier.map { "\(title) \($0)" } ?? title
+  }
+
+  /// Concise prefix for Lock Screen inline widgets (prefers the short pool name when scoped).
+  var inlineTitle: String {
+    scopedLabel ?? title
+  }
+
+  /// Plan tier pill (e.g. "Plus", "Max", "Pro").
   var tier: String? {
     if let tier = account.tier, !tier.isEmpty { return tier }
     if let plan = account.plan {
@@ -133,73 +181,93 @@ struct LimitCardModel: Identifiable {
     return nil
   }
 
-  /// 紧迫窗口使用率（0.0...1.0）。
+  /// Tightest window share (0.0...1.0).
   var tightestShare: Double {
     guard let tightest else { return 0 }
     return tightest.reached ? 1 : min(1, max(0, Double(tightest.percent) / 100))
   }
 
-  /// 按当前口径（已用 / 剩余）计算某窗口展示百分比整数（0...100）。
+  /// Whole percentage (0...100) for `window` under the active used/remaining display mode.
   static func displayPercent(for window: CardWindow, metric: LimitMetricMode) -> Int {
     let used = window.reached ? 100 : min(100, max(0, window.percent))
     return metric == .used ? used : max(0, 100 - used)
   }
 
-  /// 按当前口径计算窗口进度条比例（0.0...1.0）。
+  /// Normalized progress share (0.0...1.0) for `window` under the active used/remaining mode.
   static func barShare(for window: CardWindow, metric: LimitMetricMode) -> Double {
     Double(displayPercent(for: window, metric: metric)) / 100
   }
 
-  /// 紧迫窗口百分比文字："84%"、"16%" 或 "—"。
+  /// Primary window percentage label: "84%", "16%", or "—".
+  func primaryPercentText(metric: LimitMetricMode = .used) -> String {
+    guard let primary = primaryWindow else { return "—" }
+    return "\(Self.displayPercent(for: primary, metric: metric))%"
+  }
+
+  /// Plain integer for the Lock Screen circular opening: "22" or "—".
+  func primaryNumber(metric: LimitMetricMode = .used) -> String {
+    guard let primary = primaryWindow else { return "—" }
+    return String(Self.displayPercent(for: primary, metric: metric))
+  }
+
+  /// Primary window semantic text color (amber >= 70% used, red >= 90% used).
+  var primaryTextColor: Color {
+    guard let primary = primaryWindow else { return Palette.ink }
+    return Self.textColor(for: primary)
+  }
+
+  /// Tightest window percentage text (used by OverviewWidget compact columns).
   func tightestPercentText(metric: LimitMetricMode = .used) -> String {
     guard let tightest else { return "—" }
     return "\(Self.displayPercent(for: tightest, metric: metric))%"
   }
 
-  /// 紧迫窗口百分比文字（向后兼容默认已用口径）。
+  /// Tightest window percentage text (default used mode).
   var tightestPercentText: String {
     tightestPercentText(metric: .used)
   }
 
-  /// 圆形仪表底部的纯数字："84" 或 "—"。
-  func tightestNumber(metric: LimitMetricMode = .used) -> String {
-    guard let tightest else { return "—" }
-    return String(Self.displayPercent(for: tightest, metric: metric))
-  }
-
-  /// 紧迫窗口的语义色（文本色：70%+ 琥珀文字，90%+ 红色）。
+  /// Tightest window semantic text color.
   var tightestTextColor: Color {
     guard let tightest else { return Palette.ink }
     return Self.textColor(for: tightest)
   }
 
-  /// 当前账号紧迫等级：高危（已满/≥90%）、预警（70–89%）或正常。
+  /// Card severity across visible windows: bad (reached or >= 90%), warn (70–89%), or normal.
   enum Severity { case normal, warn, bad }
 
   var severity: Severity {
-    guard let tightest else { return .normal }
-    if tightest.reached || tightest.level == .bad { return .bad }
-    if tightest.level == .warn { return .warn }
+    let visible =
+      if !multiPoolSections.isEmpty {
+        multiPoolSections.flatMap(\.windows)
+      } else if !detailWindows.isEmpty {
+        detailWindows
+      } else {
+        tightest.map { [$0] } ?? []
+      }
+    if visible.contains(where: { $0.reached || $0.level == .bad }) { return .bad }
+    if visible.contains(where: { $0.level == .warn }) { return .warn }
     return .normal
   }
 
-  /// 是否已完全用尽最紧窗口。
+  /// True when any visible window on this card is exhausted.
   var isReached: Bool {
-    tightest?.reached == true
+    let visible = !multiPoolSections.isEmpty ? multiPoolSections.flatMap(\.windows) : detailWindows
+    return visible.contains(where: \.reached)
   }
 
-  /// Small 大字下方的副标题："5h reached"、"7-day used" 或 "7-day left"。
-  func tightestCaption(metric: LimitMetricMode = .used) -> String {
-    guard let tightest else { return String(localized: "Plan limits") }
-    let short = Self.briefWindow(tightest.limit)
-    if tightest.reached { return String(localized: "\(short) reached") }
+  /// Caption beneath the Small widget headline figure: "5h reached", "5-hour used", or "5-hour left".
+  func primaryCaption(metric: LimitMetricMode = .used) -> String {
+    guard let primary = primaryWindow else { return String(localized: "Plan limits") }
+    let short = Self.briefWindow(primary.limit)
+    if primary.reached { return String(localized: "\(short) reached") }
     if metric == .remaining {
-      return String(localized: "\(Self.shortWindow(tightest.limit)) left")
+      return String(localized: "\(Self.shortWindow(primary.limit)) left")
     }
-    return String(localized: "\(Self.shortWindow(tightest.limit)) tightest")
+    return String(localized: "\(Self.shortWindow(primary.limit)) used")
   }
 
-  /// "Read 9:38"（跨天显示月日）。
+  /// "Read 9:38" (or abbreviated month/day when from an earlier day).
   var readAt: String {
     let observed = account.allLimits.map(\.observedAt).max() ?? account.limit.observedAt
     let date = Date(timeIntervalSince1970: observed / 1000)
@@ -216,30 +284,23 @@ struct LimitCardModel: Identifiable {
     return Palette.ink
   }
 
-  /// 进度条填充语义色（对齐桌面 Usage V2 三段色彩）。
+  /// Semantic progress fill color (matches desktop Usage V2 thresholds).
   static func barColor(for window: CardWindow) -> Color {
     if window.reached || window.level == .bad { return Palette.limitBad }
     if window.level == .warn { return Palette.limitWarn }
     return Palette.limitOk
   }
 
-  /// 极短窗口标签："7d"、"5h"、"1m"、"1y" 或模型简名。
+  /// Short cycle label safe for tight widget columns ("7d", "5h", "30d", "1y"), handling
+  /// scoped ids such as `five_hour_gemini_models` and `seven_day_claude_and_gpt_models`.
   static func briefWindow(_ limit: PlanLimit) -> String {
-    switch limit.window {
-    case "five_hour": return "5h"
-    case "seven_day": return "7d"
-    case "seven_day_opus": return "Opus"
-    case "seven_day_sonnet": return "Sonnet"
-    case "monthly": return "30d"
-    case "annual": return "1y"
-    default: return limit.label
-    }
+    limit.widgetBriefLabel
   }
 
   static func shortWindow(_ limit: PlanLimit) -> String {
+    if limit.isFiveHourWindow { return String(localized: "5-hour") }
+    if limit.isWeeklyWindow { return String(localized: "7-day") }
     switch limit.window {
-    case "five_hour": return String(localized: "5-hour")
-    case "seven_day", "seven_day_opus", "seven_day_sonnet": return String(localized: "7-day")
     case "monthly": return String(localized: "Monthly")
     case "annual": return String(localized: "Annual")
     default: return limit.label
@@ -314,7 +375,9 @@ struct LimitCardModel: Identifiable {
 
 // MARK: 桌面小组件：Small / Medium / Large
 
-/// Small（2×2）：顶行智能体 + 账号 + 档位/临界胶囊；中行同心双环 + 紧迫大数字；底行 7d / 5h 明细。
+/// Small (2x2): header with agent mark and tier/alert pill; either side-by-side dual-pool
+/// concentric rings for multi-pool accounts (e.g. Antigravity) or concentric rings beside the
+/// pinned headline percentage and window breakdown rows.
 private struct SmallLimit: View {
   let card: LimitCardModel?
   let metric: LimitMetricMode
@@ -325,10 +388,13 @@ private struct SmallLimit: View {
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 5) {
           AgentMark(card.account.agentId, size: 15, mono: accented)
-          Text(verbatim: card.title)
-            .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(Palette.ink)
-            .lineLimit(1)
+          Text(
+            verbatim: card.multiPoolSections.isEmpty
+              ? (card.scopedLabel.map { "\(card.title) · \($0)" } ?? card.title) : card.title
+          )
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
           Spacer(minLength: 4)
           if card.severity == .bad && !accented {
             LimitAlertPill(reached: card.isReached)
@@ -337,47 +403,107 @@ private struct SmallLimit: View {
           }
         }
 
-        HStack(spacing: 10) {
-          PlanRings(windows: card.ringWindows, size: 50, stroke: 4.8, gap: 2.4)
+        if !card.multiPoolSections.isEmpty {
+          SmallMultiPoolContent(sections: card.multiPoolSections, metric: metric, accented: accented)
+            .padding(.top, 9)
+        } else {
+          HStack(spacing: 10) {
+            PlanRings(
+              windows: card.ringWindows, size: 50, stroke: 4.8, gap: 2.4, showRemaining: metric == .remaining
+            )
             .widgetAccentable()
-          VStack(alignment: .leading, spacing: 1) {
-            Text(card.tightestPercentText(metric: metric))
-              .font(.system(size: 24, weight: .semibold).monospacedDigit())
-              .tracking(-0.6)
-              .foregroundStyle(accented ? Palette.ink : card.tightestTextColor)
-              .lineLimit(1)
-              .minimumScaleFactor(0.78)
-            Text(verbatim: card.tightestCaption(metric: metric))
-              .font(.system(size: 10.5))
-              .foregroundStyle(Palette.ink3)
-              .lineLimit(1)
-              .minimumScaleFactor(0.85)
+            VStack(alignment: .leading, spacing: 1) {
+              Text(card.primaryPercentText(metric: metric))
+                .font(.system(size: 24, weight: .semibold).monospacedDigit())
+                .tracking(-0.6)
+                .foregroundStyle(accented ? Palette.ink : card.primaryTextColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+              Text(verbatim: card.primaryCaption(metric: metric))
+                .font(.system(size: 10.5))
+                .foregroundStyle(Palette.ink3)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
           }
-          .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.top, 9)
+          .padding(.top, 9)
 
-        Spacer(minLength: 6)
+          Spacer(minLength: 6)
 
-        VStack(spacing: 3) {
-          ForEach(card.detailWindows, id: \.limit.window) { window in
-            WindowMetricRow(
-              name: LimitCardModel.briefWindow(window.limit),
-              percent: "\(LimitCardModel.displayPercent(for: window, metric: metric))%",
-              color: accented ? Palette.ink : LimitCardModel.textColor(for: window),
-              reset: card.shortReset(window.limit),
-              fontSize: 11.5)
+          VStack(spacing: 3) {
+            ForEach(card.detailWindows, id: \.limit.window) { window in
+              WindowMetricRow(
+                name: LimitCardModel.briefWindow(window.limit),
+                percent: "\(LimitCardModel.displayPercent(for: window, metric: metric))%",
+                color: accented ? Palette.ink : LimitCardModel.textColor(for: window),
+                reset: card.shortReset(window.limit),
+                fontSize: 11.5)
+            }
           }
-        }
-        .padding(.top, 7)
-        .overlay(alignment: .top) {
-          Rectangle().fill(Palette.lineSubtle).frame(height: 0.5)
+          .padding(.top, 7)
+          .overlay(alignment: .top) {
+            Rectangle().fill(Palette.lineSubtle).frame(height: 0.5)
+          }
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     } else {
       NoLimits()
     }
+  }
+}
+
+/// Side-by-side dual-pool layout inside one Small card for multi-pool accounts (such as
+/// Antigravity's Gemini and Claude/GPT pools), matching the in-app Usage card halves.
+private struct SmallMultiPoolContent: View {
+  let sections: [WidgetPoolSection]
+  let metric: LimitMetricMode
+  let accented: Bool
+
+  var body: some View {
+    HStack(spacing: 0) {
+      ForEach(Array(sections.prefix(2).enumerated()), id: \.element.id) { index, section in
+        VStack(spacing: 5) {
+          Text(verbatim: section.displayScope)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(Palette.ink2)
+            .lineLimit(1)
+            .minimumScaleFactor(0.82)
+
+          PlanRings(
+            windows: section.windows, size: 42, stroke: 4.2, gap: 2.0, showRemaining: metric == .remaining
+          )
+          .widgetAccentable()
+
+          Spacer(minLength: 2)
+
+          VStack(spacing: 2) {
+            ForEach(section.windows.prefix(2), id: \.limit.window) { window in
+              HStack(spacing: 2) {
+                Text(verbatim: LimitCardModel.briefWindow(window.limit))
+                  .foregroundStyle(Palette.ink3)
+                Spacer(minLength: 2)
+                Text(verbatim: "\(LimitCardModel.displayPercent(for: window, metric: metric))%")
+                  .fontWeight(.semibold)
+                  .foregroundStyle(accented ? Palette.ink : LimitCardModel.textColor(for: window))
+              }
+              .font(.system(size: 10.5).monospacedDigit())
+              .lineLimit(1)
+            }
+          }
+          .padding(.horizontal, 4)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(index == 0 ? .trailing : .leading, 5)
+        .overlay(alignment: .leading) {
+          if index > 0 {
+            Rectangle().fill(Palette.lineSubtle).frame(width: 0.5)
+          }
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 
@@ -491,27 +617,27 @@ private struct MediumBarLimits: View {
   }
 }
 
-/// 紧凑单行账号额度进度条（Medium 3 账号模式与 Overview Large 看板共用）。
+/// Compact single-row account bar shared by Medium (3-account bar layout) and Overview Large.
 struct CompactAccountBarRow: View {
   let card: LimitCardModel
   let metric: LimitMetricMode
   let accented: Bool
 
   var body: some View {
-    let tightest = card.tightest
+    let focus = card.primaryWindow
     let barColor: Color =
       if accented {
         .primary
-      } else if let tightest {
-        LimitCardModel.barColor(for: tightest)
+      } else if let focus {
+        LimitCardModel.barColor(for: focus)
       } else {
         Palette.limitOk
       }
-    let fillShare: Double = tightest.map { LimitCardModel.barShare(for: $0, metric: metric) } ?? 0
+    let fillShare: Double = focus.map { LimitCardModel.barShare(for: $0, metric: metric) } ?? 0
     let resetText: String = {
-      guard let tightest else { return "" }
-      let win = LimitCardModel.briefWindow(tightest.limit)
-      if let reset = card.compactReset(tightest.limit) {
+      guard let focus else { return "" }
+      let win = LimitCardModel.briefWindow(focus.limit)
+      if let reset = card.compactReset(focus.limit) {
         return "\(win) · \(reset)"
       }
       return win
@@ -538,9 +664,9 @@ struct CompactAccountBarRow: View {
       .frame(height: 5)
       .widgetAccentable()
 
-      Text(verbatim: card.tightestPercentText(metric: metric))
+      Text(verbatim: card.primaryPercentText(metric: metric))
         .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-        .foregroundStyle(accented ? Palette.ink : card.tightestTextColor)
+        .foregroundStyle(accented ? Palette.ink : card.primaryTextColor)
         .frame(width: 34, alignment: .trailing)
 
       Text(verbatim: resetText)
@@ -701,8 +827,10 @@ private struct AccountLimitCard: View {
       Spacer(minLength: 0)
 
       HStack(spacing: 6) {
-        PlanRings(windows: card.ringWindows, size: ringSize, stroke: 4.0, gap: 1.9)
-          .widgetAccentable()
+        PlanRings(
+          windows: card.ringWindows, size: ringSize, stroke: 4.0, gap: 1.9, showRemaining: metric == .remaining
+        )
+        .widgetAccentable()
         VStack(alignment: .leading, spacing: 4) {
           ForEach(card.detailWindows, id: \.limit.window) { window in
             WindowMetricRow(
@@ -854,34 +982,26 @@ private struct NoLimits: View {
   }
 }
 
-// MARK: 锁屏小组件（Accessory Rectangular / Circular / Inline）
+// MARK: Lock Screen widgets (Accessory Rectangular / Circular / Inline)
 
-/// 锁屏矩形微件（L2）：单账号具备 ≥2 窗口时展示 7d + 5h 紧凑双进度条，单窗口回退经典单条。
+/// Lock Screen rectangular widget: renders dual 7d + 5h bars with per-row reset labels in dual
+/// mode, or one focused bar for single-window selections (5-hour / weekly) and single-window plans.
 private struct RectangularLimit: View {
   let card: LimitCardModel?
   let metric: LimitMetricMode
 
   var body: some View {
     VStack(alignment: .leading, spacing: 3.5) {
-      if let card, let tightest = card.tightest {
+      if let card, let primary = card.primaryWindow {
         if card.detailWindows.count >= 2 {
           let first = card.detailWindows[0]
           let second = card.detailWindows[1]
-          let resets = [card.compactReset(first.limit), card.compactReset(second.limit)]
-            .compactMap(\.self)
-            .joined(separator: "/")
           HStack(spacing: 4) {
             AgentMark(card.account.agentId, size: 12, mono: true)
-            Text(verbatim: card.tier.map { "\(card.title) \($0)" } ?? card.title)
+            Text(verbatim: card.displayHeaderTitle)
               .font(.system(size: 11.5, weight: .semibold))
               .lineLimit(1)
             Spacer(minLength: 4)
-            if !resets.isEmpty {
-              Text(verbatim: resets)
-                .font(.system(size: 10).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            }
           }
           .widgetAccentable()
 
@@ -889,28 +1009,30 @@ private struct RectangularLimit: View {
             label: LimitCardModel.briefWindow(first.limit),
             share: LimitCardModel.barShare(for: first, metric: metric),
             percentText: "\(LimitCardModel.displayPercent(for: first, metric: metric))%",
+            reset: card.compactReset(first.limit),
             height: 4.0,
-            opacity: 1.0)
+            opacity: 0.78)
           LockWindowBarRow(
             label: LimitCardModel.briefWindow(second.limit),
             share: LimitCardModel.barShare(for: second, metric: metric),
             percentText: "\(LimitCardModel.displayPercent(for: second, metric: metric))%",
-            height: 3.5,
-            opacity: 0.85)
+            reset: card.compactReset(second.limit),
+            height: 4.0,
+            opacity: 1.0)
         } else {
           HStack(spacing: 5) {
             AgentMark(card.account.agentId, size: 13, mono: true)
-            Text(verbatim: card.tier.map { "\(card.title) \($0)" } ?? card.title)
+            Text(verbatim: card.displayHeaderTitle)
               .font(.system(size: 12.5, weight: .semibold))
               .lineLimit(1)
             Spacer(minLength: 4)
-            Text(card.tightestPercentText(metric: metric))
+            Text(card.primaryPercentText(metric: metric))
               .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
           }
           .widgetAccentable()
 
           GeometryReader { geo in
-            let share = LimitCardModel.barShare(for: tightest, metric: metric)
+            let share = LimitCardModel.barShare(for: primary, metric: metric)
             ZStack(alignment: .leading) {
               Capsule().fill(.primary.opacity(0.24))
               if share > 0 {
@@ -923,8 +1045,8 @@ private struct RectangularLimit: View {
           .frame(height: 4.5)
           .widgetAccentable()
 
-          let reset = card.resetsPhrase(tightest.limit)
-          let sub = [LimitCardModel.briefWindow(tightest.limit), reset].compactMap(\.self).joined(separator: " · ")
+          let reset = card.resetsPhrase(primary.limit)
+          let sub = [LimitCardModel.briefWindow(primary.limit), reset].compactMap(\.self).joined(separator: " · ")
           Text(verbatim: sub)
             .font(.system(size: 11).monospacedDigit())
             .foregroundStyle(.secondary)
@@ -939,16 +1061,17 @@ private struct RectangularLimit: View {
   }
 }
 
-/// 锁屏矩形双窗模式的单条紧凑进度行：窗口短名 + 高对比细进度条 + 右对齐百分比。
+/// Compact single-window progress row for Lock Screen rectangular widgets with inline reset time.
 private struct LockWindowBarRow: View {
   let label: String
   let share: Double
   let percentText: String
+  let reset: String?
   let height: CGFloat
   let opacity: Double
 
   var body: some View {
-    HStack(spacing: 5) {
+    HStack(spacing: 4.5) {
       Text(verbatim: label)
         .font(.system(size: 10, weight: .medium).monospacedDigit())
         .foregroundStyle(.secondary)
@@ -971,55 +1094,119 @@ private struct LockWindowBarRow: View {
         .foregroundStyle(.primary.opacity(opacity))
         .frame(width: 28, alignment: .trailing)
         .lineLimit(1)
+      if let reset {
+        Text(verbatim: reset)
+          .font(.system(size: 9.5).monospacedDigit())
+          .foregroundStyle(.secondary)
+          .frame(minWidth: 22, alignment: .trailing)
+          .lineLimit(1)
+      }
     }
   }
 }
 
-/// 锁屏圆形额度进度条（方案 A）：270° 开口实心填充进度弧 + 居中单色 Agent 标志 + 底部开口精确数字。
-/// 使用自定义 `Circle().trim` 替代系统 `.accessoryCircular` 的单点游标样式，在 Vibrant 锁屏下直观看清消耗比例。
+/// Lock Screen circular gauge with pure full-size agent mark (no cramped interior letters):
+/// - Dual mode (default): concentric 270-degree arcs (outer 7d, inner 5h), 15.5pt mark, 5h figure.
+/// - Single-window mode (5h / weekly / single-window fallback): 4.8pt bold arc, 19pt mark, figure.
 private struct CircularLimit: View {
   let card: LimitCardModel?
   let metric: LimitMetricMode
 
   private static let arcSpan: CGFloat = 0.75
-  private static let strokeWidth: CGFloat = 4.8
+  private static let singleStroke: CGFloat = 4.8
+  private static let dualStroke: CGFloat = 3.0
+  private static let dualGap: CGFloat = 2.0
 
-  private var share: CGFloat {
-    guard let tightest = card?.tightest else { return 0 }
-    return CGFloat(min(1, max(0, LimitCardModel.barShare(for: tightest, metric: metric))))
+  private func share(for window: CardWindow?) -> CGFloat {
+    guard let window else { return 0 }
+    return CGFloat(min(1, max(0, LimitCardModel.barShare(for: window, metric: metric))))
+  }
+
+  private var accessibilitySummary: String {
+    guard let card else { return "—" }
+    if card.isDual, let outer = card.outerWindow, let inner = card.innerWindow {
+      let innerPct = LimitCardModel.displayPercent(for: inner, metric: metric)
+      let outerPct = LimitCardModel.displayPercent(for: outer, metric: metric)
+      return
+        "\(LimitCardModel.briefWindow(inner.limit)) \(innerPct)%, \(LimitCardModel.briefWindow(outer.limit)) \(outerPct)%"
+    }
+    guard let primary = card.primaryWindow else { return "—" }
+    let pct = LimitCardModel.displayPercent(for: primary, metric: metric)
+    return "\(LimitCardModel.briefWindow(primary.limit)) \(pct)%"
   }
 
   var body: some View {
-    let inset = Self.strokeWidth / 2 + 1
+    let isDual = card?.isDual == true && card?.outerWindow != nil && card?.innerWindow != nil
     ZStack {
-      // 270° 暗色底轨（从左下 135° 顺时针绕顶至右下 405°，底部留 90° 开口嵌数字）
-      Circle()
-        .trim(from: 0, to: Self.arcSpan)
-        .stroke(.primary.opacity(0.24), style: StrokeStyle(lineWidth: Self.strokeWidth, lineCap: .round))
-        .rotationEffect(.degrees(135))
-        .padding(inset)
+      if isDual, let card {
+        let outerInset = Self.dualStroke / 2 + 1.0
+        let innerInset = outerInset + Self.dualStroke + Self.dualGap
+        let outerShare = share(for: card.outerWindow)
+        let innerShare = share(for: card.innerWindow)
 
-      // 实心高亮进度弧（极小非零值保留最小可见起跑弧段，避免低占比不可见）
-      if share > 0 {
+        // Outer 270-degree arc: weekly (7d) quota at softer contrast.
         Circle()
-          .trim(from: 0, to: Self.arcSpan * max(0.02, share))
-          .stroke(.primary, style: StrokeStyle(lineWidth: Self.strokeWidth, lineCap: .round))
+          .trim(from: 0, to: Self.arcSpan)
+          .stroke(.primary.opacity(0.22), style: StrokeStyle(lineWidth: Self.dualStroke, lineCap: .round))
           .rotationEffect(.degrees(135))
-          .padding(inset)
-      }
+          .padding(outerInset)
 
-      if let card {
-        AgentMark(card.account.agentId, size: 19, mono: true)
+        if outerShare > 0 {
+          Circle()
+            .trim(from: 0, to: Self.arcSpan * max(0.025, outerShare))
+            .stroke(.primary.opacity(0.56), style: StrokeStyle(lineWidth: Self.dualStroke, lineCap: .round))
+            .rotationEffect(.degrees(135))
+            .padding(outerInset)
+        }
+
+        // Inner 270-degree arc: 5-hour quota at full brightness.
+        Circle()
+          .trim(from: 0, to: Self.arcSpan)
+          .stroke(.primary.opacity(0.22), style: StrokeStyle(lineWidth: Self.dualStroke, lineCap: .round))
+          .rotationEffect(.degrees(135))
+          .padding(innerInset)
+
+        if innerShare > 0 {
+          Circle()
+            .trim(from: 0, to: Self.arcSpan * max(0.025, innerShare))
+            .stroke(.primary, style: StrokeStyle(lineWidth: Self.dualStroke, lineCap: .round))
+            .rotationEffect(.degrees(135))
+            .padding(innerInset)
+        }
+
+        AgentMark(card.account.agentId, size: 15.5, mono: true)
           .offset(y: -1)
       } else {
-        Text(verbatim: "—")
-          .font(.system(size: 16, weight: .bold))
-          .offset(y: -1)
+        let inset = Self.singleStroke / 2 + 1.0
+        let primaryShare = share(for: card?.primaryWindow)
+
+        Circle()
+          .trim(from: 0, to: Self.arcSpan)
+          .stroke(.primary.opacity(0.24), style: StrokeStyle(lineWidth: Self.singleStroke, lineCap: .round))
+          .rotationEffect(.degrees(135))
+          .padding(inset)
+
+        if primaryShare > 0 {
+          Circle()
+            .trim(from: 0, to: Self.arcSpan * max(0.02, primaryShare))
+            .stroke(.primary, style: StrokeStyle(lineWidth: Self.singleStroke, lineCap: .round))
+            .rotationEffect(.degrees(135))
+            .padding(inset)
+        }
+
+        if let card {
+          AgentMark(card.account.agentId, size: 19, mono: true)
+            .offset(y: -1)
+        } else {
+          Text(verbatim: "—")
+            .font(.system(size: 16, weight: .bold))
+            .offset(y: -1)
+        }
       }
     }
     .overlay(alignment: .bottom) {
-      Text(card?.tightestNumber(metric: metric) ?? "—")
-        .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+      Text(card?.primaryNumber(metric: metric) ?? "—")
+        .font(.system(size: isDual ? 10.0 : 10.5, weight: .bold).monospacedDigit())
         .lineLimit(1)
         .minimumScaleFactor(0.8)
         .padding(.bottom, 0.5)
@@ -1027,22 +1214,35 @@ private struct CircularLimit: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .widgetAccentable()
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(card?.title ?? String(localized: "Plan limits")))
-    .accessibilityValue(Text(card?.tightestPercentText(metric: metric) ?? "—"))
+    .accessibilityLabel(Text(card?.displayHeaderTitle ?? String(localized: "Plan limits")))
+    .accessibilityValue(Text(accessibilitySummary))
   }
 }
 
-/// 锁屏时钟上方单行微件："Codex 93% · resets 11:20"。
+/// Lock Screen inline widget above the clock: explicitly names the cycle ("Claude 5h 22% · 7d 57%"
+/// in dual mode, or "Claude 5h 22% · resets 1h 40m" in single-window mode).
 private struct InlineLimit: View {
   let card: LimitCardModel?
   let metric: LimitMetricMode
 
   var body: some View {
-    if let card, let tightest = card.tightest {
-      if let resets = card.resetsPhrase(tightest.limit) {
-        Text(verbatim: "\(card.title) \(card.tightestPercentText(metric: metric)) · \(resets)")
+    if let card {
+      if card.isDual, let outer = card.outerWindow, let inner = card.innerWindow {
+        let innerPct = LimitCardModel.displayPercent(for: inner, metric: metric)
+        let outerPct = LimitCardModel.displayPercent(for: outer, metric: metric)
+        let innerLabel = LimitCardModel.briefWindow(inner.limit)
+        let outerLabel = LimitCardModel.briefWindow(outer.limit)
+        Text(verbatim: "\(card.inlineTitle) \(innerLabel) \(innerPct)% · \(outerLabel) \(outerPct)%")
+      } else if let primary = card.primaryWindow {
+        let label = LimitCardModel.briefWindow(primary.limit)
+        let pct = LimitCardModel.displayPercent(for: primary, metric: metric)
+        if let reset = card.shortReset(primary.limit) {
+          Text(verbatim: "\(card.inlineTitle) \(label) \(pct)% · \(reset)")
+        } else {
+          Text(verbatim: "\(card.inlineTitle) \(label) \(pct)%")
+        }
       } else {
-        Text(verbatim: "\(card.title) \(card.tightestPercentText(metric: metric))")
+        Text("No plan limits yet")
       }
     } else {
       Text("No plan limits yet")

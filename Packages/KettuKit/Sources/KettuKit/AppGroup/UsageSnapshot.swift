@@ -46,8 +46,8 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
       self.resetsCount = resetsCount
     }
 
-    init?(hostId: String, agent: AgentStatus) {
-      guard let limit = agent.tightestLimit else { return nil }
+    init?(hostId: String, agent: AgentStatus, now: Double = Date.now.timeIntervalSince1970 * 1000) {
+      guard let limit = agent.tightestLimit(now: now) else { return nil }
       let account = agent.account.map { $0.email ?? $0.label }
       let all = agent.limits.filter { $0.usedPercent != nil }
       let resets = agent.resets.flatMap { $0.count > 0 ? $0.count : nil }
@@ -75,33 +75,50 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
     self.todayTokens = todayTokens
   }
 
-  /// 将用户指定的账号置顶；未指定或该账号已不存在时按默认最紧顺序返回。
-  public func leading(_ chosen: String?) -> [Account] {
-    guard let chosen, let index = accounts.firstIndex(where: { $0.key == chosen }) else { return accounts }
-    var accounts = accounts
-    accounts.insert(accounts.remove(at: index), at: 0)
-    return accounts
+  /// Puts the picked account first; when `now` is provided, re-sorts accounts using live
+  /// non-stale usage so windows whose reset time has passed no longer pin an account to the top.
+  public func leading(_ chosen: String?, now: Date? = nil) -> [Account] {
+    var ordered =
+      if let now {
+        accounts.sorted { Self.tighter($0, $1, now: now.timeIntervalSince1970 * 1000) }
+      } else {
+        accounts
+      }
+    guard let chosen, let index = ordered.firstIndex(where: { $0.key == chosen }) else { return ordered }
+    ordered.insert(ordered.remove(at: index), at: 0)
+    return ordered
   }
 
-  /// 汇总各主机上已启用的智能体订阅限额；跨主机重复账号仅保留最新读数。
-  public init(hosts: [(id: String, agents: [AgentStatus]?)], previous: UsageSnapshot?) {
+  /// Collects plan limits across enabled agents on all hosts, keeping the newest reading for
+  /// duplicate accounts across machines.
+  public init(
+    hosts: [(id: String, agents: [AgentStatus]?)],
+    previous: UsageSnapshot?,
+    now: Double = Date.now.timeIntervalSince1970 * 1000
+  ) {
     var latest: [String: Account] = [:]
     for host in hosts {
       let accounts =
-        host.agents.map { agents in agents.listedAgents.compactMap { Account(hostId: host.id, agent: $0) } }
+        host.agents.map { agents in agents.listedAgents.compactMap { Account(hostId: host.id, agent: $0, now: now) } }
         ?? previous?.accounts.filter { $0.hostId == host.id } ?? []
       for account in accounts {
         if let kept = latest[account.key], kept.limit.observedAt >= account.limit.observedAt { continue }
         latest[account.key] = account
       }
     }
-    accounts = latest.values.sorted(by: Self.tighter)
+    accounts = latest.values.sorted { Self.tighter($0, $1, now: now) }
     todayTokens = previous?.todayTokens
   }
 
-  private static func tighter(_ a: Account, _ b: Account) -> Bool {
-    let used = (a.limit.usedPercent ?? 0, b.limit.usedPercent ?? 0)
-    if used.0 != used.1 { return used.0 > used.1 }
+  private static func tighter(_ a: Account, _ b: Account, now: Double) -> Bool {
+    let ta = a.allLimits.tightest(now: now)
+    let tb = b.allLimits.tightest(now: now)
+    let reachedA = ta?.reached ?? false
+    let reachedB = tb?.reached ?? false
+    if reachedA != reachedB { return reachedA }
+    let usedA = ta?.percent ?? 0
+    let usedB = tb?.percent ?? 0
+    if usedA != usedB { return usedA > usedB }
     if a.agentName != b.agentName { return a.agentName < b.agentName }
     return a.key < b.key
   }
@@ -158,8 +175,21 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
 }
 
 extension AgentStatus {
-  /// 返回已上报使用百分比中最紧的窗口。
+  /// Returns the tightest non-stale limit window with a reported percentage.
+  public func tightestLimit(now: Double) -> PlanLimit? {
+    limits.filter { $0.usedPercent != nil }.max { a, b in
+      let reachedA = a.isReached(now: now)
+      let reachedB = b.isReached(now: now)
+      if reachedA != reachedB { return !reachedA }
+      let usedA = a.isStale(now: now) ? 0 : (a.usedPercent ?? 0)
+      let usedB = b.isStale(now: now) ? 0 : (b.usedPercent ?? 0)
+      if usedA != usedB { return usedA < usedB }
+      return (a.usedPercent ?? 0) < (b.usedPercent ?? 0)
+    }
+  }
+
+  /// Returns the tightest non-stale limit window as of now.
   public var tightestLimit: PlanLimit? {
-    limits.filter { $0.usedPercent != nil }.max { ($0.usedPercent ?? 0) < ($1.usedPercent ?? 0) }
+    tightestLimit(now: Date.now.timeIntervalSince1970 * 1000)
   }
 }

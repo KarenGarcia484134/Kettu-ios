@@ -88,7 +88,7 @@ struct OverviewWidgetView: View {
   private var accented: Bool { renderingMode == .accented }
 
   private var limitCards: [LimitCardModel] {
-    Array(entry.usage.accounts.prefix(3)).map { LimitCardModel(account: $0, now: entry.date) }
+    Array(entry.usage.leading(nil, now: entry.date).prefix(3)).map { LimitCardModel(account: $0, now: entry.date) }
   }
 
   var body: some View {
@@ -136,16 +136,20 @@ private struct MediumOverview: View {
             Text(entry.sessionsEmpty ? "Open Kettu" : "All clear")
               .font(.system(size: 13, weight: .semibold))
               .foregroundStyle(Palette.ink)
-            Text(entry.sessionsEmpty ? "Connect a computer to see live sessions." : "Nothing needs you, and nothing runs.")
-              .font(.system(size: 11))
-              .foregroundStyle(Palette.ink3)
-              .lineLimit(1)
+            Text(
+              entry.sessionsEmpty ? "Connect a computer to see live sessions." : "Nothing needs you, and nothing runs."
+            )
+            .font(.system(size: 11))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
           }
           Spacer(minLength: 0)
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 8)
-        .background(accented ? Color.primary.opacity(0.08) : Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+          accented ? Color.primary.opacity(0.08) : Palette.subtle,
+          in: RoundedRectangle(cornerRadius: 12, style: .continuous))
       }
 
       Spacer(minLength: 6)
@@ -348,16 +352,22 @@ private struct LargeOverview: View {
             Text(entry.sessionsEmpty ? "Open Kettu" : "All clear")
               .font(.system(size: 14, weight: .semibold))
               .foregroundStyle(Palette.ink)
-            Text(entry.sessionsEmpty ? "Connect a computer to see live sessions here." : "Nothing needs you, and nothing runs.")
-              .font(.system(size: 11.5))
-              .foregroundStyle(Palette.ink3)
-              .lineLimit(2)
+            Text(
+              entry.sessionsEmpty
+                ? "Connect a computer to see live sessions here." : "Nothing needs you, and nothing runs."
+            )
+            .font(.system(size: 11.5))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(2)
           }
           Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 12)
-        .background(accented ? Color.primary.opacity(0.08) : Palette.subtle, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .background(
+          accented ? Color.primary.opacity(0.08) : Palette.subtle,
+          in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+        )
         .padding(.top, 10)
       } else {
         let visible = Array(snap.rows.prefix(2))
