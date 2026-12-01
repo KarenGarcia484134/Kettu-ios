@@ -393,7 +393,7 @@ struct PhoneReportPage: View {
 
   private var deviceFacts: [String: String] {
     [
-      "app": AboutView.versionAndBuild, "system": "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
+      "app": AboutView.versionAndBuild, "system": UIDevice.current.canonicalPlatform,
       "model": UIDevice.current.model, "computers": app.hosts.compactMap(\.info.version).joined(separator: ", "),
     ]
   }

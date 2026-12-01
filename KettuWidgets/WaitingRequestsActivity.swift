@@ -1903,15 +1903,8 @@ struct PlatformLogo: View {
   let size: CGFloat
 
   var body: some View {
-    let system: String? =
-      switch platform {
-      case "darwin", "macOS": "macOS"
-      case "win32", "Windows": "Windows"
-      case "linux", "Linux": "Linux"
-      default: nil
-      }
-    if let system {
-      HostIcon(HostInfo(id: "", name: "", kind: .desktop, system: system), size: size)
+    if let system = HostSystem(platform) {
+      HostIcon(HostInfo(id: "", name: "", kind: .desktop, system: system.name), size: size)
     }
   }
 }

@@ -367,7 +367,7 @@ struct BotWorkbenchSheet: View {
               projectsSheetOpen = true
             } label: {
               HStack(spacing: 11) {
-                Image(icon: computer.platform.lowercased().contains("linux") ? .server : .laptop)
+                Image(icon: DevicePlatform.family(computer.platform) == .linux ? .server : .laptop)
                   .font(Typography.icon(15))
                   .foregroundStyle(Palette.ink2)
                   .frame(width: 30, height: 30)

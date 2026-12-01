@@ -433,8 +433,9 @@ struct UpdatesPage: View {
   private func hostConfirmationView(_ status: HostUpdateStatus) -> some View {
     let hostConfirm = status.hostConfirmation
     let version = hostConfirm?.version ?? status.targetVersion
-    let isWindows = hostConfirm?.kind == .windowsSystem || hostConfirm?.platform == "win32"
-    let isMacOS = hostConfirm?.kind == .macosAuthorization || hostConfirm?.platform == "darwin"
+    let confirmFamily = hostConfirm.flatMap { DevicePlatform.family($0.platform) }
+    let isWindows = hostConfirm?.kind == .windowsSystem || confirmFamily == .windows
+    let isMacOS = hostConfirm?.kind == .macosAuthorization || confirmFamily == .apple
 
     return VStack(alignment: .leading, spacing: 12) {
       head(

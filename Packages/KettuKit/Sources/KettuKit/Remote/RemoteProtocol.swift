@@ -124,9 +124,10 @@ func isHostName(_ name: String) -> Bool { (1...256).contains(name.utf16.count) }
 
 /// What the device says it is in its hello.
 public struct ClientInfo: Sendable, Hashable {
-  /// `ios`, `web` or `desktop`.
+  /// `ios`, `android`, `web`, or `desktop`.
   public var kind: String
   public var version: String
+  /// Human-readable OS name with version when known (e.g. `"iOS 27.3"`, `"iPadOS 27.3"`, `"macOS 27.0.1"`).
   public var platform: String
   /// The id of the Kettu account the device is signed in to; nil while signed out.
   public var account: String?

@@ -150,14 +150,10 @@ struct AccountPairSheet: View {
 extension AccountHost {
   /// As a computer's mark draws it: its system by the platform the relay names.
   var info: HostInfo {
-    let system: String? =
-      switch platform {
-      case "darwin", "macos": "macOS"
-      case "win32", "windows": "Windows"
-      case "linux": "Linux"
-      default: nil
-      }
-    return HostInfo(id: relayId, name: name, kind: .desktop, system: system)
+    let named = DevicePlatform.name(platform)
+    let system = named.isEmpty ? nil : named
+    let kind: HostInfo.Kind = DevicePlatform.family(platform) == .linux ? .server : .desktop
+    return HostInfo(id: relayId, name: name, kind: kind, system: system)
   }
 }
 

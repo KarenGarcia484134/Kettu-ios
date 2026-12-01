@@ -96,7 +96,8 @@ struct PairingRequestSheet: View {
   private var about: String {
     let device = card.device
     let asked = Date(timeIntervalSince1970: card.startedAt / 1000).formatted(date: .omitted, time: .shortened)
-    let parts = [device.model.isEmpty ? nil : device.model, device.platform.isEmpty ? nil : device.platform]
+    let platform = DevicePlatform.name(device.platform)
+    let parts = [device.model.isEmpty ? nil : device.model, platform.isEmpty ? nil : platform]
     return (parts.compactMap { $0 } + [String(localized: "asked \(asked)")]).joined(separator: " · ")
   }
 }

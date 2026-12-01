@@ -88,9 +88,7 @@ extension AccountClient {
   /// The computer's system, from the release it named; nil for a phone or a browser.
   var system: HostSystem? {
     guard isComputer else { return nil }
-    if os.hasPrefix("macOS") || os.hasPrefix("Darwin") { return .macOS }
-    if os.hasPrefix("Windows") { return .windows }
-    return .linux
+    return HostSystem(os) ?? .linux
   }
 
   /// The client as a host's icon draws it.

@@ -294,8 +294,10 @@ struct RemoteAccessPage: View {
     let app: String =
       switch device.kind {
       case "ios": String(localized: "iOS app")
+      case "android": String(localized: "Android app")
       case "web": String(localized: "Web client")
-      default: String(localized: "Desktop app")
+      case "desktop": String(localized: "Desktop app")
+      default: device.kind.isEmpty ? String(localized: "Desktop app") : device.kind
       }
     let joined = Date(timeIntervalSince1970: device.addedAt / 1000).formatted(.dateTime.month(.abbreviated).day())
     return [app, device.systemLine, String(localized: "joined \(joined)")].compactMap { $0 }.joined(separator: " · ")
@@ -683,10 +685,7 @@ extension PairedDevice {
 
   /// Its system alone, as "iOS 26.1"; nil when it named none.
   var systemLine: String? {
-    let words = platform.split(separator: " ", maxSplits: 1).map(String.init)
-    let names = ["ios": "iOS", "ipados": "iPadOS", "darwin": "macOS", "win32": "Windows", "linux": "Linux"]
-    let system = ([names[words.first?.lowercased() ?? ""] ?? words.first ?? ""] + words.dropFirst()).joined(
-      separator: " ")
+    let system = DevicePlatform.name(platform)
     return system.isEmpty ? nil : system
   }
 }
@@ -697,10 +696,10 @@ struct DeviceIcon: View {
   var size: CGFloat = 18
 
   var body: some View {
-    if device.kind == "ios" {
-      icon(device.model.localizedCaseInsensitiveContains("ipad") ? .tablet : .phone)
+    if device.kind == "ios" || device.kind == "android" {
+      icon(isTablet ? .tablet : .phone)
     } else if let system {
-      HostIcon(HostInfo(id: device.id, name: device.name, kind: .desktop, system: system), size: size)
+      HostIcon(HostInfo(id: device.id, name: device.name, kind: .desktop, system: system.name), size: size)
     } else {
       icon(device.kind == "web" ? .globe : .laptop)
     }
@@ -710,12 +709,14 @@ struct DeviceIcon: View {
     Image(icon: icon).font(Typography.icon(size))
   }
 
-  private var system: String? {
-    let text = "\(device.platform) \(device.model)".lowercased()
-    if text.contains("windows") { return "Windows" }
-    if text.contains("mac") { return "macOS" }
-    if text.contains("linux") { return "Linux" }
-    return nil
+  private var isTablet: Bool {
+    if DevicePlatform.name(device.platform).lowercased().hasPrefix("ipados") { return true }
+    return device.model.localizedCaseInsensitiveContains("ipad")
+      || device.model.localizedCaseInsensitiveContains("tablet")
+  }
+
+  private var system: HostSystem? {
+    HostSystem(device.platform) ?? HostSystem(device.model)
   }
 }
 

@@ -387,9 +387,9 @@ public struct HostSettingsPatch: Hashable, Sendable {
 public struct PairedDevice: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var name: String
-  /// `ios`, `web` or `desktop`.
+  /// `ios`, `android`, `web`, or `desktop`.
   public var kind: String
-  /// What the device runs, as "iOS 26.1".
+  /// Human-readable OS name with version when known (e.g. `"macOS 27.0.1"`, `"iOS 26.1"`, `"Android 15"`).
   public var platform: String
   /// The device's model, as "iPhone 17 Pro"; empty when it named none.
   public var model: String

@@ -147,7 +147,7 @@ final class AppModel {
   private var client: ClientInfo {
     ClientInfo(
       version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0",
-      platform: UIDevice.current.systemName.lowercased())
+      platform: UIDevice.current.canonicalPlatform)
   }
 
   init() {
@@ -715,19 +715,23 @@ final class AppModel {
   }
 }
 
+extension UIDevice {
+  /// Canonical OS platform string reported in remote hellos, account client registration, and
+  /// problem reports (e.g. `"iOS 27.3"` or `"iPadOS 27.3"`).
+  var canonicalPlatform: String {
+    DevicePlatform.appleClient(
+      systemName: systemName, systemVersion: systemVersion, isPad: userInterfaceIdiom == .pad)
+  }
+}
+
 extension KnownHost {
   /// The host as the lists show it; the protocol does not say whether a Mac is a laptop.
   var info: HostInfo {
-    let system: String? =
-      switch platform {
-      case "darwin": "macOS"
-      case "win32": "Windows"
-      case "linux": "Linux"
-      default: platform
-      }
+    let system = platform.map(DevicePlatform.name).flatMap { $0.isEmpty ? nil : $0 }
+    let isLinux = platform.flatMap(DevicePlatform.family) == .linux
     let main = CloudServices.current.relay
     return HostInfo(
-      id: id, name: name, kind: platform == "linux" ? .server : .desktop, system: system, version: version,
+      id: id, name: name, kind: isLinux ? .server : .desktop, system: system, version: version,
       ownRelay: relay?.ownEndpoint(main: main)?.url)
   }
 }

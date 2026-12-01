@@ -43,7 +43,7 @@ final class AccountModel {
   func submitReport(bundle: Data, description: String) async throws -> String {
     try await core.submitReport(
       bundle: bundle, description: description, version: AboutView.versionAndBuild,
-      platform: "\(UIDevice.current.systemName.lowercased()) \(UIDevice.current.systemVersion)")
+      platform: UIDevice.current.canonicalPlatform)
   }
 
   /// The website's documentation.
@@ -193,7 +193,7 @@ final class AccountModel {
       let arch = "x86_64"
     #endif
     return AccountClientInfo(
-      name: device.model, os: "\(device.systemName) \(device.systemVersion)", arch: arch,
+      name: device.model, os: device.canonicalPlatform, arch: arch,
       version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
   }
 

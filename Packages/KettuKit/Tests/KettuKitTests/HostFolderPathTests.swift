@@ -35,8 +35,11 @@ private final class DrivesStubChannel: HostChannel, Sendable {
 @Suite struct HostFolderPathTests {
   @Test func detectsPlatformFromSystemAndFallbackPath() {
     #expect(HostFolderPlatform.detect(system: "macOS 26.1 (arm64)") == .macOS)
+    #expect(HostFolderPlatform.detect(system: "darwin") == .macOS)
     #expect(HostFolderPlatform.detect(system: "Windows 11") == .windows)
+    #expect(HostFolderPlatform.detect(system: "win32") == .windows)
     #expect(HostFolderPlatform.detect(system: "Linux 6.8") == .linux)
+    #expect(HostFolderPlatform.detect(system: "Ubuntu 24.04.1 LTS") == .linux)
     #expect(HostFolderPlatform.detect(system: nil, samplePath: #"C:\Users\sam"#) == .windows)
     #expect(HostFolderPlatform.detect(system: nil, samplePath: "/Users/sam") == .linux)
   }

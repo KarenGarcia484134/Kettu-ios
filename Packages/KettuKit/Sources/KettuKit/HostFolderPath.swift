@@ -9,6 +9,13 @@ public enum HostFolderPlatform: Equatable, Hashable, Sendable {
   /// Infers the host platform from `HostInfo.system` and an optional observed host path.
   public static func detect(system: String?, samplePath: String? = nil) -> HostFolderPlatform {
     if let system {
+      if let hostOS = DevicePlatform.hostOS(system) {
+        switch hostOS {
+        case .macOS: return .macOS
+        case .windows: return .windows
+        case .linux: return .linux
+        }
+      }
       let lower = system.lowercased()
       if lower.contains("windows") || lower.contains("win32") {
         return .windows

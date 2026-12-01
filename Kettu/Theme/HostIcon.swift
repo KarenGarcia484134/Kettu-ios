@@ -6,11 +6,11 @@ enum HostSystem {
   case macOS, linux, windows
 
   init?(_ system: String?) {
-    switch system {
-    case "macOS": self = .macOS
-    case "Linux": self = .linux
-    case "Windows": self = .windows
-    default: return nil
+    guard let system, let hostOS = DevicePlatform.hostOS(system) else { return nil }
+    switch hostOS {
+    case .macOS: self = .macOS
+    case .linux: self = .linux
+    case .windows: self = .windows
     }
   }
 

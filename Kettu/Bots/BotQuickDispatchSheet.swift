@@ -506,7 +506,7 @@ struct BotQuickDispatchSheet: View {
               selectedHostKey = target.id
             } label: {
               HStack(spacing: 7) {
-                Image(icon: target.platform.lowercased().contains("linux") ? .server : .laptop)
+                Image(icon: DevicePlatform.family(target.platform) == .linux ? .server : .laptop)
                   .font(Typography.icon(13.5))
                   .foregroundStyle(isSelected ? Palette.primaryInk : Palette.ink2)
                 VStack(alignment: .leading, spacing: 1) {

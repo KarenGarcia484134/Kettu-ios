@@ -9927,6 +9927,16 @@
         }
       }
     },
+    "Android app": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android 应用"
+          }
+        }
+      }
+    },
     "Annual": {
       "localizations": {
         "zh-Hans": {

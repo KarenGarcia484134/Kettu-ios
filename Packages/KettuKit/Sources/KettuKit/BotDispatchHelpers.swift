@@ -268,6 +268,7 @@ public enum BotTargetAuthorization {
   // MARK: - Private helpers
 
   private static func isWindowsPlatform(_ platform: String) -> Bool {
+    if DevicePlatform.family(platform) == .windows { return true }
     let lower = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     return lower == "win32" || lower == "windows" || lower.hasPrefix("win")
   }

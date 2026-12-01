@@ -28,7 +28,8 @@ struct AccountView: View {
             if let limits = PlanLimits(account: account) {
               VStack(spacing: 12) {
                 AccountLimitBar(
-                  title: Text("Devices"), value: Text(limits.devicesCount), fraction: limits.devicesFraction, large: true)
+                  title: Text("Devices"), value: Text(limits.devicesCount), fraction: limits.devicesFraction,
+                  large: true)
                 AccountLimitBar(
                   title: Text("Cloud storage"), value: Text(verbatim: limits.storageInPlanUnit),
                   fraction: limits.storageFraction, large: true)
@@ -219,17 +220,22 @@ extension AccountClient {
       case (_, let version?): String(localized: "Kettu \(version)")
       default: appName
       }
-    return os.isEmpty ? app : "\(app) · \(os)"
+    let formattedOS = DevicePlatform.name(os)
+    return formattedOS.isEmpty ? app : "\(app) · \(formattedOS)"
   }
 
-  var isTablet: Bool { os.hasPrefix("iPadOS") || name.localizedCaseInsensitiveContains("iPad") }
+  var isTablet: Bool {
+    DevicePlatform.name(os).lowercased().hasPrefix("ipados") || name.localizedCaseInsensitiveContains("iPad")
+  }
 
   /// When it last used the account, as a row's end says it: Now, a time today, Yesterday, a day.
   func lastSeen(now: Date = .now, calendar: Calendar = .current) -> String? {
     guard let lastUsedAt else { return nil }
     if now.timeIntervalSince(lastUsedAt) < 5 * 60 { return String(localized: "Now") }
     if calendar.isDate(lastUsedAt, inSameDayAs: now) { return lastUsedAt.formatted(date: .omitted, time: .shortened) }
-    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(lastUsedAt, inSameDayAs: yesterday) {
+    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+      calendar.isDate(lastUsedAt, inSameDayAs: yesterday)
+    {
       return String(localized: "Yesterday")
     }
     return lastUsedAt.formatted(.dateTime.month(.abbreviated).day())

@@ -73,8 +73,9 @@ enum BackgroundResponder {
       let arch = "x86_64"
     #endif
     let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+    let platform = device.canonicalPlatform
     let accountClient = AccountClientInfo(
-      name: device.model, os: "\(device.systemName) \(device.systemVersion)", arch: arch, version: version)
+      name: device.model, os: platform, arch: arch, version: version)
     let language: @Sendable () -> String = {
       (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first)?.hasPrefix("zh") == true ? "zh-CN" : "en"
     }
@@ -93,7 +94,7 @@ enum BackgroundResponder {
       token: { await regions.token(refused: $0) },
       regions: regions,
       allowed: { UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true })
-    let clientInfo = ClientInfo(version: version ?? "0.0.0", platform: device.systemName.lowercased())
+    let clientInfo = ClientInfo(version: version ?? "0.0.0", platform: platform)
     let deviceKeys = DeviceKeyStore.shared
     return RemoteChannel(
       host: host, client: clientInfo, deviceKey: { try deviceKeys.key() }, relay: relayAccess,
