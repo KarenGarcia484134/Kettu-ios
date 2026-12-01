@@ -116,6 +116,9 @@ final class HostModel: Identifiable {
   /// no session's thread for them.
   private(set) var reportsRunState = false
   @ObservationIgnored private var task: Task<Void, Never>?
+  /// 存量未登录 daemon 后台静默补登任务与退避状态。
+  @ObservationIgnored private var daemonBackfillTask: Task<Void, Never>?
+  @ObservationIgnored private var daemonBackfillLimitHit = false
   @ObservationIgnored private var listeners: [UUID: AsyncStream<JSONValue>.Continuation] = [:]
   @ObservationIgnored private var followers: [UUID: AsyncStream<HostUpdate>.Continuation] = [:]
   @ObservationIgnored private var terminalFeed: AsyncStream<ChannelMessage>.Continuation?
@@ -552,9 +555,43 @@ final class HostModel: Identifiable {
   func stop() {
     task?.cancel()
     task = nil
+    daemonBackfillTask?.cancel()
+    daemonBackfillTask = nil
     terminalFeed?.finish()
     deviceFeed?.finish()
     if let remote { Task { await remote.stop() } }
+  }
+
+  /// 存量已配对但未登录账号的 daemon 在线后，后台静默以 existing 模式补登入账（超额不踢人、不断连）。
+  func maybeBackfillDaemonAccount() {
+    guard let remote, let app, state == .connected, !daemonBackfillLimitHit else { return }
+    guard daemonBackfillTask == nil else { return }
+    daemonBackfillTask = Task { [weak self] in
+      defer { self?.daemonBackfillTask = nil }
+      let backoffs: [Duration] = [.seconds(30), .seconds(120), .seconds(600), .seconds(3600)]
+      var attempt = 0
+      while !Task.isCancelled {
+        guard let self, let app = self.app, self.state == .connected, !self.daemonBackfillLimitHit else { return }
+        guard let snapshot = await remote.latestAttachSnapshot, app.needsDaemonAccountAttach(snapshot) else { return }
+        if attempt > 0 {
+          let wait = backoffs[min(attempt - 1, backoffs.count - 1)]
+          try? await Task.sleep(for: wait)
+          if Task.isCancelled { return }
+          guard self.state == .connected, !self.daemonBackfillLimitHit else { return }
+        }
+        guard let latest = await remote.latestAttachSnapshot, app.needsDaemonAccountAttach(latest) else { return }
+        switch await app.attachDaemonAccount(on: remote, snapshot: latest, mode: .existing) {
+        case .attached, .notNeeded, .otherAccount:
+          return
+        case .deviceLimit:
+          // 存量主机超额时本连接周期停止重试，保持连接不踢人
+          self.daemonBackfillLimitHit = true
+          return
+        case .failed:
+          attempt += 1
+        }
+      }
+    }
   }
 
   /// Top-level sessions that are not archived; sub-agents open from their parent's card, a
@@ -955,7 +992,11 @@ final class HostModel: Identifiable {
         dropped()
         app?.pairingRequests.dropped(id)
       }
-      if state != .connected { viewers = [:] }
+      if state != .connected {
+        viewers = [:]
+        daemonBackfillTask?.cancel()
+        daemonBackfillTask = nil
+      }
       self.state = state
       createdAdmin?.connectionChanged(connected: state == .connected)
       terminalFeed?.yield(.state(state))
@@ -963,6 +1004,7 @@ final class HostModel: Identifiable {
       if state == .connected {
         closing = nil
         nextTry = nil
+        daemonBackfillLimitHit = false
         followers.values.forEach { $0.yield(resuming ? .resumed : .connected) }
         references.connected()
         load.connected()
@@ -972,6 +1014,7 @@ final class HostModel: Identifiable {
           client.invalidateArtifactLists()
           Task { await reload() }
         }
+        maybeBackfillDaemonAccount()
         resuming = false
       }
     case .reach(let reach):

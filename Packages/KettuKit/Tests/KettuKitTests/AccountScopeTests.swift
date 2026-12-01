@@ -182,15 +182,19 @@ extension Setup {
 @Suite struct AccountComputerList {
   private static let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-  private static func listed(_ name: String, key: UInt8) -> AccountHost {
+  private static func listed(
+    _ name: String, key: UInt8, platform: String = "darwin", clientId: String? = nil
+  ) -> AccountHost {
     AccountHost(
       relayId: Relay.hostId(publicKey: Data(repeating: key, count: 32)), publicKey: Data(repeating: key, count: 32),
-      name: name, platform: "darwin", relays: ["https://relay.kettu.sh"])
+      name: name, platform: platform, relays: ["https://relay.kettu.sh"], clientId: clientId)
   }
 
-  private static func client(_ name: String, kind: AccountClient.Kind = .desktop, ago: TimeInterval?) -> AccountClient {
+  private static func client(
+    _ name: String, id: String? = nil, kind: AccountClient.Kind = .desktop, ago: TimeInterval?
+  ) -> AccountClient {
     AccountClient(
-      id: "c-\(name)", kind: kind, name: name, os: "macOS 27.1", version: "0.3.0",
+      id: id ?? "c-\(name)", kind: kind, name: name, os: "macOS 27.1", version: "0.3.0",
       lastUsedAt: ago.map { now - $0 }, current: false)
   }
 
@@ -232,6 +236,57 @@ extension Setup {
     let rows = AccountComputer.merge(
       listed: nil, clients: [Self.client("Mac Studio", ago: 10)], known: [], now: Self.now)
     #expect(rows.map(\.state) == [.offline(lastSeen: Self.now - 10)])
+  }
+
+  @Test func deduplicatesRenamedUnpairedComputerByClientId() {
+    let renamed = Self.listed("company-windows", key: 1, platform: "win32", clientId: "fam-1")
+    let rows = AccountComputer.merge(
+      listed: [renamed], clients: [Self.client("DESKTOP-0N667TT", id: "fam-1", ago: 10)], known: [], now: Self.now)
+    #expect(rows.count == 1)
+    #expect(rows[0].name == "company-windows")
+    #expect(rows[0].state == .connect(renamed))
+    #expect(rows[0].client?.id == "fam-1")
+  }
+
+  @Test func keepsDistinctComputerWithOldHostnameWhenRenamedHostMatchesByClientId() {
+    let renamed = Self.listed("company-windows", key: 1, platform: "win32", clientId: "fam-1")
+    let clients = [
+      Self.client("DESKTOP-0N667TT", id: "fam-1", ago: 10),
+      Self.client("DESKTOP-0N667TT", id: "fam-2", ago: 10),
+    ]
+    let rows = AccountComputer.merge(listed: [renamed], clients: clients, known: [], now: Self.now)
+    #expect(rows.map(\.name) == ["company-windows", "DESKTOP-0N667TT"])
+    #expect(rows[0].state == .connect(renamed))
+    #expect(rows[0].client?.id == "fam-1")
+    #expect(rows[1].state == .remoteOff)
+    #expect(rows[1].client?.id == "fam-2")
+  }
+
+  @Test func matchesClientIdBeforeNameFallbackToPreventStealing() {
+    let legacy = Self.listed("DESKTOP-0N667TT", key: 1, platform: "win32")
+    let renamed = Self.listed("company-windows", key: 2, platform: "win32", clientId: "fam-1")
+    let rows = AccountComputer.merge(
+      listed: [legacy, renamed], clients: [Self.client("DESKTOP-0N667TT", id: "fam-1", ago: 10)], known: [],
+      now: Self.now)
+    #expect(rows.map(\.name) == ["DESKTOP-0N667TT", "company-windows"])
+    #expect(rows[0].client == nil)
+    #expect(rows[1].client?.id == "fam-1")
+
+    // A listed host carrying a client id does not bind a same-named client with a different id.
+    let mismatch = Self.listed("Mac Studio", key: 3, clientId: "fam-new")
+    let mismatchRows = AccountComputer.merge(
+      listed: [mismatch], clients: [Self.client("Mac Studio", id: "fam-other", ago: 10)], known: [], now: Self.now)
+    #expect(mismatchRows.count == 1)
+    #expect(mismatchRows[0].client == nil)
+  }
+
+  @Test func matchesByCaseInsensitiveNameWhenListedOmitsClientId() {
+    let studio = Self.listed("Mac Studio", key: 1)
+    let rows = AccountComputer.merge(
+      listed: [studio], clients: [Self.client("mac studio", id: "fam-legacy", ago: 10)], known: [], now: Self.now)
+    #expect(rows.count == 1)
+    #expect(rows[0].state == .connect(studio))
+    #expect(rows[0].client?.id == "fam-legacy")
   }
 }
 
@@ -322,7 +377,8 @@ extension Setup {
       var deviceNonce: String
       var transcript: DiscoveryTranscript {
         DiscoveryTranscript(
-          handshakeHash: Discovery.fromBase64URL(hash) ?? Data(), hostNonce: Discovery.fromBase64URL(hostNonce) ?? Data(),
+          handshakeHash: Discovery.fromBase64URL(hash) ?? Data(),
+          hostNonce: Discovery.fromBase64URL(hostNonce) ?? Data(),
           deviceNonce: Discovery.fromBase64URL(deviceNonce) ?? Data())
       }
     }

@@ -80,6 +80,8 @@ extension AccountClient {
       }
     case .daemon: String(localized: "Kettu daemon")
     case .ios: String(localized: "Kettu for iOS")
+    case .android: String(localized: "Kettu for Android")
+    case .harmonyos: String(localized: "Kettu for HarmonyOS")
     case .web: String(localized: "Kettu on the web")
     case nil: os
     }

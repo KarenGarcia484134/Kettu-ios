@@ -7,6 +7,8 @@ public struct AccountService: Sendable {
   /// The project's website and its API.
   public static let production = URL(string: "https://www.kettu.sh")!
   public static let clientId = "kettu-ios"
+  /// 独立 daemon 凭证对应的 OAuth client_id。
+  public static let daemonClientId = "kettu-daemon"
   /// Where the website hands the sign-in back, which the system gives the app.
   public static let callbackScheme = "sh.kettu.ios"
   public static let redirectURI = "sh.kettu.ios:/signin/callback"
@@ -79,6 +81,48 @@ public struct AccountService: Sendable {
     _ = try await request(
       "/api/oauth/revoke",
       form: ["token": refreshToken, "token_type_hint": "refresh_token", "client_id": Self.clientId])
+  }
+
+  /// 回收已代签发但未成功挂载到 daemon 的 refresh token，释放设备额度。
+  public func revokeDaemon(_ refreshToken: String) async throws {
+    _ = try await request(
+      "/api/oauth/revoke",
+      form: ["token": refreshToken, "token_type_hint": "refresh_token", "client_id": Self.daemonClientId])
+  }
+
+  /// 使用当前已登录账号为目标未登录 daemon 代签发独立凭证。
+  public func delegateDaemon(
+    _ accessToken: String,
+    clientInfo: DaemonClientInfo,
+    mode: DaemonDelegationMode = .new
+  ) async throws -> DelegatedDaemon {
+    var request = URLRequest(url: base.appending(path: "api/v1/me/clients/daemon"))
+    request.httpMethod = "POST"
+    request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    let payload: JSONValue = .object([
+      "client_info": clientInfo.jsonObject,
+      "mode": .string(mode.rawValue),
+    ])
+    request.httpBody = try JSONEncoder().encode(payload)
+    guard let body = try await send(request, path: "/api/v1/me/clients/daemon"),
+      let familyId = body["familyId"]?.stringValue, !familyId.isEmpty,
+      let refreshToken = body["refresh_token"]?.stringValue, !refreshToken.isEmpty,
+      let accountObj = body["account"],
+      let accountId = accountObj["id"]?.stringValue, !accountId.isEmpty,
+      let email = accountObj["email"]?.stringValue, !email.isEmpty,
+      let subscription = body["subscription"]?["status"]?.stringValue, !subscription.isEmpty
+    else { throw unexpected("/api/v1/me/clients/daemon") }
+    let nameVal = accountObj["name"]
+    let avatarVal = accountObj["avatarUrl"]
+    let name = nameVal?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    let avatarURL = avatarVal?.stringValue.flatMap { $0.isEmpty ? nil : URL(string: $0, relativeTo: base)?.absoluteURL }
+    return DelegatedDaemon(
+      familyId: familyId,
+      refreshToken: refreshToken,
+      account: AccountProfile(id: accountId, email: email, name: name, avatarURL: avatarURL),
+      subscription: subscription
+    )
   }
 
   /// The account the access token belongs to, its plan and what it uses, the plan's name in
@@ -210,7 +254,9 @@ public struct AccountService: Sendable {
     let message = body?["error_description"]?.stringValue ?? body?["message"]?.stringValue ?? code
     throw AccountServiceError(
       code: code, message: message, status: response.statusCode,
-      reason: body?["reason"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 })
+      reason: body?["reason"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 },
+      devices: body?["devices"]?.intValue,
+      maxDevices: body?["maxDevices"]?.intValue)
   }
 
   private func unexpected(_ path: String) -> AccountServiceError {
@@ -271,12 +317,20 @@ public struct AccountServiceError: Error, Hashable, Sendable, LocalizedError {
   public var status: Int
   /// Why `invalid_grant` signed the client out, when the service says.
   public var reason: String?
+  /// 当返回 `device_limit` 时附带的当前已用设备数。
+  public var devices: Int?
+  /// 当返回 `device_limit` 时附带的套餐允许上限。
+  public var maxDevices: Int?
 
-  public init(code: String, message: String, status: Int, reason: String? = nil) {
+  public init(
+    code: String, message: String, status: Int, reason: String? = nil, devices: Int? = nil, maxDevices: Int? = nil
+  ) {
     self.code = code
     self.message = message
     self.status = status
     self.reason = reason
+    self.devices = devices
+    self.maxDevices = maxDevices
   }
 
   public var errorDescription: String? { message }

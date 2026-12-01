@@ -180,6 +180,49 @@ public enum ClosingReason: String, Sendable, Hashable, CaseIterable {
   public var forgetsDevice: Bool { self == .removed || self == .rejected }
 }
 
+/// 协议扩展能力标识：表示对端 daemon 支持通过 `account.attach` 挂载代签发账号凭证。
+public let accountAttachFeature = "account-attach"
+
+/// daemon 在 `welcome` 中附带的运行模式与客户端元数据。
+public struct WelcomeDaemon: Sendable, Hashable {
+  /// 当对端仅启用自建中继且关闭官方中继时为 true（豁免强制登录与官方额度计数）。
+  public var ownRelayOnly: Bool
+  public var clientInfo: DaemonClientInfo
+
+  public init(ownRelayOnly: Bool, clientInfo: DaemonClientInfo) {
+    self.ownRelayOnly = ownRelayOnly
+    self.clientInfo = clientInfo
+  }
+
+  init?(json: JSONValue?) {
+    guard let json, let ownRelayOnly = json["ownRelayOnly"]?.boolValue,
+      let info = json["clientInfo"], info["kind"]?.stringValue == "daemon",
+      let name = info["name"]?.stringValue, !name.isEmpty,
+      let os = info["os"]?.stringValue, !os.isEmpty,
+      let arch = info["arch"]?.stringValue, !arch.isEmpty,
+      let version = info["version"]?.stringValue, !version.isEmpty
+    else { return nil }
+    let user = info["user"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    self.ownRelayOnly = ownRelayOnly
+    self.clientInfo = DaemonClientInfo(name: name, os: os, arch: arch, version: version, user: user)
+  }
+}
+
+/// 通道最近一次 `welcome` 中与 daemon 账号挂载相关的状态快照。
+public struct DaemonAttachSnapshot: Sendable, Hashable {
+  public var account: String?
+  public var deviceId: String?
+  public var features: Set<String>
+  public var daemon: WelcomeDaemon?
+
+  public init(account: String?, deviceId: String?, features: Set<String>, daemon: WelcomeDaemon?) {
+    self.account = account
+    self.deviceId = deviceId
+    self.features = features
+    self.daemon = daemon
+  }
+}
+
 /// The host's answer to a hello it can serve.
 struct Welcome: Sendable, Hashable {
   var version: Int
@@ -193,11 +236,15 @@ struct Welcome: Sendable, Hashable {
   /// The host's id on the Kettu relay and the relays it signs in to, while it uses the relay; a
   /// host that does not, or is older than the relay, sends none.
   var relay: HostRelay?
+  /// 本设备在主机上的唯一设备标识（用于新配对失败回滚时自清理）。
+  var deviceId: String?
   /// This device's name on the host.
   var deviceName: String?
   /// The id of the Kettu account the host is signed in to; nil while it is signed out or in Local
   /// mode, and from hosts before accounts were named.
   var account: String?
+  /// 对端为 daemon 时携带的运行模式与客户端信息；非 daemon 或旧版主机为 nil。
+  var daemon: WelcomeDaemon?
   /// From version 2, the token the next hello names to resume this session, once.
   var resume: String?
   /// From version 2, when the hello's session went on: the id of the last request the host read.
@@ -221,8 +268,10 @@ struct Welcome: Sendable, Hashable {
     if case .bool(let terminal) = json["terminal"] { self.terminal = terminal } else { terminal = false }
     addresses = Self.addresses(json["addresses"])
     relay = HostRelay(json: json["relay"])
+    deviceId = json["device"]?["id"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     deviceName = json["device"]?["name"]?.stringValue
     account = json["account"]?.stringValue.flatMap { isAccountId($0) ? $0 : nil }
+    daemon = WelcomeDaemon(json: json["daemon"])
     guard version >= resumeVersion else { return }
     resume = json["resume"]?.stringValue.flatMap { Self.isToken($0) ? $0 : nil }
     resumed = json["resumed"]?["request"]?.intValue.flatMap { $0 >= 0 ? $0 : nil }

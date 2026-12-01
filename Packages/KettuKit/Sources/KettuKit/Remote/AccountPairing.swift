@@ -93,7 +93,8 @@ public enum Discovery {
         let key = fromBase64URL(keyText), key.count == 32, let name = entry["name"]?.stringValue,
         isProfileName(name), let platform = entry["platform"]?.stringValue, isPlatform(platform)
       else { return nil }
-      listed.append(ListedHost(id: id, publicKey: key, name: name, platform: platform))
+      let clientId: String? = entry["clientId"]?.stringValue.flatMap { isClientId($0) ? $0 : nil }
+      listed.append(ListedHost(id: id, publicKey: key, name: name, platform: platform, clientId: clientId))
     }
     return listed
   }
@@ -104,6 +105,16 @@ public enum Discovery {
     public var publicKey: Data
     public var name: String
     public var platform: String
+    /// The host's signed-in client id at the account service when the relay reported it.
+    public var clientId: String?
+
+    public init(id: String, publicKey: Data, name: String, platform: String, clientId: String? = nil) {
+      self.id = id
+      self.publicKey = publicKey
+      self.name = name
+      self.platform = platform
+      self.clientId = clientId
+    }
   }
 
   private static func isProfileName(_ name: String) -> Bool {
@@ -116,6 +127,16 @@ public enum Discovery {
     !text.isEmpty && text.count <= 32
       && text.unicodeScalars.allSatisfy {
         CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789_-").contains($0)
+      }
+  }
+
+  /// An account client id (`token_family.id`) as the account service and relay tokens carry it:
+  /// 1 to 64 ASCII letters, digits, hyphens or underscores.
+  private static func isClientId(_ text: String) -> Bool {
+    (1...64).contains(text.utf8.count)
+      && text.utf8.allSatisfy {
+        $0 == 0x2d || $0 == 0x5f || (0x30...0x39).contains($0) || (0x41...0x5a).contains($0)
+          || (0x61...0x7a).contains($0)
       }
   }
 
@@ -207,15 +228,21 @@ public struct AccountHost: Hashable, Sendable, Identifiable {
   public var platform: String
   /// The relays that listed it, in the order to try them.
   public var relays: [String]
+  /// The host's signed-in client id at the account service, as the relay verified it; nil from
+  /// older relays or hosts signed in without one.
+  public var clientId: String?
 
   public var id: String { relayId }
 
-  public init(relayId: String, publicKey: Data, name: String, platform: String, relays: [String]) {
+  public init(
+    relayId: String, publicKey: Data, name: String, platform: String, relays: [String], clientId: String? = nil
+  ) {
     self.relayId = relayId
     self.publicKey = publicKey
     self.name = name
     self.platform = platform
     self.relays = relays
+    self.clientId = clientId
   }
 }
 
@@ -262,11 +289,14 @@ extension Discovery {
       for host in list ?? [] where !paired.contains(host.publicKey) {
         if byId[host.id] != nil {
           if !byId[host.id]!.relays.contains(relays[index]) { byId[host.id]!.relays.append(relays[index]) }
+          if byId[host.id]!.clientId == nil, let clientId = host.clientId {
+            byId[host.id]!.clientId = clientId
+          }
           continue
         }
         byId[host.id] = AccountHost(
           relayId: host.id, publicKey: host.publicKey, name: host.name, platform: host.platform,
-          relays: [relays[index]])
+          relays: [relays[index]], clientId: host.clientId)
         order.append(host.id)
       }
     }

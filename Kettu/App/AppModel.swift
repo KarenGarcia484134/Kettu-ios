@@ -207,6 +207,9 @@ final class AppModel {
           accountId = id
           allHosts.forEach { host in Task { await host.remote?.accountChanged() } }
         }
+        if now {
+          allHosts.forEach { $0.maybeBackfillDaemonAccount() }
+        }
         // In the background the first return to the foreground reads it.
         if signedIn == nil && now && foreground { await account.refresh() }
         signedIn = now
@@ -393,6 +396,70 @@ final class AppModel {
       pairing: code, device: PairingDevice(name: deviceName, model: UIDevice.current.model), client: client,
       deviceKey: { try deviceKeys.key() }, store: knownHosts, relay: account.relayAccess,
       account: account.signedInId.read, cellularOnly: cellularOnly)
+  }
+
+  /// 为未登录 daemon 代签发并挂载账号凭证的执行结果。
+  enum DaemonAttachOutcome {
+    case notNeeded
+    case attached(accountId: String)
+    case deviceLimit(devices: Int?, maxDevices: Int?)
+    case otherAccount
+    case failed
+  }
+
+  /// 判断当前客户端是否需要为目标未登录 daemon 代签发账号并纳入设备额度（纯自建中继豁免）。
+  func needsDaemonAccountAttach(_ snapshot: DaemonAttachSnapshot?) -> Bool {
+    guard !localMode, account.isSignedIn, let snapshot else { return false }
+    guard snapshot.account == nil else { return false }
+    guard snapshot.features.contains(accountAttachFeature) else { return false }
+    guard let daemon = snapshot.daemon, !daemon.ownRelayOnly else { return false }
+    return true
+  }
+
+  /// 为目标未登录 daemon 申请独立凭证并通过加密通道挂载；任一失败、并发撞车或取消场景均立即吊销 refresh token。
+  func attachDaemonAccount(
+    on channel: RemoteChannel,
+    snapshot: DaemonAttachSnapshot,
+    mode: DaemonDelegationMode
+  ) async -> DaemonAttachOutcome {
+    guard needsDaemonAccountAttach(snapshot), let daemon = snapshot.daemon else { return .notNeeded }
+    let delegated: DelegatedDaemon
+    do {
+      delegated = try await account.delegateDaemon(clientInfo: daemon.clientInfo, mode: mode)
+    } catch let error as AccountServiceError where error.code == "device_limit" {
+      return .deviceLimit(devices: error.devices, maxDevices: error.maxDevices)
+    } catch {
+      return .failed
+    }
+
+    var keepToken = false
+    defer {
+      if !keepToken {
+        account.revokeDaemonInBackground(delegated.refreshToken)
+      }
+    }
+
+    do {
+      let result = try await HostClient(channel: channel).accountAttach(delegated)
+      switch result.status {
+      case .attached:
+        keepToken = true
+        await channel.markDaemonAccountAttached(delegated.account.id)
+        Task { await account.refresh() }
+        return .attached(accountId: delegated.account.id)
+      case .alreadySignedIn:
+        if let existingAccount = result.accountId {
+          await channel.markDaemonAccountAttached(existingAccount)
+        }
+        return .notNeeded
+      case .otherAccount:
+        return .otherAccount
+      case .unsupported:
+        return .notNeeded
+      }
+    } catch {
+      return .failed
+    }
   }
 
   /// Adds the host a pairing channel was welcomed by, in place of the one with its key, and goes on

@@ -266,6 +266,8 @@ public actor RemoteChannel: HostChannel {
 
   /// The host as this channel last heard of it, its addresses included.
   public private(set) var host: KnownHost
+  /// 最近一次 `welcome` 中与 daemon 账号挂载相关的状态快照。
+  public private(set) var latestAttachSnapshot: DaemonAttachSnapshot?
   private let client: ClientInfo
   /// The Kettu account this device is signed in to now, read for each hello.
   private let account: @Sendable () -> String?
@@ -2303,6 +2305,12 @@ public actor RemoteChannel: HostChannel {
   }
 
   private func remember(_ welcome: Welcome, via reach: HostReach) {
+    latestAttachSnapshot = DaemonAttachSnapshot(
+      account: welcome.account,
+      deviceId: welcome.deviceId,
+      features: welcome.features,
+      daemon: welcome.daemon
+    )
     host.name = welcome.name
     host.platform = welcome.platform
     host.version = welcome.hostVersion
@@ -2321,6 +2329,18 @@ public actor RemoteChannel: HostChannel {
     var direct: DirectAddress?
     if case .direct(let address) = reach { direct = address }
     remember(addresses, at: direct)
+  }
+
+  /// 在通过 `account.attach` 成功为未登录 daemon 挂载账号后，同步更新本地主机缓存与快照。
+  public func markDaemonAccountAttached(_ accountId: String) {
+    host.account = accountId
+    host.refusedAccount = nil
+    if var snapshot = latestAttachSnapshot {
+      snapshot.account = accountId
+      latestAttachSnapshot = snapshot
+    }
+    keep()
+    continuation.yield(.host(host))
   }
 
   /// Keeps the host's addresses for the next connection, and the one this connection used when

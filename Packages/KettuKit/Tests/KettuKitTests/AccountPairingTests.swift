@@ -99,13 +99,41 @@ struct DiscoveryVectors: Decodable {
     try! JSONEncoder().encode(JSONValue.object(["hosts": .array(hosts)]))
   }
 
-  private static func host(id: String = id, key: Data = key, name: String = "Mac Studio") -> JSONValue {
-    ["id": .string(id), "key": .string(base64URL(key)), "name": .string(name), "platform": "darwin"]
+  private static func host(
+    id: String = id, key: Data = key, name: String = "Mac Studio", clientId: JSONValue? = nil
+  ) -> JSONValue {
+    var entry: JSONObject = [
+      "id": .string(id), "key": .string(base64URL(key)), "name": .string(name), "platform": "darwin",
+    ]
+    if let clientId { entry["clientId"] = clientId }
+    return .object(entry)
   }
 
   @Test func readsWhatTheRelayLists() throws {
     let listed = try #require(Discovery.listed(Self.body([Self.host()])))
     #expect(listed == [Discovery.ListedHost(id: Self.id, publicKey: Self.key, name: "Mac Studio", platform: "darwin")])
+  }
+
+  @Test func readsOptionalClientIdAndIgnoresMalformedValues() throws {
+    let valid64 = String(repeating: "a", count: 64)
+    let validListed = try #require(
+      Discovery.listed(
+        Self.body([
+          Self.host(clientId: "fam-1"),
+          Self.host(name: "Workstation", clientId: .string(valid64)),
+          Self.host(name: "Legacy"),
+        ])))
+    #expect(validListed.map(\.clientId) == ["fam-1", valid64, nil])
+
+    let ignored: [JSONValue] = [
+      "", "   ", " fam-1 ", "bad id", "fam/1", "fam\n1", .string(String(repeating: "a", count: 65)), "fam-é", .null,
+      42, true,
+    ]
+    for malformed in ignored {
+      let parsed = try #require(Discovery.listed(Self.body([Self.host(clientId: malformed)])))
+      #expect(parsed.count == 1)
+      #expect(parsed[0].clientId == nil)
+    }
   }
 
   @Test func refusesAListWithAnythingAmiss() {
@@ -154,6 +182,36 @@ struct DiscoveryVectors: Decodable {
     #expect(hosts.map(\.name) == ["Mac Studio", "dev-box"])
     #expect(hosts[0].relays == ["https://relay.kettu.sh", "https://hk.relay.kettu.sh"])
     #expect(hosts[1].relays == ["https://hk.relay.kettu.sh"])
+  }
+
+  @Test func keepsNonNilClientIdWhenMergingDuplicatesAcrossRelays() async {
+    let secondKey = Data(repeating: 4, count: 32)
+    let secondId = Relay.hostId(publicKey: secondKey)
+    let result = await Discovery.accountHosts(
+      relays: ["https://relay.kettu.sh", "https://hk.relay.kettu.sh"], token: "t0ken", paired: []
+    ) { url, _ in
+      if url.host() == "hk.relay.kettu.sh" {
+        return (
+          200,
+          Self.body([
+            Self.host(clientId: "fam-1"),
+            Self.host(id: secondId, key: secondKey, name: "Office PC"),
+          ])
+        )
+      }
+      return (
+        200,
+        Self.body([
+          Self.host(),
+          Self.host(id: secondId, key: secondKey, name: "Office PC", clientId: "fam-2"),
+        ])
+      )
+    }
+    guard case .listed(let hosts) = result else { return #expect(Bool(false)) }
+    #expect(hosts.map(\.name) == ["Mac Studio", "Office PC"])
+    #expect(hosts.map(\.clientId) == ["fam-1", "fam-2"])
+    #expect(hosts[0].relays == ["https://relay.kettu.sh", "https://hk.relay.kettu.sh"])
+    #expect(hosts[1].relays == ["https://relay.kettu.sh", "https://hk.relay.kettu.sh"])
   }
 
   @Test func saysWhyWhenNoRelayLists() async {

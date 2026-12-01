@@ -3,6 +3,26 @@ import Foundation
 // The owner's calls of a host beyond its sessions, which the host's parent answers with the checks
 // of its own Settings page, and the agent host's calls that its Settings › Agents page makes.
 
+/// daemon 对 `account.attach` RPC 的处理结果。
+public struct AccountAttachResult: Sendable, Hashable {
+  public enum Status: String, Sendable, Hashable {
+    case attached
+    case alreadySignedIn = "already_signed_in"
+    case otherAccount = "other_account"
+    case unsupported
+  }
+
+  public var status: Status
+  public var accountId: String?
+  public var clientId: String?
+
+  public init(status: Status, accountId: String?, clientId: String?) {
+    self.status = status
+    self.accountId = accountId
+    self.clientId = clientId
+  }
+}
+
 extension HostClient {
   // MARK: Settings
 
@@ -80,6 +100,31 @@ extension HostClient {
   public func removeDevice(_ id: String) async throws {
     let result = try await channel.request("remote.removeDevice", ["id": .string(id)])
     if let failure = result.stringValue { throw HostRequestError(code: failure, message: failure) }
+  }
+
+  /// 通过端到端加密通道将代签发凭证下发给未登录的 daemon。
+  public func accountAttach(_ delegated: DelegatedDaemon) async throws -> AccountAttachResult {
+    let result = try await channel.request(
+      "account.attach",
+      [
+        "account": .object([
+          "id": .string(delegated.account.id),
+          "email": .string(delegated.account.email),
+          "name": delegated.account.name.map(JSONValue.string) ?? .null,
+          "avatarUrl": delegated.account.avatarURL.map { JSONValue.string($0.absoluteString) } ?? .null,
+        ]),
+        "subscription": .string(delegated.subscription),
+        "refreshToken": .string(delegated.refreshToken),
+      ]
+    )
+    guard let raw = result["status"]?.stringValue, let status = AccountAttachResult.Status(rawValue: raw) else {
+      throw HostRequestError(code: "internal", message: "Invalid account.attach result")
+    }
+    return AccountAttachResult(
+      status: status,
+      accountId: result["accountId"]?.stringValue,
+      clientId: result["clientId"]?.stringValue
+    )
   }
 
   /// The device's last 30 days, newest first.

@@ -162,6 +162,20 @@ final class AccountModel {
     return try await core.clients()
   }
 
+  /// 为当前登录账号的未登录 daemon 代签发独立设备凭证。
+  func delegateDaemon(
+    clientInfo: DaemonClientInfo,
+    mode: DaemonDelegationMode = .new
+  ) async throws -> DelegatedDaemon {
+    try await core.delegateDaemon(clientInfo: clientInfo, mode: mode)
+  }
+
+  /// 回收已代签发但未成功挂载到 daemon 的 refresh token（后台非取消任务执行，不阻塞调用方）。
+  func revokeDaemonInBackground(_ refreshToken: String) {
+    let core = core
+    Task.detached { try? await core.revokeDaemon(refreshToken) }
+  }
+
   #if DEBUG
     /// A gallery's account and the apps signed in to it, in place of the service's; nothing is
     /// asked of the service while it shows.

@@ -17325,6 +17325,16 @@
         }
       }
     },
+    "Device limit reached": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已达到设备数量上限"
+          }
+        }
+      }
+    },
     "Device screenshot": {
       "localizations": {
         "zh-Hans": {
@@ -24829,6 +24839,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 版 Kettu"
+          }
+        }
+      }
+    },
+    "Kettu for Android": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Android 版 Kettu"
+          }
+        }
+      }
+    },
+    "Kettu for HarmonyOS": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鸿蒙版 Kettu"
           }
         }
       }
@@ -52107,6 +52137,16 @@
         }
       }
     },
+    "Your Kettu account has reached its signed-in device limit. Sign out an unused device or upgrade your plan to add this host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的 Kettu 账号已达到设备数量上限。请先移除不用的设备或升级套餐后再添加这台主机。"
+          }
+        }
+      }
+    },
     "Your Kettu account, its plan and where it is signed in": {
       "localizations": {
         "zh-Hans": {
@@ -52453,6 +52493,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "你自己装的，由 SDK 运行。"
+          }
+        }
+      }
+    },
+    "Your plan allows up to %lld signed-in devices (%lld used). Sign out an unused device or upgrade your plan to add this host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前套餐最多支持 %1$lld 台已登录设备（已使用 %2$lld 台）。请先移除不用的设备或升级套餐后再添加这台主机。"
           }
         }
       }

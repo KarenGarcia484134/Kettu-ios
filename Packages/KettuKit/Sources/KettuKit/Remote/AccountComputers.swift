@@ -43,9 +43,10 @@ extension AccountComputer {
   public static let activeWindow: TimeInterval = 5 * 60
 
   /// Every computer of the account once: those the relay lists, then those only the account
-  /// knows, matched to the relay's by name since the two keep no shared id. A computer this device
-  /// knows is added whatever else is said of it. Connect comes first, then what is added, then
-  /// what is on but not listed, then what is away.
+  /// knows, matched to the relay's by verified client id first and falling back to
+  /// case-insensitive name when no client id matched. A computer this device knows is added
+  /// whatever else is said of it. Connect comes first, then what is added, then what is on but not
+  /// listed, then what is away.
   /// - Parameters:
   ///   - listed: what the relay lists, the known ones included; nil when it could not be asked.
   ///   - clients: the account's signed-in clients; those not computers and this one are left out.
@@ -57,15 +58,50 @@ extension AccountComputer {
   ) -> [AccountComputer] {
     func same(_ a: String, _ b: String) -> Bool { a.localizedCaseInsensitiveCompare(b) == .orderedSame }
     let computers = clients.filter { $0.isComputer && !$0.current }
-    var rows: [AccountComputer] = []
+    var computersById: [String: AccountClient] = [:]
+    for client in computers where computersById[client.id] == nil {
+      computersById[client.id] = client
+    }
+    let listedHosts = listed ?? []
+    let claimedClientIds = Set(listedHosts.compactMap(\.clientId))
+    var matchedClients = [AccountClient?](repeating: nil, count: listedHosts.count)
     var matched = Set<String>()
-    for host in listed ?? [] {
-      let client = computers.first { !matched.contains($0.id) && same($0.name, host.name) }
-      if let client { matched.insert(client.id) }
+
+    // Pass 1: bind relay-listed hosts by their verified client id before any name matching so a
+    // renamed host claims its account client and another listed host sharing a name cannot steal it.
+    for (index, host) in listedHosts.enumerated() {
+      guard let clientId = host.clientId, !matched.contains(clientId), let client = computersById[clientId] else {
+        continue
+      }
+      matchedClients[index] = client
+      matched.insert(client.id)
+    }
+
+    // Pass 2: fall back to case-insensitive name matching for remaining listed hosts without an id
+    // match, skipping clients already bound or claimed by another listed host's client id.
+    for (index, host) in listedHosts.enumerated() where matchedClients[index] == nil {
+      let client = computers.first { candidate in
+        guard !matched.contains(candidate.id) else { return false }
+        if let hostClientId = host.clientId, !candidate.id.isEmpty, candidate.id != hostClientId {
+          return false
+        }
+        if host.clientId == nil, claimedClientIds.contains(candidate.id) {
+          return false
+        }
+        return same(candidate.name, host.name)
+      }
+      if let client {
+        matchedClients[index] = client
+        matched.insert(client.id)
+      }
+    }
+
+    var rows: [AccountComputer] = []
+    for (index, host) in listedHosts.enumerated() {
       let knownHost = known.first { $0.publicKey == host.publicKey }
       rows.append(
         AccountComputer(
-          id: host.relayId, name: host.name, platform: host.platform, client: client,
+          id: host.relayId, name: host.name, platform: host.platform, client: matchedClients[index],
           state: knownHost.map { .added(hostId: $0.id) } ?? .connect(host)))
     }
     var addedHosts = Set(rows.compactMap { if case .added(let id) = $0.state { id } else { nil } })

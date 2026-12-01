@@ -137,7 +137,7 @@ struct PairingFailureView: View {
 
   private var warn: Bool {
     switch error {
-    case .unreachable, .dropped, .signedOut, .wrongAccount, .closing(.otherAccount): true
+    case .unreachable, .dropped, .signedOut, .wrongAccount, .closing(.otherAccount), .deviceLimit: true
     case .codeNotValid, .closing: false
     }
   }
@@ -148,6 +148,7 @@ struct PairingFailureView: View {
     case .codeNotValid: .clock
     case .closing(.rejected): .close
     case .signedOut, .wrongAccount, .closing(.otherAccount): .user
+    case .deviceLimit: .alert
     case .closing: .alert
     }
   }
@@ -162,6 +163,7 @@ struct PairingFailureView: View {
     case .dropped: Text("Connection dropped")
     case .signedOut: Text("Needs the relay")
     case .wrongAccount: Text("Another account")
+    case .deviceLimit: Text("Device limit reached")
     }
   }
 
@@ -175,6 +177,7 @@ struct PairingFailureView: View {
     case .dropped: Text("The connection dropped")
     case .signedOut: Text("Sign in to Kettu first")
     case .wrongAccount: Text("Sign in with your computer's Kettu account")
+    case .deviceLimit: Text("Device limit reached")
     }
   }
 
@@ -199,6 +202,12 @@ struct PairingFailureView: View {
       Text("This code reaches your computer only through the Kettu relay. Sign in with the account your computer uses.")
     case .wrongAccount:
       Text("The relay connects this \(device) only while it is signed in to the same Kettu account as the computer.")
+    case .deviceLimit(let devices, let maxDevices):
+      if let devices, let maxDevices {
+        Text("Your plan allows up to \(maxDevices) signed-in devices (\(devices) used). Sign out an unused device or upgrade your plan to add this host.")
+      } else {
+        Text("Your Kettu account has reached its signed-in device limit. Sign out an unused device or upgrade your plan to add this host.")
+      }
     }
   }
 
@@ -222,6 +231,12 @@ struct PairingFailureView: View {
       Button("Sign in with that account") { model.switchAccount(using: webAuthenticationSession) }
         .buttonStyle(.primary(.large, fill: true))
         .disabled(model.app.account.isSigningIn)
+      Button("Scan again", action: model.scanAgain).buttonStyle(.secondary(.large, fill: true))
+    case .deviceLimit:
+      Button("Manage devices on kettu.sh") {
+        openURL(model.app.account.devicesURL)
+      }
+      .buttonStyle(.primary(.large, fill: true))
       Button("Scan again", action: model.scanAgain).buttonStyle(.secondary(.large, fill: true))
     case .codeNotValid, .closing, .wrongAccount:
       Button("Scan again", action: model.scanAgain).buttonStyle(.primary(.large, fill: true))

@@ -168,7 +168,7 @@ public struct AccountReading: Hashable, Sendable {
 /// A client signed in to the account: a device as the account counts them.
 public struct AccountClient: Hashable, Sendable, Identifiable {
   public enum Kind: String, Hashable, Sendable {
-    case desktop, daemon, ios, web
+    case desktop, daemon, ios, android, harmonyos, web
   }
 
   public var id: String
@@ -209,6 +209,60 @@ public struct AccountClient: Hashable, Sendable, Identifiable {
   private static func date(_ text: String) -> Date? {
     (try? Date(text, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true)))
       ?? (try? Date(text, strategy: .iso8601))
+  }
+}
+
+/// 为未登录 daemon 代签发账号凭证的模式：新加设备严格校验额度，存量重连走平滑补登。
+public enum DaemonDelegationMode: String, Hashable, Sendable {
+  case new
+  case existing
+}
+
+/// daemon 在 `welcome.daemon.clientInfo` 中上报的客户端元数据。
+public struct DaemonClientInfo: Hashable, Sendable {
+  public var name: String
+  public var os: String
+  public var arch: String
+  public var version: String
+  public var user: String?
+
+  public init(name: String, os: String, arch: String, version: String, user: String? = nil) {
+    self.name = name
+    self.os = os
+    self.arch = arch
+    self.version = version
+    self.user = user
+  }
+
+  /// 序列化为 `POST /api/v1/me/clients/daemon` 所需的 `client_info` 对象。
+  var jsonObject: JSONValue {
+    var dict: [String: JSONValue] = [
+      "kind": .string("daemon"),
+      "name": .string(name),
+      "os": .string(os),
+      "arch": .string(arch),
+      "version": .string(version),
+    ]
+    if let user, !user.isEmpty {
+      dict["user"] = .string(user)
+    }
+    return .object(dict)
+  }
+}
+
+/// 账号服务为目标 daemon 签发的独立凭证与账号快照。
+public struct DelegatedDaemon: Hashable, Sendable {
+  public var familyId: String
+  public var refreshToken: String
+  public var account: AccountProfile
+  /// 订阅状态字符串（如 `"none"`、`"active"`），与 `account.attach` 参数一致。
+  public var subscription: String
+
+  public init(familyId: String, refreshToken: String, account: AccountProfile, subscription: String) {
+    self.familyId = familyId
+    self.refreshToken = refreshToken
+    self.account = account
+    self.subscription = subscription
   }
 }
 

@@ -110,6 +110,8 @@ final class PairingModel {
     guard let code else { return }
     task?.cancel()
     step = .connecting
+    let expectedHostId = KnownHost(name: "", publicKey: code.hostKey, addresses: []).id
+    let alreadyKnown = app.knownHosts.hosts.contains { $0.id == expectedHostId }
     let channel = app.pairingChannel(code)
     let confirming: @Sendable (String) -> Void = { [weak self] verificationCode in
       guard let self else { return }
@@ -119,7 +121,39 @@ final class PairingModel {
       do {
         let host = try await channel.pair(confirming: confirming)
         guard let self else { return await channel.stop() }
-        step = .added(app.added(host, on: channel))
+        if let snapshot = await channel.latestAttachSnapshot, app.needsDaemonAccountAttach(snapshot) {
+          let mode: DaemonDelegationMode = alreadyKnown ? .existing : .new
+          let outcome = await app.attachDaemonAccount(on: channel, snapshot: snapshot, mode: mode)
+          func rollback() async {
+            if !alreadyKnown {
+              if let devId = snapshot.deviceId {
+                try? await HostClient(channel: channel).removeDevice(devId)
+              }
+              try? app.knownHosts.remove(host.id)
+            }
+            await channel.stop()
+          }
+          switch outcome {
+          case .deviceLimit(let devices, let maxDevices):
+            await rollback()
+            step = .failed(.deviceLimit(devices: devices, maxDevices: maxDevices))
+            return
+          case .otherAccount:
+            await rollback()
+            step = .failed(.closing(.otherAccount))
+            return
+          case .failed:
+            if !alreadyKnown {
+              await rollback()
+              step = .failed(.unreachable)
+              return
+            }
+          case .attached, .notNeeded:
+            break
+          }
+        }
+        let latestHost = await channel.host
+        step = .added(app.added(latestHost, on: channel))
       } catch let error as PairingError {
         self?.step = .failed(error)
       } catch {

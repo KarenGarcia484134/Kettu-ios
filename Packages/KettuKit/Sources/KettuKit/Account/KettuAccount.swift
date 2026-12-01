@@ -224,6 +224,22 @@ public actor KettuAccount {
     try await authorized { try await service.signOutClient(id, accessToken: $0) }
   }
 
+  /// 为当前已登录账号代签发一台未登录 daemon 的独立凭证。
+  public func delegateDaemon(
+    clientInfo: DaemonClientInfo,
+    mode: DaemonDelegationMode = .new
+  ) async throws -> DelegatedDaemon {
+    let service = service
+    return try await authorized {
+      try await service.delegateDaemon($0, clientInfo: clientInfo, mode: mode)
+    }
+  }
+
+  /// 回收已代签发但未成功挂载的 daemon refresh token，归还设备额度。
+  public func revokeDaemon(_ refreshToken: String) async throws {
+    try await service.revokeDaemon(refreshToken)
+  }
+
   /// A relay token of the account, which only the relays take, for about an hour. Throws
   /// `AccountNotSignedIn` while signed out, and what the service answered otherwise.
   public func relayToken() async throws -> RelayToken {
