@@ -112,7 +112,7 @@ struct Row<Lead: View, Trail: View, Extra: View>: View {
             }
             if let plan, plan.total > 0 {
               HStack(spacing: 4) {
-                PlanProgressRing(done: plan.done, total: plan.total)
+                PlanProgressRing(done: plan.done, total: plan.total, currentStep: plan.number)
                 Text(verbatim: "\(plan.number)/\(plan.total)").monospacedDigit()
               }
               .font(Typography.facts)

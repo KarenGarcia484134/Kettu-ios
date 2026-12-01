@@ -29,24 +29,27 @@ struct ProjectFolderMark: View {
   }
 }
 
-/// The tightest plan limit on the tray: its ring, the window and how much is used, "7d 2%".
-/// On narrow trays a scoped window drops its model group ("5h 15%"), then the window name
-/// ("15%"), so it never widens the composer beyond the screen.
 struct LimitGauge: View {
   let window: CardWindow
+  var compactOnly = false
 
   var body: some View {
     let full = window.limit.barName
-    let compact = window.limit.lengthName
+    let short = window.limit.lengthName
     HStack(spacing: 5) {
-      LimitRing(window: window, size: 16, width: 2.5)
-      ViewThatFits(in: .horizontal) {
-        label(full)
-        if compact != full { label(compact) }
+      LimitRing(window: window, size: 15, width: 2.3)
+      if compactOnly {
         percentText.fixedSize()
-        percentText
+      } else {
+        ViewThatFits(in: .horizontal) {
+          label(short)
+          percentText.fixedSize()
+          percentText
+        }
       }
     }
+    .frame(minHeight: 34)
+    .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Text("\(full) limit, \(window.percent)% used"))
   }
@@ -59,6 +62,47 @@ struct LimitGauge: View {
 
   private var percentText: some View {
     Text(verbatim: "\(window.percent)%").monospacedDigit().lineLimit(1)
+  }
+}
+
+struct TrayConnectionBadge: View {
+  let signal: HostSignal
+
+  private var foreground: Color {
+    switch signal {
+    case .connecting: Palette.primaryInk
+    case .reconnecting: Palette.warning
+    case .offline: Palette.ink3
+    case .failed: Palette.danger
+    case .online: Palette.online
+    }
+  }
+
+  private var background: Color {
+    switch signal {
+    case .connecting: Palette.primaryBg
+    case .reconnecting: Palette.warningTint
+    case .offline: Palette.selected
+    case .failed: Palette.dangerTint
+    case .online: Palette.successTint
+    }
+  }
+
+  var body: some View {
+    HStack(spacing: 6) {
+      ConnectionMark(signal: signal, size: 7)
+      Text(verbatim: signal.name)
+        .font(.system(size: 11.5, weight: .semibold))
+        .lineLimit(1)
+    }
+    .foregroundStyle(foreground)
+    .padding(.leading, 7)
+    .padding(.trailing, 8)
+    .frame(height: 22)
+    .background(background, in: Capsule())
+    .fixedSize()
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(Text(verbatim: signal.name))
   }
 }
 

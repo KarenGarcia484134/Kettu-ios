@@ -28,94 +28,63 @@ struct PromptCacheClock<Content: View>: View {
   }
 }
 
-/// Compact prompt cache indicator in the composer tray beside the context pie: shows hit rate,
-/// live TTL countdown when a fixed retention applies, or expired state, and opens Session info on
-/// tap. Steps down cleanly on narrow screens via `ViewThatFits` without crowding sibling controls.
 struct CacheTrayIndicator: View {
   let snapshot: PromptCacheSnapshot
   let running: Bool
+  let nowMs: Double
   let openInfo: () -> Void
 
+  static func showsAlert(snapshot: PromptCacheSnapshot, running: Bool, nowMs: Double) -> Bool {
+    guard !running else { return false }
+    if let phase = snapshot.expiry?.phase(now: nowMs), phase == .ending || phase == .expired {
+      return true
+    }
+    return snapshot.drop != nil
+  }
+
   var body: some View {
-    if snapshot.hasAnyData {
-      PromptCacheClock(expiry: snapshot.expiry) { nowMs in
-        indicatorButton(nowMs: nowMs)
-      }
-    }
-  }
+    if Self.showsAlert(snapshot: snapshot, running: running, nowMs: nowMs) {
+      let expiry = snapshot.expiry
+      let phase = expiry?.phase(now: nowMs)
+      let isExpiryAlert = phase == .ending || phase == .expired
+      let icon: ImageResource = isExpiryAlert ? .timer : .database
 
-  private func indicatorButton(nowMs: Double) -> some View {
-    let expiry = snapshot.expiry
-    let hit = snapshot.hit
-    let drop = snapshot.drop
-    let phase = expiry?.phase(now: nowMs)
-    let expired = phase == .expired
-    let icon: ImageResource = expiry != nil ? .timer : .database
-    let warn =
-      if expired {
-        !running
-      } else {
-        !running && (phase == .ending || drop != nil)
-      }
-
-    return Button(action: openInfo) {
-      ViewThatFits(in: .horizontal) {
-        if let expiry {
-          if expired {
-            pill(icon: icon, text: Text("Cache expired"), warn: warn).fixedSize()
-            pill(icon: icon, text: Text("Expired"), warn: warn).fixedSize()
-            pill(icon: icon, text: Text("Expired"), warn: warn)
-          } else {
-            let rawTime = PromptCacheFormatting.countdown(expiry.remainingMs(now: nowMs))
-            let timeText = expiry.estimate ? "~\(rawTime)" : rawTime
-            if let hit {
-              pill(icon: icon, text: Text("Cache \(hit.percent)% \u{00B7} \(timeText)"), warn: warn).fixedSize()
-              pill(icon: icon, text: Text(verbatim: "\(hit.percent)% \u{00B7} \(timeText)"), warn: warn).fixedSize()
-              pill(
-                icon: icon,
-                text: Text(verbatim: phase == .ending ? timeText : "\(hit.percent)%"),
-                warn: warn
-              )
-              .fixedSize()
-              pill(icon: icon, text: Text(verbatim: phase == .ending ? timeText : "\(hit.percent)%"), warn: warn)
-            } else {
-              pill(icon: icon, text: Text("Cache \(timeText)"), warn: warn).fixedSize()
-              pill(icon: icon, text: Text(verbatim: timeText), warn: warn).fixedSize()
-              pill(icon: icon, text: Text(verbatim: timeText), warn: warn)
-            }
-          }
-        } else if let hit {
-          pill(icon: icon, text: Text("Cache \(hit.percent)%"), warn: warn).fixedSize()
-          pill(icon: icon, text: Text(verbatim: "\(hit.percent)%"), warn: warn).fixedSize()
-          pill(icon: icon, text: Text(verbatim: "\(hit.percent)%"), warn: warn)
+      Button(action: openInfo) {
+        HStack(spacing: 3.5) {
+          Image(icon: icon)
+            .font(Typography.icon(12))
+          alertText(expiry: expiry, phase: phase)
+            .font(.system(size: 12, weight: .medium))
+            .monospacedDigit()
+            .lineLimit(1)
         }
+        .foregroundStyle(Palette.warning)
+        .fixedSize()
+        .frame(minHeight: 34)
+        .contentShape(Rectangle())
       }
-      .frame(minHeight: 34)
-      .contentShape(Rectangle())
+      .buttonStyle(.plain)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(accessibilityLabel)
+      .accessibilityHint(Text("Opens prompt cache and context details"))
     }
-    .buttonStyle(.plain)
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(accessibilityLabel(nowMs: nowMs))
-    .accessibilityHint(Text("Opens prompt cache and context details"))
   }
 
-  private func pill(icon: ImageResource, text: Text, warn: Bool) -> some View {
-    HStack(spacing: 4) {
-      Image(icon: icon)
-        .font(Typography.icon(11.5))
-        .foregroundStyle(warn ? Palette.warning : Palette.ink3)
-      text
-        .font(.system(size: 11.5, weight: .medium))
-        .monospacedDigit()
-        .foregroundStyle(warn ? Palette.warning : Palette.ink2)
-        .lineLimit(1)
+  @ViewBuilder
+  private func alertText(expiry: CacheExpiry?, phase: CacheExpiry.Phase?) -> some View {
+    if let expiry, phase == .expired {
+      Text("Expired")
+    } else if let expiry, phase == .ending {
+      let rawTime = PromptCacheFormatting.countdown(expiry.remainingMs(now: nowMs))
+      Text(verbatim: expiry.estimate ? "~\(rawTime)" : rawTime)
+    } else if let hit = snapshot.hit {
+      Text(verbatim: "\(hit.percent)%")
+    } else if let drop = snapshot.drop {
+      Text(verbatim: "\(min(100, max(0, Int((drop.currentShare * 100).rounded()))))%")
     }
-    .padding(.horizontal, 7)
-    .frame(height: 22)
-    .background(warn ? Palette.warningTint : Palette.selected, in: Capsule())
   }
 
-  private func accessibilityLabel(nowMs: Double) -> Text {
+  private var accessibilityLabel: Text {
     if let expiry = snapshot.expiry {
       let phase = expiry.phase(now: nowMs)
       if phase == .expired {
@@ -132,6 +101,10 @@ struct CacheTrayIndicator: View {
     }
     if let hit = snapshot.hit {
       return Text("Prompt cache: \(hit.percent)% hit")
+    }
+    if let drop = snapshot.drop {
+      let percent = min(100, max(0, Int((drop.currentShare * 100).rounded())))
+      return Text("Prompt cache: \(percent)% hit")
     }
     return Text("Prompt cache")
   }

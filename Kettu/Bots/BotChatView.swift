@@ -545,14 +545,6 @@ struct BotChatView: View {
       Text(host.displayName)
         .lineLimit(1)
         .truncationMode(.tail)
-      if !connected && !reconnecting {
-        Text(verbatim: host.signal.name)
-          .foregroundStyle(
-            host.signal == .offline ? AnyShapeStyle(.tertiary) : AnyShapeStyle(host.signal.color)
-          )
-          .lineLimit(1)
-          .layoutPriority(1)
-      }
       let projectsLabel = BotDisplay.projectsChipText(for: bot)
       Button {
         projectsOpen = true
@@ -567,8 +559,12 @@ struct BotChatView: View {
       .disabled(!connected)
       .padding(.leading, 8)
       .accessibilityLabel(Text("Managed projects, \(projectsLabel)"))
-      Spacer(minLength: 4)
+      Spacer(minLength: 6)
         .layoutPriority(-1)
+      if !connected {
+        TrayConnectionBadge(signal: host.signal)
+          .layoutPriority(2)
+      }
     }
   }
 

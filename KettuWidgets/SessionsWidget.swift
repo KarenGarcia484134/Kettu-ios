@@ -170,10 +170,7 @@ private struct SmallSessions: View {
                   .font(.system(size: 11, weight: .semibold).monospacedDigit())
                   .foregroundStyle(accented ? Palette.ink : Palette.control)
                 Spacer(minLength: 2)
-                ProgressRing(
-                  share: Double(done) / Double(total),
-                  color: accented ? .primary : Palette.control,
-                  size: 13, width: 2)
+                PlanProgressRing(done: done, total: total, size: 13, width: 2, accented: accented)
               } else {
                 Text("Running")
                   .font(.system(size: 11, weight: .semibold))
@@ -686,7 +683,10 @@ struct SessionsActionRowCard: View {
               .foregroundStyle(Palette.ink2)
               .padding(.horizontal, 12)
               .padding(.vertical, compact ? 4.5 : 5)
-              .background(accented ? Color.primary.opacity(0.10) : Palette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+              .background(
+                accented ? Color.primary.opacity(0.10) : Palette.card,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+              )
               .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                   .strokeBorder(Palette.line, lineWidth: 0.5)
@@ -810,10 +810,7 @@ struct SessionsRowCard: View {
 
   @ViewBuilder private var subContent: some View {
     if !row.waits, let done = row.planDone, let total = row.planTotal, total > 0 {
-      ProgressRing(
-        share: Double(done) / Double(total),
-        color: accented ? .primary : Palette.control,
-        size: 11.5, width: 1.9)
+      PlanProgressRing(done: done, total: total, size: 12, width: 1.9, accented: accented)
       Text(verbatim: "\(min(done + 1, total))/\(total)")
         .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
         .foregroundStyle(Palette.ink)
@@ -882,33 +879,45 @@ private struct CircularSessions: View {
   private static let arcSpan: CGFloat = 0.75
   private static let strokeWidth: CGFloat = 4.6
 
-  private var arcShare: CGFloat {
-    if snapshot.needs > 0 { return 1.0 }
+  private var arcShares: (done: CGFloat, active: CGFloat) {
+    if snapshot.needs > 0 { return (1.0, 1.0) }
     if snapshot.running > 0 {
       if let first = snapshot.rows.first(where: { !$0.waits }),
         let done = first.planDone, let total = first.planTotal, total > 0
       {
-        return CGFloat(min(1, max(0.15, Double(done) / Double(total))))
+        let clampedDone = min(max(done, 0), total)
+        let doneShare = CGFloat(clampedDone) / CGFloat(total)
+        let activeShare = CGFloat(min(clampedDone + 1, total)) / CGFloat(total)
+        return (doneShare, activeShare)
       }
-      return 0.62
+      return (0.62, 0.62)
     }
-    return 0
+    return (0, 0)
   }
 
   var body: some View {
     let inset = Self.strokeWidth / 2 + 1
+    let shares = arcShares
     ZStack {
       // 270° 统一暗轨（左下 135° 顺时针至右下 405°，底部 90° 开口嵌状态标签）
       Circle()
         .trim(from: 0, to: Self.arcSpan)
-        .stroke(.primary.opacity(0.24), style: StrokeStyle(lineWidth: Self.strokeWidth, lineCap: .round))
+        .stroke(Color.primary.opacity(0.24), style: StrokeStyle(lineWidth: Self.strokeWidth, lineCap: .round))
         .rotationEffect(.degrees(135))
         .padding(inset)
 
-      if arcShare > 0 {
+      if shares.active > shares.done {
         Circle()
-          .trim(from: 0, to: Self.arcSpan * arcShare)
-          .stroke(.primary, style: StrokeStyle(lineWidth: Self.strokeWidth, lineCap: .round))
+          .trim(from: Self.arcSpan * shares.done, to: Self.arcSpan * shares.active)
+          .stroke(Color.primary.opacity(0.52), style: StrokeStyle(lineWidth: Self.strokeWidth, lineCap: .round))
+          .rotationEffect(.degrees(135))
+          .padding(inset)
+      }
+
+      if shares.done > 0 {
+        Circle()
+          .trim(from: 0, to: Self.arcSpan * shares.done)
+          .stroke(Color.primary, style: StrokeStyle(lineWidth: Self.strokeWidth, lineCap: .round))
           .rotationEffect(.degrees(135))
           .padding(inset)
       }
@@ -1006,28 +1015,51 @@ private struct RectangularSessions: View {
                 .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
               Text(verbatim: "·")
                 .foregroundStyle(.secondary)
-              Text(verbatim: first.isCommand == true ? "$ \(first.displayLine)" : (first.line ?? String(localized: "Wrapping up…")))
-                .font(first.isCommand == true ? .system(size: 10, design: .monospaced) : .system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+              Text(
+                verbatim: first.isCommand == true
+                  ? "$ \(first.displayLine)" : (first.line ?? String(localized: "Wrapping up…"))
+              )
+              .font(first.isCommand == true ? .system(size: 10, design: .monospaced) : .system(size: 10.5))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
             }
             .padding(.top, 0.5)
           } else {
             // 存在进行中 Plan 步数时以极细进度条 + 步数对齐右侧 270° 进度弧视觉语言
             HStack(spacing: 5) {
-              GeometryReader { geo in
-                let ratio = min(1, max(0, Double(done) / Double(total)))
-                ZStack(alignment: .leading) {
-                  Capsule().fill(.primary.opacity(0.24))
-                  if ratio > 0 {
+              if total <= 12 {
+                HStack(spacing: 2) {
+                  ForEach(0..<total, id: \.self) { index in
                     Capsule()
-                      .fill(.primary)
-                      .frame(width: max(3, geo.size.width * ratio))
+                      .fill(
+                        index < done
+                          ? Color.primary
+                          : index == done ? Color.primary.opacity(0.52) : Color.primary.opacity(0.20))
                   }
                 }
+                .frame(height: 3)
+                .widgetAccentable()
+              } else {
+                GeometryReader { geo in
+                  let doneRatio = min(1, max(0, Double(done) / Double(total)))
+                  let activeRatio = min(1, Double(min(done + 1, total)) / Double(total))
+                  ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.20))
+                    if activeRatio > doneRatio {
+                      Capsule()
+                        .fill(Color.primary.opacity(0.52))
+                        .frame(width: max(3, geo.size.width * activeRatio))
+                    }
+                    if doneRatio > 0 {
+                      Capsule()
+                        .fill(Color.primary)
+                        .frame(width: max(3, geo.size.width * doneRatio))
+                    }
+                  }
+                }
+                .frame(height: 3)
+                .widgetAccentable()
               }
-              .frame(height: 3)
-              .widgetAccentable()
               Text(verbatim: "\(min(done + 1, total))/\(total)")
                 .font(.system(size: 10, weight: .semibold).monospacedDigit())
                 .foregroundStyle(.secondary)

@@ -173,7 +173,7 @@
           }
           GridRow {
             HStack(spacing: 4) {
-              PlanProgressRing(done: 3, total: 5)
+              PlanProgressRing(done: 2, total: 5)
               Text(verbatim: "3/5").font(Typography.facts).foregroundStyle(Palette.ink3)
             }
             Text(verbatim: "Plan progress")

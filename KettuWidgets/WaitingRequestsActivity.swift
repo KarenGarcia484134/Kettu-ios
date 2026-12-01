@@ -537,14 +537,11 @@ private struct ActivityCard: View {
       if let started = shown.shown.facts.turnStartedAt {
         HStack(spacing: 5) {
           RunPulseDot(size: 6)
-          Text(timerInterval: started...Date.distantFuture, countsDown: false)
-            .monospacedDigit()
-            .multilineTextAlignment(.leading)
-            .frame(width: 40, alignment: .leading)
-            .minimumScaleFactor(0.8)
+          LiveElapsedTimer(started: started)
         }
         .font(.system(size: 12.5, weight: .medium))
         .foregroundStyle(LiveInk.runText)
+        .layoutPriority(1)
       }
     }
 
@@ -587,10 +584,14 @@ private struct ActivityCard: View {
           .font(.system(size: 12.5, weight: .medium))
           .monospacedDigit()
           .foregroundStyle(LiveInk.successText)
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
       } else {
         Text("Now")
           .font(.system(size: 12.5, weight: .medium))
           .foregroundStyle(LiveInk.tertiary)
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
       }
     }
     if shown.isPrivacyHidden {
@@ -797,11 +798,7 @@ private struct IslandExpandedTrailing: View {
       HStack(spacing: 5) {
         RunPulseDot(size: 6)
         if let started = shown.shown.facts.turnStartedAt {
-          Text(timerInterval: started...Date.distantFuture, countsDown: false)
-            .monospacedDigit()
-            .multilineTextAlignment(.leading)
-            .frame(width: 38, alignment: .leading)
-            .minimumScaleFactor(0.8)
+          LiveElapsedTimer(started: started)
         } else if let plan = shown.shown.facts.plan {
           Text(verbatim: "\(min(plan.done + 1, plan.total))/\(plan.total)").monospacedDigit()
         }
@@ -1169,19 +1166,15 @@ private struct IslandTrailing: View {
           let label =
             plan.done >= plan.total ? "\(plan.total)/\(plan.total)" : "\(min(plan.done + 1, plan.total))/\(plan.total)"
           HStack(spacing: 4.5) {
-            ProgressRing(share: Double(plan.done) / Double(plan.total), color: LiveInk.control, size: 14.5, width: 2.2)
+            PlanProgressRing(done: plan.done, total: plan.total, size: 14.5, width: 2.2, track: LiveInk.track)
             Text(verbatim: label)
           }
         } else if let started = shown.shown.facts.turnStartedAt {
           HStack(spacing: 4) {
             RunPulseDot(size: 6)
-            Text(timerInterval: started...Date.distantFuture, countsDown: false)
+            LiveElapsedTimer(started: started, compact: true)
               .font(.system(size: 12.5, weight: .semibold))
-              .monospacedDigit()
               .foregroundStyle(LiveInk.runText)
-              .multilineTextAlignment(.leading)
-              .frame(maxWidth: 40, alignment: .leading)
-              .minimumScaleFactor(0.8)
           }
         } else {
           RunPulseDot(size: 7)
@@ -1231,7 +1224,7 @@ private struct IslandMinimal: View {
       Image(icon: .alert).font(.system(size: 15.5)).foregroundStyle(LiveInk.bad)
     case .running:
       if let plan = shown.shown.facts.plan {
-        ProgressRing(share: Double(plan.done) / Double(plan.total), color: LiveInk.control, size: 16, width: 2.4)
+        PlanProgressRing(done: plan.done, total: plan.total, size: 16, width: 2.4, track: LiveInk.track)
       } else {
         RunPulseDot(size: 8)
       }
@@ -1277,6 +1270,37 @@ private struct RunPulseDot: View {
       .padding(2)
       .background(LiveInk.control.opacity(0.26), in: Circle())
       .accessibilityHidden(true)
+  }
+}
+
+private struct LiveElapsedTimer: View {
+  let started: Date
+  var compact = false
+
+  private static func sizingSample(elapsed: TimeInterval, compact: Bool) -> String {
+    if !compact {
+      if elapsed >= 360_000 { return "888:88:88" }
+      if elapsed >= 36_000 { return "88:88:88" }
+    }
+    if elapsed >= 3_600 { return "8:88:88" }
+    if elapsed >= 600 { return "88:88" }
+    return "8:88"
+  }
+
+  var body: some View {
+    let sample = Self.sizingSample(elapsed: max(0, Date.now.timeIntervalSince(started)), compact: compact)
+    Text(verbatim: sample)
+      .lineLimit(1)
+      .fixedSize(horizontal: true, vertical: false)
+      .hidden()
+      .padding(.trailing, 1)
+      .overlay(alignment: .leading) {
+        Text(timerInterval: started...Date.distantFuture, countsDown: false)
+          .lineLimit(1)
+          .minimumScaleFactor(0.65)
+          .multilineTextAlignment(.leading)
+      }
+      .monospacedDigit()
   }
 }
 

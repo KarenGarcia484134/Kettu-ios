@@ -680,14 +680,6 @@ struct ComposerArea: View {
     Text(model.host.displayName)
       .lineLimit(1)
       .truncationMode(.tail)
-    if !connected && !reconnecting {
-      Text(verbatim: model.host.signal.name)
-        .foregroundStyle(
-          model.host.signal == .offline ? AnyShapeStyle(.tertiary) : AnyShapeStyle(model.host.signal.color)
-        )
-        .lineLimit(1)
-        .layoutPriority(1)
-    }
     if isBotMainComposer {
       if let bot = currentBot {
         let label = BotDisplay.projectsChipText(for: bot)
@@ -711,57 +703,57 @@ struct ComposerArea: View {
         .lineLimit(1)
         .truncationMode(.tail)
     }
-    Spacer(minLength: 4)
+    Spacer(minLength: 6)
       .layoutPriority(-1)
-    if reconnecting {
-      Text("Sends when it is back")
-        .lineLimit(1)
-        .layoutPriority(1)
+    if !connected {
+      TrayConnectionBadge(signal: model.host.signal)
+        .layoutPriority(2)
     } else {
-      // Plan limits, prompt cache hit/TTL indicator, and context pie on the trailing edge.
-      // Priority keeps context and limits intact while letting the cache pill step down cleanly
-      // on narrow iPhone widths.
-      Group {
-        if connected, let agent = model.host.agents.first(where: { $0.id == agentId }),
-          let window = model.host.planLimits(of: agent).holding(options.first { $0.category == .model })
-            .tightest(now: Date.now.timeIntervalSince1970 * 1000)
-        {
-          LimitGauge(window: window)
-            .padding(.trailing, 6)
-            .layoutPriority(2)
-        }
-        if cacheSnapshot.hasAnyData {
-          CacheTrayIndicator(snapshot: cacheSnapshot, running: running) {
-            model.infoOpen = true
-          }
-          .padding(.trailing, 4)
-          .layoutPriority(1)
-        }
-        if let usage = session.usage, usage.size > 0 || usage.pending == true {
-          let pending = usage.pending == true
-          let share = !pending && usage.size > 0 ? Double(usage.used) / Double(usage.size) : 0
-          let percent = Int((share * 100).rounded())
-          Button {
-            model.infoOpen = true
-          } label: {
-            HStack(spacing: 5) {
-              ContextPie(share: share)
-              Text(verbatim: pending ? "\u{2014}" : "\(percent)%")
-                .monospacedDigit()
-                .lineLimit(1)
+      PromptCacheClock(expiry: cacheSnapshot.expiry) { nowMs in
+        let cacheAlert = CacheTrayIndicator.showsAlert(snapshot: cacheSnapshot, running: running, nowMs: nowMs)
+        HStack(spacing: 8) {
+          if let agent = model.host.agents.first(where: { $0.id == agentId }),
+            let window = model.host.planLimits(of: agent).holding(options.first { $0.category == .model })
+              .tightest(now: nowMs)
+          {
+            Button {
+              model.infoOpen = true
+            } label: {
+              LimitGauge(window: window, compactOnly: cacheAlert)
             }
-            .frame(minHeight: 34)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .layoutPriority(1)
           }
-          .buttonStyle(.plain)
-          .layoutPriority(3)
-          .accessibilityLabel(
-            pending ? Text("Context \u{00B7} waiting for next reply") : Text("Context \(percent)% used")
-          )
-          .accessibilityHint("Opens what fills the context")
+          CacheTrayIndicator(snapshot: cacheSnapshot, running: running, nowMs: nowMs) {
+            model.infoOpen = true
+          }
+          .layoutPriority(2)
+          if let usage = session.usage, usage.size > 0 || usage.pending == true {
+            let pending = usage.pending == true
+            let share = !pending && usage.size > 0 ? Double(usage.used) / Double(usage.size) : 0
+            let percent = Int((share * 100).rounded())
+            Button {
+              model.infoOpen = true
+            } label: {
+              HStack(spacing: 5) {
+                ContextPie(share: share, size: 15)
+                Text(verbatim: pending ? "\u{2014}" : "\(percent)%")
+                  .monospacedDigit()
+                  .lineLimit(1)
+              }
+              .frame(minHeight: 34)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .layoutPriority(3)
+            .accessibilityLabel(
+              pending ? Text("Context \u{00B7} waiting for next reply") : Text("Context \(percent)% used")
+            )
+            .accessibilityHint("Opens what fills the context")
+          }
         }
       }
-      .opacity(connected ? 1 : 0.45)
+      .layoutPriority(1)
     }
   }
 
