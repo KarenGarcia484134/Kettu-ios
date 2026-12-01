@@ -1919,6 +1919,16 @@
         }
       }
     },
+    "%@ left · %@ tokens cached": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩余 %1$@ · 已缓存 %2$@ tokens"
+          }
+        }
+      }
+    },
     "%@ limit": {
       "localizations": {
         "zh-Hans": {
@@ -2335,6 +2345,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 也读这个文件"
+          }
+        }
+      }
+    },
+    "%@ remaining": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩余 %@"
           }
         }
       }
@@ -6671,6 +6691,26 @@
         }
       }
     },
+    "%lld%% hit": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命中 %lld%%"
+          }
+        }
+      }
+    },
+    "%lld%% hit · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命中 %1$lld%% · %2$@"
+          }
+        }
+      }
+    },
     "%lld%% · resets %@": {
       "localizations": {
         "zh-Hans": {
@@ -7943,6 +7983,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "大约 %@"
+          }
+        }
+      }
+    },
+    "About %@ left · %@ tokens cached": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "约剩 %1$@ · 已缓存 %2$@ tokens"
+          }
+        }
+      }
+    },
+    "About %@ remaining": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "约剩 %@"
           }
         }
       }
@@ -11555,6 +11615,66 @@
         }
       }
     },
+    "Cache %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存 %@"
+          }
+        }
+      }
+    },
+    "Cache %lld%%": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存 %lld%%"
+          }
+        }
+      }
+    },
+    "Cache %lld%% · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存 %1$lld%% · %2$@"
+          }
+        }
+      }
+    },
+    "Cache expired": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存已过期"
+          }
+        }
+      }
+    },
+    "Cache expired mid-turn": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回合中缓存过期"
+          }
+        }
+      }
+    },
+    "Cache hit": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存命中"
+          }
+        }
+      }
+    },
     "Cache read": {
       "localizations": {
         "zh-Hans": {
@@ -14445,6 +14565,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "已用上下文"
+          }
+        }
+      }
+    },
+    "Context · waiting for next reply": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上下文 · 等待下次回复"
           }
         }
       }
@@ -17723,6 +17853,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "复制一份"
+          }
+        }
+      }
+    },
+    "Dynamic lifetime": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "动态时长"
           }
         }
       }
@@ -21399,6 +21539,16 @@
         }
       }
     },
+    "If it has expired, the next message reads about %@ tokens again at full price.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果已过期，下一条消息会按全价重新读取约 %@ 个 token。"
+          }
+        }
+      }
+    },
     "If you cancel the prompt on %@, Kettu stays on %@ and you can try again.": {
       "localizations": {
         "zh-Hans": {
@@ -25041,12 +25191,82 @@
         }
       }
     },
+    "Last request": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次请求"
+          }
+        }
+      }
+    },
     "Last week": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "上周"
+          }
+        }
+      }
+    },
+    "Lasts %lld hour": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有效 %lld 小时"
+          }
+        }
+      }
+    },
+    "Lasts %lld hours": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有效 %lld 小时"
+          }
+        }
+      }
+    },
+    "Lasts %lld min": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有效 %lld 分钟"
+          }
+        }
+      }
+    },
+    "Lasts about %lld hour": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "约有效 %lld 小时"
+          }
+        }
+      }
+    },
+    "Lasts about %lld hours": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "约有效 %lld 小时"
+          }
+        }
+      }
+    },
+    "Lasts about %lld min": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "约有效 %lld 分钟"
           }
         }
       }
@@ -26585,6 +26805,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "模型"
+          }
+        }
+      }
+    },
+    "Model changed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换了模型"
           }
         }
       }
@@ -31247,6 +31477,16 @@
         }
       }
     },
+    "Opens prompt cache and context details": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开提示词缓存和上下文详情"
+          }
+        }
+      }
+    },
     "Opens sharing": {
       "localizations": {
         "zh-Hans": {
@@ -32905,6 +33145,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "提示词缓存已过期"
+          }
+        }
+      }
+    },
+    "Prompt cache hit dropped": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示词缓存命中下降"
+          }
+        }
+      }
+    },
+    "Prompt cache probably expired": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示词缓存可能已过期"
+          }
+        }
+      }
+    },
+    "Prompt cache: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示词缓存：%@"
+          }
+        }
+      }
+    },
+    "Prompt cache: %lld%% hit": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示词缓存：命中率 %lld%%"
           }
         }
       }
@@ -36287,6 +36567,16 @@
         }
       }
     },
+    "Retention": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存时长"
+          }
+        }
+      }
+    },
     "Retry": {
       "localizations": {
         "zh-Hans": {
@@ -38497,6 +38787,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "会话缓存"
+          }
+        }
+      }
+    },
+    "Session cache hit": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本会话缓存命中"
           }
         }
       }
@@ -41265,6 +41565,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 的子智能体"
+          }
+        }
+      }
+    },
+    "Sub-agent, %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "子智能体，%@"
           }
         }
       }
@@ -44991,6 +45301,16 @@
         }
       }
     },
+    "This model's cache lifetime is managed dynamically by the server, with no fixed countdown.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该模型的缓存生命周期由服务端动态管理，没有固定倒计时。"
+          }
+        }
+      }
+    },
     "This month": {
       "localizations": {
         "zh-Hans": {
@@ -46649,6 +46969,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ultracode"
+          }
+        }
+      }
+    },
+    "Uncached input": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未缓存输入"
           }
         }
       }
@@ -48667,6 +48997,16 @@
         }
       }
     },
+    "Waiting for next reply": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待下次回复"
+          }
+        }
+      }
+    },
     "Waiting for review": {
       "localizations": {
         "zh-Hans": {
@@ -48693,6 +49033,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在等待在 %@ 上选择更新时机。"
+          }
+        }
+      }
+    },
+    "Waiting for the next model response to measure the compacted context.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待下一次模型响应，完成后更新压缩后的上下文占比。"
           }
         }
       }
@@ -54037,6 +54387,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的终端 %@"
+          }
+        }
+      }
+    },
+    "~%@ extra at API prices": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按 API 价约多花 %@"
           }
         }
       }

@@ -78,6 +78,8 @@ public struct SessionView: Codable, Hashable, Sendable {
   /// The library's MCP servers added or changed since the agent attached, by name, which reach the
   /// session once it attaches again; hosts before Kettu ran every server send none.
   public var mcpChanged: [String]?
+  /// Ephemeral prompt cache hit drop observed after the latest completed turn; nil when none occurred.
+  public var cacheDrop: PromptCacheDrop?
 }
 
 /// A command or monitor an agent runs beside its turn.
@@ -232,16 +234,90 @@ public struct SessionUsage: Codable, Hashable, Sendable {
   public var cost: Cost?
   public var tokens: TokenTotals?
   public var cache: PromptCache?
+  /// True right after compaction while waiting for the next model request's fresh count.
+  public var pending: Bool?
 
   public struct Cost: Codable, Hashable, Sendable {
     public var amount: Double
     public var currency: String
+
+    public init(amount: Double, currency: String) {
+      self.amount = amount
+      self.currency = currency
+    }
+  }
+
+  public init(
+    used: Int,
+    size: Int,
+    cost: Cost? = nil,
+    tokens: TokenTotals? = nil,
+    cache: PromptCache? = nil,
+    pending: Bool? = nil
+  ) {
+    self.used = used
+    self.size = size
+    self.cost = cost
+    self.tokens = tokens
+    self.cache = cache
+    self.pending = pending
   }
 }
 
 public struct PromptCache: Codable, Hashable, Sendable {
   public var lastRequestAt: Double
   public var ttl: Double?
+
+  public init(lastRequestAt: Double, ttl: Double? = nil) {
+    self.lastRequestAt = lastRequestAt
+    self.ttl = ttl
+  }
+}
+
+/// Measured prompt cache hit-rate drop observed after a completed turn compared with the prior baseline.
+public struct PromptCacheDrop: Codable, Hashable, Sendable {
+  public enum Reason: String, Codable, Hashable, Sendable {
+    case modelChanged = "model_changed"
+    case compacted
+    case expired
+    case other
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .other)
+    }
+  }
+
+  public var at: Double
+  public var baselineShare: Double
+  public var currentShare: Double
+  public var baselineCacheRead: Int
+  public var currentCacheRead: Int
+  public var currentTotalInput: Int
+  public var missedTokens: Int
+  public var reason: Reason?
+  public var extraCostUsd: Double?
+
+  public init(
+    at: Double,
+    baselineShare: Double,
+    currentShare: Double,
+    baselineCacheRead: Int,
+    currentCacheRead: Int,
+    currentTotalInput: Int,
+    missedTokens: Int,
+    reason: Reason? = nil,
+    extraCostUsd: Double? = nil
+  ) {
+    self.at = at
+    self.baselineShare = baselineShare
+    self.currentShare = currentShare
+    self.baselineCacheRead = baselineCacheRead
+    self.currentCacheRead = currentCacheRead
+    self.currentTotalInput = currentTotalInput
+    self.missedTokens = missedTokens
+    self.reason = reason
+    self.extraCostUsd = extraCostUsd
+  }
 }
 
 public struct TokenTotals: Codable, Hashable, Sendable {
@@ -251,6 +327,22 @@ public struct TokenTotals: Codable, Hashable, Sendable {
   public var thought: Int?
   public var cacheRead: Int?
   public var cacheWrite: Int?
+
+  public init(
+    total: Int,
+    input: Int,
+    output: Int,
+    thought: Int? = nil,
+    cacheRead: Int? = nil,
+    cacheWrite: Int? = nil
+  ) {
+    self.total = total
+    self.input = input
+    self.output = output
+    self.thought = thought
+    self.cacheRead = cacheRead
+    self.cacheWrite = cacheWrite
+  }
 }
 
 public struct SubagentInfo: Codable, Hashable, Sendable {

@@ -144,9 +144,13 @@ struct ComposerArea: View {
     mention != nil ? model.folder : nil
   }
 
-  /// The session's prompt cache, when its lifetime is known or estimated.
-  private var cacheExpiry: CacheExpiry? {
-    CacheExpiry(session: session, account: model.host.agents.first { $0.id == session.agentId }?.account)
+  /// Unified prompt cache snapshot (hit rate, TTL expiry, and hit drop) for the tray and notices.
+  private var cacheSnapshot: PromptCacheSnapshot {
+    PromptCacheSnapshot.resolve(
+      session: session,
+      summary: model.summary,
+      account: model.host.agents.first { $0.id == session.agentId }?.account
+    )
   }
 
   /// A paste longer than this goes with the message as a "Pasted text" attachment, as on the desktop.
@@ -333,7 +337,7 @@ struct ComposerArea: View {
     }
     .overlay(alignment: .top) {
       if cachePopShown {
-        CacheExpiredPop(tokens: session.usage?.used ?? 0) {
+        CacheExpiredPop(tokens: cacheSnapshot.cachedContextTokens, estimate: cacheSnapshot.expiry?.estimate ?? false) {
           withAnimation(.easeOut(duration: 0.18)) { cachePopDismissed = true }
         }
         .alignmentGuide(.top) { $0[.bottom] + 8 }
@@ -705,28 +709,35 @@ struct ComposerArea: View {
         .lineLimit(1)
         .layoutPriority(1)
     } else {
-      if connected, let expiry = cacheExpiry {
-        CacheTrayTimer(expiry: expiry)
-          .layoutPriority(2)
-      }
-      // Two gauges of one kind: the plan's tightest window for the model in use as a ring, the
-      // context as a pie. The ring gives its place to the connection's state while the computer is away.
+      // Plan limits, prompt cache hit/TTL indicator, and context pie on the trailing edge.
+      // Priority keeps context and limits intact while letting the cache pill step down cleanly
+      // on narrow iPhone widths.
       Group {
         if connected, let agent = model.host.agents.first(where: { $0.id == agentId }),
           let window = model.host.planLimits(of: agent).holding(options.first { $0.category == .model })
             .tightest(now: Date.now.timeIntervalSince1970 * 1000)
         {
           LimitGauge(window: window)
-            .padding(.trailing, 8)
+            .padding(.trailing, 6)
+            .layoutPriority(2)
         }
-        if let usage = session.usage, usage.size > 0 {
-          let share = Double(usage.used) / Double(usage.size)
+        if cacheSnapshot.hasAnyData {
+          CacheTrayIndicator(snapshot: cacheSnapshot, running: running) {
+            model.infoOpen = true
+          }
+          .padding(.trailing, 4)
+          .layoutPriority(1)
+        }
+        if let usage = session.usage, usage.size > 0 || usage.pending == true {
+          let pending = usage.pending == true
+          let share = !pending && usage.size > 0 ? Double(usage.used) / Double(usage.size) : 0
+          let percent = Int((share * 100).rounded())
           Button {
             model.infoOpen = true
           } label: {
             HStack(spacing: 5) {
               ContextPie(share: share)
-              Text(verbatim: "\(Int((share * 100).rounded()))%")
+              Text(verbatim: pending ? "\u{2014}" : "\(percent)%")
                 .monospacedDigit()
                 .lineLimit(1)
             }
@@ -734,8 +745,10 @@ struct ComposerArea: View {
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          .layoutPriority(2)
-          .accessibilityLabel(Text("Context \(Int((share * 100).rounded()))% used"))
+          .layoutPriority(3)
+          .accessibilityLabel(
+            pending ? Text("Context \u{00B7} waiting for next reply") : Text("Context \(percent)% used")
+          )
           .accessibilityHint("Opens what fills the context")
         }
       }
@@ -923,8 +936,8 @@ struct ComposerArea: View {
   /// what the next message costs; it never stands in the way of Send.
   private var cachePopShown: Bool {
     // A failure says its own pop in the same place.
-    guard !cachePopDismissed, !running, !model.draft.isEmpty, model.actionFailure == nil, let expiry = cacheExpiry,
-      !expiry.estimate
+    guard !cachePopDismissed, !running, !model.draft.isEmpty, model.actionFailure == nil,
+      let expiry = cacheSnapshot.expiry, !expiry.estimate
     else {
       return false
     }

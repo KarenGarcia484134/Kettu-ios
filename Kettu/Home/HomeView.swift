@@ -33,6 +33,8 @@ struct HomeView: View {
   @AppStorage("homeGrouping") private var grouping = HomeGrouping.status
   /// The project Recent shows, by path; empty for every project.
   @AppStorage("homeProject") private var projectFilter = ""
+  /// Tracks the latest selected child/sub-agent auto-expanded in project view so manual folds stick.
+  @State private var lastAutoExpanded: SessionRef?
 
   /// The computer the list is filtered to, while it is still paired.
   private var filtered: HostModel? { app.hostFilter.flatMap(app.host) }
@@ -109,6 +111,19 @@ struct HomeView: View {
     .contentMargins(.bottom, 24, for: .scrollContent)
     .modifier(HomeBars())
     .onChange(of: app.hostFilter) { projectFilter = "" }
+    .onChange(of: app.selection, initial: true) { _, selected in
+      guard grouping == .project else { return }
+      guard let selected else {
+        lastAutoExpanded = nil
+        return
+      }
+      guard selected != lastAutoExpanded else { return }
+      guard let host = app.host(selected.hostId), host.summaries[selected.sessionId] != nil else { return }
+      lastAutoExpanded = selected
+      if let rootId = SessionSubagents.rootParentId(of: selected.sessionId, in: host.summaries) {
+        app.folds.set(key: "\(host.id)/\(rootId)", open: true)
+      }
+    }
     .onAppear {
       onScreen = true
       covered = nil

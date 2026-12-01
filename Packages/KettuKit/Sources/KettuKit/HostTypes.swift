@@ -75,6 +75,8 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var worktree: SessionWorktree?
   /// How its last turn ended; nil while a turn runs, before any ended, and from older hosts.
   public var lastTurn: LastTurn?
+  /// Main thread's prompt cache snapshot as its last turn or request left it; nil on older hosts.
+  public var cache: PromptCache? = nil
 
   /// The folder it works in: its worktree's when it has one, else its project's, which it stays
   /// grouped and named by.

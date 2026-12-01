@@ -1,43 +1,139 @@
 import KettuKit
 import SwiftUI
 
-/// The prompt cache in the tray: nothing while it is warm, its last minutes counted down, then
-/// Expired, in the warning orange.
-struct CacheTrayTimer: View {
-  let expiry: CacheExpiry
+/// Drives a low-overhead live clock for prompt cache countdowns: zero timers when there is no
+/// fixed expiry or once it has expired, coarse ticks above 5 minutes, and 1-second ticks during
+/// the final 5-minute countdown.
+struct PromptCacheClock<Content: View>: View {
+  let expiry: CacheExpiry?
+  @ViewBuilder let content: (Double) -> Content
+  @State private var nowMs = Date.now.timeIntervalSince1970 * 1000
 
   var body: some View {
-    TimelineView(.periodic(from: .now, by: 1)) { context in
-      let now = context.date.timeIntervalSince1970 * 1000
-      switch expiry.phase(now: now) {
-      case .ending:
-        HStack(spacing: 4) {
-          Image(icon: .timer).font(Typography.icon(12))
-          Text(verbatim: CacheTrayTimer.left((expiry.expiresAt ?? now) - now)).monospacedDigit().lineLimit(1)
+    content(nowMs)
+      .task(id: expiry) {
+        nowMs = Date.now.timeIntervalSince1970 * 1000
+        guard let expiry else { return }
+        while !Task.isCancelled {
+          let current = Date.now.timeIntervalSince1970 * 1000
+          nowMs = current
+          guard let waitMs = expiry.nextTickDelayMs(now: current) else { break }
+          do {
+            try await Task.sleep(for: .milliseconds(Int64(waitMs.rounded(.up))))
+          } catch {
+            break
+          }
         }
-        .foregroundStyle(Palette.warning)
-        .padding(.trailing, 6)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("Prompt cache ends soon"))
-      case .expired where !expiry.estimate:
-        HStack(spacing: 4) {
-          Image(icon: .timer).font(Typography.icon(12))
-          Text("Expired").lineLimit(1)
-        }
-        .foregroundStyle(Palette.warning)
-        .padding(.trailing, 6)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("Prompt cache expired"))
-      default:
-        EmptyView()
+      }
+  }
+}
+
+/// Compact prompt cache indicator in the composer tray beside the context pie: shows hit rate,
+/// live TTL countdown when a fixed retention applies, or expired state, and opens Session info on
+/// tap. Steps down cleanly on narrow screens via `ViewThatFits` without crowding sibling controls.
+struct CacheTrayIndicator: View {
+  let snapshot: PromptCacheSnapshot
+  let running: Bool
+  let openInfo: () -> Void
+
+  var body: some View {
+    if snapshot.hasAnyData {
+      PromptCacheClock(expiry: snapshot.expiry) { nowMs in
+        indicatorButton(nowMs: nowMs)
       }
     }
   }
 
-  /// "4:12" in minutes and seconds.
-  static func left(_ ms: Double) -> String {
-    let seconds = max(0, Int((ms / 1000).rounded(.up)))
-    return String(format: "%d:%02d", seconds / 60, seconds % 60)
+  private func indicatorButton(nowMs: Double) -> some View {
+    let expiry = snapshot.expiry
+    let hit = snapshot.hit
+    let drop = snapshot.drop
+    let phase = expiry?.phase(now: nowMs)
+    let expired = phase == .expired
+    let icon: ImageResource = expiry != nil ? .timer : .database
+    let warn =
+      if expired {
+        !running
+      } else {
+        !running && (phase == .ending || drop != nil)
+      }
+
+    return Button(action: openInfo) {
+      ViewThatFits(in: .horizontal) {
+        if let expiry {
+          if expired {
+            pill(icon: icon, text: Text("Cache expired"), warn: warn).fixedSize()
+            pill(icon: icon, text: Text("Expired"), warn: warn).fixedSize()
+            pill(icon: icon, text: Text("Expired"), warn: warn)
+          } else {
+            let rawTime = PromptCacheFormatting.countdown(expiry.remainingMs(now: nowMs))
+            let timeText = expiry.estimate ? "~\(rawTime)" : rawTime
+            if let hit {
+              pill(icon: icon, text: Text("Cache \(hit.percent)% \u{00B7} \(timeText)"), warn: warn).fixedSize()
+              pill(icon: icon, text: Text(verbatim: "\(hit.percent)% \u{00B7} \(timeText)"), warn: warn).fixedSize()
+              pill(
+                icon: icon,
+                text: Text(verbatim: phase == .ending ? timeText : "\(hit.percent)%"),
+                warn: warn
+              )
+              .fixedSize()
+              pill(icon: icon, text: Text(verbatim: phase == .ending ? timeText : "\(hit.percent)%"), warn: warn)
+            } else {
+              pill(icon: icon, text: Text("Cache \(timeText)"), warn: warn).fixedSize()
+              pill(icon: icon, text: Text(verbatim: timeText), warn: warn).fixedSize()
+              pill(icon: icon, text: Text(verbatim: timeText), warn: warn)
+            }
+          }
+        } else if let hit {
+          pill(icon: icon, text: Text("Cache \(hit.percent)%"), warn: warn).fixedSize()
+          pill(icon: icon, text: Text(verbatim: "\(hit.percent)%"), warn: warn).fixedSize()
+          pill(icon: icon, text: Text(verbatim: "\(hit.percent)%"), warn: warn)
+        }
+      }
+      .frame(minHeight: 34)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(accessibilityLabel(nowMs: nowMs))
+    .accessibilityHint(Text("Opens prompt cache and context details"))
+  }
+
+  private func pill(icon: ImageResource, text: Text, warn: Bool) -> some View {
+    HStack(spacing: 4) {
+      Image(icon: icon)
+        .font(Typography.icon(11.5))
+        .foregroundStyle(warn ? Palette.warning : Palette.ink3)
+      text
+        .font(.system(size: 11.5, weight: .medium))
+        .monospacedDigit()
+        .foregroundStyle(warn ? Palette.warning : Palette.ink2)
+        .lineLimit(1)
+    }
+    .padding(.horizontal, 7)
+    .frame(height: 22)
+    .background(warn ? Palette.warningTint : Palette.selected, in: Capsule())
+  }
+
+  private func accessibilityLabel(nowMs: Double) -> Text {
+    if let expiry = snapshot.expiry {
+      let phase = expiry.phase(now: nowMs)
+      if phase == .expired {
+        let status = expiry.estimate ? String(localized: "Probably expired") : String(localized: "Expired")
+        return Text("Prompt cache: \(status)")
+      }
+      let rawTime = PromptCacheFormatting.countdown(expiry.remainingMs(now: nowMs))
+      let timeText = expiry.estimate ? "~\(rawTime)" : rawTime
+      if let hit = snapshot.hit {
+        let hitAndTime = String(localized: "\(hit.percent)% hit \u{00B7} \(timeText)")
+        return Text("Prompt cache: \(hitAndTime)")
+      }
+      return Text("Prompt cache: \(timeText)")
+    }
+    if let hit = snapshot.hit {
+      return Text("Prompt cache: \(hit.percent)% hit")
+    }
+    return Text("Prompt cache")
   }
 }
 
@@ -45,12 +141,18 @@ struct CacheTrayTimer: View {
 /// and a cross that puts it away.
 struct CacheExpiredPop: View {
   let tokens: Int
+  var estimate = false
   let close: () -> Void
 
   var body: some View {
     ComposerPop(
-      icon: .timer, tint: Palette.warning, title: Text("Prompt cache expired"),
-      text: Text("The next message reads about \(UsageFormat.count(tokens)) tokens again at full price."),
+      icon: .timer,
+      tint: Palette.warning,
+      title: estimate ? Text("Prompt cache probably expired") : Text("Prompt cache expired"),
+      text: estimate
+        ? Text(
+          "If it has expired, the next message reads about \(UsageFormat.count(tokens)) tokens again at full price.")
+        : Text("The next message reads about \(UsageFormat.count(tokens)) tokens again at full price."),
       close: close)
   }
 }

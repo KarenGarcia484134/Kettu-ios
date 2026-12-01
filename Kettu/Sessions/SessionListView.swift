@@ -2,7 +2,8 @@ import KettuKit
 import SwiftUI
 
 /// Sessions by state and then by day. Pushed from a computer's page it lists that computer's;
-/// on iPad it is the sidebar, with the sections above the sessions of the computers shown.
+/// on iPad and wide foldable screens it is the sidebar, with the sections above the sessions of
+/// the computers shown.
 struct SessionListView: View {
   /// The sidebar's selection on iPad; nil for the pushed page, where a row opens its session.
   var sidebar: Binding<SidebarItem?>?
@@ -11,14 +12,18 @@ struct SessionListView: View {
   var filter = HostSessionFilter.all
   @Environment(AppModel.self) private var app
   @State private var projectFilter: String?
+  /// Tracks the latest selection whose parent was auto-expanded so manual collapses stick until
+  /// the user selects a different child session or sub-agent.
+  @State private var lastAutoExpanded: SessionRef?
 
   private struct Entry: Identifiable {
     let host: HostModel
     let summary: SessionSummary
     let subagents: [SessionSummary]
-    let children: [SessionSummary]
+    let children: [SessionSubagents.ExpandableChild]
     let hasWaitingDescendant: Bool
     let hasRunningDescendant: Bool
+    let defaultOpen: Bool
 
     var id: String { "\(host.id)/\(summary.id)" }
 
@@ -40,21 +45,30 @@ struct SessionListView: View {
 
   private var rows: [Entry] {
     hosts.flatMap { host in
-      let summaries = host.summaries
+      let tree = SessionSubagents.TreeIndex(summaries: host.summaries)
       return host.visibleSessions.map { summary in
-        Entry(
+        let children = tree.expandableChildren(of: summary.id)
+        return Entry(
           host: host,
           summary: summary,
-          subagents: SessionSubagents.directSubagents(of: summary.id, in: summaries),
-          children: SessionSubagents.childSessions(of: summary.id, in: summaries),
-          hasWaitingDescendant: SessionSubagents.hasWaitingDescendant(of: summary.id, in: summaries),
-          hasRunningDescendant: SessionSubagents.hasRunningDescendant(of: summary.id, in: summaries)
+          subagents: tree.directSubagents(of: summary.id),
+          children: children,
+          hasWaitingDescendant: tree.hasWaitingDescendant(of: summary.id),
+          hasRunningDescendant: tree.hasRunningDescendant(of: summary.id),
+          defaultOpen: tree.shouldDefaultOpen(parentId: summary.id)
         )
       }
     }
     .filter { projectFilter == nil || $0.summary.projectPath == projectFilter }
     .filter { filter.includes($0.summary) }
     .sorted { $0.summary.updatedAt > $1.summary.updatedAt }
+  }
+
+  /// True once the currently selected session has a loaded summary on its host, allowing delayed
+  /// auto-expansion on cold launch without observing every summary change.
+  private var selectedSummaryLoaded: Bool {
+    guard let selected = app.selection, let host = app.host(selected.hostId) else { return false }
+    return host.summary(selected.sessionId) != nil
   }
 
   var body: some View {
@@ -90,14 +104,7 @@ struct SessionListView: View {
           ForEach(group.rows) { row in
             let foldKey = row.id
             let hasChildren = !row.children.isEmpty
-            let childSelected = row.children.contains {
-              app.selection == SessionRef(hostId: row.host.id, sessionId: $0.id)
-            }
-            let defaultOpen = row.children.contains { child in
-              child.working || child.waits
-                || row.host.subagents(of: child.id).contains { $0.working || $0.waits }
-            }
-            let open = hasChildren && (childSelected || app.folds.isOpen(key: foldKey, defaultOpen: defaultOpen))
+            let open = hasChildren && app.folds.isOpen(key: foldKey, defaultOpen: row.defaultOpen)
             SessionRow(
               host: row.host,
               summary: row.summary,
@@ -113,14 +120,7 @@ struct SessionListView: View {
 
             if open {
               ForEach(row.children) { child in
-                SidebarChildRow(
-                  host: row.host,
-                  summary: child,
-                  subagents: row.host.subagents(of: child.id)
-                )
-                .contextMenu { SessionMenuItems(host: row.host, summary: child) }
-                .sessionSwipeActions(app: app, host: row.host, summary: child)
-                .tag(SidebarItem.session(SessionRef(hostId: row.host.id, sessionId: child.id)))
+                sidebarChildRow(host: row.host, child: child)
               }
             }
           }
@@ -132,11 +132,47 @@ struct SessionListView: View {
     .listStyle(.sidebar)
     .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
+    .onChange(of: app.selection, initial: true) { _, selected in
+      ensureSelectedParentExpanded(for: selected)
+    }
+    .onChange(of: selectedSummaryLoaded) { _, loaded in
+      if loaded { ensureSelectedParentExpanded(for: app.selection) }
+    }
     .toolbar {
       AccountToolbarItem()
       ToolbarItem(placement: .topBarTrailing) { SearchButton() }
       KettuToolbarSpacer(placement: .topBarTrailing)
       ToolbarItem(placement: .topBarTrailing) { NewSessionButton() }
+    }
+  }
+
+  @ViewBuilder
+  private func sidebarChildRow(host: HostModel, child: SessionSubagents.ExpandableChild) -> some View {
+    let ref = SessionRef(hostId: host.id, sessionId: child.summary.id)
+    if child.isSubagent {
+      SidebarChildRow(host: host, child: child)
+        .contextMenu { SessionMenuItems(host: host, summary: child.summary) }
+        .tag(SidebarItem.session(ref))
+    } else {
+      SidebarChildRow(host: host, child: child)
+        .contextMenu { SessionMenuItems(host: host, summary: child.summary) }
+        .sessionSwipeActions(app: app, host: host, summary: child.summary)
+        .tag(SidebarItem.session(ref))
+    }
+  }
+
+  /// Auto-expands the top-level parent row when a descendant session or sub-agent is selected,
+  /// without fighting explicit collapses afterward.
+  private func ensureSelectedParentExpanded(for selected: SessionRef?) {
+    guard let selected else {
+      lastAutoExpanded = nil
+      return
+    }
+    guard selected != lastAutoExpanded else { return }
+    guard let host = app.host(selected.hostId), host.summaries[selected.sessionId] != nil else { return }
+    lastAutoExpanded = selected
+    if let rootId = SessionSubagents.rootParentId(of: selected.sessionId, in: host.summaries) {
+      app.folds.set(key: "\(host.id)/\(rootId)", open: true)
     }
   }
 
@@ -255,36 +291,45 @@ struct SessionListView: View {
   private static func date(_ summary: SessionSummary) -> Date { Date(timeIntervalSince1970: summary.updatedAt / 1000) }
 }
 
-/// Indented child sub-session row inside the regular-width split sidebar, carrying its own
-/// agent mark, status indicator, and `SubagentBadge` when it has sub-agents.
+/// Indented child sub-session or sub-agent row inside the regular-width split sidebar, carrying
+/// its depth indentation, hierarchy mark, agent emblem, title, and live state mark.
 private struct SidebarChildRow: View {
   let host: HostModel
-  let summary: SessionSummary
-  let subagents: [SessionSummary]
+  let child: SessionSubagents.ExpandableChild
+
+  private var summary: SessionSummary { child.summary }
+  private var active: Bool { summary.attention == .unread || summary.working || summary.waits }
+
+  private var title: String {
+    SessionSubagents.displayTitle(
+      for: summary,
+      subagentFallback: String(localized: "Sub-agent"),
+      sessionFallback: String(localized: "New session")
+    )
+  }
 
   var body: some View {
     HStack(spacing: 8) {
-      Image(icon: .subsession)
-        .font(Typography.icon(11))
-        .foregroundStyle(Palette.faint)
+      Image(icon: child.isSubagent ? .bot : .subsession)
+        .font(Typography.icon(11.5))
+        .foregroundStyle(child.isSubagent ? Palette.ink3 : Palette.faint)
+        .frame(width: 13)
         .accessibilityHidden(true)
       Bubble(size: 22) {
         AgentMark(summary.agentId, size: AgentMark.harness(summary.agentId) == "codex" ? 13 : 12)
       }
-      Text(verbatim: summary.shownTitle)
+      Text(verbatim: title)
         .font(.subheadline)
-        .fontWeight(summary.attention == .unread || summary.working || summary.waits ? .medium : .regular)
-        .foregroundStyle(Palette.ink)
+        .fontWeight(active ? .medium : .regular)
+        .foregroundStyle(active ? Palette.ink : Palette.ink.opacity(0.88))
         .lineLimit(1)
-      if !subagents.isEmpty {
-        SubagentBadge(host: host, subagents: subagents).fixedSize()
-      }
       Spacer(minLength: 4)
       SubSessionStateMark(summary: summary, size: 11)
     }
-    .padding(.leading, 14)
+    .padding(.leading, child.depth >= 2 ? 30 : 14)
     .padding(.vertical, 3)
     .opacity(host.isOffline ? 0.45 : 1)
-    .accessibilityElement(children: subagents.isEmpty ? .combine : .contain)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(child.isSubagent ? Text("Sub-agent, \(title)") : Text(verbatim: title))
   }
 }

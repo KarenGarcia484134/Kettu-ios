@@ -18,8 +18,14 @@ struct ContextSheet: View {
   @ScaledMetric(relativeTo: .subheadline) private var rowSize = 14.5
 
   private var view: SessionView? { session.session }
-  private var agent: AgentStatus? { view.flatMap { view in session.host.agents.first { $0.id == view.agentId } } }
+  private var agent: AgentStatus? {
+    let id = view?.agentId ?? session.summary?.agentId
+    return id.flatMap { agentId in session.host.agents.first { $0.id == agentId } }
+  }
   private var account: AgentAccount? { agent?.account }
+  private var cacheSnapshot: PromptCacheSnapshot {
+    PromptCacheSnapshot.resolve(session: view, summary: session.summary, account: account)
+  }
 
   var body: some View {
     NavigationStack {
@@ -36,8 +42,11 @@ struct ContextSheet: View {
           }
           .padding(.bottom, 4)
           if let view, let usage = view.usage {
+            let pending = usage.pending == true
             ContextSection(
-              icon: AnyView(ContextPie(share: usage.size > 0 ? Double(usage.used) / Double(usage.size) : 0, size: 15)),
+              icon: AnyView(
+                ContextPie(share: !pending && usage.size > 0 ? Double(usage.used) / Double(usage.size) : 0, size: 15)
+              ),
               title: Text("Context"), detail: contextDetail(usage)
             ) {
               context(usage, idle: !view.status.isRunning)
@@ -45,8 +54,8 @@ struct ContextSheet: View {
               compactRow(view)
             }
             SessionMcpSection(session: session, leave: { dismiss() })
-            if let expiry = CacheExpiry(session: view, account: account) {
-              PromptCacheRows(expiry: expiry, used: usage.used)
+            if cacheSnapshot.hasAnyData {
+              PromptCacheRows(snapshot: cacheSnapshot, running: view.status.isRunning)
             }
             if let speed = view.speed {
               ContextSection(
@@ -57,6 +66,8 @@ struct ContextSheet: View {
             }
             accountSection(usage)
             sessionSection(usage)
+          } else if cacheSnapshot.hasAnyData {
+            PromptCacheRows(snapshot: cacheSnapshot, running: view?.status.isRunning ?? false)
           }
         }
         .padding(.horizontal, 20)
@@ -81,7 +92,7 @@ struct ContextSheet: View {
   }
 
   private func read() async {
-    guard let view, view.usage != nil, !view.status.isRunning else { return }
+    guard let view, let usage = view.usage, usage.pending != true, !view.status.isRunning else { return }
     reading = true
     defer { reading = false }
     do {
@@ -174,58 +185,71 @@ struct ContextSheet: View {
   // MARK: Context
 
   @ViewBuilder private func context(_ usage: SessionUsage, idle: Bool) -> some View {
-    let rows = idle ? breakdown.map { Self.ordered($0.sources.filter { $0.tokens > 0 }) } : nil
-    let buffer = idle ? breakdown?.buffer ?? 0 : 0
-    ContextBar(rows: rows, buffer: buffer, used: usage.used, size: usage.size)
-      .padding(.top, 2)
-      .padding(.bottom, 11)
-    if let rows, !rows.isEmpty {
-      VStack(spacing: 0) {
-        ForEach(Array(rows.enumerated()), id: \.offset) { _, category in
-          if let list = breakdown?.list(for: category) {
-            NavigationLink(value: list) {
-              ContextRow(
-                name: ContextRow.name(category.name), tokens: category.tokens, size: usage.size,
-                color: Self.color(category), opens: true)
-            }
-            .buttonStyle(.plain)
-          } else {
-            ContextRow(
-              name: ContextRow.name(category.name), tokens: category.tokens, size: usage.size,
-              color: Self.color(category), opens: false)
-          }
-        }
-        if buffer > 0 {
-          ContextRow(
-            name: String(localized: "Autocompact buffer"), tokens: buffer, size: usage.size, color: nil, opens: false)
-        }
-        ContextRow(
-          name: String(localized: "Free"), tokens: max(0, usage.size - usage.used - buffer), size: usage.size,
-          color: Palette.selected, opens: false, quiet: true)
-      }
-    } else if !idle {
-      Text("What fills the context shows between turns.")
+    if usage.pending == true {
+      ContextBar(rows: nil, buffer: 0, used: 0, size: max(1, usage.size))
+        .padding(.top, 2)
+        .padding(.bottom, 11)
+      Text("Waiting for the next model response to measure the compacted context.")
         .font(.footnote)
         .foregroundStyle(.secondary)
-    } else if let failure {
-      HStack(alignment: .firstTextBaseline) {
-        Text("Couldn't break the context down: \(failure)")
+        .fixedSize(horizontal: false, vertical: true)
+    } else {
+      let rows = idle ? breakdown.map { Self.ordered($0.sources.filter { $0.tokens > 0 }) } : nil
+      let buffer = idle ? breakdown?.buffer ?? 0 : 0
+      ContextBar(rows: rows, buffer: buffer, used: usage.used, size: usage.size)
+        .padding(.top, 2)
+        .padding(.bottom, 11)
+      if let rows, !rows.isEmpty {
+        VStack(spacing: 0) {
+          ForEach(Array(rows.enumerated()), id: \.offset) { _, category in
+            if let list = breakdown?.list(for: category) {
+              NavigationLink(value: list) {
+                ContextRow(
+                  name: ContextRow.name(category.name), tokens: category.tokens, size: usage.size,
+                  color: Self.color(category), opens: true)
+              }
+              .buttonStyle(.plain)
+            } else {
+              ContextRow(
+                name: ContextRow.name(category.name), tokens: category.tokens, size: usage.size,
+                color: Self.color(category), opens: false)
+            }
+          }
+          if buffer > 0 {
+            ContextRow(
+              name: String(localized: "Autocompact buffer"), tokens: buffer, size: usage.size, color: nil, opens: false)
+          }
+          ContextRow(
+            name: String(localized: "Free"), tokens: max(0, usage.size - usage.used - buffer), size: usage.size,
+            color: Palette.selected, opens: false, quiet: true)
+        }
+      } else if !idle {
+        Text("What fills the context shows between turns.")
           .font(.footnote)
-          .foregroundStyle(Palette.ink2)
-        Spacer()
-        Button("Try again") { Task { await read() } }
-          .font(.footnote.weight(.semibold))
-      }
-    } else if reading {
-      HStack(spacing: 8) {
-        ProgressView().controlSize(.small)
-        Text("Reading what fills the context…").font(.footnote).foregroundStyle(.secondary)
+          .foregroundStyle(.secondary)
+      } else if let failure {
+        HStack(alignment: .firstTextBaseline) {
+          Text("Couldn't break the context down: \(failure)")
+            .font(.footnote)
+            .foregroundStyle(Palette.ink2)
+          Spacer()
+          Button("Try again") { Task { await read() } }
+            .font(.footnote.weight(.semibold))
+        }
+      } else if reading {
+        HStack(spacing: 8) {
+          ProgressView().controlSize(.small)
+          Text("Reading what fills the context…").font(.footnote).foregroundStyle(.secondary)
+        }
       }
     }
   }
 
-  /// "64.2k of 200k · 32%", the share in its level's color.
+  /// Formats used/total context with colored percentage, or pending status right after compact.
   private func contextDetail(_ usage: SessionUsage) -> Text {
+    if usage.pending == true {
+      return Text("Waiting for next reply")
+    }
     let share = usage.size > 0 ? Double(usage.used) / Double(usage.size) : 0
     return Text(
       "\(UsageFormat.count(usage.used)) of \(UsageFormat.count(usage.size)) · \(Text(UsageFormat.wholePercent(share * 100)).foregroundStyle(ContextPie.color(share)))"
@@ -523,72 +547,220 @@ private struct ContextListView: View {
   }
 }
 
-/// The prompt cache's time left, counted down live over a bar of its lifetime, and what its expiry
-/// costs.
+/// Full prompt cache breakdown inside Session info: hit rate progress, TTL remaining/expiry,
+/// optional cache-hit-drop callout, token counts, retention lifetime, last request time, and
+/// desktop-aligned explanation notes.
 private struct PromptCacheRows: View {
-  let expiry: CacheExpiry
-  let used: Int
+  let snapshot: PromptCacheSnapshot
+  let running: Bool
 
   var body: some View {
-    TimelineView(.periodic(from: .now, by: 1)) { context in
-      let now = context.date.timeIntervalSince1970 * 1000
-      let ending = expiry.phase(now: now) == .ending
-      let expired = expiry.phase(now: now) == .expired
-      ContextSection(
-        icon: AnyView(Image(icon: .timer)), title: Text("Prompt cache"),
-        detail: expiry.expiresAt == nil
-          ? Text(timeLeft(now)) : Text("\(timeLeft(now)) · \(UsageFormat.count(used)) tokens cached")
-      ) {
-        VStack(alignment: .leading, spacing: 8) {
-          bar(now, color: ending ? Palette.limitWarn : Palette.control)
-          Group {
-            if expired {
-              Text("The next message reads all \(UsageFormat.count(used)) again at full price.")
-            } else {
-              Text("Reply before it runs out and the cached part costs about a tenth as much.")
-            }
-          }
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      .accessibilityElement(children: .combine)
+    PromptCacheClock(expiry: snapshot.expiry) { nowMs in
+      section(nowMs: nowMs)
     }
   }
 
-  private func bar(_ now: Double, color: Color) -> some View {
-    var fraction = 0.0
-    if let expiresAt = expiry.expiresAt, let ttl = expiry.ttl, ttl > 0 {
-      fraction = min(1, max(0, (expiresAt - now) / ttl))
+  private func section(nowMs: Double) -> some View {
+    let expiry = snapshot.expiry
+    let hit = snapshot.hit
+    let drop = snapshot.drop
+    let phase = expiry?.phase(now: nowMs)
+    let expired = phase == .expired
+    let icon: ImageResource = expiry != nil ? .timer : .database
+    let warnDetail: Bool =
+      if expired {
+        !running
+      } else {
+        !running && (phase == .ending || drop != nil)
+      }
+    let progressShare: Double =
+      if let expiry {
+        expired ? 0 : expiry.remainingShare(now: nowMs)
+      } else {
+        min(1, max(0, hit?.share ?? 0))
+      }
+    let progressColor: Color =
+      if expiry != nil {
+        (!running && (phase == .ending || expired)) ? Palette.limitWarn : Palette.control
+      } else {
+        (!running && drop != nil) ? Palette.warning : Palette.control
+      }
+
+    return ContextSection(
+      icon: AnyView(Image(icon: icon)),
+      title: Text("Prompt cache"),
+      detail: detailText(nowMs: nowMs, expired: expired, warn: warnDetail)
+    ) {
+      VStack(alignment: .leading, spacing: 9) {
+        progressBar(fraction: progressShare, color: progressColor)
+        if let summary = statusSummary(nowMs: nowMs, expired: expired) {
+          summary
+            .font(.footnote)
+            .foregroundStyle(expired && !running ? Palette.warning : Palette.ink2)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        if let drop {
+          dropCallout(drop)
+        }
+        VStack(alignment: .leading, spacing: 0) {
+          if let hit {
+            let hitLabel: Text =
+              hit.source == .sessionTotals ? Text("Session cache hit") : Text("Cache hit")
+            ContextValue(label: hitLabel) {
+              Text(
+                verbatim: "\(hit.percent)% (\(UsageFormat.count(hit.cacheRead)) / \(UsageFormat.count(hit.totalInput)))"
+              )
+            }
+            ContextValue(label: Text("Cache read")) {
+              Text(verbatim: UsageFormat.count(hit.cacheRead))
+            }
+            if let cacheWrite = hit.cacheWrite, cacheWrite > 0 {
+              ContextValue(label: Text("Cache write")) {
+                Text(verbatim: UsageFormat.count(cacheWrite))
+              }
+            }
+            ContextValue(label: Text("Uncached input")) {
+              Text(verbatim: UsageFormat.count(hit.uncachedInput))
+            }
+          }
+          ContextValue(label: Text("Retention")) {
+            retentionValue(expiry)
+          }
+          if let lastAt = snapshot.lastRequestAt, lastAt > 0 {
+            ContextValue(label: Text("Last request")) {
+              Text(verbatim: PromptCacheFormatting.clockTime(lastAt))
+            }
+          }
+        }
+        if let note = footnote(expired: expired) {
+          note
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
     }
+  }
+
+  private func detailText(nowMs: Double, expired: Bool, warn: Bool) -> Text {
+    let raw: Text
+    if let expiry = snapshot.expiry {
+      if expired {
+        raw = expiry.estimate ? Text("Probably expired") : Text("Expired")
+      } else {
+        let remaining = formattedRemaining(expiry.remainingMs(now: nowMs))
+        let remainingLabel =
+          expiry.estimate
+          ? String(localized: "About \(remaining) remaining")
+          : String(localized: "\(remaining) remaining")
+        if let hit = snapshot.hit {
+          raw = Text("\(hit.percent)% hit \u{00B7} \(remainingLabel)")
+        } else {
+          raw = Text(verbatim: remainingLabel)
+        }
+      }
+    } else if let hit = snapshot.hit {
+      raw = Text("\(hit.percent)% hit")
+    } else {
+      raw = Text(verbatim: "")
+    }
+    return warn ? raw.foregroundStyle(Palette.warning) : raw
+  }
+
+  private func statusSummary(nowMs: Double, expired: Bool) -> Text? {
+    guard let expiry = snapshot.expiry, snapshot.cachedContextTokens > 0 else { return nil }
+    let tokens = UsageFormat.count(snapshot.cachedContextTokens)
+    if expired {
+      return expiry.estimate
+        ? Text("If it has expired, the next message reads about \(tokens) tokens again at full price.")
+        : Text("The next message reads about \(tokens) tokens again at full price.")
+    }
+    let remaining = formattedRemaining(expiry.remainingMs(now: nowMs))
+    return expiry.estimate
+      ? Text("About \(remaining) left \u{00B7} \(tokens) tokens cached")
+      : Text("\(remaining) left \u{00B7} \(tokens) tokens cached")
+  }
+
+  private func dropCallout(_ drop: PromptCacheDrop) -> some View {
+    let before = min(100, max(0, Int((drop.baselineShare * 100).rounded())))
+    let after = min(100, max(0, Int((drop.currentShare * 100).rounded())))
+    let change = "\(before)% \u{2192} \(after)%"
+    var parts = [change]
+    switch drop.reason {
+    case .modelChanged: parts.append(String(localized: "Model changed"))
+    case .compacted: parts.append(String(localized: "Context compacted"))
+    case .expired: parts.append(String(localized: "Cache expired mid-turn"))
+    case .other, nil: break
+    }
+    if let extra = drop.extraCostUsd, extra >= 0.01 {
+      parts.append(String(localized: "~\(UsageFormat.usd(extra)) extra at API prices"))
+    }
+    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    return HStack(alignment: .top, spacing: 8) {
+      Image(icon: drop.reason == .expired ? .timer : .database)
+        .font(Typography.icon(14))
+        .foregroundStyle(Palette.warning)
+        .padding(.top, 1)
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Prompt cache hit dropped")
+          .font(.footnote.weight(.semibold))
+          .foregroundStyle(Palette.warning)
+        Text(verbatim: parts.joined(separator: " \u{00B7} "))
+          .font(.caption)
+          .monospacedDigit()
+          .foregroundStyle(Palette.ink2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 8)
+    .background(Palette.warningTint, in: shape)
+    .overlay(shape.strokeBorder(Palette.warning.opacity(0.24), lineWidth: 0.5))
+    .accessibilityElement(children: .combine)
+  }
+
+  private func retentionValue(_ expiry: CacheExpiry?) -> Text {
+    guard let expiry, let life = PromptCacheFormatting.lifetime(for: expiry) else {
+      return Text("Dynamic lifetime")
+    }
+    switch (life.unit, life.estimate, life.count == 1) {
+    case (.hours, true, true): return Text("Lasts about \(life.count) hour")
+    case (.hours, true, false): return Text("Lasts about \(life.count) hours")
+    case (.hours, false, true): return Text("Lasts \(life.count) hour")
+    case (.hours, false, false): return Text("Lasts \(life.count) hours")
+    case (.minutes, true, _): return Text("Lasts about \(life.count) min")
+    case (.minutes, false, _): return Text("Lasts \(life.count) min")
+    }
+  }
+
+  private func footnote(expired: Bool) -> Text? {
+    if snapshot.expiry != nil {
+      guard !expired else { return nil }
+      return Text("Reply before it runs out and the cached part costs about a tenth as much.")
+    }
+    return Text("This model's cache lifetime is managed dynamically by the server, with no fixed countdown.")
+  }
+
+  private func formattedRemaining(_ remainingMs: Double) -> String {
+    if let minutes = PromptCacheFormatting.infoWholeMinutes(remainingMs) {
+      return String(localized: "\(minutes) min")
+    }
+    return PromptCacheFormatting.countdown(remainingMs)
+  }
+
+  private func progressBar(fraction: Double, color: Color) -> some View {
+    let clamped = min(1, max(0, fraction))
     return Capsule().fill(Palette.selected)
       .frame(height: 6)
       .overlay(alignment: .leading) {
-        GeometryReader { proxy in Capsule().fill(color).frame(width: proxy.size.width * fraction) }
+        GeometryReader { proxy in
+          if clamped > 0 {
+            Capsule().fill(color).frame(width: proxy.size.width * clamped)
+          }
+        }
       }
       .accessibilityHidden(true)
-  }
-
-  private func timeLeft(_ now: Double) -> String {
-    guard let expiresAt = expiry.expiresAt, let phase = expiry.phase(now: now) else {
-      return String(localized: "Not reported")
-    }
-    if phase == .expired {
-      return expiry.estimate ? String(localized: "Probably expired") : String(localized: "Expired")
-    }
-    let left = Self.left(expiresAt - now)
-    return expiry.estimate ? String(localized: "about \(left) left") : String(localized: "\(left) left")
-  }
-
-  /// "42 min" in whole minutes, then "4:12" in the last five.
-  static func left(_ ms: Double) -> String {
-    if ms > 5 * 60_000 {
-      return Duration.seconds((ms / 60_000).rounded(.down) * 60).formatted(
-        .units(allowed: [.hours, .minutes], width: .abbreviated))
-    }
-    let seconds = Int((ms / 1000).rounded(.up))
-    return String(format: "%d:%02d", seconds / 60, seconds % 60)
   }
 }
 

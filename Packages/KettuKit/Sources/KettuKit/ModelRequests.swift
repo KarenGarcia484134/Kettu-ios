@@ -51,6 +51,22 @@ public struct LastRequest: Codable, Hashable, Sendable {
   /// Nil while it runs.
   public var output: Int?
   public var ms: Double?
+
+  public init(
+    at: Double,
+    input: Int? = nil,
+    cacheRead: Int? = nil,
+    cacheWrite: Int? = nil,
+    output: Int? = nil,
+    ms: Double? = nil
+  ) {
+    self.at = at
+    self.input = input
+    self.cacheRead = cacheRead
+    self.cacheWrite = cacheWrite
+    self.output = output
+    self.ms = ms
+  }
 }
 
 /// Where a session's requests are read from: `claude`, `codex`, `opencode`, `cline` or `acp`.

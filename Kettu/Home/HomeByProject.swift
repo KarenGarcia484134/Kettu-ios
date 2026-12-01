@@ -3,12 +3,14 @@ import SwiftUI
 
 /// Home by project, as the desktop sidebar has it: each computer with how it is connected and
 /// folding, its projects with New session, and under each its sessions and tasks on one line,
-/// ending in their state. Sessions without a project are under No project.
+/// ending in their state. Sessions without a project are under No project. Parent sessions with
+/// child sub-sessions or sub-agents can expand inline to switch directly into any descendant.
 struct HomeByProject: View {
   let hosts: [HostModel]
   /// The one project shown, by path; nil for all.
   let project: String?
   let runs: RunLines
+  @Environment(AppModel.self) private var app
   @AppStorage("homeFoldedHosts") private var foldedHosts = ""
 
   var body: some View {
@@ -16,9 +18,25 @@ struct HomeByProject: View {
       let folded = isFolded(host)
       HostHeading(host: host, folded: folded) { toggle(host) }
       if !folded {
+        let tree = SessionSubagents.TreeIndex(summaries: host.summaries)
         ForEach(groups(host), id: \.path) { group in
           ProjectHeading(host: host, path: group.scratch ? nil : group.path, count: group.nodes.count)
-          ForEach(group.nodes) { node in ProjectItemRow(node: node, line: node.session.flatMap { runs.line(host, $0) })
+          ForEach(group.nodes) { node in
+            let expandable = node.session.map { tree.expandableChildren(of: $0.id) } ?? []
+            let defaultOpen = node.session.map { tree.shouldDefaultOpen(parentId: $0.id) } ?? false
+            let open = !expandable.isEmpty && app.folds.isOpen(key: node.id, defaultOpen: defaultOpen)
+            ProjectItemRow(
+              node: node,
+              line: node.session.flatMap { runs.line(host, $0) },
+              foldedChildren: !expandable.isEmpty && !open ? expandable.count : nil,
+              childrenOpen: !expandable.isEmpty ? open : nil,
+              toggleChildren: !expandable.isEmpty ? { app.folds.set(key: node.id, open: !open) } : nil
+            )
+            if open {
+              ForEach(expandable) { child in
+                ProjectChildRow(host: host, child: child)
+              }
+            }
           }
         }
       }
@@ -130,6 +148,15 @@ private struct ProjectHeading: View {
 private struct ProjectItemRow: View {
   let node: HomeNode
   let line: RunLine?
+  var foldedChildren: Int? = nil
+  var childrenOpen: Bool? = nil
+  var toggleChildren: (() -> Void)? = nil
+  @Environment(AppModel.self) private var app
+
+  private var isSelected: Bool {
+    guard let session = node.session else { return false }
+    return app.selection == SessionRef(hostId: node.host.id, sessionId: session.id)
+  }
 
   var body: some View {
     switch node.kind {
@@ -137,6 +164,21 @@ private struct ProjectItemRow: View {
       HomeSessionRow(host: node.host, summary: summary, hasKids: !node.children.isEmpty) {
         content(title: summary.shownTitle, unread: summary.attention == .unread, stopped: Self.stopped(summary)) {
           Bubble(size: 20) { AgentMark(summary.agentId, size: 11.5) }
+        }
+      }
+      .overlay(alignment: .leading) {
+        if let childrenOpen, let toggleChildren {
+          Button(action: toggleChildren) {
+            Image(icon: childrenOpen ? .chevronDown : .chevronRight)
+              .font(Typography.icon(11, .semibold))
+              .foregroundStyle(Palette.faint)
+              .frame(width: 24, height: 32)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.borderless)
+          .padding(.leading, 22)
+          .accessibilityLabel(childrenOpen ? Text("Collapse") : Text("Expand"))
+          .accessibilityValue(childrenOpen ? Text("Expanded") : Text("Collapsed"))
         }
       }
     case .task(let task):
@@ -163,6 +205,9 @@ private struct ProjectItemRow: View {
         .font(Typography.scaled(14.5, unread ? .semibold : .regular, relativeTo: .subheadline))
         .foregroundStyle(Palette.ink)
         .lineLimit(1)
+      if let foldedChildren {
+        HomeFact.below(foldedChildren).font(.caption).fixedSize()
+      }
       Spacer(minLength: 4)
       state(unread: unread, stopped: stopped)
     }
@@ -170,6 +215,13 @@ private struct ProjectItemRow: View {
     .padding(.trailing, 20)
     .padding(.vertical, 6)
     .frame(minHeight: 32)
+    .background {
+      if isSelected {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(Palette.selected)
+          .padding(.horizontal, 12)
+      }
+    }
     .contentShape(Rectangle())
     .opacity(node.host.isOffline ? 0.45 : 1)
   }
@@ -183,12 +235,72 @@ private struct ProjectItemRow: View {
       } else if node.running {
         DotMatrix(size: 14).frame(width: 16, height: 16)
       } else if node.failed || stopped {
-        Image(icon: .alert).font(Typography.icon(15)).foregroundStyle(Palette.dangerStrong).frame(width: Typography.iconSpace(16), height: Typography.iconSpace(16))
+        Image(icon: .alert).font(Typography.icon(15)).foregroundStyle(Palette.dangerStrong).frame(
+          width: Typography.iconSpace(16), height: Typography.iconSpace(16))
       } else if unread {
         UnreadDot().frame(width: 16, height: 16)
       }
     }
     .font(Typography.scaled(12.5, relativeTo: .caption))
     .foregroundStyle(Palette.ink3)
+  }
+}
+
+/// Indented child sub-session or sub-agent row under a parent session in project view.
+private struct ProjectChildRow: View {
+  let host: HostModel
+  let child: SessionSubagents.ExpandableChild
+  @Environment(AppModel.self) private var app
+  @Environment(\.inSplitLayout) private var inSplitLayout
+
+  private var summary: SessionSummary { child.summary }
+  private var ref: SessionRef { SessionRef(hostId: host.id, sessionId: summary.id) }
+  private var isSelected: Bool { app.selection == ref }
+  private var active: Bool { summary.attention == .unread || summary.working || summary.waits }
+
+  private var title: String {
+    SessionSubagents.displayTitle(
+      for: summary,
+      subagentFallback: String(localized: "Sub-agent"),
+      sessionFallback: String(localized: "New session")
+    )
+  }
+
+  var body: some View {
+    Button {
+      app.open(ref, regular: inSplitLayout || app.regular)
+    } label: {
+      HStack(spacing: 8) {
+        Image(icon: child.isSubagent ? .bot : .subsession)
+          .font(Typography.icon(11))
+          .foregroundStyle(child.isSubagent ? Palette.ink3 : Palette.faint)
+          .frame(width: 12)
+          .accessibilityHidden(true)
+        Bubble(size: 18) { AgentMark(summary.agentId, size: 10.5) }
+        Text(verbatim: title)
+          .font(Typography.scaled(13.5, active ? .medium : .regular, relativeTo: .footnote))
+          .foregroundStyle(active ? Palette.ink : Palette.ink.opacity(0.86))
+          .lineLimit(1)
+        Spacer(minLength: 4)
+        SubSessionStateMark(summary: summary, size: 10.5)
+      }
+      .padding(.leading, child.depth >= 2 ? 82 : 66)
+      .padding(.trailing, 20)
+      .padding(.vertical, 5)
+      .frame(minHeight: 30)
+      .background {
+        if isSelected {
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Palette.selected)
+            .padding(.horizontal, 12)
+        }
+      }
+      .contentShape(Rectangle())
+      .opacity(host.isOffline ? 0.45 : 1)
+    }
+    .buttonStyle(RowPressStyle())
+    .contextMenu { SessionMenuItems(host: host, summary: summary) }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(child.isSubagent ? Text("Sub-agent, \(title)") : Text(verbatim: title))
   }
 }
