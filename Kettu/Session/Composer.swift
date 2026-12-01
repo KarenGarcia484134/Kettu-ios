@@ -237,6 +237,8 @@ struct ComposerArea: View {
         }
         .transition(.move(edge: .bottom).combined(with: .opacity))
       } else if !session.queue.isEmpty {
+        let canTuckUnderTray =
+          model.held.isEmpty && !(isBotMainComposer && activeBotWorkRequest != nil)
         ComposerQueue(
           model: model,
           queue: session.queue,
@@ -244,8 +246,10 @@ struct ComposerArea: View {
           running: running,
           open: $queueOpen,
           composerTopY: trayTop,
-          keyboardFocused: focused
+          keyboardFocused: focused,
+          tuckedUnderTray: canTuckUnderTray
         )
+        .zIndex(0)
       }
       if !model.held.isEmpty {
         HeldMessages(model: model).transition(.move(edge: .bottom).combined(with: .opacity))

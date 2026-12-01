@@ -37,6 +37,10 @@ enum Palette {
   static let tray = Color(light: 0xF4F4F4, dark: 0x1D1D20)
   /// `--composer-card`: the composer's white card on its tray.
   static let composerCard = Color(light: 0xFFFFFF, dark: 0x1B1B1E)
+  /// `--composer-queue`: the front card of the queued prompt stack tucked behind the composer.
+  static let queueFront = Color(light: 0xF5F5F5, dark: 0x222226)
+  /// Lifted surface for the focused card in an expanded queue stack.
+  static let queueFocused = Color(light: 0xFFFFFF, dark: 0x28282D)
   /// `--scrim`: behind a sheet or an alert.
   static let scrim = Color(light: 0x10161E, 0.32, dark: 0x000000, 0.52)
 

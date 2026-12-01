@@ -88,6 +88,298 @@ public enum ComposerQueueLayout {
   }
 }
 
+/// Continuous geometry for a single card in the desktop-aligned periscope queue stack.
+public struct ComposerQueueCardPlacement: Equatable, Sendable {
+  /// Vertical translation relative to the resting front card (negative moves upward).
+  public var offsetY: Double
+  /// Visual depth from the front card (0 at the front, growing toward the back).
+  public var depth: Double
+  /// Horizontal inset applied to both leading and trailing edges to create stacked perspective.
+  public var horizontalInset: Double
+  /// Rendered card height (interpolated between the tucked front tab and an open card row).
+  public var height: Double
+  /// Bottom padding that centers card contents above either the composer tray or the card in front.
+  public var bottomPadding: Double
+  /// Top corner radius in points.
+  public var topCornerRadius: Double
+  /// Bottom corner radius in points (0 when tucked behind the composer, rounded once fanned open).
+  public var bottomCornerRadius: Double
+  /// Opacity applied to text and inner controls based on depth.
+  public var contentOpacity: Double
+  /// Overall card opacity (fades out once scrolled past the composer or past the top peek cap).
+  public var cardOpacity: Double
+  /// Layering order so cards closer to the front always draw above cards behind them.
+  public var zIndex: Double
+  /// Whether the card is sufficiently visible to accept taps and inline actions.
+  public var isInteractive: Bool
+  /// Whether the card should be mounted in the view hierarchy.
+  public var isVisible: Bool
+
+  public init(
+    offsetY: Double,
+    depth: Double,
+    horizontalInset: Double,
+    height: Double,
+    bottomPadding: Double,
+    topCornerRadius: Double,
+    bottomCornerRadius: Double,
+    contentOpacity: Double,
+    cardOpacity: Double,
+    zIndex: Double,
+    isInteractive: Bool,
+    isVisible: Bool
+  ) {
+    self.offsetY = offsetY
+    self.depth = depth
+    self.horizontalInset = horizontalInset
+    self.height = height
+    self.bottomPadding = bottomPadding
+    self.topCornerRadius = topCornerRadius
+    self.bottomCornerRadius = bottomCornerRadius
+    self.contentOpacity = contentOpacity
+    self.cardOpacity = cardOpacity
+    self.zIndex = zIndex
+    self.isInteractive = isInteractive
+    self.isVisible = isVisible
+  }
+}
+
+/// Geometry and gesture math for the desktop-aligned periscope queue stack above `ComposerTray`.
+///
+/// Mirrors the desktop `QueueStack` model adapted for iOS touch ergonomics:
+/// - A single queued item never collapses and exposes inline actions directly at its natural height.
+/// - Multiple items fold into stacked peek cards (up to two 6pt edges peeking above the front card).
+/// - Expanding fans cards upward with touch-friendly 44pt step spacing; queues exceeding visible
+///   capacity fold extra cards into up to three top peek edges and scroll like a periscope.
+public enum ComposerQueueStackLayout {
+  /// Distance the front card tucks behind `ComposerTray` (`zIndex(1)`).
+  public static let tuckHeight: Double = 24
+  /// Exposed height of the front card above the composer tray.
+  public static let tabVisibleHeight: Double = 42
+  /// Total height of the front tab including the portion tucked behind the composer tray.
+  public static let tabHeight: Double = tabVisibleHeight + tuckHeight
+  /// Full height of an expanded card row.
+  public static let rowHeight: Double = 50
+  /// Vertical step between adjacent expanded cards (44pt touch target with 6pt overlap).
+  public static let rowStep: Double = 44
+  /// Exposed vertical peek edge for folded or overflow cards.
+  public static let peekStep: Double = 6
+  /// Per-layer horizontal inset while folded.
+  public static let foldedInsetStep: Double = 8
+  /// Per-layer horizontal inset while fanned open.
+  public static let openInsetStep: Double = 7
+  /// Outer horizontal margin keeping the tucked card inside the straight top span of `ComposerTray`.
+  public static let horizontalMargin: Double = 22
+  /// Maximum peek edges shown above the front card while folded.
+  public static let maxFoldedPeeks: Int = 2
+  /// Maximum peek edges shown above the visible window while expanded.
+  public static let maxOverflowPeeks: Int = 3
+  /// Height of the compact floating bar (count/range, Paused/Resume, Collapse) above expanded cards.
+  public static let topBarHeight: Double = 28
+  /// Spacing between the top peek edge and the floating control bar.
+  public static let topBarSpacing: Double = 6
+  /// Drag travel in points required to advance the periscope by one card.
+  public static let dragTravelPerRow: Double = 44
+  /// Maximum overscroll in rows allowed past either end during a rubber-banded drag.
+  public static let maxOverscroll: Double = 0.3
+  /// Minimum and maximum number of expanded cards visible simultaneously.
+  public static let minVisibleCards: Int = 2
+  public static let focusedVisibleCards: Int = 3
+  public static let unfocusedVisibleCards: Int = 4
+
+  private static let depthContentOpacities: [Double] = [1.0, 0.82, 0.64, 0.52]
+
+  private static func clamp(_ value: Double, _ lo: Double, _ hi: Double) -> Double {
+    min(hi, max(lo, value))
+  }
+
+  private static func lerp(_ a: Double, _ b: Double, _ t: Double) -> Double {
+    a + (b - a) * t
+  }
+
+  /// Number of full cards shown simultaneously when the stack is fanned open.
+  public static func visibleCapacity(composerTopY: Double, keyboardFocused: Bool) -> Int {
+    let preferred = keyboardFocused ? focusedVisibleCards : unfocusedVisibleCards
+    guard composerTopY.isFinite, composerTopY > 0 else {
+      return preferred
+    }
+    let available = max(0, composerTopY - ComposerQueueLayout.topChromeReserve)
+    // Allow the stack to occupy up to 75% of the viewport above the composer when focused so
+    // portrait iPhones comfortably show 3 cards while landscape/cramped layouts step down to 2.
+    let budget = available * (keyboardFocused ? 0.78 : 0.65)
+    let fixedChrome =
+      tabVisibleHeight + Double(maxOverflowPeeks) * peekStep + topBarHeight + topBarSpacing
+    let usableForSteps = max(0, budget - fixedChrome)
+    let fitSteps = Int(floor(usableForSteps / rowStep)) + 1
+    return max(minVisibleCards, min(preferred, fitSteps))
+  }
+
+  /// Maximum scroll offset (in rows) for a queue of `count` items within `capacity`.
+  public static func maxOffset(count: Int, capacity: Int) -> Double {
+    Double(max(0, count - max(1, capacity)))
+  }
+
+  /// Clamps a scroll offset to the valid range for the current queue size.
+  public static func clampedOffset(_ offset: Double, count: Int, capacity: Int) -> Double {
+    guard offset.isFinite else { return 0 }
+    return clamp(offset, 0, maxOffset(count: count, capacity: capacity))
+  }
+
+  /// Applies gentle rubber-band resistance when dragging beyond either end of the stack.
+  public static func rubberBandOffset(raw: Double, maxOffset: Double) -> Double {
+    guard raw.isFinite else { return 0 }
+    if raw < 0 {
+      return clamp(raw * 0.3, -maxOverscroll, 0)
+    }
+    if raw > maxOffset {
+      return clamp(maxOffset + (raw - maxOffset) * 0.3, maxOffset, maxOffset + maxOverscroll)
+    }
+    return raw
+  }
+
+  /// Snaps a continuous drag offset to the nearest whole card index, incorporating flick velocity.
+  public static func snappedOffset(
+    current: Double,
+    predictedDeltaRows: Double = 0,
+    count: Int,
+    capacity: Int
+  ) -> Double {
+    let upper = maxOffset(count: count, capacity: capacity)
+    guard upper > 0 else { return 0 }
+    let projected = current + clamp(predictedDeltaRows, -1.0, 1.0)
+    return clamp(projected.rounded(), 0, upper)
+  }
+
+  /// Vertical rise (in points) that stacked cards extend above the front card's exposed height.
+  public static func rise(count: Int, open: Bool, capacity: Int) -> Double {
+    guard count > 1 else { return 0 }
+    if !open {
+      return Double(min(count - 1, maxFoldedPeeks)) * peekStep
+    }
+    let shown = min(count, max(minVisibleCards, capacity))
+    let foldedAbove = min(max(0, count - shown), maxOverflowPeeks)
+    return Double(shown - 1) * rowStep + Double(foldedAbove) * peekStep
+  }
+
+  /// Whether the floating top control bar should be shown above the cards.
+  public static func showsTopBar(count: Int, open: Bool, paused: Bool) -> Bool {
+    guard count > 0 else { return false }
+    if count > 1 && open { return true }
+    return paused
+  }
+
+  /// Exact visible height occupied by the queue stack above `ComposerTray` (excluding `tuckHeight`).
+  public static func totalVisibleHeight(
+    count: Int,
+    open: Bool,
+    paused: Bool,
+    capacity: Int
+  ) -> Double {
+    guard count > 0 else { return 0 }
+    let effectiveOpen = count > 1 && open
+    let stackRise = rise(count: count, open: effectiveOpen, capacity: capacity)
+    let barReserve =
+      showsTopBar(count: count, open: effectiveOpen, paused: paused)
+      ? topBarHeight + topBarSpacing
+      : 0
+    return tabVisibleHeight + stackRise + barReserve
+  }
+
+  /// Computes continuous layout geometry for the card at `index` in a queue of `count` items.
+  public static func placement(
+    for index: Int,
+    count: Int,
+    open: Bool,
+    offset: Double,
+    capacity: Int,
+    tucked: Bool = true
+  ) -> ComposerQueueCardPlacement {
+    let effectiveOpen = count > 1 && open
+    let baseHeight = tucked ? tabHeight : tabVisibleHeight
+    let baseBottomPad = tucked ? tuckHeight : 0
+    let baseBottomRadius: Double = tucked ? 0 : 15
+
+    if !effectiveOpen {
+      let k = min(index, maxFoldedPeeks)
+      let visible = index <= maxFoldedPeeks
+      return ComposerQueueCardPlacement(
+        offsetY: -Double(k) * peekStep,
+        depth: Double(k),
+        horizontalInset: Double(k) * foldedInsetStep,
+        height: baseHeight,
+        bottomPadding: baseBottomPad,
+        topCornerRadius: 16,
+        bottomCornerRadius: baseBottomRadius,
+        contentOpacity: index == 0 ? 1 : 0,
+        cardOpacity: visible ? 1 : 0,
+        zIndex: Double(50 - index),
+        isInteractive: index == 0,
+        isVisible: visible
+      )
+    }
+
+    let safeCapacity = max(minVisibleCards, capacity)
+    let pos = Double(index) - offset
+    let zIndex = 100.0 - (pos * 10.0).rounded()
+    let last = Double(safeCapacity - 1)
+
+    let offsetY: Double
+    let depth: Double
+    let inset: Double
+    let shape: Double
+    let contentOpacity: Double
+    let cardOpacity: Double
+
+    if pos < 0 {
+      // Scrolled past the front: slides down behind the composer tray.
+      let d = -pos
+      offsetY = d * rowStep
+      depth = 0
+      inset = 0
+      shape = 0
+      contentOpacity = clamp(1 - d * 1.4, 0, 1)
+      cardOpacity = clamp(1 - d, 0, 1)
+    } else if pos <= last {
+      let lo = Int(floor(pos))
+      let hi = min(lo + 1, safeCapacity - 1)
+      let loFade = depthContentOpacities[min(lo, depthContentOpacities.count - 1)]
+      let hiFade = depthContentOpacities[min(hi, depthContentOpacities.count - 1)]
+      offsetY = -pos * rowStep
+      depth = pos
+      inset = pos * openInsetStep
+      shape = min(pos, 1)
+      contentOpacity = lerp(loFade, hiFade, pos - Double(lo))
+      cardOpacity = 1
+    } else {
+      // Above the visible window: folds into top peek edges (up to maxOverflowPeeks).
+      let d = pos - last
+      let clampedPeek = min(d, Double(maxOverflowPeeks))
+      let tailFade = depthContentOpacities[min(safeCapacity - 1, depthContentOpacities.count - 1)]
+      offsetY = -last * rowStep - clampedPeek * peekStep
+      depth = last + clampedPeek
+      inset = (last + clampedPeek) * openInsetStep
+      shape = 1
+      contentOpacity = tailFade * clamp(1 - d, 0, 1)
+      cardOpacity = clamp(Double(maxOverflowPeeks) - d, 0, 1)
+    }
+
+    return ComposerQueueCardPlacement(
+      offsetY: offsetY,
+      depth: depth,
+      horizontalInset: inset,
+      height: lerp(baseHeight, rowHeight, shape),
+      bottomPadding: lerp(baseBottomPad, rowHeight - rowStep, shape),
+      topCornerRadius: lerp(16, 13, shape),
+      bottomCornerRadius: lerp(baseBottomRadius, 13, shape),
+      contentOpacity: contentOpacity,
+      cardOpacity: cardOpacity,
+      zIndex: zIndex,
+      isInteractive: contentOpacity > 0.3 && cardOpacity > 0.3,
+      isVisible: cardOpacity > 0.01
+    )
+  }
+}
+
 /// 决定会话输入框右侧主按钮与独立停止按钮状态的输入上下文。
 public struct ComposerControlsInput: Equatable, Sendable {
   /// 当前会话运行状态。

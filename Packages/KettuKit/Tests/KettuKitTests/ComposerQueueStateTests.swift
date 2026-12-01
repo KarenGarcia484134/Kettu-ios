@@ -593,3 +593,133 @@ private func userPrompt(_ id: String, text: String = "Follow up") -> QueuedPromp
     }
   }
 }
+
+@Suite struct ComposerQueueStackLayoutTests {
+  @Test func singleQueuedItemNeverExpandsIntoBlankSpace() {
+    let closedHeight = ComposerQueueStackLayout.totalVisibleHeight(
+      count: 1, open: false, paused: false, capacity: 3)
+    let openHeight = ComposerQueueStackLayout.totalVisibleHeight(
+      count: 1, open: true, paused: false, capacity: 3)
+    #expect(closedHeight == ComposerQueueStackLayout.tabVisibleHeight)
+    #expect(openHeight == ComposerQueueStackLayout.tabVisibleHeight)
+    #expect(ComposerQueueStackLayout.rise(count: 1, open: true, capacity: 3) == 0)
+
+    let pausedHeight = ComposerQueueStackLayout.totalVisibleHeight(
+      count: 1, open: false, paused: true, capacity: 3)
+    #expect(
+      pausedHeight
+        == ComposerQueueStackLayout.tabVisibleHeight
+        + ComposerQueueStackLayout.topBarHeight
+        + ComposerQueueStackLayout.topBarSpacing)
+
+    let card = ComposerQueueStackLayout.placement(
+      for: 0, count: 1, open: true, offset: 0, capacity: 3, tucked: true)
+    #expect(card.offsetY == 0)
+    #expect(card.horizontalInset == 0)
+    #expect(card.contentOpacity == 1)
+    #expect(card.cardOpacity == 1)
+    #expect(card.isInteractive)
+    #expect(card.bottomCornerRadius == 0)
+  }
+
+  @Test func foldedStackPeeksUpToTwoCardsBehindFront() {
+    #expect(ComposerQueueStackLayout.rise(count: 2, open: false, capacity: 3) == ComposerQueueStackLayout.peekStep)
+    #expect(ComposerQueueStackLayout.rise(count: 3, open: false, capacity: 3) == ComposerQueueStackLayout.peekStep * 2)
+    #expect(ComposerQueueStackLayout.rise(count: 6, open: false, capacity: 3) == ComposerQueueStackLayout.peekStep * 2)
+
+    let front = ComposerQueueStackLayout.placement(for: 0, count: 5, open: false, offset: 0, capacity: 3)
+    let peek1 = ComposerQueueStackLayout.placement(for: 1, count: 5, open: false, offset: 0, capacity: 3)
+    let peek2 = ComposerQueueStackLayout.placement(for: 2, count: 5, open: false, offset: 0, capacity: 3)
+    let hidden = ComposerQueueStackLayout.placement(for: 3, count: 5, open: false, offset: 0, capacity: 3)
+
+    #expect(front.offsetY == 0)
+    #expect(front.contentOpacity == 1)
+    #expect(front.isInteractive)
+
+    #expect(peek1.offsetY == -ComposerQueueStackLayout.peekStep)
+    #expect(peek1.horizontalInset == ComposerQueueStackLayout.foldedInsetStep)
+    #expect(peek1.contentOpacity == 0)
+    #expect(peek1.isVisible)
+
+    #expect(peek2.offsetY == -ComposerQueueStackLayout.peekStep * 2)
+    #expect(peek2.horizontalInset == ComposerQueueStackLayout.foldedInsetStep * 2)
+    #expect(peek2.isVisible)
+
+    #expect(hidden.cardOpacity == 0)
+    #expect(!hidden.isVisible)
+  }
+
+  @Test func expandedHeightGrowsWithCountAndCapsOverflowIntoTopPeeks() {
+    let h2 = ComposerQueueStackLayout.totalVisibleHeight(count: 2, open: true, paused: false, capacity: 3)
+    let h3 = ComposerQueueStackLayout.totalVisibleHeight(count: 3, open: true, paused: false, capacity: 3)
+    let h4 = ComposerQueueStackLayout.totalVisibleHeight(count: 4, open: true, paused: false, capacity: 3)
+    let h6 = ComposerQueueStackLayout.totalVisibleHeight(count: 6, open: true, paused: false, capacity: 3)
+    let h12 = ComposerQueueStackLayout.totalVisibleHeight(count: 12, open: true, paused: false, capacity: 3)
+
+    #expect(h2 < h3)
+    #expect(h3 - h2 == ComposerQueueStackLayout.rowStep)
+    #expect(h4 - h3 == ComposerQueueStackLayout.peekStep)
+    #expect(h6 - h3 == ComposerQueueStackLayout.peekStep * 3)
+    // Beyond 3 overflow peeks, total height stays bounded.
+    #expect(h12 == h6)
+  }
+
+  @Test func periscopeScrollSlidesFrontCardsBehindComposerAndUnfoldsBackCards() {
+    let scrolledPast = ComposerQueueStackLayout.placement(for: 0, count: 6, open: true, offset: 2, capacity: 3)
+    let newFront = ComposerQueueStackLayout.placement(for: 2, count: 6, open: true, offset: 2, capacity: 3)
+    let middle = ComposerQueueStackLayout.placement(for: 3, count: 6, open: true, offset: 2, capacity: 3)
+    let back = ComposerQueueStackLayout.placement(for: 4, count: 6, open: true, offset: 2, capacity: 3)
+    let topPeek = ComposerQueueStackLayout.placement(for: 5, count: 6, open: true, offset: 2, capacity: 3)
+
+    #expect(scrolledPast.cardOpacity == 0)
+    #expect(!scrolledPast.isVisible)
+
+    #expect(newFront.offsetY == 0)
+    #expect(newFront.horizontalInset == 0)
+    #expect(newFront.contentOpacity == 1)
+    #expect(newFront.isInteractive)
+
+    #expect(middle.offsetY == -ComposerQueueStackLayout.rowStep)
+    #expect(middle.horizontalInset == ComposerQueueStackLayout.openInsetStep)
+    #expect(middle.bottomCornerRadius == 13)
+    #expect(middle.isInteractive)
+
+    #expect(back.offsetY == -ComposerQueueStackLayout.rowStep * 2)
+    #expect(back.zIndex < middle.zIndex)
+    #expect(middle.zIndex < newFront.zIndex)
+
+    #expect(topPeek.offsetY == -ComposerQueueStackLayout.rowStep * 2 - ComposerQueueStackLayout.peekStep)
+    #expect(topPeek.contentOpacity == 0)
+    #expect(topPeek.isVisible)
+  }
+
+  @Test func rubberBandSnapAndClampStayBounded() {
+    #expect(ComposerQueueStackLayout.maxOffset(count: 3, capacity: 3) == 0)
+    #expect(ComposerQueueStackLayout.maxOffset(count: 6, capacity: 3) == 3)
+
+    let under = ComposerQueueStackLayout.rubberBandOffset(raw: -2.0, maxOffset: 3)
+    #expect(under >= -ComposerQueueStackLayout.maxOverscroll && under < 0)
+
+    let over = ComposerQueueStackLayout.rubberBandOffset(raw: 5.0, maxOffset: 3)
+    #expect(over > 3 && over <= 3 + ComposerQueueStackLayout.maxOverscroll)
+
+    #expect(ComposerQueueStackLayout.snappedOffset(current: 1.6, count: 6, capacity: 3) == 2)
+    #expect(ComposerQueueStackLayout.snappedOffset(current: 2.8, predictedDeltaRows: 1.0, count: 6, capacity: 3) == 3)
+    #expect(ComposerQueueStackLayout.clampedOffset(4.0, count: 4, capacity: 3) == 1)
+    #expect(ComposerQueueStackLayout.clampedOffset(.nan, count: 6, capacity: 3) == 0)
+  }
+
+  @Test func visibleCapacityAdaptsToKeyboardAndViewportHeight() {
+    let focusedDefault = ComposerQueueStackLayout.visibleCapacity(composerTopY: 0, keyboardFocused: true)
+    let unfocusedDefault = ComposerQueueStackLayout.visibleCapacity(composerTopY: 0, keyboardFocused: false)
+    let portraitFocused = ComposerQueueStackLayout.visibleCapacity(composerTopY: 420, keyboardFocused: true)
+    let portraitUnfocused = ComposerQueueStackLayout.visibleCapacity(composerTopY: 690, keyboardFocused: false)
+    let cramped = ComposerQueueStackLayout.visibleCapacity(composerTopY: 220, keyboardFocused: true)
+
+    #expect(focusedDefault == ComposerQueueStackLayout.focusedVisibleCards)
+    #expect(unfocusedDefault == ComposerQueueStackLayout.unfocusedVisibleCards)
+    #expect(portraitFocused == ComposerQueueStackLayout.focusedVisibleCards)
+    #expect(portraitUnfocused == ComposerQueueStackLayout.unfocusedVisibleCards)
+    #expect(cramped == ComposerQueueStackLayout.minVisibleCards)
+  }
+}
