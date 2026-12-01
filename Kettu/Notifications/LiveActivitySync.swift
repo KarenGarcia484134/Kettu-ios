@@ -23,6 +23,7 @@ enum LiveActivityPicker {
     knownById: [String: KnownHost],
     states: [String: NotificationsState],
     asks: PendingAsks,
+    focusedSession: SessionRef? = nil,
     showDetails: Bool,
     includeProgress: Bool,
     requireFaceIDToAllow: Bool,
@@ -52,12 +53,14 @@ enum LiveActivityPicker {
     var best: LocalActivityDraft?
     for host in liveHosts {
       let choices = states[host.id]?.choices ?? NotificationChoices()
+      let hostFocusedId = focusedSession?.hostId == host.id ? focusedSession?.sessionId : nil
       guard
         let candidate = pickForHost(
           host: host,
           knownHost: knownById[host.id],
           choices: choices,
           asks: asks,
+          focusedSessionId: hostFocusedId,
           showDetails: showDetails,
           includeProgress: includeProgress,
           requireFaceIDToAllow: requireFaceIDToAllow,
@@ -68,9 +71,14 @@ enum LiveActivityPicker {
         )
       else { continue }
       if let current = best {
-        if candidate.priority < current.priority
-          || (candidate.priority == current.priority && candidate.sortTimestamp > current.sortTimestamp)
-        {
+        if LiveActivitySessionPicker.isPreferred(
+          candidatePriority: candidate.priority,
+          candidateFocused: candidate.isFocused,
+          candidateTimestamp: candidate.sortTimestamp,
+          overPriority: current.priority,
+          currentFocused: current.isFocused,
+          currentTimestamp: current.sortTimestamp
+        ) {
           best = candidate
         }
       } else {
@@ -86,6 +94,7 @@ enum LiveActivityPicker {
     knownHost: KnownHost?,
     choices: NotificationChoices,
     asks: PendingAsks,
+    focusedSessionId: String?,
     showDetails: Bool,
     includeProgress: Bool,
     requireFaceIDToAllow: Bool,
@@ -107,7 +116,10 @@ enum LiveActivityPicker {
     // P1: waiting permission / question requests (highest priority)
     if choices.permission {
       let waiting = visible.filter { $0.permissionCount > 0 }
-      if let latest = waiting.max(by: { $0.updatedAt < $1.updatedAt }) {
+      if let picked = LiveActivitySessionPicker.pickByTimestamp(
+        waiting, focusedSessionId: focusedSessionId, id: \.id, timestamp: \.updatedAt)
+      {
+        let latest = picked.session
         let hostCount = waiting.reduce(0) { $0 + $1.permissionCount }
         var fields: [String: JSONValue] = [
           "kind": "waiting",
@@ -166,7 +178,7 @@ enum LiveActivityPicker {
           fields["redacted"] = .bool(true)
         }
         return makeDraft(
-          priority: 1, sortTimestamp: latest.updatedAt,
+          priority: 1, sortTimestamp: latest.updatedAt, isFocused: picked.isFocused,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
           fields: fields, nowMs: nowMs, staleDate: now.addingTimeInterval(activeStaleHorizon),
           dismissKey: nil)
@@ -182,9 +194,11 @@ enum LiveActivityPicker {
         let key = "error:\(host.id):\(summary.id):\(Int(at))"
         return !dismissed.isDismissed(key, now: now)
       }
-      if let latest = errored.max(by: {
-        ($0.lastTurn?.endedAt ?? $0.updatedAt) < ($1.lastTurn?.endedAt ?? $1.updatedAt)
-      }) {
+      if let picked = LiveActivitySessionPicker.pickByTimestamp(
+        errored, focusedSessionId: focusedSessionId, id: \.id,
+        timestamp: { $0.lastTurn?.endedAt ?? $0.updatedAt })
+      {
+        let latest = picked.session
         let endedAt = latest.lastTurn?.endedAt ?? latest.updatedAt
         let dismissKey = "error:\(host.id):\(latest.id):\(Int(endedAt))"
         var fields: [String: JSONValue] = [
@@ -208,7 +222,7 @@ enum LiveActivityPicker {
         }
         let stale = Date(timeIntervalSince1970: (endedAt / 1000) + errorMaxAge)
         return makeDraft(
-          priority: 2, sortTimestamp: endedAt,
+          priority: 2, sortTimestamp: endedAt, isFocused: picked.isFocused,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
           fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey)
       }
@@ -217,14 +231,13 @@ enum LiveActivityPicker {
     // D4: when the user selected "Needs you only", stop after waiting + error.
     guard includeProgress else { return nil }
 
-    // P3: running session (prefer top-level session over subagent)
+    // P3: running session (prefer focused session or its running child, then top-level session)
     let running = visible.filter { $0.status.isRunning }
-    if let active = running.max(by: { lhs, rhs in
-      let lhsTop = lhs.parentId == nil
-      let rhsTop = rhs.parentId == nil
-      if lhsTop != rhsTop { return !lhsTop && rhsTop }
-      return (lhs.turnStartedAt ?? lhs.updatedAt) < (rhs.turnStartedAt ?? rhs.updatedAt)
-    }) {
+    if let picked = LiveActivitySessionPicker.pickRunning(
+      running, focusedSessionId: focusedSessionId, id: \.id, parentId: \.parentId,
+      timestamp: { $0.turnStartedAt ?? $0.updatedAt })
+    {
+      let active = picked.session
       let started = active.turnStartedAt ?? active.updatedAt
       var fields: [String: JSONValue] = [
         "kind": "running",
@@ -263,7 +276,7 @@ enum LiveActivityPicker {
         fields["redacted"] = .bool(true)
       }
       return makeDraft(
-        priority: 3, sortTimestamp: started,
+        priority: 3, sortTimestamp: started, isFocused: picked.isFocused,
         hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
         fields: fields, nowMs: nowMs, staleDate: now.addingTimeInterval(activeStaleHorizon),
         dismissKey: nil)
@@ -280,9 +293,11 @@ enum LiveActivityPicker {
         let key = "ended:\(host.id):\(summary.id):\(Int(last.endedAt))"
         return !dismissed.isDismissed(key, now: now)
       }
-      if let latest = ended.max(by: { ($0.lastTurn?.endedAt ?? 0) < ($1.lastTurn?.endedAt ?? 0) }),
-        let last = latest.lastTurn
+      if let picked = LiveActivitySessionPicker.pickByTimestamp(
+        ended, focusedSessionId: focusedSessionId, id: \.id, timestamp: { $0.lastTurn?.endedAt ?? 0 }),
+        let last = picked.session.lastTurn
       {
+        let latest = picked.session
         let dismissKey = "ended:\(host.id):\(latest.id):\(Int(last.endedAt))"
         var fields: [String: JSONValue] = [
           "kind": "turn-ended",
@@ -311,7 +326,7 @@ enum LiveActivityPicker {
         }
         let stale = Date(timeIntervalSince1970: (last.endedAt / 1000) + endedMaxAge)
         return makeDraft(
-          priority: 4, sortTimestamp: last.endedAt,
+          priority: 4, sortTimestamp: last.endedAt, isFocused: picked.isFocused,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
           fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey)
       }
@@ -351,7 +366,7 @@ enum LiveActivityPicker {
         let resetsDate = paused.lastTurn?.limit?.resetsAt.map { Date(timeIntervalSince1970: $0 / 1000) }
         let stale = resetsDate.map { min(capDate, $0) } ?? capDate
         return makeDraft(
-          priority: 5, sortTimestamp: pausedAt,
+          priority: 5, sortTimestamp: pausedAt, isFocused: false,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
           fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey)
       }
@@ -361,7 +376,7 @@ enum LiveActivityPicker {
   }
 
   private static func makeDraft(
-    priority: Int, sortTimestamp: Double,
+    priority: Int, sortTimestamp: Double, isFocused: Bool,
     hostId: String, signingId: String, hostName: String, platform: String?,
     fields: [String: JSONValue], nowMs: Double, staleDate: Date?, dismissKey: String?
   ) -> LocalActivityDraft {
@@ -386,7 +401,7 @@ enum LiveActivityPicker {
     payload["tag"] = "local-activity"
 
     return LocalActivityDraft(
-      priority: priority, sortTimestamp: sortTimestamp,
+      priority: priority, sortTimestamp: sortTimestamp, isFocused: isFocused,
       appHostId: hostId, platform: platform, fingerprint: .object(fingerprint),
       urgentFingerprint: .object(urgent), isRunning: isRunning,
       payload: .object(payload), staleDate: staleDate, dismissKey: dismissKey)

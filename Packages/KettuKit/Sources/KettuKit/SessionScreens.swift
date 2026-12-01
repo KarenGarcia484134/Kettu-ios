@@ -95,12 +95,13 @@ public struct ScreenClaims: Sendable {
   }
 
   /// The connection was made again, and the host forgot this device's watches: every prior watch
-  /// is cleared, each session on screen is watched again, and the host hears which are in front.
+  /// is cleared, each session on screen is watched again, and the host hears which are in front
+  /// (including an empty list so stale background focus from a prior session is cleared).
   public mutating func reconnected() -> [ScreenRequest] {
     kept = []
     watched = []
     let sessionIds = sessionIds.sorted()
-    guard !sessionIds.isEmpty else { return [] }
+    guard !sessionIds.isEmpty else { return [.show([])] }
     return sessionIds.map(ScreenRequest.watch) + [.show(sessionIds)]
   }
 

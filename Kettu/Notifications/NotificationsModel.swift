@@ -412,6 +412,7 @@ final class NotificationsModel {
         knownById: knownById,
         states: states,
         asks: asks,
+        focusedSession: app.focusedSession,
         showDetails: showDetails,
         includeProgress: liveActivityProgress,
         requireFaceIDToAllow: requireFaceID,

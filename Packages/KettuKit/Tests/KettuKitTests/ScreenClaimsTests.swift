@@ -97,6 +97,15 @@ import Testing
     #expect(claims.isWatched("s-2"))
   }
 
+  @Test func reconnectedWithNoSessionsOnScreenClearsHostShownList() {
+    var claims = ScreenClaims()
+    let left = UUID()
+    _ = claims.appear(left, sessionId: "s-1")
+    _ = claims.didWatch("s-1", at: start)
+    _ = claims.disappear(left, at: start)
+    #expect(claims.reconnected() == [.show([])])
+  }
+
   @Test func letsTheSessionsLeftGoAtOnce() {
     var claims = ScreenClaims()
     let left = UUID()

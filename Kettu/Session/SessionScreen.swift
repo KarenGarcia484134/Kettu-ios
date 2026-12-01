@@ -293,7 +293,8 @@ struct SessionScreen: View {
           )
           ViewersMenu(
             host: model.host, viewers: viewers,
-            worktree: summary.flatMap { s in s.worktree.flatMap { _ in s.branch }.map { ($0, panelSummary.changedFiles) }
+            worktree: summary.flatMap { s in
+              s.worktree.flatMap { _ in s.branch }.map { ($0, panelSummary.changedFiles) }
             },
             maxHeight: maxHeight
           ) {
@@ -484,13 +485,18 @@ struct SessionScreen: View {
     .background {
       WindowPresence(model: model) { inWindow in
         if inWindow {
+          app.sessionFocused(screen, ref: ref)
           Task { await model.appear(screen) }
         } else {
+          app.sessionUnfocused(screen)
           model.disappear(screen)
           // A sound stops when its session leaves the screen, as on the desktop.
           AudioPlayback.shared.stop()
         }
       }
+    }
+    .onChange(of: ref) { _, next in
+      app.sessionRefChanged(screen, ref: next)
     }
     .modifier(DeleteFromTitle(isPresented: $deleting, host: model.host, summary: summary) { goBack() })
   }
@@ -1643,6 +1649,10 @@ private struct WindowPresence: UIViewRepresentable {
     }
 
     isolated deinit {
+      if inWindow {
+        inWindow = false
+        changed?(false)
+      }
       held?.screenGone()
     }
 

@@ -107,6 +107,41 @@ final class AppModel {
   @ObservationIgnored private var foreground = false
   /// The time iOS gives the app after it leaves the foreground, held until it runs out or the app is back.
   @ObservationIgnored private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+  /// Visible `SessionScreen` instances ordered by most recent appearance so Live Activities follow
+  /// the session the user is viewing when moving to the background.
+  @ObservationIgnored private var sessionFocusStack: [(screen: UUID, ref: SessionRef)] = []
+
+  /// The session currently on screen, if any.
+  var focusedSession: SessionRef? { sessionFocusStack.last?.ref }
+
+  /// Records that `screen` is showing `ref` in the window and refreshes the Live Activity immediately.
+  func sessionFocused(_ screen: UUID, ref: SessionRef) {
+    let before = focusedSession
+    sessionFocusStack.removeAll { $0.screen == screen }
+    sessionFocusStack.append((screen: screen, ref: ref))
+    if focusedSession != before, foreground {
+      NotificationsModel.shared.syncLiveActivitiesNow(force: true)
+    }
+  }
+
+  /// Updates an already-visible `screen` when its session identity changes in place.
+  func sessionRefChanged(_ screen: UUID, ref: SessionRef) {
+    guard let index = sessionFocusStack.firstIndex(where: { $0.screen == screen }) else { return }
+    let before = focusedSession
+    sessionFocusStack[index].ref = ref
+    if focusedSession != before, foreground {
+      NotificationsModel.shared.syncLiveActivitiesNow(force: true)
+    }
+  }
+
+  /// Removes `screen` from the visible focus stack when it leaves the window.
+  func sessionUnfocused(_ screen: UUID) {
+    let before = focusedSession
+    sessionFocusStack.removeAll { $0.screen == screen }
+    if focusedSession != before, foreground {
+      NotificationsModel.shared.syncLiveActivitiesNow(force: true)
+    }
+  }
 
   /// What this device says it is in each hello.
   private var client: ClientInfo {
@@ -639,6 +674,11 @@ final class AppModel {
     allHosts.removeAll { $0.id == host.id }
     if selection?.hostId == host.id { selection = nil }
     if hostFilter == host.id { hostFilter = nil }
+    let beforeFocus = focusedSession
+    sessionFocusStack.removeAll { $0.ref.hostId == host.id }
+    if focusedSession != beforeFocus, foreground {
+      NotificationsModel.shared.syncLiveActivitiesNow(force: true)
+    }
     if allHosts.isEmpty && !account.isSignedIn {
       defaults.set(false, forKey: "welcomeFinished")
       phase = .welcome

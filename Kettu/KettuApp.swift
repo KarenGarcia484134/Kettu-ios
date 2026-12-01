@@ -122,6 +122,11 @@ struct RootView: View {
     .onChange(of: app.phase == .main, initial: true) { _, main in app.lock.showsMain(main) }
     // Its first phase counts too: the model starts in the background until the scene says otherwise.
     .onChange(of: scenePhase, initial: true) { old, new in
+      if old == .active && new == .inactive {
+        // Refresh the Live Activity as soon as the app begins leaving the foreground so the
+        // Dynamic Island already reflects the focused session before the swipe-up transition ends.
+        NotificationsModel.shared.syncLiveActivitiesNow(force: true)
+      }
       app.setForeground(new != .background)
       app.lock.sceneChanged(from: old, to: new)
     }

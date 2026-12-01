@@ -407,3 +407,76 @@ public enum LiveActivityThrottle {
     return .deferFor(max(0.25, minInterval - elapsed))
   }
 }
+
+/// Pure session selection and cross-host arbitration rules for Live Activities so the Dynamic Island
+/// follows the session the user left the app from instead of always picking the first filtered item.
+public enum LiveActivitySessionPicker {
+  /// Picks the winning running session within a single host:
+  /// 1. The focused session itself (even if it is a subagent or started earlier)
+  /// 2. The most recently started running child of the focused session
+  /// 3. Fallback: top-level sessions before subagents, newest `timestamp` first
+  public static func pickRunning<S>(
+    _ candidates: [S],
+    focusedSessionId: String?,
+    id: (S) -> String,
+    parentId: (S) -> String?,
+    timestamp: (S) -> Double
+  ) -> (session: S, isFocused: Bool)? {
+    if let focusedSessionId {
+      if let exact = candidates.first(where: { id($0) == focusedSessionId }) {
+        return (exact, true)
+      }
+      if let child =
+        candidates
+        .filter({ parentId($0) == focusedSessionId })
+        .max(by: { timestamp($0) < timestamp($1) })
+      {
+        return (child, true)
+      }
+    }
+    guard
+      let fallback = candidates.max(by: { lhs, rhs in
+        let lhsTop = parentId(lhs) == nil
+        let rhsTop = parentId(rhs) == nil
+        if lhsTop != rhsTop { return !lhsTop && rhsTop }
+        return timestamp(lhs) < timestamp(rhs)
+      })
+    else { return nil }
+    return (fallback, false)
+  }
+
+  /// Picks the winning session within a same-priority bucket (`waiting`, `error`, `turn-ended`),
+  /// preferring the focused session over newer unfocused sessions.
+  public static func pickByTimestamp<S>(
+    _ candidates: [S],
+    focusedSessionId: String?,
+    id: (S) -> String,
+    timestamp: (S) -> Double
+  ) -> (session: S, isFocused: Bool)? {
+    if let focusedSessionId, let exact = candidates.first(where: { id($0) == focusedSessionId }) {
+      return (exact, true)
+    }
+    guard let fallback = candidates.max(by: { timestamp($0) < timestamp($1) }) else { return nil }
+    return (fallback, false)
+  }
+
+  /// Whether a candidate host draft beats the current global winner across paired hosts.
+  /// Lower priority number wins first; within the same tier, a focused draft beats unfocused drafts
+  /// regardless of timestamp; otherwise the newer timestamp wins.
+  public static func isPreferred(
+    candidatePriority: Int,
+    candidateFocused: Bool,
+    candidateTimestamp: Double,
+    overPriority currentPriority: Int,
+    currentFocused: Bool,
+    currentTimestamp: Double
+  ) -> Bool {
+    if candidatePriority != currentPriority {
+      return candidatePriority < currentPriority
+    }
+    if candidateFocused != currentFocused {
+      return candidateFocused
+    }
+    return candidateTimestamp > currentTimestamp
+  }
+}

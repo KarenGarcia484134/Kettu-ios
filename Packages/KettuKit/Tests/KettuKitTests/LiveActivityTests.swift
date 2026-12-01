@@ -805,6 +805,79 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
     #expect(!snap.isDismissed("error:host-a:s-1:100", now: now.addingTimeInterval(61)))
   }
 
+  @Test func sessionPickerFollowsFocusedSessionAcrossRunningAndCrossHostArbitration() throws {
+    struct Candidate: Equatable {
+      var id: String
+      var parentId: String? = nil
+      var startedAt: Double
+    }
+    let candidates: [Candidate] = [
+      Candidate(id: "top-newest", parentId: nil, startedAt: 300),
+      Candidate(id: "top-older", parentId: nil, startedAt: 100),
+      Candidate(id: "child-old", parentId: "idle-parent", startedAt: 150),
+      Candidate(id: "child-new", parentId: "idle-parent", startedAt: 250),
+    ]
+
+    // Exact match on an older top-level session beats the newest top-level session.
+    let olderRaw = LiveActivitySessionPicker.pickRunning(
+      candidates, focusedSessionId: "top-older", id: \.id, parentId: \.parentId, timestamp: \.startedAt)
+    let pickedOlder = try #require(olderRaw)
+    #expect(pickedOlder.session.id == "top-older")
+    #expect(pickedOlder.isFocused)
+
+    // Exact match on a subagent beats top-level sessions.
+    let childRaw = LiveActivitySessionPicker.pickRunning(
+      candidates, focusedSessionId: "child-old", id: \.id, parentId: \.parentId, timestamp: \.startedAt)
+    let pickedChild = try #require(childRaw)
+    #expect(pickedChild.session.id == "child-old")
+    #expect(pickedChild.isFocused)
+
+    // Focusing an idle parent picks its newest running child.
+    let parentChildRaw = LiveActivitySessionPicker.pickRunning(
+      candidates, focusedSessionId: "idle-parent", id: \.id, parentId: \.parentId, timestamp: \.startedAt)
+    let pickedParentChild = try #require(parentChildRaw)
+    #expect(pickedParentChild.session.id == "child-new")
+    #expect(pickedParentChild.isFocused)
+
+    // Unrelated or nil focus falls back to the newest top-level session.
+    let fallbackIdleRaw = LiveActivitySessionPicker.pickRunning(
+      candidates, focusedSessionId: "unrelated", id: \.id, parentId: \.parentId, timestamp: \.startedAt)
+    let fallbackIdle = try #require(fallbackIdleRaw)
+    #expect(fallbackIdle.session.id == "top-newest")
+    #expect(!fallbackIdle.isFocused)
+
+    let fallbackNilRaw = LiveActivitySessionPicker.pickRunning(
+      candidates, focusedSessionId: nil, id: \.id, parentId: \.parentId, timestamp: \.startedAt)
+    let fallbackNil = try #require(fallbackNilRaw)
+    #expect(fallbackNil.session.id == "top-newest")
+    #expect(!fallbackNil.isFocused)
+
+    // Same-tier timestamp picker prefers focused session over newer entries.
+    let byTimeRaw = LiveActivitySessionPicker.pickByTimestamp(
+      candidates, focusedSessionId: "top-older", id: \.id, timestamp: \.startedAt)
+    let pickedByTime = try #require(byTimeRaw)
+    #expect(pickedByTime.session.id == "top-older")
+    #expect(pickedByTime.isFocused)
+
+    // Cross-host arbitration: focused running beats newer unfocused running; higher priority still wins.
+    #expect(
+      LiveActivitySessionPicker.isPreferred(
+        candidatePriority: 3, candidateFocused: true, candidateTimestamp: 100,
+        overPriority: 3, currentFocused: false, currentTimestamp: 500))
+    #expect(
+      !LiveActivitySessionPicker.isPreferred(
+        candidatePriority: 3, candidateFocused: false, candidateTimestamp: 500,
+        overPriority: 3, currentFocused: true, currentTimestamp: 100))
+    #expect(
+      LiveActivitySessionPicker.isPreferred(
+        candidatePriority: 1, candidateFocused: false, candidateTimestamp: 50,
+        overPriority: 3, currentFocused: true, currentTimestamp: 500))
+    #expect(
+      !LiveActivitySessionPicker.isPreferred(
+        candidatePriority: 3, candidateFocused: true, candidateTimestamp: 500,
+        overPriority: 1, currentFocused: false, currentTimestamp: 50))
+  }
+
   private static func seal(
     _ content: JSONValue, to devicePublicKey: Data, signedBy hostKey: Curve25519.Signing.PrivateKey
   ) throws -> String {

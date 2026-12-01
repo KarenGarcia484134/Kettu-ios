@@ -80,6 +80,14 @@ extension AppModel {
       // rows so the Live Activity always has `requestId`, `actions`, and `quickOptions`.
       var sources: [AskSource] = []
       var seenSessions: Set<SessionRef> = []
+      if let focused = focusedSession,
+        let focusedHost = hosts.first(where: { $0.id == focused.hostId && !$0.wasRemoved && $0.loaded }),
+        let summary = focusedHost.summaries[focused.sessionId],
+        summary.archivedAt == nil && summary.prepared == nil && summary.permissionCount > 0
+      {
+        seenSessions.insert(focused)
+        sources.append(AskSource(host: focusedHost, sessionId: summary.id, changedAt: summary.updatedAt))
+      }
       for host in hosts where !host.wasRemoved && host.loaded {
         let waitingSessions = host.summaries.values
           .filter { $0.archivedAt == nil && $0.prepared == nil && $0.permissionCount > 0 }

@@ -11,6 +11,8 @@ struct LocalActivityDraft: Equatable {
   var priority: Int
   /// Sort timestamp (ms) used to break ties within the same priority tier (newer wins).
   var sortTimestamp: Double
+  /// Whether this draft represents the session the user currently has open in the app.
+  var isFocused: Bool = false
   var appHostId: String
   var platform: String?
   /// Stable full payload fingerprint excluding volatile timestamps (`at`).
