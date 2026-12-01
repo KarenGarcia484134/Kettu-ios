@@ -843,8 +843,16 @@ final class SessionModel {
     }
   }
 
-  /// Sends the draft and its attachments, or queues them behind a running turn.
-  func send() {
+  /// Whether the session's active agent supports steering messages into a running turn.
+  var supportsSteering: Bool {
+    guard let id = session?.agentId ?? agentId else { return false }
+    return host.agents.first { $0.id == id }?.capabilities?.steering == true
+  }
+
+  /// Sends the draft and its attachments. While a turn is running, respects `runningMode` (or the
+  /// device's stored `RunningSendMode` preference when nil), falling back to queueing when the
+  /// active agent does not support steering.
+  func send(runningMode: RunningSendMode? = nil) {
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard canSend, let session else { return }
     actionFailure = nil
@@ -870,22 +878,34 @@ final class SessionModel {
     let message = Self.commentedMessage(commented, text)
     let content: [UserContent] = (message.isEmpty ? [] : [.text(message)]) + refs
     if !commented.isEmpty, switchingTo == nil {
-      // 带批注发送：空闲时主机立即派发，先行插入乐观气泡；若恰好进入队列（返回非空 itemId）或失败则撤回乐观气泡。
       let marker = QueuedComments(
         count: commented.count, text: String((text.isEmpty ? commented[0].note : text).prefix(QueuedComments.maxText)))
-      let optimisticId = session.status.isRunning ? nil : appendOptimistic(content: content)
-      Task {
-        do {
-          let queuedId = try await self.host.client.queue(self.id, content: content, comments: marker)
-          if queuedId != nil { self.rollbackOptimistic(optimisticId) }
-        } catch {
-          self.rollbackOptimistic(optimisticId)
-          self.putBack(taken, because: error)
+      if session.status.isRunning {
+        let effectiveMode = (runningMode ?? RunningSendMode.current()).effectiveMode(supportsSteering: supportsSteering)
+        if effectiveMode == .steer {
+          queueAndSteer(taken, content: content, comments: marker)
+        } else {
+          send(taken) { _ = try await self.host.client.queue(self.id, content: content, comments: marker) }
+        }
+      } else {
+        let optimisticId = appendOptimistic(content: content)
+        Task {
+          do {
+            let queuedId = try await self.host.client.queue(self.id, content: content, comments: marker)
+            if queuedId != nil { self.rollbackOptimistic(optimisticId) }
+          } catch {
+            self.rollbackOptimistic(optimisticId)
+            self.putBack(taken, because: error)
+          }
         }
       }
     } else if session.status.isRunning {
-      // 运行中排队项仍走原队列 UI，不插入乐观聊天记录气泡
-      send(taken) { _ = try await self.host.client.queue(self.id, content: content) }
+      let effectiveMode = (runningMode ?? RunningSendMode.current()).effectiveMode(supportsSteering: supportsSteering)
+      if effectiveMode == .steer {
+        queueAndSteer(taken, content: content)
+      } else {
+        send(taken) { _ = try await self.host.client.queue(self.id, content: content) }
+      }
     } else if let agent = switchingTo {
       let options = switchOptions
       let summarize = switchSummarize
@@ -896,7 +916,6 @@ final class SessionModel {
           self.id, agentId: agent, content: content, options: options, summarize: summarize)
       }
     } else {
-      // 空闲直接发送：立刻在线程末尾渲染乐观用户气泡，RPC 报错时撤回并恢复草稿。
       let optimisticId = appendOptimistic(content: content)
       Task {
         do {
@@ -909,17 +928,39 @@ final class SessionModel {
     }
   }
 
+  /// Queues the message and steers it into the running turn. If queueing fails, the draft is
+  /// restored; once queued, a failed steer rolls back the optimistic bubble and leaves the
+  /// message safely in the queue.
+  private func queueAndSteer(_ taken: Taken, content: [UserContent], comments: QueuedComments? = nil) {
+    let optimisticId = appendOptimistic(content: content, steered: true)
+    Task {
+      do {
+        guard let itemId = try await self.host.client.queue(self.id, content: content, comments: comments) else {
+          return
+        }
+        do {
+          try await self.host.client.steer(self.id, itemId: itemId)
+        } catch {
+          self.rollbackOptimistic(optimisticId)
+          self.fail(error)
+        }
+      } catch {
+        self.rollbackOptimistic(optimisticId)
+        self.putBack(taken, because: error)
+      }
+    }
+  }
+
   func stop() { run { try await self.host.client.cancel(self.id) } }
 
   /// Sends the draft into the running turn where the agent can steer; otherwise the host stops the
   /// turn and sends it as the next one. Once queued, a failed steer leaves it in the queue.
   func sendIntoTurn() {
     guard let drafted = takeDraft() else { return }
-    // 插队立即发送：先行渲染乐观气泡；若 queue 失败则撤回并恢复草稿，若 sendNow 失败则撤回气泡（留在队列 UI）。
     let optimisticId = appendOptimistic(content: drafted.content, steered: true)
     Task {
       do {
-        try await self.steer(drafted.content, optimisticId: optimisticId)
+        try await self.steer(drafted.content, comments: drafted.marker, optimisticId: optimisticId)
       } catch {
         self.rollbackOptimistic(optimisticId)
         self.putBack(drafted.taken, because: error)
@@ -935,30 +976,39 @@ final class SessionModel {
       permission.options.first { $0.kind == .rejectOnce } ?? permission.options.first { $0.kind == .rejectAlways }
     guard let deny, let drafted = takeDraft() else { return }
     let content = drafted.content
+    let marker = drafted.marker
     let note = deny.note == true ? content.plainText : nil
     send(drafted.taken) {
       try await self.host.client.respondToPermission(
         self.id, requestId: permission.requestId, optionId: deny.id, note: note)
-      if note == nil { try await self.steer(content) }
+      if note == nil { try await self.steer(content, comments: marker) }
     }
   }
 
-  /// The draft and its attachments as content, emptying the box; nil when it cannot go.
-  private func takeDraft() -> (taken: Taken, content: [UserContent])? {
+  /// The draft, comments, and attachments as content, emptying the box; nil when it cannot go.
+  private func takeDraft() -> (taken: Taken, content: [UserContent], marker: QueuedComments?)? {
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard canSend else { return nil }
     let taken = take()
-    return (taken, (text.isEmpty ? [] : [.text(text)]) + taken.attachments.content)
+    let message = Self.commentedMessage(taken.comments, text)
+    let content: [UserContent] = (message.isEmpty ? [] : [.text(message)]) + taken.attachments.content
+    let marker = taken.comments.first.map { first in
+      QueuedComments(
+        count: taken.comments.count,
+        text: String((text.isEmpty ? first.note : text).prefix(QueuedComments.maxText)))
+    }
+    return (taken, content, marker)
   }
 
-  /// Queues the message and steers it in. Once it is queued only a failed steer can follow, which
-  /// leaves it in the queue, so that failure is said without putting it back.
-  private func steer(_ content: [UserContent], optimisticId: String? = nil) async throws {
-    guard let itemId = try await host.client.queue(id, content: content) else { return }
+  /// Queues the message and sends it now (steering where supported, else stopping and sending next).
+  /// Once it is queued only a failed send-now can follow, which leaves it in the queue.
+  private func steer(_ content: [UserContent], comments: QueuedComments? = nil, optimisticId: String? = nil)
+    async throws
+  {
+    guard let itemId = try await host.client.queue(id, content: content, comments: comments) else { return }
     do {
       try await host.client.sendNow(id, itemId: itemId)
     } catch {
-      // 插队失败时消息留在队列 UI 中，需撤回聊天流内的乐观气泡以免重复显示
       rollbackOptimistic(optimisticId)
       fail(error)
     }

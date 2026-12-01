@@ -351,6 +351,48 @@ private func userPrompt(_ id: String, text: String = "Follow up") -> QueuedPromp
     #expect(state.showsSeparateStop)
     #expect(state.stopEnabled)
   }
+
+  @Test func runningWithDraftResolvesSteerDraftOnlyWhenPreferredAndSupported() {
+    let steered = ComposerControlsState.resolve(
+      ComposerControlsInput(
+        status: .running,
+        hasDraftContent: true,
+        canSendDraft: true,
+        runningSendMode: .steer,
+        supportsSteering: true
+      )
+    )
+    #expect(steered.primary == .steerDraft)
+    #expect(steered.primaryEnabled)
+    #expect(steered.showsSeparateStop)
+    #expect(steered.stopEnabled)
+
+    // Agents that cannot steer fall back to queueing even when Send now is selected.
+    let unsupportedSteer = ComposerControlsState.resolve(
+      ComposerControlsInput(
+        status: .running,
+        hasDraftContent: true,
+        canSendDraft: true,
+        runningSendMode: .steer,
+        supportsSteering: false
+      )
+    )
+    #expect(unsupportedSteer.primary == .queueDraft)
+    #expect(unsupportedSteer.showsSeparateStop)
+
+    // Explicit queue preference keeps queueing even when the agent supports steering.
+    let queuePreferred = ComposerControlsState.resolve(
+      ComposerControlsInput(
+        status: .running,
+        hasDraftContent: true,
+        canSendDraft: true,
+        runningSendMode: .queue,
+        supportsSteering: true
+      )
+    )
+    #expect(queuePreferred.primary == .queueDraft)
+    #expect(queuePreferred.showsSeparateStop)
+  }
 }
 
 @Suite struct QueueSendNowCoordinatorTests {

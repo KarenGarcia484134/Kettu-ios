@@ -175,8 +175,9 @@ struct TaskScreen: View {
     let open = docked && !needs.isEmpty
     Group {
       if chart {
-        TaskFlowchart(view: view, host: host, actions: actions, focus: open ? needs.first?.stepId : nil, controls: !open)
-        {
+        TaskFlowchart(
+          view: view, host: host, actions: actions, focus: open ? needs.first?.stepId : nil, controls: !open
+        ) {
           if let need = needs.first {
             TaskWaitPill(title: TaskDockWords.title(need, view: view, host: host)) {
               withAnimation(.snappy(duration: 0.3)) { docked = true }
@@ -440,7 +441,8 @@ private struct TaskViewSwitch: View {
 
   var body: some View {
     Segmented(selection: $chart, options: [false, true], glass: true) { chart in
-      chart ? Text("\(Image(icon: .flowchart)) \(Text("Flowchart"))") : Text("\(Image(icon: .list)) \(Text("Timeline"))")
+      chart
+        ? Text("\(Image(icon: .flowchart)) \(Text("Flowchart"))") : Text("\(Image(icon: .list)) \(Text("Timeline"))")
     }
   }
 }
@@ -453,6 +455,7 @@ private struct TaskComposer: View {
   @State private var draft = ""
   @State private var focused = false
   @State private var sending = false
+  @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
 
   private var connected: Bool { model.host.state.isConnected }
   private var canSend: Bool { connected && !sending && draft.noteValue != nil }
@@ -464,7 +467,8 @@ private struct TaskComposer: View {
           if connected {
             PlainTextEditor(
               placeholder: "Add to the task for the running step and every step after it", text: $draft,
-              lines: 2...6, isFocused: $focused, style: .callout)
+              lines: 2...6, isFocused: $focused, style: .callout,
+              returnToSend: returnToSend, canSubmit: canSend, onSubmit: send)
           } else {
             Text("You can add when \(model.host.displayName) is back")
               .font(.callout)

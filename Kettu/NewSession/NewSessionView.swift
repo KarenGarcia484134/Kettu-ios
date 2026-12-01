@@ -58,6 +58,7 @@ struct NewSessionView: View {
   @State private var controlTop: CGFloat = 0
   @State private var safeTop: CGFloat?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
   /// The pictures and files for the first message, added on the host they were picked for.
   @State private var drafts: DraftAttachments?
   /// Whether the box is kept on this iPhone as New session's draft: from the start on a page
@@ -333,7 +334,8 @@ struct NewSessionView: View {
           AttachmentTray(attachments: attachments).padding(.horizontal, 8)
         }
         PlainTextEditor(
-          placeholder: "Describe a task…", text: $prompt, lines: 2...6, isFocused: $focused, style: .callout
+          placeholder: "Describe a task…", text: $prompt, lines: 2...6, isFocused: $focused, style: .callout,
+          returnToSend: returnToSend, canSubmit: canStart, onSubmit: start
         )
         .padding(.horizontal, 8)
         controls

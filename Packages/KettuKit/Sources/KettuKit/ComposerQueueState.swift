@@ -402,6 +402,10 @@ public struct ComposerControlsInput: Equatable, Sendable {
   public var isLiveThread: Bool
   /// 当前是否已有“立即发送队列消息”请求在途，用于防止重复点击。
   public var isSendingQueuedNow: Bool
+  /// Device-local preference for sending while a turn is running (queue vs send now / steer).
+  public var runningSendMode: RunningSendMode
+  /// Whether the session's active agent supports steering messages into a running turn.
+  public var supportsSteering: Bool
 
   public init(
     status: SessionStatus,
@@ -413,7 +417,9 @@ public struct ComposerControlsInput: Equatable, Sendable {
     isSwitchingAgent: Bool = false,
     isConnected: Bool = true,
     isLiveThread: Bool = true,
-    isSendingQueuedNow: Bool = false
+    isSendingQueuedNow: Bool = false,
+    runningSendMode: RunningSendMode = .queue,
+    supportsSteering: Bool = false
   ) {
     self.status = status
     self.queue = queue
@@ -425,6 +431,8 @@ public struct ComposerControlsInput: Equatable, Sendable {
     self.isConnected = isConnected
     self.isLiveThread = isLiveThread
     self.isSendingQueuedNow = isSendingQueuedNow
+    self.runningSendMode = runningSendMode
+    self.supportsSteering = supportsSteering
   }
 }
 
@@ -434,8 +442,10 @@ public struct ComposerControlsState: Equatable, Sendable {
   public enum PrimaryAction: Equatable, Sendable {
     /// 拒绝当前等待中的权限请求并发送草稿（长按可改为排队）。
     case denyAndSend
-    /// 运行中发送草稿：默认加入队列，长按可选择“排队”或“立即发送”。
+    /// Running-turn draft send that queues by default (hold for Send now).
     case queueDraft
+    /// Running-turn draft send that steers into the active turn by default (hold to queue).
+    case steerDraft
     /// 运行中且输入框为空、队列存在可发送消息：主按钮显示发送，点击复用“立即发送”逻辑发送该队首消息。
     case sendQueuedHead(itemId: String)
     /// 运行中且无可发送草稿或可发送队首消息：主按钮显示停止。
@@ -479,10 +489,12 @@ public struct ComposerControlsState: Equatable, Sendable {
       )
     }
 
-    // 2. 运行中且草稿可发送（无论队列是否非空）：主按钮发送/排队草稿，同时保留独立停止按钮。
+    // 2. Running with a sendable draft: steer or queue according to preference and agent capability,
+    // while keeping the separate Stop button reachable.
     if running, input.canSendDraft {
+      let effectiveMode = input.runningSendMode.effectiveMode(supportsSteering: input.supportsSteering)
       return ComposerControlsState(
-        primary: .queueDraft,
+        primary: effectiveMode == .steer ? .steerDraft : .queueDraft,
         primaryEnabled: true,
         showsSeparateStop: true,
         stopEnabled: input.isConnected

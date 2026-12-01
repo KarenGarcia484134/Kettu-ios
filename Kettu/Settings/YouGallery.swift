@@ -86,6 +86,7 @@
         app.open(.hostNotifications(ids[0]))
       case "relay": app.open(.you(.connection))
       case "lock": app.open(.you(.lock))
+      case "input": app.open(.you(.input))
       case "appearance": app.open(.you(.appearance))
       case "appicon": app.open(.you(.appIcon))
       case "storage": app.open(.you(.storage))
@@ -189,7 +190,9 @@
           [
             "id": .string("r\(index)"), "name": .string(name), "prompt": "Check what changed.",
             "agentId": "claude-code", "projectPath": "/Users/me/Dev/habit-tracker", "options": [],
-            "trigger": ["kind": "schedule", "schedule": ["kind": "weekly", "days": [1, 2, 3, 4, 5], "time": "09:00"]],
+            "trigger": [
+              "kind": "schedule", "schedule": ["kind": "weekly", "days": [1, 2, 3, 4, 5], "time": "09:00"],
+            ],
             "scope": ["level": "read", "web": false], "timeLimitMinutes": 60, "enabled": true, "createdAt": 0,
             "updatedAt": 0, "checkedThrough": 0, "state": "on", "nextRunAt": nil, "pause": nil, "activeRun": nil,
             "lastRun": nil, "unseen": ["failed": 0, "ended": 0], "sessions": 3,

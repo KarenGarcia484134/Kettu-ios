@@ -44,6 +44,10 @@ struct SettingsEntry: Identifiable {
         detail: String(localized: "Lock Kettu and open it with Face ID"), icon: .face,
         target: .route(.you(.lock))),
       .init(
+        id: "input", title: String(localized: "Input"),
+        detail: String(localized: "Return key and sending while a turn runs"), icon: .keyboard,
+        target: .route(.you(.input))),
+      .init(
         id: "appearance", title: String(localized: "Appearance"),
         detail: String(localized: "Color mode and text size"), icon: .appearance,
         target: .route(.you(.appearance))),

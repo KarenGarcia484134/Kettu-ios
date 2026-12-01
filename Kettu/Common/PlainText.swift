@@ -32,6 +32,12 @@ struct PlainTextEditor: View {
   var moveCaret: Binding<Int?>?
   /// A paste of text, before it goes in; true when it was taken, so nothing is pasted.
   var onPaste: ((String) -> Bool)?
+  /// When true, Return submits the message (and the soft keyboard shows a Send key).
+  var returnToSend = false
+  /// Whether the field currently has submittable content when Return or Cmd+Return is pressed.
+  var canSubmit = true
+  /// Invoked when the user submits via Return (when `returnToSend` is on) or Cmd+Return.
+  var onSubmit: (() -> Void)?
 
   /// Where each of `words` stands whole in `text`, as references are found.
   static func references(_ words: [String], in text: String) -> [NSRange] {
@@ -43,7 +49,10 @@ struct PlainTextEditor: View {
       placeholder: String(shown: placeholder), text: $text, lines: lines, style: style, isFocused: $isFocused,
       onKey: onKey, references: references, chips: chips, tinted: tinted, chipTitles: chipTitles, caret: caret,
       moveCaret: moveCaret,
-      onPaste: onPaste
+      onPaste: onPaste,
+      returnToSend: returnToSend,
+      canSubmit: canSubmit,
+      onSubmit: onSubmit
     )
     .overlay(alignment: .topLeading) {
       if text.isEmpty {
@@ -72,6 +81,9 @@ private struct PlainTextView: UIViewRepresentable {
   let caret: Binding<Int>?
   let moveCaret: Binding<Int?>?
   let onPaste: ((String) -> Bool)?
+  let returnToSend: Bool
+  let canSubmit: Bool
+  let onSubmit: (() -> Void)?
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -81,6 +93,7 @@ private struct PlainTextView: UIViewRepresentable {
     view.textLayoutManager?.delegate = context.coordinator
     view.smartDashesType = .no
     view.smartQuotesType = .no
+    view.returnKeyType = (returnToSend && onSubmit != nil) ? .send : .default
     view.font = Typography.preferred(style)
     view.adjustsFontForContentSizeCategory = true
     view.backgroundColor = .clear
@@ -101,6 +114,14 @@ private struct PlainTextView: UIViewRepresentable {
     view.accessibilityLabel = placeholder
     view.onKey = onKey
     view.onPaste = onPaste
+    view.returnToSend = returnToSend
+    view.canSubmit = canSubmit
+    view.onSubmit = onSubmit
+    let desiredReturnKey: UIReturnKeyType = (returnToSend && onSubmit != nil) ? .send : .default
+    if view.returnKeyType != desiredReturnKey {
+      view.returnKeyType = desiredReturnKey
+      if view.isFirstResponder { view.reloadInputViews() }
+    }
     let font = view.font ?? Typography.preferred(style)
     let markKey = Coordinator.MarkKey(
       text: view.text ?? "", references: references, chips: chips, tinted: tinted, chipTitles: chipTitles,
@@ -282,8 +303,21 @@ private struct PlainTextView: UIViewRepresentable {
       if caret.wrappedValue != location { caret.wrappedValue = location }
     }
 
-    /// A backspace inside a reference deletes the whole reference.
+    /// Submits on Return when `returnToSend` is enabled (preserving IME composition and paste),
+    /// and deletes a whole reference on backspace inside it.
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+      let keyView = textView as? KeyTextView
+      if ReturnKeyPolicy.shouldSubmitSoftReturn(
+        returnToSend: parent.returnToSend,
+        hasSubmitHandler: parent.onSubmit != nil,
+        isComposing: textView.markedTextRange != nil,
+        isPasting: keyView?.isPasting ?? false,
+        isInsertingNewline: keyView?.isInsertingNewline ?? false,
+        replacementText: text
+      ) {
+        if parent.canSubmit { parent.onSubmit?() }
+        return false
+      }
       guard text.isEmpty, range.length <= 1, !parent.references.isEmpty || !parent.chips.isEmpty,
         let reference = PlainTextView.ranges(of: parent.references + parent.chips, in: textView.text).first(where: {
           NSIntersectionRange($0, range).length > 0
@@ -312,9 +346,18 @@ private final class KeyTextView: UITextView {
   var onKey: ((UIKeyboardHIDUsage) -> Bool)?
   var onPaste: ((String) -> Bool)?
   var onFocusCleared: (() -> Void)?
+  var returnToSend = false
+  var canSubmit = true
+  var onSubmit: (() -> Void)?
+  /// True while `super.paste(_:)` is running so pasted newlines never trigger submission.
+  private(set) var isPasting = false
+  /// True while inserting a newline from Shift+Return / Option+Return on a hardware keyboard.
+  private(set) var isInsertingNewline = false
 
   override func paste(_ sender: Any?) {
     if let onPaste, let text = UIPasteboard.general.string, onPaste(text) { return }
+    isPasting = true
+    defer { isPasting = false }
     super.paste(sender)
   }
 
@@ -391,13 +434,43 @@ private final class KeyTextView: UITextView {
   }
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    // Never intercept hardware keys while an IME composition session is active.
+    if markedTextRange != nil {
+      super.pressesBegan(presses, with: event)
+      return
+    }
     var rest = Set<UIPress>()
     for press in presses {
-      if let key = press.key?.keyCode, onKey?(key) == true {
-        handled.insert(key)
-      } else {
-        rest.insert(press)
+      if let key = press.key?.keyCode {
+        if onKey?(key) == true {
+          handled.insert(key)
+          continue
+        }
+        if key == .keyboardReturnOrEnter || key == .keypadEnter {
+          let modifiers = Self.returnModifiers(press.key?.modifierFlags ?? [])
+          let action = ReturnKeyPolicy.resolveHardwareReturn(
+            returnToSend: returnToSend,
+            hasSubmitHandler: onSubmit != nil,
+            isComposing: markedTextRange != nil,
+            modifiers: modifiers
+          )
+          switch action {
+          case .submit:
+            handled.insert(key)
+            if canSubmit { onSubmit?() }
+            continue
+          case .insertNewline:
+            handled.insert(key)
+            isInsertingNewline = true
+            insertText("\n")
+            isInsertingNewline = false
+            continue
+          case .passthrough:
+            break
+          }
+        }
       }
+      rest.insert(press)
     }
     if !rest.isEmpty { super.pressesBegan(rest, with: event) }
   }
@@ -405,6 +478,20 @@ private final class KeyTextView: UITextView {
   override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     let rest = presses.filter { press in press.key.map { handled.remove($0.keyCode) == nil } ?? true }
     if !rest.isEmpty { super.pressesEnded(rest, with: event) }
+  }
+
+  override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    let rest = presses.filter { press in press.key.map { handled.remove($0.keyCode) == nil } ?? true }
+    if !rest.isEmpty { super.pressesCancelled(rest, with: event) }
+  }
+
+  private static func returnModifiers(_ flags: UIKeyModifierFlags) -> ReturnKeyModifiers {
+    var out: ReturnKeyModifiers = []
+    if flags.contains(.shift) { out.insert(.shift) }
+    if flags.contains(.alternate) { out.insert(.alternate) }
+    if flags.contains(.command) { out.insert(.command) }
+    if flags.contains(.control) { out.insert(.control) }
+    return out
   }
 }
 

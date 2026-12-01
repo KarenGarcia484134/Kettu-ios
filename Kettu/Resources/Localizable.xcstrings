@@ -10067,6 +10067,16 @@
         }
       }
     },
+    "Applies only on this %@. Hold the Send button to choose the other action for a single message. Agents that cannot steer still queue.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅在这台%@上生效。按住发送按钮可为单条消息选择另一种方式；不支持插入的智能体仍会加入队列。"
+          }
+        }
+      }
+    },
     "Applies to the next key": {
       "localizations": {
         "zh-Hans": {
@@ -12571,6 +12581,16 @@
         }
       }
     },
+    "Check permissions on your computer, or go up to choose another folder.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在电脑上检查目录权限，或回到上一级选择其他文件夹。"
+          }
+        }
+      }
+    },
     "Check that %@ shows the same code.": {
       "localizations": {
         "zh-Hans": {
@@ -12929,6 +12949,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "请选择 .yaml 或 .yml 文件。"
+          }
+        }
+      }
+    },
+    "Choose a drive to browse.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择一个驱动器开始浏览。"
           }
         }
       }
@@ -17667,6 +17697,16 @@
         }
       }
     },
+    "Drives": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "驱动器"
+          }
+        }
+      }
+    },
     "Dropped": {
       "localizations": {
         "zh-Hans": {
@@ -20463,6 +20503,16 @@
         }
       }
     },
+    "Go up": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一级"
+          }
+        }
+      }
+    },
     "Goes through Kettu’s gateway, so this server costs it no context.": {
       "localizations": {
         "zh-Hans": {
@@ -21059,6 +21109,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "首页"
+          }
+        }
+      }
+    },
+    "Home folder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主目录"
           }
         }
       }
@@ -24713,6 +24773,16 @@
         }
       }
     },
+    "Keyboard": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "键盘"
+          }
+        }
+      }
+    },
     "Keyboard for %@": {
       "localizations": {
         "zh-Hans": {
@@ -27785,6 +27855,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "还没有文档"
+          }
+        }
+      }
+    },
+    "No drives found.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有找到驱动器。"
           }
         }
       }
@@ -33601,6 +33681,16 @@
         }
       }
     },
+    "Queue": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加入队列"
+          }
+        }
+      }
+    },
     "Queue a message": {
       "localizations": {
         "zh-Hans": {
@@ -36217,6 +36307,16 @@
         }
       }
     },
+    "Return key and sending while a turn runs": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回车键发送与运行中发送方式"
+          }
+        }
+      }
+    },
     "Revert": {
       "localizations": {
         "zh-Hans": {
@@ -36439,6 +36539,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "回退到 %@"
+          }
+        }
+      }
+    },
+    "Root": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "根目录"
           }
         }
       }
@@ -37905,6 +38015,16 @@
         }
       }
     },
+    "Send into this turn": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即发送一条消息"
+          }
+        }
+      }
+    },
     "Send message": {
       "localizations": {
         "zh-Hans": {
@@ -37965,6 +38085,16 @@
         }
       }
     },
+    "Send with Return": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按回车键发送"
+          }
+        }
+      }
+    },
     "Sending…": {
       "localizations": {
         "zh-Hans": {
@@ -37991,6 +38121,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "所有回答一起发送"
+          }
+        }
+      }
+    },
+    "Sends into this turn right away when the agent supports it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体支持时立即插入当前这一轮。"
           }
         }
       }
@@ -44251,6 +44391,16 @@
         }
       }
     },
+    "This PC": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此电脑"
+          }
+        }
+      }
+    },
     "This account is disabled. Contact hello@kettu.sh.": {
       "localizations": {
         "zh-Hans": {
@@ -44667,6 +44817,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这个文件已经不在了。"
+          }
+        }
+      }
+    },
+    "This folder can't be read on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取 %@ 上的这个文件夹。"
           }
         }
       }
@@ -48317,6 +48477,16 @@
         }
       }
     },
+    "Volumes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "宗卷"
+          }
+        }
+      }
+    },
     "Wait for it to start": {
       "localizations": {
         "zh-Hans": {
@@ -48823,6 +48993,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "等你检查"
+          }
+        }
+      }
+    },
+    "Waits in the queue until this turn ends.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先加入队列，等这一轮结束后发送。"
           }
         }
       }
@@ -49387,6 +49567,16 @@
         }
       }
     },
+    "When on, the keyboard's Return key becomes Send and submits your message. With a hardware keyboard, press Return to send and Shift+Return for a new line. When off, Return inserts a new line.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启后，软键盘的回车键将变为发送并直接发送消息。使用外接键盘时，按回车键发送，按 Shift+回车 换行。关闭时，回车键用于换行。"
+          }
+        }
+      }
+    },
     "When the device shows the code, this page asks you to add it, and you can name it there.": {
       "localizations": {
         "zh-Hans": {
@@ -49573,6 +49763,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "哪些工具"
+          }
+        }
+      }
+    },
+    "While a turn is running": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中发送消息"
           }
         }
       }
@@ -50353,6 +50553,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 恢复后即可发送"
+          }
+        }
+      }
+    },
+    "You can still open this folder, or check disk permissions on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仍可打开这个文件夹，或在 %@ 上检查磁盘访问权限。"
           }
         }
       }

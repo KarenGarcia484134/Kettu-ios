@@ -1,10 +1,10 @@
 import KettuKit
 import SwiftUI
 
-/// A computer's folders, one level a page from its home folder: going back is going up, the path
-/// sits under each page's title, Git repositories are marked, and the foot names the folder the
-/// button opens, the one picked or else the page's own. Open project uses it, and so does anything
-/// else that takes a folder on the computer.
+/// A computer's folders, one level a page from its home folder: going back is going up, quick
+/// shortcuts jump straight to Home, Volumes/Drives, and Root, Git repositories are marked, and the
+/// foot names the folder the button opens, the one picked or else the page's own. Open project uses
+/// it, and so does anything else that takes a folder on the computer.
 struct HostFolderBrowser: View {
   let host: HostModel
   /// What the button at the foot says.
@@ -23,36 +23,99 @@ struct HostFolderBrowser: View {
   @Environment(\.dismiss) private var dismiss
   @State private var path: [String] = []
   @State private var chosen: ChosenFolder?
-  /// The first page's folder: the home folder, or a folder above it once the user went up.
+  /// The first page's folder: the home folder, a folder above it, or a jumped-to location.
   @State private var root: String?
-  /// The home folder as the computer writes it, once it said.
+  /// The home folder as the computer writes it, once it answered.
   @State private var home: String?
+  /// Ready Windows drive roots (`C:\`, `D:\`, ...) once probed via `paths.drives`.
+  @State private var drives: [String]?
+  /// Whether this host supports `paths.drives`; nil until known or probed.
+  @State private var supportsDrives: Bool?
+
+  private var platform: HostFolderPlatform {
+    HostFolderPlatform.detect(system: host.info.system, samplePath: home ?? root)
+  }
+
+  private var effectiveSupportsDrives: Bool {
+    guard platform == .windows else { return false }
+    if let supportsDrives { return supportsDrives }
+    return host.adminIfCreated?.details?.drives ?? true
+  }
+
+  private var rootFolder: String {
+    root ?? Self.homeListing(host)
+  }
 
   var body: some View {
     NavigationStack(path: $path) {
-      page(root ?? Self.homeListing(host))
-        .navigationDestination(for: String.self) { folder in page(folder) }
+      page(rootFolder, isRoot: true)
+        .id(rootFolder)
+        .navigationDestination(for: String.self) { folder in page(folder, isRoot: false) }
         .navigationDestination(item: $chosen) { folder in
           next?(folder.path) { dismiss() }
         }
     }
     .presentationDetents([.large])
+    .task(id: platform) {
+      await probeDrivesIfNeeded()
+    }
   }
 
-  private func page(_ folder: String) -> some View {
+  private func page(_ folder: String, isRoot: Bool) -> some View {
     HostFolderPage(
-      host: host, folder: folder, home: $home, action: action, verb: verb, note: note, mark: mark,
-      isRoot: folder == (root ?? Self.homeListing(host)),
+      host: host,
+      folder: folder,
+      platform: platform,
+      home: $home,
+      drives: $drives,
+      supportsDrives: effectiveSupportsDrives,
+      onDrivesUnsupported: { supportsDrives = false },
+      action: action,
+      verb: verb,
+      note: note,
+      mark: mark,
+      isRoot: isRoot,
       goIn: { path.append($0) },
-      goUp: { parent in
-        root = parent
-        path = []
-      },
+      jumpTo: jumpTo,
       cancel: { dismiss() },
       choose: { picked in
         try await choose(picked)
         if next != nil { chosen = ChosenFolder(path: picked) } else { dismiss() }
       })
+  }
+
+  private func jumpTo(_ destination: String) {
+    let targetKey = HostFolderPath.normalizedForComparison(destination, platform: platform)
+    let resolvedRoot = rootFolder.hasPrefix("~") ? (home ?? rootFolder) : rootFolder
+    if targetKey == HostFolderPath.normalizedForComparison(resolvedRoot, platform: platform) {
+      path = []
+      return
+    }
+    if let index = path.firstIndex(where: {
+      HostFolderPath.normalizedForComparison($0, platform: platform) == targetKey
+    }) {
+      path.removeSubrange((index + 1)...)
+      return
+    }
+    root = destination
+    path = []
+  }
+
+  private func probeDrivesIfNeeded() async {
+    guard platform == .windows else { return }
+    if host.adminIfCreated?.details?.drives == false {
+      supportsDrives = false
+      return
+    }
+    do {
+      let roots = try await host.client.listDrives()
+      drives = roots
+      supportsDrives = !roots.isEmpty || host.adminIfCreated?.details?.drives == true
+    } catch let error as HostRequestError where error.code == "unknown_method" {
+      supportsDrives = false
+    } catch {
+      // Keep default availability so the user can still retry from the Drives view.
+    }
   }
 
   /// The folder chosen, for the page it opens.
@@ -63,22 +126,27 @@ struct HostFolderBrowser: View {
 
   /// `~/`, or `~\` on Windows, which `paths.complete` reads as the home folder.
   static func homeListing(_ host: HostModel) -> String {
-    host.info.system?.hasPrefix("Windows") == true ? "~\\" : "~/"
+    HostFolderPath.homeListing(for: HostFolderPlatform.detect(system: host.info.system))
   }
 }
 
-/// One folder's subfolders on the computer. A tap picks a folder and its arrow goes into it.
+/// One folder's subfolders (or a Windows host's drive list). A tap picks a folder and its arrow
+/// goes into it; tapping a drive goes straight into its root.
 private struct HostFolderPage: View {
   let host: HostModel
   let folder: String
+  let platform: HostFolderPlatform
   @Binding var home: String?
+  @Binding var drives: [String]?
+  let supportsDrives: Bool
+  let onDrivesUnsupported: () -> Void
   let action: LocalizedStringResource
   let verb: LocalizedStringResource
   let note: Text?
   let mark: ((PathCompletion) -> LocalizedStringResource?)?
   let isRoot: Bool
   let goIn: (String) -> Void
-  let goUp: (String) -> Void
+  let jumpTo: (String) -> Void
   let cancel: () -> Void
   let choose: (String) async throws -> Void
   @State private var read: Read?
@@ -92,6 +160,7 @@ private struct HostFolderPage: View {
 
   private enum Read {
     case listed(PathCompletion)
+    case drives([String])
     case failed(String)
   }
 
@@ -102,23 +171,62 @@ private struct HostFolderPage: View {
     var id: String { path }
   }
 
+  private var atDrives: Bool { HostFolderPath.isDrivesSentinel(folder) }
+
   private var completion: PathCompletion? {
     if case .listed(let completion) = read { return completion }
     return nil
   }
 
+  private var listedDrives: [String]? {
+    if case .drives(let roots) = read { return roots }
+    return nil
+  }
+
+  private var isUnreadable: Bool {
+    guard let completion else { return false }
+    return HostFolderPath.isUnreadable(completion)
+  }
+
   /// The folder this page shows, absolute once the computer answered.
   private var shown: String { completion?.folder ?? folder }
-  private var separator: Character { Self.separator(of: shown) }
-  /// What the button opens: the folder picked, or this page's own.
-  private var target: String? { picked ?? completion?.folder }
+  private var separator: Character { HostFolderPath.separator(of: shown, platform: platform) }
+  /// What the button opens: the folder picked, or this page's own (nil on the virtual Drives view).
+  private var target: String? {
+    guard !atDrives, !isUnreadable else { return nil }
+    return picked ?? completion?.folder
+  }
+
+  private var parent: String? {
+    HostFolderPath.parent(of: shown, platform: platform, supportsDrives: supportsDrives)
+  }
+
+  private var shortcuts: [HostFolderShortcut] {
+    HostFolderPath.shortcuts(
+      platform: platform,
+      homePath: home,
+      currentFolder: shown,
+      drives: drives,
+      supportsDrives: supportsDrives
+    )
+  }
+
+  private var crumbs: [HostFolderCrumb] {
+    HostFolderPath.crumbs(of: shown, platform: platform, supportsDrives: supportsDrives)
+  }
 
   private var folders: [Folder] {
     guard let completion else { return [] }
     return completion.entries
       .filter { $0.kind == "folder" && !$0.name.hasPrefix(".") }
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-      .map { Folder(name: $0.name, path: Self.join(completion.folder, $0.name), repo: $0.repo == true) }
+      .map { Folder(name: $0.name, path: HostFolderPath.join(completion.folder, $0.name), repo: $0.repo == true) }
+  }
+
+  private var itemCount: Int? {
+    if atDrives { return listedDrives?.count }
+    if let completion, !HostFolderPath.isUnreadable(completion) { return folders.count }
+    return nil
   }
 
   var body: some View {
@@ -127,27 +235,33 @@ private struct HostFolderPage: View {
         if let note {
           note.font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 6)
         }
+        shortcutsBar
+        if !shown.hasPrefix("~") {
+          breadcrumbsBar
+        }
         HStack(spacing: 6) {
-          Text("Folders")
-          if completion != nil { Text(folders.count, format: .number).monospacedDigit() }
-          Button {
-            showsNote = true
-          } label: {
-            Image(icon: .info).font(Typography.icon(16)).foregroundStyle(.tertiary)
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel(Text("Only folders are listed, with paths as \(host.displayName) writes them."))
-          .popover(isPresented: $showsNote) {
-            Text("Only folders are listed, with paths as \(host.displayName) writes them.")
-              .font(.subheadline)
-              .padding()
-              .presentationCompactAdaptation(.popover)
+          Text(atDrives ? "Drives" : "Folders")
+          if let itemCount { Text(itemCount, format: .number).monospacedDigit() }
+          if !atDrives {
+            Button {
+              showsNote = true
+            } label: {
+              Image(icon: .info).font(Typography.icon(16)).foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Only folders are listed, with paths as \(host.displayName) writes them."))
+            .popover(isPresented: $showsNote) {
+              Text("Only folders are listed, with paths as \(host.displayName) writes them.")
+                .font(.subheadline)
+                .padding()
+                .presentationCompactAdaptation(.popover)
+            }
           }
         }
         .font(.subheadline)
         .foregroundStyle(.secondary)
         .padding(.horizontal, 6)
-        .padding(.top, 6)
+        .padding(.top, 4)
         list
       }
       .padding(.horizontal, 16)
@@ -156,21 +270,107 @@ private struct HostFolderPage: View {
     }
     .background(Palette.app.ignoresSafeArea())
     .safeAreaInset(edge: .bottom, spacing: 0) { foot }
-    .kettuNavigationTitle(Text(verbatim: title), subtitle: shortPath(shown))
+    .kettuNavigationTitle(Text(verbatim: title), subtitle: atDrives ? host.displayName : shortPath(shown))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       if isRoot {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel", image: .close, action: cancel)
         }
-        if let parent = Self.parent(of: shown) {
+        if let parent {
           ToolbarItem(placement: .primaryAction) {
-            Button("Up one folder", image: .arrowUp) { goUp(parent) }
+            Button("Up one folder", image: .arrowUp) { jumpTo(parent) }
           }
         }
       }
     }
-    .task(id: attempt) { await list() }
+    .task(id: "\(folder)#\(attempt)") { await list() }
+  }
+
+  /// Horizontal quick-access chips for Home, Volumes/Drives, and Root so users can reach external
+  /// storage in one tap from any depth.
+  private var shortcutsBar: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(shortcuts) { shortcut in
+          let active = isShortcutActive(shortcut)
+          Button {
+            guard !active else { return }
+            jumpTo(shortcut.path)
+          } label: {
+            HStack(spacing: 6) {
+              Image(icon: shortcutIcon(shortcut.kind))
+                .font(Typography.icon(14))
+                .foregroundStyle(active ? Palette.control : Palette.iconInk)
+              shortcutLabel(shortcut.kind)
+                .font(Typography.scaled(13.5, active ? .semibold : .medium, relativeTo: .footnote))
+                .foregroundStyle(active ? Palette.ink : Palette.ink2)
+                .lineLimit(1)
+            }
+            .padding(.horizontal, 11)
+            .frame(height: 32)
+            .background {
+              if active {
+                Color.clear.raised(.card, in: Capsule())
+              } else {
+                Capsule().fill(Palette.subtle)
+              }
+            }
+            .overlay {
+              Capsule().strokeBorder(active ? Palette.control.opacity(0.45) : Palette.lineSubtle, lineWidth: 0.5)
+            }
+          }
+          .buttonStyle(.plain)
+          .accessibilityAddTraits(active ? .isSelected : [])
+        }
+      }
+      .padding(.horizontal, 2)
+      .padding(.vertical, 2)
+    }
+  }
+
+  /// Horizontally scrollable path breadcrumbs anchored to the current folder.
+  private var breadcrumbsBar: some View {
+    ScrollViewReader { proxy in
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 2) {
+          ForEach(Array(crumbs.enumerated()), id: \.element.id) { index, crumb in
+            let isLast = index == crumbs.count - 1
+            let label = crumb.isDrivesPlace ? String(localized: "This PC") : crumb.name
+            if isLast {
+              Text(verbatim: label)
+                .font(
+                  crumb.isDrivesPlace
+                    ? .footnote.weight(.semibold) : Typography.mono(12.5, relativeTo: .footnote, weight: .semibold)
+                )
+                .foregroundStyle(Palette.ink)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .id("crumb-end")
+            } else {
+              Button {
+                jumpTo(crumb.path)
+              } label: {
+                Text(verbatim: label)
+                  .font(crumb.isDrivesPlace ? .footnote : Typography.mono(12.5, relativeTo: .footnote))
+                  .foregroundStyle(.secondary)
+                  .padding(.horizontal, 6)
+                  .padding(.vertical, 4)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              Image(icon: .chevronRight)
+                .font(Typography.icon(11))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+            }
+          }
+        }
+        .padding(.horizontal, 4)
+      }
+      .onAppear { proxy.scrollTo("crumb-end", anchor: .trailing) }
+      .onChange(of: shown) { proxy.scrollTo("crumb-end", anchor: .trailing) }
+    }
   }
 
   @ViewBuilder private var list: some View {
@@ -179,7 +379,11 @@ private struct HostFolderPage: View {
       VStack(spacing: 0) {
         ForEach(0..<6, id: \.self) { index in
           HStack(spacing: 11) {
-            ProjectFolderMark(size: 24).frame(width: 26)
+            if atDrives {
+              Image(icon: .hardDrive).font(Typography.icon(20)).foregroundStyle(.tertiary).frame(width: 26)
+            } else {
+              ProjectFolderMark(size: 24).frame(width: 26)
+            }
             Text(verbatim: String(repeating: "x", count: 8 + index * 3)).redacted(reason: .placeholder)
             Spacer(minLength: 0)
           }
@@ -194,20 +398,78 @@ private struct HostFolderPage: View {
       VStack(alignment: .leading, spacing: 8) {
         Text(verbatim: message).foregroundStyle(Palette.dangerStrong)
         Text("You can go up, or try again.").font(.subheadline).foregroundStyle(.secondary)
-        Button("Try again") {
-          read = nil
-          attempt += 1
+        HStack(spacing: 8) {
+          Button("Try again") {
+            read = nil
+            attempt += 1
+          }
+          .buttonStyle(.secondary(.small))
+          if let parent {
+            Button("Go up") { jumpTo(parent) }
+              .buttonStyle(.secondary(.small))
+          }
         }
-        .buttonStyle(.secondary(.small))
       }
       .padding(16)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+    case .drives(let roots):
+      if roots.isEmpty {
+        VStack(spacing: 8) {
+          Text("No drives found.").foregroundStyle(.secondary)
+          Button("Try again") {
+            read = nil
+            attempt += 1
+          }
+          .buttonStyle(.secondary(.small))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+        .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      } else {
+        VStack(spacing: 0) {
+          ForEach(roots, id: \.self) { drive in
+            driveRow(drive)
+          }
+        }
+        .padding(4)
+        .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      }
     case .listed:
-      if folders.isEmpty {
+      if isUnreadable {
+        VStack(alignment: .leading, spacing: 8) {
+          Text("This folder can't be read on \(host.displayName).")
+            .foregroundStyle(Palette.ink)
+          Text("Check permissions on your computer, or go up to choose another folder.")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+          HStack(spacing: 8) {
+            Button("Try again") {
+              read = nil
+              attempt += 1
+            }
+            .buttonStyle(.secondary(.small))
+            if let parent {
+              Button("Go up") { jumpTo(parent) }
+                .buttonStyle(.secondary(.small))
+            }
+          }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+      } else if folders.isEmpty {
         VStack(spacing: 4) {
           Text("No folders here.").foregroundStyle(.secondary)
-          Text("You can still open this folder.").font(.subheadline).foregroundStyle(.tertiary)
+          if HostFolderPath.isMountedVolumePath(shown, platform: platform) {
+            Text("You can still open this folder, or check disk permissions on \(host.displayName).")
+              .font(.subheadline)
+              .foregroundStyle(.tertiary)
+              .multilineTextAlignment(.center)
+              .padding(.horizontal, 16)
+          } else {
+            Text("You can still open this folder.").font(.subheadline).foregroundStyle(.tertiary)
+          }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 28)
@@ -220,6 +482,33 @@ private struct HostFolderPage: View {
         .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
       }
     }
+  }
+
+  private func driveRow(_ drive: String) -> some View {
+    Button {
+      goIn(drive)
+    } label: {
+      HStack(spacing: 11) {
+        Image(icon: .hardDrive)
+          .font(Typography.icon(20))
+          .foregroundStyle(Palette.iconInk)
+          .frame(width: 26)
+        Text(verbatim: drive)
+          .font(Typography.mono(15, relativeTo: .body, weight: .medium))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+        Spacer(minLength: 6)
+        Image(icon: .chevronRight)
+          .font(Typography.icon(15))
+          .foregroundStyle(.tertiary)
+          .frame(width: 28)
+      }
+      .padding(.horizontal, 12)
+      .frame(height: 46)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(Text("Go into \(drive)"))
   }
 
   private func row(_ item: Folder) -> some View {
@@ -279,6 +568,10 @@ private struct HostFolderPage: View {
         }
         .font(.footnote)
         .foregroundStyle(Palette.dangerStrong)
+      } else if atDrives {
+        Text("Choose a drive to browse.")
+          .font(.subheadline)
+          .foregroundStyle(.secondary)
       } else {
         HStack(spacing: 8) {
           Text(verb).font(.subheadline).foregroundStyle(.secondary)
@@ -295,7 +588,7 @@ private struct HostFolderPage: View {
         }
       }
       .buttonStyle(.primary(.large, fill: true))
-      .disabled(target == nil || opening || completion == nil)
+      .disabled(target == nil || opening || completion == nil || isUnreadable)
     }
     .padding(.horizontal, 20)
     .padding(.top, 12)
@@ -324,8 +617,17 @@ private struct HostFolderPage: View {
   }
 
   private var title: String {
+    if atDrives { return String(localized: "This PC") }
+    let normalized = HostFolderPath.normalizedForComparison(shown, platform: platform)
+    if let home, normalized == HostFolderPath.normalizedForComparison(home, platform: platform) {
+      return String(localized: "Home folder")
+    }
+    if shown.hasPrefix("~") { return String(localized: "Home folder") }
+    let rootPath = HostFolderPath.root(of: shown, platform: platform)
+    if normalized == HostFolderPath.normalizedForComparison(rootPath, platform: platform) {
+      return rootPath
+    }
     let trimmed = shown.hasSuffix(String(separator)) && shown.count > 1 ? String(shown.dropLast()) : shown
-    if let home, trimmed == home { return String(localized: "Home") }
     let name = trimmed.split(separator: separator).last.map(String.init) ?? trimmed
     return name.isEmpty ? trimmed : name
   }
@@ -336,9 +638,46 @@ private struct HostFolderPage: View {
     return "~" + path.dropFirst(home.count)
   }
 
+  private func isShortcutActive(_ shortcut: HostFolderShortcut) -> Bool {
+    if shortcut.kind == .home, shown.hasPrefix("~") { return true }
+    return HostFolderPath.normalizedForComparison(shown, platform: platform)
+      == HostFolderPath.normalizedForComparison(shortcut.path, platform: platform)
+  }
+
+  private func shortcutIcon(_ kind: HostFolderShortcut.Kind) -> ImageResource {
+    switch kind {
+    case .home: .home
+    case .volumes, .drives, .drive: .hardDrive
+    case .root: .computer
+    }
+  }
+
+  @ViewBuilder private func shortcutLabel(_ kind: HostFolderShortcut.Kind) -> some View {
+    switch kind {
+    case .home: Text("Home folder")
+    case .volumes: Text("Volumes")
+    case .root: Text("Root")
+    case .drives: Text("This PC")
+    case .drive(let label): Text(verbatim: label)
+    }
+  }
+
   private func list() async {
-    let listing =
-      folder.hasSuffix(String(Self.separator(of: folder))) ? folder : folder + String(Self.separator(of: folder))
+    if atDrives {
+      do {
+        let roots = try await host.client.listDrives()
+        drives = roots
+        read = .drives(roots)
+      } catch let error as HostRequestError where error.code == "unknown_method" {
+        onDrivesUnsupported()
+        read = .failed(error.localizedDescription)
+      } catch {
+        read = .failed(error.localizedDescription)
+      }
+      return
+    }
+
+    let listing = HostFolderPath.listing(folder, platform: platform)
     do {
       let completion = try await host.client.completePath(listing)
       if folder.hasPrefix("~") { home = completion.folder }
@@ -376,27 +715,5 @@ private struct HostFolderPage: View {
         if let completion, let found = mark(completion) { marks[path] = found }
       }
     }
-  }
-
-  /// A Windows path is written with backslashes, any other with slashes.
-  static func separator(of path: String) -> Character {
-    path.contains("\\") && !path.contains("/") ? "\\" : "/"
-  }
-
-  static func join(_ folder: String, _ name: String) -> String {
-    let separator = separator(of: folder)
-    return folder.hasSuffix(String(separator)) ? folder + name : folder + String(separator) + name
-  }
-
-  /// The folder above, or nil at a root such as `/` or `C:\`.
-  static func parent(of folder: String) -> String? {
-    let separator = separator(of: folder)
-    var trimmed = folder
-    while trimmed.count > 1 && trimmed.hasSuffix(String(separator)) { trimmed.removeLast() }
-    guard let cut = trimmed.lastIndex(of: separator) else { return nil }
-    let parent = String(trimmed[...cut])
-    if parent == trimmed || parent.isEmpty { return nil }
-    // `C:\` is a root; `C:` alone would be the drive's working folder.
-    return parent.count > 1 && !parent.hasSuffix(":\\") ? String(parent.dropLast()) : parent
   }
 }

@@ -141,6 +141,12 @@ extension HostClient {
     try await call("paths.complete", ["path": .string(typed)])
   }
 
+  /// The ready drive roots of a Windows host (`C:\`, `D:\`, ...) in letter order; other systems
+  /// return an empty array. Older hosts without `paths.drives` throw `unknown_method`.
+  public func listDrives() async throws -> [String] {
+    try await call("paths.drives")
+  }
+
   // MARK: Sessions
 
   /// Clears the host's session list; the agents keep their own transcripts.

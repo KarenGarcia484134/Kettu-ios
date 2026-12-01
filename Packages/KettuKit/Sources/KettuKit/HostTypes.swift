@@ -380,6 +380,8 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
     public var forkSession: Bool?
     /// It forks a session up to one of its messages.
     public var forkAtMessage: Bool?
+    /// It accepts a steered message into a running turn.
+    public var steering: Bool?
   }
 
   public var id: String

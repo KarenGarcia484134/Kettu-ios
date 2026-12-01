@@ -10,6 +10,7 @@ struct NewSubSessionPage: View {
   let parentId: String
   @Environment(AppModel.self) private var app
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
   @State private var prompt = ""
   @State private var agentId: String?
   @State private var values: [String: ConfigValue] = [:]
@@ -132,7 +133,8 @@ struct NewSubSessionPage: View {
           AttachmentTray(attachments: drafts).padding(.horizontal, 8)
         }
         PlainTextEditor(
-          placeholder: "What should it do?", text: $prompt, lines: 2...6, isFocused: $focused, style: .callout
+          placeholder: "What should it do?", text: $prompt, lines: 2...6, isFocused: $focused, style: .callout,
+          returnToSend: returnToSend, canSubmit: canStart, onSubmit: start
         )
         .padding(.horizontal, 8)
         controls

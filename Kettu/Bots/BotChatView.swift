@@ -27,6 +27,7 @@ struct BotChatView: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.horizontalSizeClass) private var sizeClass
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
 
   @State private var workbenchTab: BotWorkbenchSheet.Tab?
   @State private var projectsOpen = false
@@ -393,7 +394,8 @@ struct BotChatView: View {
     let reconnecting = host.state == .reconnecting || host.state == .connecting
     let trimmed = firstDraft.trimmingCharacters(in: .whitespacesAndNewlines)
     let canSend = !trimmed.isEmpty && !sendingFirst && connected
-    let placeholderText: LocalizedStringResource = bot.handle.isEmpty
+    let placeholderText: LocalizedStringResource =
+      bot.handle.isEmpty
       ? "Message \(bot.name)…"
       : "Message \(bot.name) (@\(bot.handle))…"
     let agentId = firstAgentId(for: bot)
@@ -408,7 +410,10 @@ struct BotChatView: View {
               text: $firstDraft,
               lines: 2...6,
               isFocused: $firstFocused,
-              style: .callout
+              style: .callout,
+              returnToSend: returnToSend,
+              canSubmit: canSend,
+              onSubmit: { sendFirstMessage(bot: bot, text: trimmed) }
             )
           } else {
             Text("You can send when \(host.displayName) is back")

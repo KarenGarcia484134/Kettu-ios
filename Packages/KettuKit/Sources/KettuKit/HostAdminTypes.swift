@@ -810,10 +810,12 @@ public struct HostDetails: Codable, Hashable, Sendable {
   public var ownRelay: Bool?
   /// Supporting independent official and own relay switches; absent from older hosts.
   public var dualRelay: Bool?
+  /// Listing a Windows host's drives with `paths.drives`; absent from hosts before it.
+  public var drives: Bool?
 
   public init(
     name: String, version: String, system: String, sharing: Bool, updates: Bool, remoteUpdateFlow: Bool? = nil,
-    remoteSwitch: Bool, remoteReset: Bool, ownRelay: Bool? = nil, dualRelay: Bool? = nil
+    remoteSwitch: Bool, remoteReset: Bool, ownRelay: Bool? = nil, dualRelay: Bool? = nil, drives: Bool? = nil
   ) {
     self.name = name
     self.version = version
@@ -825,6 +827,7 @@ public struct HostDetails: Codable, Hashable, Sendable {
     self.remoteReset = remoteReset
     self.ownRelay = ownRelay
     self.dualRelay = dualRelay
+    self.drives = drives
   }
 }
 

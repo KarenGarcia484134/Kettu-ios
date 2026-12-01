@@ -34,10 +34,15 @@ struct ComposerArea: View {
   /// The model button's press that slides onto a row of the model menu.
   @State private var slide = ModelSlide()
   @State private var sliding = false
+  @AppStorage(RunningSendMode.storageKey) private var runningSendMode = RunningSendMode.queue
+  @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.menuSafeTop) private var menuSafeTop
 
   private var running: Bool { session.status.isRunning }
+  private var steersByDefault: Bool {
+    runningSendMode.effectiveMode(supportsSteering: model.supportsSteering) == .steer
+  }
   private var connected: Bool { model.host.state.isConnected }
   private var reconnecting: Bool { model.host.state == .reconnecting || model.host.state == .connecting }
   private var offline: Bool { !connected && !reconnecting }
@@ -389,7 +394,10 @@ struct ComposerArea: View {
             caret: $caret, moveCaret: $moveCaret,
             onPaste: { text in
               (text as NSString).length > Self.pastedTextChars && model.attachments.attachPastedText(text)
-            }
+            },
+            returnToSend: returnToSend,
+            canSubmit: canReturnSubmit,
+            onSubmit: submitFromReturn
           )
           .onChange(of: model.draft) { highlighted = 0 }
         } else {
@@ -453,7 +461,26 @@ struct ComposerArea: View {
     }
   }
 
-  /// 当前输入框右侧主按钮与独立停止按钮的解析状态。
+  /// Whether pressing Return (or Cmd+Return) can submit the current draft.
+  private var canReturnSubmit: Bool {
+    guard connected || reconnecting else { return false }
+    if waiting != nil { return model.canSend }
+    return model.canSend
+  }
+
+  /// Submits the current draft using the exact same delivery action as the Send button.
+  private func submitFromReturn() {
+    guard connected || reconnecting else { return }
+    if let waiting, model.canSend {
+      model.deny(waiting)
+      return
+    }
+    if model.canSend {
+      model.send(runningMode: runningSendMode)
+    }
+  }
+
+  /// Resolved state for the primary action button and separate Stop button.
   private var controlsState: ComposerControlsState {
     ComposerControlsState.resolve(
       ComposerControlsInput(
@@ -466,7 +493,9 @@ struct ComposerArea: View {
         isSwitchingAgent: model.switchingTo != nil,
         isConnected: connected,
         isLiveThread: model.cachedAt == nil,
-        isSendingQueuedNow: model.isSendingQueuedNow
+        isSendingQueuedNow: model.isSendingQueuedNow,
+        runningSendMode: runningSendMode,
+        supportsSteering: model.supportsSteering
       )
     )
   }
@@ -501,20 +530,20 @@ struct ComposerArea: View {
       return state.primaryEnabled ? 1 : 0.38
     case .sendQueuedHead:
       return state.primaryEnabled ? 1 : 0.55
-    case .sendDraft, .queueDraft, .denyAndSend:
+    case .sendDraft, .queueDraft, .steerDraft, .denyAndSend:
       return 1
     }
   }
 
-  /// 右下角主按钮：有草稿时发送/排队或拒绝权限；运行中输入框为空且队列含可发送消息时显示发送并立即发送队首；
-  /// 其余运行态显示停止；空闲态按草稿是否就绪显示蓝色或灰色发送按钮。
+  /// Trailing primary control: sends/queues/steers a draft or denies a permission request; while
+  /// running with an empty draft and a sendable queued head, sends the head; otherwise stops.
   @ViewBuilder private func primarySendControl(state: ComposerControlsState, compactHitArea: Bool) -> some View {
     switch state.primary {
     case .denyAndSend:
       if let waiting {
         Menu {
           Button {
-            model.send()
+            model.send(runningMode: .queue)
           } label: {
             Label("Queue it", image: .queue)
           }
@@ -531,7 +560,7 @@ struct ComposerArea: View {
     case .queueDraft:
       Menu {
         Button {
-          model.send()
+          model.send(runningMode: .queue)
         } label: {
           Label {
             Text("Queue it")
@@ -553,7 +582,7 @@ struct ComposerArea: View {
       } label: {
         SendFace(face: .send, compactHitArea: compactHitArea)
       } primaryAction: {
-        model.send()
+        model.send(runningMode: .queue)
       }
       .menuOrder(.fixed)
       .tint(Palette.ink)
@@ -561,6 +590,39 @@ struct ComposerArea: View {
       .buttonStyle(.plain)
       .accessibilityLabel("Queue it")
       .accessibilityHint("Hold for Send now")
+    case .steerDraft:
+      Menu {
+        Button {
+          model.send(runningMode: .steer)
+        } label: {
+          Label {
+            Text("Send now")
+          } icon: {
+            Image(icon: .bolt)
+          }
+          Text("Sends it into this turn straight away")
+        }
+        Button {
+          model.send(runningMode: .queue)
+        } label: {
+          Label {
+            Text("Queue it")
+          } icon: {
+            Image(icon: .queue)
+          }
+          Text("Sends when this turn ends")
+        }
+      } label: {
+        SendFace(face: .send, compactHitArea: compactHitArea)
+      } primaryAction: {
+        model.send(runningMode: .steer)
+      }
+      .menuOrder(.fixed)
+      .tint(Palette.ink)
+      .menuIndicator(.hidden)
+      .buttonStyle(.plain)
+      .accessibilityLabel("Send now")
+      .accessibilityHint("Hold to queue instead")
     case .sendQueuedHead(let itemId):
       Button {
         model.sendNow(itemId)
@@ -576,7 +638,9 @@ struct ComposerArea: View {
       .buttonStyle(.plain)
       .accessibilityLabel("Stop")
     case .sendDraft(let enabled):
-      Button(action: model.send) {
+      Button {
+        model.send(runningMode: runningSendMode)
+      } label: {
         SendFace(face: enabled ? .send : .idle, compactHitArea: compactHitArea)
       }
       .buttonStyle(.plain)
@@ -876,11 +940,11 @@ struct ComposerArea: View {
     if model.switchingTo == nil, let resetsAt = LimitReachedNotice.limit(model, session)?.resetsAt {
       return "Limit resets at \(UsageFormat.reset(resetsAt))"
     }
+    if running { return steersByDefault ? "Send into this turn" : "Queue a message" }
     if session.origin == .botMain, let bot = currentBot {
       return bot.handle.isEmpty ? "Message \(bot.name)…" : "Message \(bot.name) (@\(bot.handle))…"
     }
     if session.origin == .task { return "Reply… the flow moves on when it reports" }
-    if running { return "Queue a message" }
     // A task this session's workflow card started runs on its own.
     if SuggestionCards.of(model.host, session: model.id).runningTask != nil {
       return "Keep chatting; this doesn’t change the task"

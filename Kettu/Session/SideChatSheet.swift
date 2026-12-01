@@ -17,6 +17,7 @@ struct SideChatSheet: View {
   /// Undo for a clear, for a few seconds after it.
   @State private var cleared = false
   @State private var error: String?
+  @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
 
   private var chat: SideChatView? { shown ?? model.session?.sideChat }
   private var entries: [SideChatEntry] { chat?.entries ?? [] }
@@ -249,7 +250,10 @@ struct SideChatSheet: View {
       HStack(alignment: .bottom, spacing: 8) {
         PlainTextEditor(
           placeholder: entries.isEmpty ? "Ask a question…" : "Ask a follow-up…", text: $text, lines: 1...5,
-          isFocused: $focused
+          isFocused: $focused,
+          returnToSend: returnToSend,
+          canSubmit: ready,
+          onSubmit: ask
         )
         .padding(.vertical, 11)
         Button(action: ask) {

@@ -5,7 +5,7 @@ import UserNotifications
 
 /// The pages under You, each a route so You, Search and a gallery reach them the same way.
 enum YouPage: Hashable {
-  case account, name, notifications, lock, appearance, appIcon, storage, connection, help, whatsNew, about,
+  case account, name, notifications, lock, input, appearance, appIcon, storage, connection, help, whatsNew, about,
     acknowledgements
 
   @MainActor @ViewBuilder var view: some View {
@@ -14,6 +14,7 @@ enum YouPage: Hashable {
     case .name: DeviceNameSettingView()
     case .notifications: NotificationsView()
     case .lock: LockView()
+    case .input: InputSettingsView()
     case .appearance: AppearanceView()
     case .appIcon: AppIconView()
     case .storage: StorageView()
@@ -32,6 +33,7 @@ struct YouView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.webAuthenticationSession) private var webAuthenticationSession
   @AppStorage(AppLock.unlockKey) private var faceID = false
+  @AppStorage(RunningSendMode.storageKey) private var runningSendMode = RunningSendMode.queue
   @AppStorage("appearance") private var appearance = Appearance.system
   @State private var icon = AppIconChoice.current
   @State private var failure: SignInFailure?
@@ -136,6 +138,13 @@ struct YouView: View {
             faceID ? Text("On") : Text("Off")
           } label: {
             Label("Face ID", image: .face)
+          }
+        }
+        NavigationLink(value: AppRoute.you(.input)) {
+          LabeledContent {
+            Text(runningSendMode.name)
+          } label: {
+            Label("Input", image: .keyboard)
           }
         }
         NavigationLink(value: AppRoute.you(.appearance)) {
