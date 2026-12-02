@@ -468,4 +468,36 @@ private final class ScreenTestChannel: HostChannel, Sendable {
     #expect(!screens.isWatched("s-1"))
     #expect(unwatched == ["s-1"])
   }
+
+  @Test func supersededReconnectSkipsRedundantBatchRequests() async throws {
+    let channel = ScreenTestChannel()
+    channel.holdNextOpen()
+    let screens = SessionScreens(client: HostClient(channel: channel))
+
+    let screen = UUID()
+    screens.appear(screen, sessionId: "s-1")
+    let opening = Task { try await screens.watchAndOpen("s-1") }
+    await channel.waitUntilOpenEntered()
+
+    // Trigger two rapid reconnects while the prior watchAndOpen is still queued ahead of them.
+    let staleReconnect = Task { await screens.reconnected() }
+    let latestReconnect = Task { await screens.reconnected() }
+    await Task.yield()
+
+    channel.releaseHeldOpen()
+    let initialSnapshot = try await opening.value
+    let staleSnapshots = await staleReconnect.value
+    let latestSnapshots = await latestReconnect.value
+
+    #expect(initialSnapshot == nil)
+    #expect(staleSnapshots.isEmpty)
+    #expect(latestSnapshots["s-1"] != nil)
+    #expect(screens.isWatched("s-1"))
+    // Only the initial open and the latest reconnect should have sent sessions.open; the superseded
+    // reconnect must skip its redundant batch.
+    let openRequests = channel.requests.filter {
+      $0.method == "sessions.open" && $0.params["sessionId"] == .string("s-1")
+    }
+    #expect(openRequests.count == 2)
+  }
 }

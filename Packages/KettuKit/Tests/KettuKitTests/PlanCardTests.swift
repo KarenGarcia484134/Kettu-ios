@@ -154,4 +154,84 @@ import Testing
     #expect(key.planName == nil)
     #expect(key.planTier == nil)
   }
+
+  @Test func displayModeCalculatesAndFormatsUsedAndLeftShares() throws {
+    #expect(PlanLimitDisplayMode.used.showsRemaining == false)
+    #expect(PlanLimitDisplayMode.left.showsRemaining == true)
+
+    // Standard mid-range percentages sum to 100 across used and left modes.
+    #expect(PlanLimitDisplayMode.used.shownPercent(usedPercent: 72) == 72)
+    #expect(PlanLimitDisplayMode.left.shownPercent(usedPercent: 72) == 28)
+    #expect(PlanLimitDisplayMode.used.formattedPercent(usedPercent: 72) == "72%")
+    #expect(PlanLimitDisplayMode.left.formattedPercent(usedPercent: 72) == "28%")
+    #expect(PlanLimitDisplayMode.used.shownShare(usedPercent: 72) == 0.72)
+    #expect(PlanLimitDisplayMode.left.shownShare(usedPercent: 72) == 0.28)
+
+    // Boundary and out-of-range values clamp cleanly into 0...100.
+    #expect(PlanLimitDisplayMode.used.shownPercent(usedPercent: 0) == 0)
+    #expect(PlanLimitDisplayMode.left.shownPercent(usedPercent: 0) == 100)
+    #expect(PlanLimitDisplayMode.used.shownPercent(usedPercent: 100) == 100)
+    #expect(PlanLimitDisplayMode.left.shownPercent(usedPercent: 100) == 0)
+    #expect(PlanLimitDisplayMode.used.shownPercent(usedPercent: -12) == 0)
+    #expect(PlanLimitDisplayMode.left.shownPercent(usedPercent: -12) == 100)
+    #expect(PlanLimitDisplayMode.used.shownPercent(usedPercent: 125) == 100)
+    #expect(PlanLimitDisplayMode.left.shownPercent(usedPercent: 125) == 0)
+
+    // Reached windows always report 100% used and 0% left regardless of the raw percent field.
+    #expect(PlanLimitDisplayMode.used.shownPercent(usedPercent: 95, reached: true) == 100)
+    #expect(PlanLimitDisplayMode.left.shownPercent(usedPercent: 95, reached: true) == 0)
+    #expect(PlanLimitDisplayMode.used.shownShare(usedPercent: 95, reached: true) == 1)
+    #expect(PlanLimitDisplayMode.left.shownShare(usedPercent: 95, reached: true) == 0)
+    #expect(PlanLimitDisplayMode.left.formattedPercent(usedPercent: 95, reached: true) == "0%")
+  }
+
+  @Test func cardWindowReflectsDisplayModeForActiveReachedAndStaleWindows() throws {
+    let active = try #require([try limit("seven_day", used: 72.4, resetsIn: 24 * hour)].cardWindows(now: now).first)
+    #expect(active.shownPercent(in: .used) == 72)
+    #expect(active.shownPercent(in: .left) == 28)
+    #expect(active.formattedPercent(in: .used) == "72%")
+    #expect(active.formattedPercent(in: .left) == "28%")
+    #expect(active.shownShare(in: .used) == 0.72)
+    #expect(active.shownShare(in: .left) == 0.28)
+    // Severity level remains driven by used percentage in both modes.
+    #expect(active.level == .warn)
+
+    let reached = try #require(
+      [try limit("five_hour", used: 98, resetsIn: hour, state: "reached")].cardWindows(now: now).first)
+    #expect(reached.reached)
+    #expect(reached.level == .bad)
+    #expect(reached.shownPercent(in: .used) == 100)
+    #expect(reached.shownPercent(in: .left) == 0)
+    #expect(reached.formattedPercent(in: .used) == "100%")
+    #expect(reached.formattedPercent(in: .left) == "0%")
+    #expect(reached.shownShare(in: .left) == 0)
+
+    // Past reset, the window resets to 0% used and 100% left.
+    let stale = try #require([try limit("five_hour", used: 95, resetsIn: -hour)].cardWindows(now: now).first)
+    #expect(!stale.reached)
+    #expect(stale.level == .ok)
+    #expect(stale.shownPercent(in: .used) == 0)
+    #expect(stale.shownPercent(in: .left) == 100)
+    #expect(stale.formattedPercent(in: .used) == "0%")
+    #expect(stale.formattedPercent(in: .left) == "100%")
+    #expect(stale.shownShare(in: .left) == 1)
+  }
+
+  @Test func displayModePersistsAndFallsBackToUsed() throws {
+    #expect(PlanLimitDisplayMode.resolve(nil) == .used)
+    #expect(PlanLimitDisplayMode.resolve("") == .used)
+    #expect(PlanLimitDisplayMode.resolve("unknown") == .used)
+    #expect(PlanLimitDisplayMode.resolve("used") == .used)
+    #expect(PlanLimitDisplayMode.resolve("left") == .left)
+
+    let suiteName = "PlanLimitDisplayModeTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    #expect(PlanLimitDisplayMode.current(in: defaults) == .used)
+    defaults.set(PlanLimitDisplayMode.left.rawValue, forKey: PlanLimitDisplayMode.storageKey)
+    #expect(PlanLimitDisplayMode.current(in: defaults) == .left)
+    defaults.set("invalid", forKey: PlanLimitDisplayMode.storageKey)
+    #expect(PlanLimitDisplayMode.current(in: defaults) == .used)
+  }
 }

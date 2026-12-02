@@ -8,6 +8,7 @@ struct UsageAccountPage: View {
   let host: HostModel
   let cardId: String
   @Environment(AppModel.self) private var app
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
   @State private var refreshing = false
   @State private var failed = false
   @State private var spending: ResetRequest?
@@ -110,24 +111,36 @@ struct UsageAccountPage: View {
 
   private func content(_ card: PlanCard, now: Double) -> some View {
     let windows = card.limits.cardWindows(now: now)
+    let readSubtitle: Text? = card.readAt.map { read in
+      if app.hosts.count > 1, let on = card.readOn.flatMap(app.host) {
+        return Text("Read \(UsageFormat.reset(read)) on \(on.displayName)")
+      }
+      return Text("Read \(UsageFormat.reset(read))")
+    }
+    let footnote: LocalizedStringKey =
+      if failed || card.state == .failed {
+        "The plan usage couldn't be read. The figures above are the last ones read."
+      } else if displayMode == .left {
+        "At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it."
+      } else {
+        "At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it."
+      }
     return VStack(alignment: .leading, spacing: 0) {
       if !windows.isEmpty {
         hero(card, windows: windows)
-        SectionTitle(text: Text("Windows"), count: windows.count) {
-          if let read = card.readAt {
-            if app.hosts.count > 1, let on = card.readOn.flatMap(app.host) {
-              Text("Read \(UsageFormat.reset(read)) on \(on.displayName)").fontWeight(.regular).lineLimit(1)
-            } else {
-              Text("Read \(UsageFormat.reset(read))").fontWeight(.regular)
-            }
-          }
-        }
+        PlanLimitsHeader(
+          title: Text("Windows"),
+          count: windows.count,
+          subtitle: readSubtitle,
+          showSwitch: true)
         VStack(spacing: 0) {
           // A model's window hangs under the plan's window it narrows; one plan of groups alone, as
           // Antigravity's, lists them level.
           let plan = windows.contains { $0.limit.model == nil }
           ForEach(Array(windows.enumerated()), id: \.element.limit.window) { index, window in
-            WindowRow(window: window, now: now, first: index == 0, nested: plan && window.limit.model != nil)
+            WindowRow(
+              window: window, now: now, first: index == 0, nested: plan && window.limit.model != nil,
+              displayMode: displayMode)
           }
         }
         .kitCard(padding: nil)
@@ -136,11 +149,7 @@ struct UsageAccountPage: View {
       if let resets = card.resets {
         resetsSection(card, resets: resets, now: now)
       }
-      Text(
-        failed || card.state == .failed
-          ? "The plan usage couldn't be read. The figures above are the last ones read."
-          : "At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it."
-      )
+      Text(footnote)
       .font(Typography.scaled(13, relativeTo: .footnote))
       .foregroundStyle(Palette.ink3)
       .lineSpacing(2)
@@ -155,17 +164,21 @@ struct UsageAccountPage: View {
   /// The windows as rings, the longest outermost, around the agent's mark, and each one's share.
   private func hero(_ card: PlanCard, windows: [CardWindow]) -> some View {
     HStack(spacing: 18) {
-      PlanRings(windows: windows, size: 128, stroke: windows.count > 3 ? 9 : 11, gap: 4)
-        .opacity(card.state == .failed ? 0.45 : 1)
-        .overlay { AgentMark(card.agentId, size: 26) }
+      PlanRings(
+        windows: windows, size: 128, stroke: windows.count > 3 ? 9 : 11, gap: 4,
+        showRemaining: displayMode.showsRemaining
+      )
+      .opacity(card.state == .failed ? 0.45 : 1)
+      .overlay { AgentMark(card.agentId, size: 26) }
       VStack(alignment: .leading, spacing: 9) {
         ForEach(windows, id: \.limit.window) { window in
           HStack(spacing: 8) {
-            Text(verbatim: "\(window.reached ? 100 : window.percent)%")
+            Text(verbatim: window.formattedPercent(in: displayMode))
               .font(Typography.scaled(17, .semibold, relativeTo: .headline))
               .foregroundStyle(Palette.ink)
               .monospacedDigit()
               .frame(width: 46, alignment: .leading)
+              .accessibilityLabel(Text(verbatim: displayMode.spokenPercent(window.shownPercent(in: displayMode))))
             Text(window.limit.barName).lineLimit(1)
           }
           .font(Typography.scaled(14, relativeTo: .subheadline))
@@ -325,6 +338,7 @@ private struct WindowRow: View {
   let now: Double
   let first: Bool
   let nested: Bool
+  let displayMode: PlanLimitDisplayMode
 
   var body: some View {
     VStack(alignment: .leading, spacing: 7) {
@@ -332,12 +346,13 @@ private struct WindowRow: View {
         Text(window.limit.windowName).font(Typography.scaled(15.5, relativeTo: .callout)).foregroundStyle(Palette.ink)
           .lineLimit(1)
         Spacer(minLength: 8)
-        Text(verbatim: "\(window.reached ? 100 : window.percent)%")
+        Text(verbatim: window.formattedPercent(in: displayMode))
           .font(Typography.scaled(17, .semibold, relativeTo: .headline))
           .foregroundStyle(window.reached ? Palette.planBadText : Palette.ink)
           .monospacedDigit()
+          .accessibilityLabel(Text(verbatim: displayMode.spokenPercent(window.shownPercent(in: displayMode))))
       }
-      LimitBar(share: window.reached ? 1 : Double(window.percent) / 100, level: window.level, height: 6)
+      LimitBar(share: window.shownShare(in: displayMode), level: window.level, height: 6)
       HStack(spacing: 6) {
         if let resetsAt = window.limit.resetsAt, !window.limit.isStale(now: now) {
           Text("Resets \(UsageFormat.reset(resetsAt))")

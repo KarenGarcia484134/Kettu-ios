@@ -13,7 +13,6 @@ struct ProblemReportCard: View {
   var dock = false
   @Environment(\.answersInDock) private var inDock
   @Environment(AppModel.self) private var app
-  @State private var hostCloudOff = false
   @State private var busy: String?
   @State private var saving: ZipDocument?
   @State private var failure: String?
@@ -23,8 +22,7 @@ struct ProblemReportCard: View {
       if dock { dockBody } else { card }
     }
     .task(id: model.host.state.isConnected) {
-      guard model.host.state.isConnected, let enabled = try? await model.host.client.cloudEnabled() else { return }
-      hostCloudOff = !enabled
+      if model.host.state.isConnected { await model.host.refreshCloudEnabled() }
     }
     .fileExporter(
       isPresented: Binding(get: { saving != nil }, set: { if !$0 { saving = nil } }), document: saving,
@@ -138,7 +136,7 @@ struct ProblemReportCard: View {
     .accessibilityLabel("Problem report")
   }
 
-  private var saveOnly: Bool { app.localMode || hostCloudOff }
+  private var saveOnly: Bool { app.localMode || !model.host.cloudEnabled }
 
   private func attached(_ icon: ImageResource, _ text: Text) -> some View {
     HStack(spacing: 7) {

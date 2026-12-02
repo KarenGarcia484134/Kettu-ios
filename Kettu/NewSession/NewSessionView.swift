@@ -57,6 +57,7 @@ struct NewSessionView: View {
   @State private var area: CGRect = .zero
   @State private var controlTop: CGFloat = 0
   @State private var safeTop: CGFloat?
+  @State private var keyboard = KeyboardInsetObserver()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
   /// The pictures and files for the first message, added on the host they were picked for.
@@ -280,29 +281,37 @@ struct NewSessionView: View {
     }
     .defaultScrollAnchor(workflow == nil ? .top : .bottom)
     .scrollDismissesKeyboard(.interactively)
+    .onScrollPhaseChange { _, phase in
+      if phase == .idle { keyboard.reconcileIfNeeded() }
+    }
     .listGround()
     .allowsHitTesting(card == nil)
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      VStack(spacing: 10) {
-        if let host, noAgent {
-          AgentGuide(host: host) { route = $0 }
-        } else if app.star.shown(app) && prompt.isEmpty && (attachments?.isEmpty ?? true) {
-          StarLine()
-            .padding(.horizontal, 20)
-            .transition(.opacity.combined(with: .offset(y: 4)))
+      VStack(spacing: 0) {
+        VStack(spacing: 10) {
+          if let host, noAgent {
+            AgentGuide(host: host) { route = $0 }
+          } else if app.star.shown(app) && prompt.isEmpty && (attachments?.isEmpty ?? true) {
+            StarLine()
+              .padding(.horizontal, 20)
+              .transition(.opacity.combined(with: .offset(y: 4)))
+          }
+          composer
         }
-        composer
-      }
-      .background {
-        let ground = Palette.app
-        LinearGradient(
-          stops: [.init(color: ground.opacity(0), location: 0), .init(color: ground, location: 0.3)],
-          startPoint: .top, endPoint: .bottom
-        )
-        .padding(.top, -24)
-        .ignoresSafeArea(edges: .bottom)
+        .background {
+          let ground = Palette.app
+          LinearGradient(
+            stops: [.init(color: ground.opacity(0), location: 0), .init(color: ground, location: 0.3)],
+            startPoint: .top, endPoint: .bottom
+          )
+          .padding(.top, -24)
+          .ignoresSafeArea(edges: .bottom)
+        }
+        KeyboardInsetSpacer(observer: keyboard)
       }
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
     .navigationTitle("New session")
     .navigationBarTitleDisplayMode(.inline)
     .measureMenuSafeTop($safeTop)
@@ -366,8 +375,14 @@ struct NewSessionView: View {
     .coordinateSpace(.named(ComposerCard.space))
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .global)
-    } action: {
-      area = $0
+    } action: { frame in
+      if abs(area.origin.x - frame.origin.x) > 0.5
+        || abs(area.origin.y - frame.origin.y) > 0.5
+        || abs(area.width - frame.width) > 0.5
+        || abs(area.height - frame.height) > 0.5
+      {
+        area = frame
+      }
     }
     .overlay(alignment: .bottom) { cardLayer }
     .keyboardAway(while: card == .model, focused: $focused)

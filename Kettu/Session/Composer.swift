@@ -349,8 +349,14 @@ struct ComposerArea: View {
     .coordinateSpace(.named(ComposerCard.space))
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .global)
-    } action: {
-      area = $0
+    } action: { frame in
+      if abs(area.origin.x - frame.origin.x) > 0.5
+        || abs(area.origin.y - frame.origin.y) > 0.5
+        || abs(area.width - frame.width) > 0.5
+        || abs(area.height - frame.height) > 0.5
+      {
+        area = frame
+      }
     }
     .overlay(alignment: .bottom) { cardLayer }
     .keyboardAway(while: card == .model, focused: $focused)
@@ -674,13 +680,29 @@ struct ComposerArea: View {
   }
 
   @ViewBuilder private var placeRow: some View {
-    HostIcon(model.host.info, size: 14, relativeTo: .footnote)
-      .overlay(alignment: .topTrailing) { ConnectionMark(signal: model.host.signal, size: 5).offset(x: 5, y: -3) }
-      .padding(.trailing, 3)
-    Text(model.host.displayName)
-      .lineLimit(1)
-      .truncationMode(.tail)
     if isBotMainComposer {
+      Button {
+        model.infoOpen = true
+      } label: {
+        HStack(spacing: 5) {
+          HostIcon(model.host.info, size: 14, relativeTo: .footnote)
+            .overlay(alignment: .topTrailing) { ConnectionMark(signal: model.host.signal, size: 5).offset(x: 5, y: -3) }
+            .padding(.trailing, 3)
+            .fixedSize()
+            .layoutPriority(ComposerTrayPlaceLayout.iconPriority)
+          Text(verbatim: model.host.displayName)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .layoutPriority(ComposerTrayPlaceLayout.hostNamePriority)
+        }
+        .frame(minHeight: 34, alignment: .leading)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .layoutPriority(ComposerTrayPlaceLayout.placePriority)
+      .accessibilityLabel(Text(verbatim: model.host.displayName))
+      .accessibilityHint(Text("Opens session info"))
+
       if let bot = currentBot {
         let label = BotDisplay.projectsChipText(for: bot)
         Button {
@@ -695,19 +717,62 @@ struct ComposerArea: View {
         .buttonStyle(.plain)
         .disabled(!connected || botContext == nil)
         .padding(.leading, 8)
+        .layoutPriority(ComposerTrayPlaceLayout.botProjectsPriority)
         .accessibilityLabel(Text("Managed projects, \(label)"))
       }
     } else {
-      ProjectFolderMark(size: 15).opacity(connected || reconnecting ? 1 : 0.5).padding(.leading, 8)
-      Text(model.host.projectName(session.projectPath))
-        .lineLimit(1)
-        .truncationMode(.tail)
+      let projectName = model.host.projectName(session.projectPath)
+      Button {
+        model.infoOpen = true
+      } label: {
+        HStack(spacing: 10) {
+          HStack(spacing: 5) {
+            HostIcon(model.host.info, size: 14, relativeTo: .footnote)
+              .overlay(alignment: .topTrailing) {
+                ConnectionMark(signal: model.host.signal, size: 5).offset(x: 5, y: -3)
+              }
+              .padding(.trailing, 3)
+              .fixedSize()
+              .layoutPriority(ComposerTrayPlaceLayout.iconPriority)
+            Text(verbatim: model.host.displayName)
+              .lineLimit(1)
+              .truncationMode(.tail)
+              .layoutPriority(ComposerTrayPlaceLayout.hostNamePriority)
+          }
+          .layoutPriority(ComposerTrayPlaceLayout.hostNamePriority)
+
+          HStack(spacing: 5) {
+            ProjectFolderMark(size: 15)
+              .opacity(connected || reconnecting ? 1 : 0.5)
+              .fixedSize()
+              .layoutPriority(ComposerTrayPlaceLayout.iconPriority)
+            Text(verbatim: projectName)
+              .lineLimit(1)
+              .truncationMode(.tail)
+              .layoutPriority(ComposerTrayPlaceLayout.projectNamePriority)
+          }
+          .layoutPriority(ComposerTrayPlaceLayout.projectNamePriority)
+        }
+        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .layoutPriority(ComposerTrayPlaceLayout.placePriority)
+      .accessibilityLabel(
+        Text(
+          verbatim: ComposerTrayPlaceLayout.accessibilityLabel(
+            hostName: model.host.displayName,
+            projectName: projectName
+          )
+        )
+      )
+      .accessibilityHint(Text("Opens session info"))
     }
     Spacer(minLength: 6)
-      .layoutPriority(-1)
+      .layoutPriority(ComposerTrayPlaceLayout.spacerPriority)
     if !connected {
       TrayConnectionBadge(signal: model.host.signal)
-        .layoutPriority(2)
+        .layoutPriority(ComposerTrayPlaceLayout.connectionBadgePriority)
     } else {
       PromptCacheClock(expiry: cacheSnapshot.expiry) { nowMs in
         let cacheAlert = CacheTrayIndicator.showsAlert(snapshot: cacheSnapshot, running: running, nowMs: nowMs)
@@ -753,7 +818,7 @@ struct ComposerArea: View {
           }
         }
       }
-      .layoutPriority(1)
+      .layoutPriority(ComposerTrayPlaceLayout.metricsPriority)
     }
   }
 

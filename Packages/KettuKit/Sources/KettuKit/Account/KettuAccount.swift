@@ -53,6 +53,8 @@ public actor KettuAccount {
   private var refreshing: Task<String, any Error>?
   /// Changes whenever the sign-in is replaced or forgotten, so late answers are dropped.
   private var generation = 0
+  private var syncedMetadataGeneration: Int?
+  private var metadataSyncUnsupportedGeneration: Int?
   private var watchers: [UUID: AsyncStream<AccountStatus>.Continuation] = [:]
   private let now: @Sendable () -> Date
 
@@ -197,17 +199,51 @@ public actor KettuAccount {
         reading = try await service.me(token, language: language())
       }
       guard checking == generation, var kept = stored else { return status }
-      guard kept.account != reading.account else { return status }
-      kept.account = reading.account
-      stored = kept
-      set(.signedIn(reading.account))
-      do { try store.write(kept) } catch {
-        Logger.account.error("Could not keep the account: \(error.localizedDescription)")
+      if kept.account != reading.account {
+        kept.account = reading.account
+        stored = kept
+        set(.signedIn(reading.account))
+        do { try store.write(kept) } catch {
+          Logger.account.error("Could not keep the account: \(error.localizedDescription)")
+        }
       }
+      await syncClientMetadata(using: token, generation: checking)
     } catch {
       failed(error)
     }
     return status
+  }
+
+  /// Syncs this app's current version, OS, arch, and installation deviceId to the account service
+  /// once per sign-in generation, degrading quietly on older services or transient failures.
+  public func syncClientMetadata() async {
+    guard stored != nil, case .signedIn = status else { return }
+    let currentGeneration = generation
+    guard syncedMetadataGeneration != currentGeneration,
+      metadataSyncUnsupportedGeneration != currentGeneration
+    else { return }
+    do {
+      let token = try await accessToken(refusing: nil)
+      await syncClientMetadata(using: token, generation: currentGeneration)
+    } catch {
+      // Metadata sync is best-effort and never signs the user out on transient errors.
+    }
+  }
+
+  private func syncClientMetadata(using token: String, generation expected: Int) async {
+    guard stored != nil,
+      self.generation == expected,
+      syncedMetadataGeneration != expected,
+      metadataSyncUnsupportedGeneration != expected
+    else { return }
+    do {
+      try await service.updateCurrentClient(token, client: client)
+      if self.generation == expected { syncedMetadataGeneration = expected }
+    } catch let error as AccountServiceError where error.status == 404 || error.status == 405 {
+      if self.generation == expected { metadataSyncUnsupportedGeneration = expected }
+    } catch {
+      Logger.account.debug("Could not sync client metadata: \(error.localizedDescription)")
+    }
   }
 
   /// The clients signed in to the account, this one marked as `current`. Throws
@@ -324,6 +360,8 @@ public actor KettuAccount {
     let kept = AccountStore.Stored(refreshToken: tokens.refreshToken, account: account)
     try store.write(kept)
     generation += 1
+    syncedMetadataGeneration = nil
+    metadataSyncUnsupportedGeneration = nil
     stored = kept
     access = (tokens.accessToken, tokens.accessExpiresAt)
     set(.signedIn(account))
@@ -346,6 +384,8 @@ public actor KettuAccount {
 
   private func forget(_ reason: SignedOutReason?) {
     generation += 1
+    syncedMetadataGeneration = nil
+    metadataSyncUnsupportedGeneration = nil
     stored = nil
     access = nil
     set(.signedOut(reason: reason, failure: nil))

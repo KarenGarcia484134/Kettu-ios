@@ -199,6 +199,20 @@ public struct HostSettings: Codable, Hashable, Sendable {
   public var idleSessions: IdleSessions?
   /// Nil from hosts without Workflows.
   public var workflow: Workflow?
+  /// Read-only cloud availability reported by the host; absent from older hosts, which are treated as on.
+  public var cloud: Cloud?
+
+  /// Effective host cloud availability, defaulting to `true` when older hosts omit `cloud`.
+  public var cloudEnabled: Bool { cloud?.enabled ?? true }
+
+  public struct Cloud: Codable, Hashable, Sendable {
+    /// Whether Kettu's cloud services are turned on for this host; read-only for paired devices.
+    public var enabled: Bool
+
+    public init(enabled: Bool) {
+      self.enabled = enabled
+    }
+  }
 
   public struct Workflow: Codable, Hashable, Sendable {
     /// How many step sessions work at once across the host's tasks.

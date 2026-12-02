@@ -612,6 +612,7 @@ struct AgentPage: View {
 private struct AgentWindowRow: View {
   let window: CardWindow
   let now: Double
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
 
   var body: some View {
     VStack(spacing: 6) {
@@ -622,10 +623,12 @@ private struct AgentWindowRow: View {
             .monospacedDigit()
         }
         Spacer(minLength: 8)
-        Text(verbatim: "\(window.percent)%").font(Typography.scaled(14, .medium, relativeTo: .subheadline))
+        Text(verbatim: window.formattedPercent(in: displayMode))
+          .font(Typography.scaled(14, .medium, relativeTo: .subheadline))
           .monospacedDigit()
+          .accessibilityLabel(Text(verbatim: displayMode.spokenPercent(window.shownPercent(in: displayMode))))
       }
-      LimitBar(share: Double(window.percent) / 100, level: window.level, height: 6)
+      LimitBar(share: window.shownShare(in: displayMode), level: window.level, height: 6)
     }
     .accessibilityElement(children: .combine)
   }

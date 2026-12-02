@@ -482,4 +482,64 @@ private let sharingStatus: JSONValue = [
     let patch = HostSettingsPatch().relay(false).ownRelayEnabled(true)
     #expect(patch.json["remote"] == ["relay": false, "ownRelayEnabled": true])
   }
+
+  @Test func decodesReadOnlyCloudSettingAndDefaultsMissingToEnabled() throws {
+    let base: [String: JSONValue] = [
+      "general": ["sessionTitles": true],
+      "agents": [:],
+      "addedAgents": [],
+      "disabledAgents": [],
+      "proxy": ["mode": "environment"],
+      "terminal": ["shellPath": nil],
+      "git": ["backgroundFetch": true],
+      "mcp": ["kettu": ["off": []]],
+      "startModes": [:],
+      "updates": ["automatic": "notify"],
+      "usage": ["fromComputer": false],
+      "remote": [
+        "enabled": true,
+        "name": nil,
+        "direct": ["enabled": true, "port": 51760, "addresses": []],
+        "terminal": false,
+        "relay": true,
+      ],
+    ]
+
+    let older = try JSONValue.object(base).decode(as: HostSettings.self)
+    #expect(older.cloud == nil)
+    #expect(older.cloudEnabled)
+
+    var offJSON = base
+    offJSON["cloud"] = ["enabled": false]
+    let off = try JSONValue.object(offJSON).decode(as: HostSettings.self)
+    #expect(off.cloud == HostSettings.Cloud(enabled: false))
+    #expect(!off.cloudEnabled)
+
+    var onJSON = base
+    onJSON["cloud"] = ["enabled": true]
+    let on = try JSONValue.object(onJSON).decode(as: HostSettings.self)
+    #expect(on.cloud == HostSettings.Cloud(enabled: true))
+    #expect(on.cloudEnabled)
+
+    // Live `settings.changed` broadcasts carry updated read-only cloud state.
+    guard
+      case .settingsChanged(let eventOff) = HostAdminEvent(json: [
+        "type": "settings.changed", "settings": .object(offJSON),
+      ])
+    else {
+      Issue.record("missing settings.changed event with cloud off")
+      return
+    }
+    #expect(!eventOff.cloudEnabled)
+
+    guard
+      case .settingsChanged(let eventOlder) = HostAdminEvent(json: [
+        "type": "settings.changed", "settings": .object(base),
+      ])
+    else {
+      Issue.record("missing settings.changed event without cloud field")
+      return
+    }
+    #expect(eventOlder.cloudEnabled)
+  }
 }

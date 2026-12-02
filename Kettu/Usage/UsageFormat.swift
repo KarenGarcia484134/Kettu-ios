@@ -263,9 +263,21 @@ extension PlanLimit {
     }
   }
 
-  /// The window in a sentence: "72% of its week", "41% of its Fable week".
-  func sentence(_ percent: Int) -> String {
+  /// The window in a sentence: "72% of its week", "41% of its Fable week", or in left mode,
+  /// "28% left of its week".
+  func sentence(_ percent: Int, mode: PlanLimitDisplayMode = .used) -> String {
     let share = UsageFormat.wholePercent(Double(percent))
+    if mode == .left {
+      if let scope, length == 7 * 86_400_000 { return String(localized: "\(share) left of its \(scope) week") }
+      if let scope, length == 5 * 3_600_000 { return String(localized: "\(share) left of its \(scope) 5 hours") }
+      return switch window {
+      case "five_hour", "rolling": String(localized: "\(share) left of its 5 hours")
+      case "seven_day", "weekly": String(localized: "\(share) left of its week")
+      case "monthly": String(localized: "\(share) left of its month")
+      case "annual": String(localized: "\(share) left of its year")
+      default: String(localized: "\(share) left of its \(windowName) window")
+      }
+    }
     if let scope, length == 7 * 86_400_000 { return String(localized: "\(share) of its \(scope) week") }
     if let scope, length == 5 * 3_600_000 { return String(localized: "\(share) of its \(scope) 5 hours") }
     return switch window {
@@ -295,5 +307,38 @@ extension UsageFormat {
     if code.count == 3, code.allSatisfy({ $0.isLetter && $0.isUppercase }) { return money(amount, code) }
     let number = amount.formatted(.number.precision(.fractionLength(0...2)))
     return code.isEmpty ? number : "\(number) \(code)"
+  }
+}
+
+extension PlanLimitDisplayMode {
+  /// Short segmented-control label matching desktop's `planView.used` and `planView.left`.
+  var shortLabel: LocalizedStringResource {
+    switch self {
+    case .used: LocalizedStringResource("Plan limit display: Used", defaultValue: "Used")
+    case .left: LocalizedStringResource("Plan limit display: Left", defaultValue: "Left")
+    }
+  }
+
+  /// Spoken percentage alone for VoiceOver inside rows that already include the window's name.
+  func spokenPercent(_ percent: Int) -> String {
+    switch self {
+    case .used: String(localized: "\(percent)% used")
+    case .left: String(localized: "\(percent)% left")
+    }
+  }
+
+  /// Spoken label for a plan window under this display mode, optionally including its reset time.
+  func accessibilityLabel(windowName: String, percent: Int, resetsAt: Double? = nil) -> String {
+    if let resetsAt {
+      let reset = UsageFormat.reset(resetsAt)
+      return switch self {
+      case .used: String(localized: "\(windowName) \(percent)% used, resets \(reset)")
+      case .left: String(localized: "\(windowName) \(percent)% left, resets \(reset)")
+      }
+    }
+    return switch self {
+    case .used: String(localized: "\(windowName) \(percent)% used")
+    case .left: String(localized: "\(windowName) \(percent)% left")
+    }
   }
 }

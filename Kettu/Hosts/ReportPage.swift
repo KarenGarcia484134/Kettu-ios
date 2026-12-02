@@ -1,13 +1,16 @@
 import KettuKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Reporting a problem with a host: the host packs its own logs for what the user describes, the
-/// user sees what is in the bundle, then sends it to Kettu with the host's sign-in or shares the
-/// file. Nothing leaves the host until then. A report an agent drafted opens with its words, and
-/// once sent here its card in the thread says so.
+/// user sees what is in the bundle, then sends it to Kettu with the host's sign-in or saves/shares
+/// the file when this device or the computer keeps off Kettu's cloud. Nothing leaves the host
+/// until then. A report an agent drafted opens with its words, and once sent or saved here its
+/// card in the thread says so.
 struct ReportPage: View {
   let host: HostModel
   var draft: ReportDraft?
+  @Environment(AppModel.self) private var app
   @State private var text: String
   @State private var range: ReportRange
   @State private var extras: Set<ReportExtra> = []
@@ -16,6 +19,8 @@ struct ReportPage: View {
   @State private var file: URL?
   @State private var sending = false
   @State private var sent: SubmittedReport?
+  @State private var saving: ZipDocument?
+  @State private var savedLocally = false
   @State private var failure: String?
 
   init(host: HostModel, draft: ReportDraft? = nil) {
@@ -26,11 +31,14 @@ struct ReportPage: View {
   }
 
   private var description: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var saveOnly: Bool { app.localMode || !host.cloudEnabled }
 
   var body: some View {
     Form {
       if let sent {
         submitted(sent)
+      } else if savedLocally {
+        savedView
       } else if let report {
         bundle(report)
       } else {
@@ -38,6 +46,22 @@ struct ReportPage: View {
       }
     }
     .formPage(Text("Report a problem"))
+    .task(id: host.state.isConnected) {
+      if host.state.isConnected { await host.refreshCloudEnabled() }
+    }
+    .fileExporter(
+      isPresented: Binding(get: { saving != nil }, set: { if !$0 { saving = nil } }), document: saving,
+      contentType: .zip, defaultFilename: "kettu-report"
+    ) { result in
+      if case .success = result {
+        savedLocally = true
+        if let draft {
+          Task {
+            try? await host.client.answerReport(draft.sessionId, entryId: draft.entryId, outcome: .saved)
+          }
+        }
+      }
+    }
     .failureAlert($failure, title: "Couldn't report the problem")
     .onDisappear {
       if let file { try? FileManager.default.removeItem(at: file) }
@@ -125,26 +149,57 @@ struct ReportPage: View {
       Text("In the bundle")
     } footer: {
       FormFootnoteMark {
-        Text(
-          "\(ByteCountFormatter.string(fromByteCount: Int64(report.size), countStyle: .file)) in all. Sending uses \(host.displayName)'s Kettu account; sharing hands you the file."
-        )
+        let size = ByteCountFormatter.string(fromByteCount: Int64(report.size), countStyle: .file)
+        if saveOnly {
+          Text("\(size) in all. Kettu cloud is off, so the report is only saved or shared locally.")
+        } else {
+          Text("\(size) in all. Sending uses \(host.displayName)'s Kettu account; sharing hands you the file.")
+        }
       }
     }
     Section {
-      Button {
-        send(report)
-      } label: {
-        HStack(spacing: 8) {
-          if sending { ProgressView().controlSize(.small) }
-          Text("Send to Kettu")
+      if saveOnly {
+        Button {
+          saving = ZipDocument(data: report.zip)
+        } label: {
+          Label("Save locally", image: .arrowUp)
         }
+      } else {
+        Button {
+          send(report)
+        } label: {
+          HStack(spacing: 8) {
+            if sending { ProgressView().controlSize(.small) }
+            Text("Send to Kettu")
+          }
+        }
+        .disabled(sending)
       }
-      .disabled(sending)
       if let file {
         ShareLink(item: file) {
           Label("Share the file", image: .share)
         }
       }
+    }
+  }
+
+  private var savedView: some View {
+    Section {
+      VStack(spacing: 8) {
+        Image(icon: .checkCircle).font(Typography.icon(34)).foregroundStyle(Palette.ok)
+        Text("Saved locally").font(.headline)
+        Text("Attach the saved file to an issue if you want to share it.")
+          .font(Typography.facts).foregroundStyle(Palette.ink3).multilineTextAlignment(.center)
+        if let file {
+          ShareLink(item: file) {
+            Label("Share the file", image: .share)
+          }
+          .buttonStyle(.secondary(.small))
+          .padding(.top, 4)
+        }
+      }
+      .padding(.vertical, 12)
+      .frame(maxWidth: .infinity)
     }
   }
 

@@ -816,6 +816,7 @@ private final class KeyTextView: UITextView {
   var wantsEditable = true
   private var handled: Set<UIKeyboardHIDUsage> = []
   private var awaitingTransition = false
+  private var pendingSettle = false
 
   private var pendingCaretScroll = false
   private var needsCaretVisibleAfterLayout = false
@@ -932,7 +933,13 @@ private final class KeyTextView: UITextView {
       scheduleFocusAfterTransition()
       return
     }
-    DispatchQueue.main.async { [weak self] in self?.settle() }
+    guard !pendingSettle else { return }
+    pendingSettle = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.pendingSettle = false
+      self.settle()
+    }
   }
 
   /// Takes the focus and editability last asked for; a field made read-only loses focus first.

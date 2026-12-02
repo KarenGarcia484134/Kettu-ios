@@ -155,6 +155,16 @@ public struct AccountService: Sendable {
     _ = try await send(request, path: "/api/v1/me/clients")
   }
 
+  /// Updates the current signed-in client's metadata (name, version, os, arch, deviceId) in place.
+  public func updateCurrentClient(_ accessToken: String, client: AccountClientInfo) async throws {
+    var request = URLRequest(url: base.appending(path: "api/v1/me/clients/current"))
+    request.httpMethod = "PATCH"
+    request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try JSONEncoder().encode(client.patchObject)
+    _ = try await send(request, path: "/api/v1/me/clients/current")
+  }
+
   /// A relay token for the access token: only the relays take it, and only for about an hour, so
   /// the relays never hold anything that can act on the account.
   public func relayToken(_ accessToken: String) async throws -> RelayToken {
@@ -348,8 +358,10 @@ public struct AccountClientInfo: Hashable, Sendable {
   public var os: String
   public var arch: String
   public var version: String?
+  /// Optional stable installation identifier used to deduplicate re-sign-ins from this device.
+  public var deviceId: String?
 
-  public init(name: String, os: String, arch: String, version: String?) {
+  public init(name: String, os: String, arch: String, version: String?, deviceId: String? = nil) {
     let cut = { (text: String, max: Int) in
       let trimmed = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(max))
       return trimmed.isEmpty ? "unknown" : trimmed
@@ -358,14 +370,40 @@ public struct AccountClientInfo: Hashable, Sendable {
     self.os = cut(os, 40)
     self.arch = cut(arch, 40)
     self.version = version.map { String($0.prefix(40)) }
+    self.deviceId = Self.normalizedDeviceId(deviceId)
+  }
+
+  /// Validates the installation identifier format accepted by the account service.
+  public static func normalizedDeviceId(_ value: String?) -> String? {
+    guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+      (16...64).contains(trimmed.utf8.count),
+      trimmed.utf8.allSatisfy({
+        $0 == 0x2d || $0 == 0x5f || (0x30...0x39).contains($0) || (0x41...0x5a).contains($0)
+          || (0x61...0x7a).contains($0)
+      })
+    else { return nil }
+    return trimmed
   }
 
   /// `client_info` as the website and the service read it, of the kind `ios`.
   var json: String {
-    let value: JSONValue = [
+    var object: JSONObject = [
       "kind": "ios", "name": .string(name), "os": .string(os), "arch": .string(arch),
       "version": version.map(JSONValue.string) ?? .null,
     ]
-    return (try? String(decoding: JSONEncoder().encode(value), as: UTF8.self)) ?? "{}"
+    if let deviceId { object["device_id"] = .string(deviceId) }
+    return (try? String(decoding: JSONEncoder().encode(JSONValue.object(object)), as: UTF8.self)) ?? "{}"
+  }
+
+  /// JSON body for `PATCH /api/v1/me/clients/current`.
+  var patchObject: JSONValue {
+    var object: JSONObject = [
+      "name": .string(String(name.prefix(64))),
+      "os": .string(os),
+      "arch": .string(arch),
+    ]
+    if let version, !version.isEmpty { object["version"] = .string(version) }
+    if let deviceId { object["deviceId"] = .string(deviceId) }
+    return .object(object)
   }
 }

@@ -19,9 +19,10 @@ struct ShareSheet: View {
   private var host: HostModel { model.host }
   private var page: PublishedArtifact? { model.published }
   private var status: SharingStatus? { model.sharing }
-  /// Where an unpublished artifact can go: Kettu once signed in, Cloudflare once connected.
+  /// Where an unpublished artifact can go: Kettu once signed in and host cloud is on, Cloudflare once connected.
   private var targets: [SharingTarget] {
-    (status?.kettu.account == nil ? [] : [.kettu]) + (status?.cloudflare == nil ? [] : [.cloudflare])
+    (host.cloudEnabled && status?.kettu.account != nil ? [.kettu] : [])
+      + (status?.cloudflare == nil ? [] : [.cloudflare])
   }
 
   var body: some View {
@@ -33,6 +34,12 @@ struct ShareSheet: View {
           published(page)
         } else if let chosen = target ?? targets.first {
           unpublished(chosen)
+        } else if !host.cloudEnabled {
+          note(
+            Text(
+              "Kettu cloud is off on \(host.displayName). Connect a Cloudflare account in Settings › Sharing to publish."
+            )
+          )
         } else {
           note(Text("Publishing to Kettu needs a Kettu account signed in on \(host.displayName)."))
         }
@@ -40,7 +47,7 @@ struct ShareSheet: View {
       .padding(.horizontal, 16)
       .padding(.bottom, 12)
     }
-    .task(id: page?.access) { await followVisitors() }
+    .task(id: "\(page?.id ?? ""):\(page?.access.rawValue ?? ""):\(host.cloudEnabled)") { await followVisitors() }
   }
 
   // MARK: Parts
@@ -153,7 +160,8 @@ struct ShareSheet: View {
   // MARK: Published
 
   @ViewBuilder private func published(_ page: PublishedArtifact) -> some View {
-    let locked = busy || page.otherAccount
+    let cloudLocked = page.target == .kettu && !host.cloudEnabled
+    let locked = busy || page.otherAccount || cloudLocked
     publishTo(page.target, choosing: false)
     if page.target == .kettu {
       label(Text("Who can open"), top: 8)
@@ -177,7 +185,7 @@ struct ShareSheet: View {
         .foregroundStyle(Palette.att)
       }
     }
-    if page.access != .private {
+    if page.access != .private, !cloudLocked {
       row(Text("Viewing now")) {
         HStack(spacing: 5) {
           Text(visitors ?? 0, format: .number).monospacedDigit().foregroundStyle(Palette.ink)
@@ -190,7 +198,9 @@ struct ShareSheet: View {
     }
     versionLine(page)
     if let storage = status?.kettu.storage, storage.limit > 0, page.target == .kettu { storageLine(storage) }
-    if page.otherAccount {
+    if cloudLocked {
+      note(Text("Kettu cloud is off on \(host.displayName), so this page cannot be changed here."))
+    } else if page.otherAccount {
       note(
         page.accountEmail.map { Text("This page was published with \($0). Sign in with that account to change it.") }
           ?? Text("This page was published with another Kettu account. Sign in with that account to change it."))
@@ -239,8 +249,10 @@ struct ShareSheet: View {
       .buttonStyle(.quiet(.small))
       Button {
         Task {
-          let url = (try? await host.client.openSharedLink(model.id)) ?? URL(string: page.url)
-          if let url { openURL(url) }
+          let own =
+            page.target == .kettu && host.cloudEnabled && !page.otherAccount
+            ? try? await host.client.openSharedLink(model.id) : nil
+          if let url = own ?? URL(string: page.url) { openURL(url) }
         }
       } label: {
         Image(icon: .external)
@@ -292,7 +304,7 @@ struct ShareSheet: View {
     if follows != true, let head = model.head, page.version < head {
       Button("Update to version \(head)") { run { try await host.client.updatePublished(model.id, version: head) } }
         .buttonStyle(.secondary(.small))
-        .disabled(busy || page.otherAccount)
+        .disabled(busy || page.otherAccount || (page.target == .kettu && !host.cloudEnabled))
         .padding(.horizontal, 4)
         .padding(.top, 8)
     }
@@ -373,7 +385,7 @@ struct ShareSheet: View {
 
   /// Visitors are only counted, never named; the count comes from the page while it is open.
   private func followVisitors() async {
-    guard let page, page.access != .private else {
+    guard let page, page.access != .private, page.target != .kettu || host.cloudEnabled else {
       visitors = nil
       return
     }

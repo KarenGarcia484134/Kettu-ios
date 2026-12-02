@@ -159,6 +159,62 @@ struct PlanCard: Identifiable {
 
 // MARK: The section
 
+/// Segmented switch between Used and Left that every plan limit across the app follows.
+struct PlanLimitDisplaySwitch: View {
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
+  @ScaledMetric(relativeTo: .subheadline) private var width: CGFloat = 112
+
+  var body: some View {
+    Segmented(selection: $displayMode, options: PlanLimitDisplayMode.allCases, small: true) { mode in
+      Text(mode.shortLabel)
+    }
+    .frame(width: min(width, 152))
+    .accessibilityLabel(Text("Plan limit display"))
+  }
+}
+
+/// Section header for plan-limit lists: title with optional count and last-read subtitle on the
+/// leading side, paired with the Used / Left segmented switch at the trailing edge.
+struct PlanLimitsHeader: View {
+  let title: Text
+  let count: Int?
+  let subtitle: Text?
+  let showSwitch: Bool
+
+  var body: some View {
+    HStack(alignment: .center, spacing: 8) {
+      VStack(alignment: .leading, spacing: 1) {
+        Group {
+          if let count {
+            Text("\(title)  \(Text(count, format: .number).foregroundStyle(Palette.faint).fontWeight(.regular))")
+          } else {
+            title
+          }
+        }
+        .accessibilityAddTraits(.isHeader)
+        .padding(.vertical, 1.25)
+        if let subtitle {
+          subtitle
+            .font(Typography.scaled(12, relativeTo: .caption))
+            .fontWeight(.regular)
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
+      }
+      Spacer(minLength: 0)
+      if showSwitch {
+        PlanLimitDisplaySwitch()
+      }
+    }
+    .font(Typography.section)
+    .foregroundStyle(Palette.ink3)
+    .padding(.horizontal, 20)
+    .padding(.top, 22)
+    .padding(.bottom, showSwitch ? 8 : 6)
+  }
+}
+
 /// Plan limits as they stand now, which the range and filters leave alone: a card per account in
 /// two columns, a row's cards as tall as each other, and first across the row each card that has
 /// a half per model. A card's windows are concentric rings beside a line each with its reset, in
@@ -170,6 +226,7 @@ struct PlanLimitsSection: View {
   /// The sheet that spends a reset, which the page presents.
   let spend: (PlanCard) -> Void
   @Environment(AppModel.self) private var app
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
   /// How far every card's windows give way, the furthest any card needs, so the cards stay alike.
   @State private var fit = 0
 
@@ -180,11 +237,12 @@ struct PlanLimitsSection: View {
   }
 
   var body: some View {
-    SectionTitle(text: Text("Plan limits"), count: cards.isEmpty ? nil : cards.count) {
-      if let read = cards.compactMap(\.readAt).max() {
-        Text("Read \(UsageFormat.reset(read))").fontWeight(.regular)
-      }
-    }
+    let read = cards.compactMap(\.readAt).max()
+    PlanLimitsHeader(
+      title: Text("Plan limits"),
+      count: cards.isEmpty ? nil : cards.count,
+      subtitle: read.map { Text("Read \(UsageFormat.reset($0))") },
+      showSwitch: !cards.isEmpty)
     if cards.isEmpty {
       Text("No agent has reported plan limits yet. Accounts signed in with a Claude or ChatGPT subscription show here.")
         .font(Typography.scaled(14, relativeTo: .subheadline))
@@ -194,7 +252,7 @@ struct PlanLimitsSection: View {
     } else {
       TimelineView(.periodic(from: .now, by: 30)) { context in
         let now = context.date.timeIntervalSince1970 * 1000
-        let columns = WindowColumns(cards: cards, now: now)
+        let columns = WindowColumns(cards: cards, now: now, displayMode: displayMode)
         let wide = cards.filter { $0.limits.spansRow(now: now) }
         let narrow = cards.filter { !$0.limits.spansRow(now: now) }
         Grid(horizontalSpacing: 10, verticalSpacing: 10) {
@@ -230,7 +288,8 @@ struct PlanLimitsSection: View {
 
   private func cardView(_ card: PlanCard, now: Double, columns: WindowColumns) -> some View {
     PlanCardView(
-      card: card, heading: PlanCard.heading(card, among: cards), now: now, fit: fit, columns: columns
+      card: card, heading: PlanCard.heading(card, among: cards), now: now, fit: fit, columns: columns,
+      displayMode: displayMode
     ) { spend(card) }
     .frame(maxHeight: .infinity, alignment: .top)
     .onTapGesture {
@@ -288,11 +347,11 @@ struct WindowColumns: Equatable {
 
   init() {}
 
-  init(cards: [PlanCard], now: Double) {
+  init(cards: [PlanCard], now: Double, displayMode: PlanLimitDisplayMode = .used) {
     let lines = cards.flatMap { $0.limits.cardSections(now: now).flatMap(\.lines) }
     var seen: Set<String> = []
     names = lines.map(\.name).filter { seen.insert($0).inserted }
-    share = lines.map { "\($0.window.reached ? 100 : $0.window.percent)%" }.max { $0.count < $1.count } ?? share
+    share = lines.map { $0.window.formattedPercent(in: displayMode) }.max { $0.count < $1.count } ?? share
   }
 }
 
@@ -308,6 +367,8 @@ struct PlanCardView: View {
   var fit = 0
   /// How wide its windows' columns are, the same on every card.
   var columns = WindowColumns()
+  /// Whether percentages and rings show the share used or the share left.
+  var displayMode = PlanLimitDisplayMode.used
   let spend: () -> Void
 
   private static let radius: CGFloat = 16
@@ -430,8 +491,11 @@ struct PlanCardView: View {
     let windows = sections.flatMap { $0.lines.map(\.window) }
     let many = windows.count > 3
     return HStack(alignment: .top, spacing: 8) {
-      PlanRings(windows: windows, size: 44, stroke: many ? 3.5 : 4.5, gap: many ? 2 : 2.5)
-        .opacity(card.state == .failed ? 0.45 : 1)
+      PlanRings(
+        windows: windows, size: 44, stroke: many ? 3.5 : 4.5, gap: many ? 2 : 2.5,
+        showRemaining: displayMode.showsRemaining
+      )
+      .opacity(card.state == .failed ? 0.45 : 1)
       // Where the lengths' names are long, as in Chinese, the resets are written smaller, and
       // where that is not enough they give way to the account's page, on every card alike. A
       // hidden copy says how far this card must give way, apart from how far the others make it.
@@ -530,7 +594,8 @@ struct PlanCardView: View {
   private func windowGrid(_ sections: [PlanCardSection], resets: CGFloat?) -> some View {
     Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 4, verticalSpacing: 4) {
       ForEach(sections.flatMap(\.lines), id: \.window.limit.window) { line in
-        WindowLine(name: line.name, window: line.window, now: now, resets: resets, columns: columns)
+        WindowLine(
+          name: line.name, window: line.window, now: now, resets: resets, columns: columns, displayMode: displayMode)
       }
     }
   }
@@ -710,6 +775,7 @@ private struct WindowLine: View {
   let now: Double
   let resets: CGFloat?
   let columns: WindowColumns
+  let displayMode: PlanLimitDisplayMode
 
   var body: some View {
     GridRow {
@@ -725,7 +791,7 @@ private struct WindowLine: View {
       .accessibilityHidden(true)
       ZStack(alignment: .trailing) {
         Text(verbatim: columns.share).hidden()
-        Text(verbatim: "\(window.reached ? 100 : window.percent)%")
+        Text(verbatim: window.formattedPercent(in: displayMode))
           .foregroundStyle(window.reached ? Palette.planBadText : Palette.ink)
       }
       .fontWeight(.semibold)
@@ -746,9 +812,10 @@ private struct WindowLine: View {
   }
 
   private var label: Text {
-    let percent = window.reached ? 100 : window.percent
-    guard let resetsAt = window.limit.resetsAt else { return Text("\(window.limit.windowName) \(percent)%") }
-    return Text("\(window.limit.windowName) \(percent)%, resets \(UsageFormat.reset(resetsAt))")
+    let percent = window.shownPercent(in: displayMode)
+    let resetsAt = window.limit.resetsAt.flatMap { window.limit.isStale(now: now) ? nil : $0 }
+    return Text(
+      verbatim: displayMode.accessibilityLabel(windowName: window.limit.windowName, percent: percent, resetsAt: resetsAt))
   }
 }
 

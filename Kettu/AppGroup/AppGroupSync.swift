@@ -3,6 +3,11 @@ import Observation
 import WidgetKit
 import os
 
+private nonisolated struct NextChangeGate: Sendable {
+  var continuation: CheckedContinuation<Void, Never>?
+  var triggered = false
+}
+
 extension AppModel {
   /// Keeps what the widgets and the share extension read in the app group's container in step with
   /// the hosts' lists, for as long as the app runs.
@@ -172,11 +177,40 @@ extension AppModel {
     }
   }
 
-  /// Returns once anything `read` touches changes. `Observations` would do, but Swift 6.3, which CI
-  /// builds with, crashes compiling it in this target.
+  /// Returns once anything `read` touches changes, or immediately if the calling task is cancelled.
+  /// Resumes asynchronously on the main actor so `willSet` observation callbacks never re-enter
+  /// callers mid-mutation. `Observations` would do, but Swift 6.3, which CI builds with, crashes
+  /// compiling it in this target.
   func nextChange(_ read: () -> Void) async {
-    await withCheckedContinuation { continuation in
-      withObservationTracking(read) { continuation.resume() }
+    guard !Task.isCancelled else { return }
+    let gate = OSAllocatedUnfairLock(initialState: NextChangeGate())
+    let trigger: @Sendable () -> Void = {
+      let pending = gate.withLock { state -> CheckedContinuation<Void, Never>? in
+        guard !state.triggered else { return nil }
+        state.triggered = true
+        defer { state.continuation = nil }
+        return state.continuation
+      }
+      guard let pending else { return }
+      Task { @MainActor in pending.resume() }
+    }
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        let alreadyTriggered = gate.withLock { state -> Bool in
+          if state.triggered { return true }
+          state.continuation = continuation
+          return false
+        }
+        if alreadyTriggered {
+          Task { @MainActor in continuation.resume() }
+          return
+        }
+        withObservationTracking(read) {
+          trigger()
+        }
+      }
+    } onCancel: {
+      trigger()
     }
   }
 

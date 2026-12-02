@@ -539,6 +539,48 @@ public struct CardGroup: Hashable, Sendable {
   public var windows: [CardWindow]
 }
 
+/// Whether plan limits display the share used or the share left, matching desktop's `usage.limits`.
+public enum PlanLimitDisplayMode: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
+  /// Shows the percentage used in each plan window (0% empty to 100% full).
+  case used
+  /// Shows the percentage left in each plan window (100% full to 0% empty).
+  case left
+
+  public var id: String { rawValue }
+
+  /// UserDefaults key for this device's plan-limit display mode.
+  public static let storageKey = "planLimitDisplayMode"
+
+  /// Resolves a stored raw value, falling back to `.used` when absent or unrecognized.
+  public static func resolve(_ rawValue: String?) -> PlanLimitDisplayMode {
+    rawValue.flatMap(Self.init(rawValue:)) ?? .used
+  }
+
+  /// Reads the stored mode from `defaults`, falling back to `.used` when absent or invalid.
+  public static func current(in defaults: UserDefaults = .standard) -> PlanLimitDisplayMode {
+    resolve(defaults.string(forKey: storageKey))
+  }
+
+  /// Whether rings and bars fill with the remaining share rather than the used share.
+  public var showsRemaining: Bool { self == .left }
+
+  /// Whole percentage (0...100) shown for a window's used percentage; used and left sum to 100.
+  public func shownPercent(usedPercent: Int, reached: Bool = false) -> Int {
+    let used = reached ? 100 : min(100, max(0, usedPercent))
+    return self == .left ? max(0, 100 - used) : used
+  }
+
+  /// Normalized fill fraction (0.0...1.0) drawn by rings and progress bars under this mode.
+  public func shownShare(usedPercent: Int, reached: Bool = false) -> Double {
+    Double(shownPercent(usedPercent: usedPercent, reached: reached)) / 100
+  }
+
+  /// Formatted whole percentage text (for example, `"72%"` or `"28%"`).
+  public func formattedPercent(usedPercent: Int, reached: Bool = false) -> String {
+    "\(shownPercent(usedPercent: usedPercent, reached: reached))%"
+  }
+}
+
 /// A window as a card shows it: its whole percentage, 0 once its reset has passed.
 public struct CardWindow: Hashable, Sendable {
   public var limit: PlanLimit
@@ -546,6 +588,21 @@ public struct CardWindow: Hashable, Sendable {
   public var level: PlanLimit.Level
   /// Used up: it shows when it comes back instead of its percentage.
   public var reached: Bool
+
+  /// Whole percentage (0...100) displayed for this window under `mode`.
+  public func shownPercent(in mode: PlanLimitDisplayMode) -> Int {
+    mode.shownPercent(usedPercent: percent, reached: reached)
+  }
+
+  /// Normalized fill fraction (0.0...1.0) drawn by rings and progress bars under `mode`.
+  public func shownShare(in mode: PlanLimitDisplayMode) -> Double {
+    mode.shownShare(usedPercent: percent, reached: reached)
+  }
+
+  /// Formatted whole percentage text (for example, `"72%"` or `"28%"`) under `mode`.
+  public func formattedPercent(in mode: PlanLimitDisplayMode) -> String {
+    mode.formattedPercent(usedPercent: percent, reached: reached)
+  }
 }
 
 extension [PlanLimit] {

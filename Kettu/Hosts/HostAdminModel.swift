@@ -7,7 +7,11 @@ import SwiftUI
 /// host's events, so a change made on any device of the owner's shows here at once.
 @Observable
 final class HostAdminModel {
-  private(set) var settings: HostSettings?
+  private(set) var settings: HostSettings? {
+    didSet {
+      if let settings { host?.setCloudEnabled(settings.cloudEnabled) }
+    }
+  }
   private(set) var remote: RemoteAccessStatus?
   private(set) var details: HostDetails?
   /// 追踪远程更新的全生命周期状态、点击瞬时态以及重启安装期间的断连重连和解。

@@ -35,6 +35,7 @@ struct YouView: View {
   @AppStorage(AppLock.unlockKey) private var faceID = false
   @AppStorage(RunningSendMode.storageKey) private var runningSendMode = RunningSendMode.queue
   @AppStorage("appearance") private var appearance = Appearance.system
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var planLimitDisplayMode = PlanLimitDisplayMode.used
   @State private var icon = AppIconChoice.current
   @State private var failure: SignInFailure?
   @State private var confirmingSignOut = false
@@ -104,9 +105,12 @@ struct YouView: View {
           NavigationLink(value: AppRoute.usage(hostId: nil)) {
             LabeledContent {
               TimelineView(.periodic(from: .now, by: 60)) { context in
-                if let fullest = YouUsage.fullest(app, now: context.date.timeIntervalSince1970 * 1000) {
+                if let fullest = YouUsage.fullest(
+                  app, now: context.date.timeIntervalSince1970 * 1000, mode: planLimitDisplayMode)
+                {
                   HStack(spacing: 5) {
-                    LimitRing(window: fullest.window, size: 15)
+                    LimitRing(
+                      window: fullest.window, size: 15, showRemaining: planLimitDisplayMode.showsRemaining)
                     Text(verbatim: fullest.line)
                   }
                 }
@@ -346,11 +350,13 @@ struct YouView: View {
 enum YouUsage {
   struct Fullest {
     var window: CardWindow
-    /// "72% of Claude Max's week".
+    /// "72% of Claude Max's week", or in left mode, "28% left of Claude Max's week".
     var line: String
   }
 
-  @MainActor static func fullest(_ app: AppModel, now: Double) -> Fullest? {
+  @MainActor static func fullest(
+    _ app: AppModel, now: Double, mode: PlanLimitDisplayMode = .used
+  ) -> Fullest? {
     let cards = PlanCard.cards(app.hosts, readings: app.planReadings).cards
     let week = 7 * 86_400_000.0
     func pick(_ window: (PlanCard) -> CardWindow?) -> (PlanCard, CardWindow)? {
@@ -361,12 +367,20 @@ enum YouUsage {
       let (card, window) = pick({ $0.limits.tightest(now: now, length: week) })
         ?? pick({ $0.limits.tightest(now: now) })
     else { return nil }
-    let share = UsageFormat.wholePercent(Double(window.reached ? 100 : window.percent))
+    let share = UsageFormat.wholePercent(Double(window.shownPercent(in: mode)))
     let plan = card.plan ?? card.name
-    let line =
-      window.limit.length == week
-      ? String(localized: "\(share) of \(plan)'s week")
-      : String(localized: "\(share) of \(plan)'s \(window.limit.windowName)")
+    let line: String
+    if mode == .left {
+      line =
+        window.limit.length == week
+        ? String(localized: "\(share) left of \(plan)'s week")
+        : String(localized: "\(share) left of \(plan)'s \(window.limit.windowName)")
+    } else {
+      line =
+        window.limit.length == week
+        ? String(localized: "\(share) of \(plan)'s week")
+        : String(localized: "\(share) of \(plan)'s \(window.limit.windowName)")
+    }
     return Fullest(window: window, line: line)
   }
 }

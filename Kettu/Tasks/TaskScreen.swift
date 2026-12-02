@@ -31,6 +31,7 @@ struct TaskScreen: View {
   @State private var stepOpened: StepOpened?
   @State private var panelSummary = PanelSummary()
   @State private var markedRead = false
+  @State private var keyboard = KeyboardInsetObserver()
 
   init(host: HostModel, taskId: String) {
     _model = State(initialValue: TaskPageModel(host: host, taskId: taskId))
@@ -192,39 +193,47 @@ struct TaskScreen: View {
           }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-          if open {
-            TaskDock(view: view, model: model, actions: actions) {
-              withAnimation(.snappy(duration: 0.3)) { docked = false }
+          VStack(spacing: 0) {
+            if open {
+              TaskDock(view: view, model: model, actions: actions) {
+                withAnimation(.snappy(duration: 0.3)) { docked = false }
+              }
+              .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            KeyboardInsetSpacer(observer: keyboard, fill: .clear)
           }
         }
       } else {
         TaskTimeline(view: view, model: model, actions: actions)
           .safeAreaInset(edge: .bottom, spacing: 0) {
-            Group {
-              if !needs.isEmpty {
-                TaskDock(view: view, model: model, actions: actions)
-              } else if view.status == .running {
-                TaskComposer(model: model, view: view)
-              } else {
-                TaskEndedBar(view: view, host: host)
+            VStack(spacing: 0) {
+              Group {
+                if !needs.isEmpty {
+                  TaskDock(view: view, model: model, actions: actions)
+                } else if view.status == .running {
+                  TaskComposer(model: model, view: view)
+                } else {
+                  TaskEndedBar(view: view, host: host)
+                }
               }
-            }
-            .background {
-              LinearGradient(
-                stops: [
-                  .init(color: Palette.app.opacity(0), location: 0),
-                  .init(color: Palette.app, location: 0.3),
-                ], startPoint: .top, endPoint: .bottom
-              )
-              .padding(.top, -24)
-              .ignoresSafeArea(edges: .bottom)
-              .allowsHitTesting(false)
+              .background {
+                LinearGradient(
+                  stops: [
+                    .init(color: Palette.app.opacity(0), location: 0),
+                    .init(color: Palette.app, location: 0.3),
+                  ], startPoint: .top, endPoint: .bottom
+                )
+                .padding(.top, -24)
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+              }
+              KeyboardInsetSpacer(observer: keyboard)
             }
           }
       }
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
     .safeAreaInset(edge: .top, spacing: 0) {
       TaskViewSwitch(chart: $chart).padding(.bottom, 8)
     }

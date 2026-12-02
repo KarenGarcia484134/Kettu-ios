@@ -21,7 +21,7 @@ struct SharingSettingsPage: View {
         }
         .formBareRow()
       } else if let status = admin.sharing {
-        kettu(status)
+        if host.cloudEnabled { kettu(status) }
         published(status)
         CloudflareSection(host: host, account: status.cloudflare)
       } else {
@@ -118,8 +118,10 @@ private struct PublishedPageRow: View {
 
   private var title: String { artifact?.title ?? page.shortURL }
 
-  /// Only the account that published a page can change it.
+  /// Only the account that published a page can change it, and pages on Kettu stay read-only
+  /// while the host has Kettu cloud turned off.
   private var changeable: Bool {
+    if page.target == .kettu && !host.cloudEnabled { return false }
     let owner = page.target == .kettu ? status.kettu.account != nil : status.cloudflare != nil
     return owner && !page.otherAccount
   }
@@ -191,6 +193,9 @@ private struct PublishedPageRow: View {
   private var whyNot: String {
     if page.target == .cloudflare {
       return String(localized: "Published with another Cloudflare account. Connect that account to change it.")
+    }
+    if !host.cloudEnabled {
+      return String(localized: "Kettu cloud is off on \(host.displayName), so pages on Kettu cannot be changed here.")
     }
     if status.kettu.account == nil {
       return String(localized: "Sign in to Kettu with the account that published it to change it.")

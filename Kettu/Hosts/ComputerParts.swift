@@ -138,6 +138,7 @@ extension LinkHeader where Before == EmptyView {
 /// columns so the bars line up down the list.
 struct UsageColumns: View {
   let window: CardWindow
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
 
   @ScaledMetric(relativeTo: .footnote) private var name: CGFloat = 17
   @ScaledMetric(relativeTo: .footnote) private var percent: CGFloat = 32
@@ -145,8 +146,8 @@ struct UsageColumns: View {
   var body: some View {
     HStack(spacing: 6) {
       Text(verbatim: window.limit.barName).foregroundStyle(Palette.ink3).frame(width: name, alignment: .leading)
-      LimitBar(share: Double(window.percent) / 100, level: window.level, height: 5).frame(width: 38)
-      Text(verbatim: "\(window.percent)%").fontWeight(.medium).foregroundStyle(Palette.ink)
+      LimitBar(share: window.shownShare(in: displayMode), level: window.level, height: 5).frame(width: 38)
+      Text(verbatim: window.formattedPercent(in: displayMode)).fontWeight(.medium).foregroundStyle(Palette.ink)
         .frame(width: percent, alignment: .trailing)
     }
     .font(Typography.scaled(13, relativeTo: .footnote))
@@ -154,7 +155,10 @@ struct UsageColumns: View {
     .lineLimit(1)
     .fixedSize()
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text("\(window.limit.barName) \(window.percent)%"))
+    .accessibilityLabel(
+      Text(
+        verbatim: displayMode.accessibilityLabel(
+          windowName: window.limit.windowName, percent: window.shownPercent(in: displayMode))))
   }
 }
 

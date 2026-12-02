@@ -221,10 +221,11 @@ public final class SessionScreens {
     let channel = client.channel
     let reopening = Task<[String: Result<SessionSnapshot, any Error>], Never> { @MainActor [weak self] in
       for request in previous { _ = await request.result }
+      guard let self, self.connectionEpoch == epoch else { return [:] }
       let results = calls.isEmpty ? [] : await channel.requests(calls)
-      return self?.finishReconnected(
+      return self.finishReconnected(
         watchIds: watchIds, results: results, previouslyWatched: previouslyWatched,
-        epoch: epoch, syncEpoch: syncEpoch) ?? [:]
+        epoch: epoch, syncEpoch: syncEpoch)
     }
     for sessionId in watchIds { chain(sessionId, Task<Void, any Error> { _ = await reopening.value }) }
     for case .show(let sessionIds) in requests { show(sessionIds) }

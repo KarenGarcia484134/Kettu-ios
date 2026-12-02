@@ -294,6 +294,7 @@ private struct UsageHello: View {
   let model: UsagePageModel
   let hosts: [HostModel]
   let cards: [PlanCard]
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
 
   var body: some View {
     let totals = hosts.compactMap { model.todayTotal($0.id) }
@@ -303,9 +304,16 @@ private struct UsageHello: View {
         if let fullest = fullest(now: context.date.timeIntervalSince1970 * 1000) {
           HStack(spacing: 5) {
             AgentMark(fullest.card.agentId, size: 16)
-            Text("\(fullest.title) is at").lineLimit(1)
-            LimitRing(window: fullest.window, size: 15)
-            Text(fullest.window.limit.sentence(fullest.window.reached ? 100 : fullest.window.percent))
+            Group {
+              if displayMode == .left {
+                Text(LocalizedStringResource("Plan limit hello left", defaultValue: "\(fullest.title) has"))
+              } else {
+                Text("\(fullest.title) is at")
+              }
+            }
+            .lineLimit(1)
+            LimitRing(window: fullest.window, size: 15, showRemaining: displayMode.showsRemaining)
+            Text(fullest.window.limit.sentence(fullest.window.shownPercent(in: displayMode), mode: displayMode))
               .fontWeight(.medium)
               .foregroundStyle(Palette.ink)
               .fixedSize()

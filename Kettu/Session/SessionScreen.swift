@@ -50,6 +50,8 @@ struct SessionScreen: View {
   @State private var followPace = FollowPace()
   /// The bottom area's height: the composer, the dock, the reply box or the queue.
   @State private var bottomHeight: CGFloat = 0
+  /// Tracks docked keyboard overlap explicitly so dismissed keyboards never leave a stale bottom gap.
+  @State private var keyboard = KeyboardInsetObserver()
   /// The latest entry is more than 120 pt below the screen, where the jump button shows. Kept as a
   /// flag so scrolling redraws the screen only when it flips.
   @State private var farFromEnd = false
@@ -339,12 +341,13 @@ struct SessionScreen: View {
       track.reset()
       outlineOpen = false
       outlineHeld = false
+      keyboard.reconcileNow()
     }
     .onChange(of: menu) { if menu == nil { menuPullRequests = false } }
     .overlay(alignment: .bottom) {
       if let toast {
         MarketToastView(toast: toast) { self.toast = nil }
-          .padding(.bottom, bottomHeight + 8)
+          .modifier(KeyboardBottomPadding(observer: keyboard, base: bottomHeight + 8))
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
@@ -353,11 +356,13 @@ struct SessionScreen: View {
     .overlay(alignment: .bottom) {
       if let failure = model.actionFailure {
         FailurePop(failure: failure) { model.actionFailure = nil }
-          .padding(.bottom, bottomHeight + 8)
+          .modifier(KeyboardBottomPadding(observer: keyboard, base: bottomHeight + 8))
           .transition(.opacity.combined(with: .move(edge: .bottom)))
       }
     }
     .animation(.easeOut(duration: 0.2), value: model.actionFailure)
+    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
     .sheet(item: $removingWorktree) { summary in
       RemoveWorktreeSheet(host: model.host, summary: summary) { toast = MarketToast(text: $0, ok: true) }
     }
@@ -490,9 +495,10 @@ struct SessionScreen: View {
       app.open(.session(SessionRef(hostId: model.host.id, sessionId: forkedId)))
     }
     .background {
-      WindowPresence(model: model) { inWindow in
+      WindowPresence(app: app, screen: screen, model: model) { inWindow in
         if inWindow {
           app.sessionFocused(screen, ref: ref)
+          keyboard.scheduleReconcile()
           Task { await model.appear(screen) }
         } else {
           menu = nil
@@ -647,7 +653,10 @@ struct SessionScreen: View {
         track.setScrolling(phase == .interacting || phase == .decelerating)
         if phase == .interacting && planOpen { closePlan() }
         scrollState.phase = phase
-        if phase == .idle && wantsEarlier { drawEarlier() }
+        if phase == .idle {
+          keyboard.reconcileIfNeeded()
+          if wantsEarlier { drawEarlier() }
+        }
       }
       #if DEBUG
         // The scroll bench moves the list as a finger would, so following lets go of the end.
@@ -700,6 +709,12 @@ struct SessionScreen: View {
         guard following else { return }
         // On the next turn, once the list has the new inset.
         Task { proxy.scrollTo(ConversationEnd.id, anchor: .bottom) }
+      }
+      .background {
+        KeyboardShowFollow(observer: keyboard) {
+          guard following, !scrollState.dragging else { return }
+          Task { proxy.scrollTo(ConversationEnd.id, anchor: .bottom) }
+        }
       }
       .overlay(alignment: .bottom) {
         Group {
@@ -813,52 +828,55 @@ struct SessionScreen: View {
     .animation(.easeOut(duration: 0.2), value: plan == nil)
     .overlay(alignment: .top) { planList }
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      Group {
-        // A sub-agent takes no messages; its requests are answered on their cards.
-        if thread.session.origin == .subagent {
-          SubagentBar(model: model, session: thread.session)
-        } else if model.host.isArchived(model.id) {
-          ArchivedBar(model: model)
-        } else if let summary, summary.worktree?.state == "gone" {
-          WorktreeGoneBar(model: model, summary: summary)
-        } else if thread.session.status == .authRequired {
-          SignInNeededCard(model: model, agentId: thread.session.agentId)
-        } else if !model.host.state.isConnected && model.host.signal == .offline {
-          AwayBar(host: model.host, since: model.host.cachedAt ?? model.cachedAt)
-        } else if thread.session.heldOutside == true {
-          HeldOutsideBar()
-        } else if let request = model.dockRequest, !model.replyingInstead {
-          dock(request)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
-        } else if let botApprovalDock {
-          botApprovalDock
-            .transition(.move(edge: .bottom).combined(with: .opacity))
-        } else {
-          ComposerArea(model: model, session: thread.session, botContext: botHeader)
+      VStack(spacing: 0) {
+        Group {
+          // A sub-agent takes no messages; its requests are answered on their cards.
+          if thread.session.origin == .subagent {
+            SubagentBar(model: model, session: thread.session)
+          } else if model.host.isArchived(model.id) {
+            ArchivedBar(model: model)
+          } else if let summary, summary.worktree?.state == "gone" {
+            WorktreeGoneBar(model: model, summary: summary)
+          } else if thread.session.status == .authRequired {
+            SignInNeededCard(model: model, agentId: thread.session.agentId)
+          } else if !model.host.state.isConnected && model.host.signal == .offline {
+            AwayBar(host: model.host, since: model.host.cachedAt ?? model.cachedAt)
+          } else if thread.session.heldOutside == true {
+            HeldOutsideBar()
+          } else if let request = model.dockRequest, !model.replyingInstead {
+            dock(request)
+              .transition(.move(edge: .bottom).combined(with: .opacity))
+          } else if let botApprovalDock {
+            botApprovalDock
+              .transition(.move(edge: .bottom).combined(with: .opacity))
+          } else {
+            ComposerArea(model: model, session: thread.session, botContext: botHeader)
+          }
         }
-      }
-      .animation(.easeOut(duration: 0.22), value: model.dockRequest?.id)
-      .animation(.easeOut(duration: 0.22), value: model.replyingInstead)
-      .onChange(of: model.dockRequests.map(\.id)) { old, new in
-        // A new request brings the dock back over a reply being written.
-        if new.contains(where: { !old.contains($0) }) { model.replyingInstead = false }
-      }
-      .onGeometryChange(for: CGFloat.self) {
-        $0.size.height
-      } action: {
-        if abs(bottomHeight - $0) > 0.5 { bottomHeight = $0 }
-      }
-      // The thread fades out behind the composer, so nothing shows beside or below it.
-      .background {
-        LinearGradient(
-          stops: [
-            .init(color: Palette.app.opacity(0), location: 0),
-            .init(color: Palette.app, location: 0.3),
-          ], startPoint: .top, endPoint: .bottom
-        )
-        .padding(.top, -24)
-        .ignoresSafeArea(edges: .bottom)
-        .allowsHitTesting(false)
+        .animation(.easeOut(duration: 0.22), value: model.dockRequest?.id)
+        .animation(.easeOut(duration: 0.22), value: model.replyingInstead)
+        .onChange(of: model.dockRequests.map(\.id)) { old, new in
+          // A new request brings the dock back over a reply being written.
+          if new.contains(where: { !old.contains($0) }) { model.replyingInstead = false }
+        }
+        .onGeometryChange(for: CGFloat.self) {
+          $0.size.height
+        } action: {
+          if abs(bottomHeight - $0) > 0.5 { bottomHeight = $0 }
+        }
+        // The thread fades out behind the composer, so nothing shows beside or below it.
+        .background {
+          LinearGradient(
+            stops: [
+              .init(color: Palette.app.opacity(0), location: 0),
+              .init(color: Palette.app, location: 0.3),
+            ], startPoint: .top, endPoint: .bottom
+          )
+          .padding(.top, -24)
+          .ignoresSafeArea(edges: .bottom)
+          .allowsHitTesting(false)
+        }
+        KeyboardInsetSpacer(observer: keyboard)
       }
     }
   }
@@ -1629,47 +1647,85 @@ private struct DeleteFromTitle: ViewModifier {
 /// front or under a screen pushed over it, it holds the session's thread, so going back finds the
 /// thread where it was left.
 private struct WindowPresence: UIViewRepresentable {
+  let app: AppModel
+  let screen: UUID
   let model: SessionModel
   let changed: (Bool) -> Void
 
   func makeUIView(context: Context) -> PresenceView {
     let view = PresenceView()
     view.isUserInteractionEnabled = false
+    view.app = app
+    view.screen = screen
     view.changed = changed
     view.hold(model)
     return view
   }
 
   func updateUIView(_ view: PresenceView, context: Context) {
+    view.app = app
+    view.screen = screen
     view.changed = changed
     view.hold(model)
   }
 
   final class PresenceView: UIView {
+    weak var app: AppModel?
+    var screen: UUID?
     var changed: ((Bool) -> Void)?
     private var inWindow = false
+    private var reportedInWindow = false
+    private var pendingVisibility: Task<Void, Never>?
     private var held: SessionModel?
 
     func hold(_ model: SessionModel) {
       guard held !== model else { return }
-      held?.screenGone()
+      let previous = held
       held = model
       model.screenMade()
+      if let previous {
+        Task { @MainActor in previous.screenGone() }
+      }
     }
 
     isolated deinit {
-      if inWindow {
-        inWindow = false
-        changed?(false)
+      pendingVisibility?.cancel()
+      pendingVisibility = nil
+      // Perform teardown asynchronously with Sendable references so deallocation never touches
+      // SwiftUI `@State` or triggers re-entrant AttributeGraph updates.
+      if reportedInWindow {
+        reportedInWindow = false
+        let app = app
+        let screen = screen
+        let model = held
+        Task { @MainActor in
+          if let screen {
+            app?.sessionUnfocused(screen)
+            model?.disappear(screen)
+          }
+          AudioPlayback.shared.stop()
+        }
       }
-      held?.screenGone()
+      if let previous = held {
+        held = nil
+        Task { @MainActor in previous.screenGone() }
+      }
     }
 
     override func didMoveToWindow() {
       super.didMoveToWindow()
-      guard (window != nil) != inWindow else { return }
-      inWindow = window != nil
-      changed?(inWindow)
+      let next = window != nil
+      guard next != inWindow else { return }
+      inWindow = next
+      pendingVisibility?.cancel()
+      // Defer state mutations out of UIKit's window-transition and SwiftUI's UpdateCycle pass
+      // to avoid re-entrant AttributeGraph updates during rapid session switches.
+      pendingVisibility = Task { @MainActor [weak self] in
+        guard let self, !Task.isCancelled else { return }
+        guard self.inWindow == next, self.reportedInWindow != next else { return }
+        self.reportedInWindow = next
+        self.changed?(next)
+      }
     }
   }
 }

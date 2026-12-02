@@ -198,6 +198,18 @@ final class AccountModel {
     await core.signOut()
   }
 
+  /// Stable installation identifier persisted in UserDefaults so re-sign-ins replace this device's entry.
+  nonisolated private static let deviceIdKey = "accountDeviceId"
+
+  private static var deviceId: String {
+    if let existing = AccountClientInfo.normalizedDeviceId(UserDefaults.standard.string(forKey: deviceIdKey)) {
+      return existing
+    }
+    let created = UUID().uuidString.lowercased()
+    UserDefaults.standard.set(created, forKey: deviceIdKey)
+    return created
+  }
+
   /// How the account page lists this device.
   private static var client: AccountClientInfo {
     let device = UIDevice.current
@@ -208,7 +220,8 @@ final class AccountModel {
     #endif
     return AccountClientInfo(
       name: device.model, os: device.canonicalPlatform, arch: arch,
-      version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+      version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+      deviceId: deviceId)
   }
 
   /// The language the website's pages and the plan's name come in, as the app shows its own.

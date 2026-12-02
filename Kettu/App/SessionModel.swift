@@ -117,7 +117,7 @@ final class SessionModel {
   var replyingInstead = false
   /// Asks the composer to take the keyboard, with the caret at the end; it clears it once done.
   var focusComposer = false
-  /// Session info's sheet, opened from the tray's context ring or the title menu.
+  /// Session info's sheet, opened from the tray's place/status items or the title menu.
   var infoOpen = false
   /// The side chat's sheet.
   var sideChatOpen = false
@@ -206,6 +206,8 @@ final class SessionModel {
   @ObservationIgnored private var awaitingSnapshot = false
   /// The snapshot being read, which another ask for one waits for.
   @ObservationIgnored private var opening: Task<Bool, Never>?
+  /// Monotonic counter invalidating superseded snapshot loads across rapid session switches and reconnects.
+  @ObservationIgnored private var readGeneration = 0
   /// The thread missed patches while no screen showed it, so it is read again before it is shown,
   /// and patches meanwhile are dropped.
   @ObservationIgnored private var needsRead = false
@@ -495,9 +497,9 @@ final class SessionModel {
   }
 
   func screenGone() {
-    screensAlive -= 1
+    screensAlive = max(0, screensAlive - 1)
     // After the update that let the screen go.
-    if screensAlive == 0 { Task { [weak self] in self?.host.releaseThreads() } }
+    if screensAlive == 0 { host.scheduleReleaseThreads() }
   }
 
   /// Lets the thread go, and the rows made of it, while no screen holds the session and the host
@@ -522,6 +524,7 @@ final class SessionModel {
 
   /// Drops the conversation, which the host no longer lets this device see.
   func forget(because reason: ClosingReason) {
+    cancelOpening()
     thread = nil
     threadChanged(.whole)
     cachedAt = nil
@@ -531,6 +534,14 @@ final class SessionModel {
     failure = reason.notice
   }
 
+  /// Cancels any in-flight snapshot read and invalidates its generation so stale responses are ignored.
+  func cancelOpening() {
+    readGeneration += 1
+    opening?.cancel()
+    opening = nil
+    awaitingSnapshot = false
+  }
+
   /// Watches and opens the session in one round trip, the watch first, so no batch after the
   /// snapshot is missed; earlier ones are dropped by seq. A thread kept from an earlier visit stays
   /// on screen meanwhile, though the batches that come now may be ahead of it. A thread still live
@@ -538,6 +549,7 @@ final class SessionModel {
   func load() async {
     if let opening {
       if await opening.value { return }
+      guard !Task.isCancelled else { return }
     } else if thread != nil, cachedAt == nil, !awaitingSnapshot, !needsRead, host.screens.isWatched(id) {
       return
     }
@@ -557,7 +569,10 @@ final class SessionModel {
   /// its way, as when a reconnect and the screen ask together, is waited for instead of asking
   /// again: its batches are checked by seq like any other.
   func open() async {
-    if let opening, await opening.value { return }
+    if let opening {
+      if await opening.value { return }
+      guard !Task.isCancelled else { return }
+    }
     await read { model in try await model.host.client.open(model.id) }
   }
 
@@ -574,33 +589,50 @@ final class SessionModel {
       await load()
       return
     }
-    if let opening, await opening.value { return }
+    if let opening {
+      if await opening.value { return }
+      guard !Task.isCancelled else { return }
+    }
     await read { _ in try snapshot.get() }
   }
 
   private func read(_ snapshot: @escaping (SessionModel) async throws -> SessionSnapshot?) async {
+    readGeneration += 1
+    let generation = readGeneration
+    opening?.cancel()
     awaitingSnapshot = true
-    let read = Task { await readSnapshot(snapshot) }
-    opening = read
-    _ = await read.value
-    if opening == read { opening = nil }
+    let task = Task { [weak self] in
+      guard let self else { return false }
+      return await self.readSnapshot(snapshot, generation: generation)
+    }
+    opening = task
+    _ = await task.value
+    if readGeneration == generation { opening = nil }
   }
 
   /// Whether a snapshot replaced the thread; nil from `read` means no screen shows the session any
   /// more, so it was not read.
-  private func readSnapshot(_ read: (SessionModel) async throws -> SessionSnapshot?) async -> Bool {
-    defer { awaitingSnapshot = false }
+  private func readSnapshot(
+    _ read: (SessionModel) async throws -> SessionSnapshot?, generation: Int
+  ) async -> Bool {
+    defer {
+      if readGeneration == generation { awaitingSnapshot = false }
+    }
     do {
       guard let snapshot = try await read(self) else {
+        guard !Task.isCancelled, readGeneration == generation else { return false }
         needsRead = true
         early = []
         return false
       }
+      guard !Task.isCancelled, readGeneration == generation else { return false }
       var thread = try await ThreadState.reading(snapshot)
+      guard !Task.isCancelled, readGeneration == generation else { return false }
       let held = early
       early = []
       seq = try thread.apply(held, after: snapshot.seq, partial: snapshot.older != nil)
-      // 快照到达后核对挂起中的乐观发送气泡：已被主机收录的自动去重结算，未收录的保持在末尾
+      // Reconcile pending optimistic bubbles against the authoritative snapshot so echoed messages
+      // settle cleanly without duplicates while unsent ones stay at the tail.
       optimisticSends.reconcileSnapshot(&thread, ownDeviceId: ownDeviceId)
       self.thread = thread
       threadChanged(.whole)
@@ -612,10 +644,14 @@ final class SessionModel {
       failure = nil
       host.saveThread(of: self)
       return true
+    } catch is CancellationError {
+      return false
     } catch is PatchGap {
+      guard !Task.isCancelled, readGeneration == generation else { return false }
       // A batch the host merged across the snapshot: start again from another one.
-      Task { await load() }
+      Task { [weak self] in await self?.load() }
     } catch {
+      guard !Task.isCancelled, readGeneration == generation else { return false }
       if needsRead { early = [] }
       if let words = host.words(for: error) { failure = words }
     }
@@ -680,7 +716,7 @@ final class SessionModel {
     }
     if needsRead { return }
     // A thread that is not live waits for the snapshot that replaces it, as no thread does.
-    guard thread != nil, cachedAt == nil else {
+    guard var current = thread, cachedAt == nil else {
       early.append(contentsOf: batches)
       return
     }
@@ -688,9 +724,11 @@ final class SessionModel {
     let interval = Signposts.session.beginInterval("Apply patches", id: Signposts.session.makeSignpostID())
     defer { Signposts.session.endInterval("Apply patches", interval) }
     do {
-      // 原地应用增量补丁并无感结算/原位替换匹配的乐观发送气泡，避免重复气泡与界面闪烁。
+      // Apply incremental patches onto a local copy before publishing so a throwing patch never
+      // leaves partial state behind and avoids force-unwrapping `thread`.
       let result = try optimisticSends.apply(
-        batches, after: seq, partial: older != nil, ownDeviceId: ownDeviceId, to: &thread!)
+        batches, after: seq, partial: older != nil, ownDeviceId: ownDeviceId, to: &current)
+      thread = current
       seq = result.lastSeq
       threadChanged(result.structural ? .whole : .entries(result.touchedIds))
       host.saveThread(of: self)
@@ -698,7 +736,7 @@ final class SessionModel {
       // A gap, as when something was dropped on the way, or a patch that does not apply: the
       // thread stays on screen until a snapshot replaces it.
       awaitingSnapshot = true
-      Task { await load() }
+      Task { [weak self] in await self?.load() }
     }
   }
 

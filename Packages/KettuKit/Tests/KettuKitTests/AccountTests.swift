@@ -27,6 +27,10 @@ final class FakeAccountService: Sendable {
     var lastForm: [String: String] = [:]
     /// Problem reports sent, each part of the form by its name.
     var reports: [[String: Data]] = []
+    /// Metadata patches received on `PATCH /api/v1/me/clients/current`.
+    var patches: [JSONValue] = []
+    /// Optional status code override for `PATCH /api/v1/me/clients/current`.
+    var patchStatus: Int = 200
   }
 
   let state = Mutex(State())
@@ -52,8 +56,9 @@ final class FakeAccountService: Sendable {
 
   private func answer(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
     let path = request.url!.path()
-    let multipart = request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/") == true
-    let form = multipart ? [:] : Self.query(String(decoding: request.httpBody ?? Data(), as: UTF8.self))
+    let contentType = request.value(forHTTPHeaderField: "Content-Type") ?? ""
+    let isForm = contentType.hasPrefix("application/x-www-form-urlencoded")
+    let form = isForm ? Self.query(String(decoding: request.httpBody ?? Data(), as: UTF8.self)) : [:]
     let (status, body) = state.withLock { state -> (Int, String) in
       state.lastForm = form
       switch path {
@@ -62,6 +67,15 @@ final class FakeAccountService: Sendable {
         state.revokes.append(form["token"] ?? "")
         if let family = state.refreshTokens[form["token"] ?? ""]?.family { state.revoked[family] = "signed_out" }
         return (200, "")
+      case "/api/v1/me/clients/current" where request.httpMethod == "PATCH":
+        guard bearer(request, state) != nil else { return Self.invalidToken }
+        if state.patchStatus != 200 {
+          return (state.patchStatus, #"{"error":"not_found","message":"Not supported."}"#)
+        }
+        if let body = request.httpBody, let parsed = try? JSONDecoder().decode(JSONValue.self, from: body) {
+          state.patches.append(parsed)
+        }
+        return (200, #"{"client":{"id":"family-1","kind":"ios","name":"iPhone","os":"iOS 26.1","current":true}}"#)
       case "/api/v1/me/clients":
         guard let family = bearer(request, state) else { return Self.invalidToken }
         let own = #"{"id":"family-\#(family)","kind":"ios","name":"iPhone","os":"iOS 26.1","current":true}"#
@@ -419,5 +433,52 @@ private struct AccountSetup {
     #expect(AccountService.base(from: "https://www.kettu.sh")?.absoluteString == "https://www.kettu.sh")
     #expect(AccountService.base(from: "ftp://example.com") == nil)
     #expect(AccountService.base(from: "http://localhost:47870/?x=1") == nil)
+  }
+
+  @Test func sendsDeviceIdInSignInAndSyncsCurrentClientMetadataOncePerGeneration() async throws {
+    let deviceId = "ios-install-uuid-0123456789ab"
+    let setup = AccountSetup()
+    let info = AccountClientInfo(
+      name: "iPhone", os: "iOS 26.5.1", arch: "arm64", version: "0.0.11", deviceId: deviceId)
+    let account = KettuAccount(
+      service: setup.service.service, store: AccountStore(store: setup.secrets), client: info, language: { "en" })
+
+    let opened = Mutex<URL?>(nil)
+    _ = await account.signIn { url in
+      opened.withLock { $0 = url }
+      return setup.service.approve(url)
+    }
+    let url = try #require(opened.withLock { $0 })
+    let query = FakeAccountService.query(url.query ?? "")
+    let parsedInfo = try JSONDecoder().decode([String: String].self, from: Data((query["client_info"] ?? "").utf8))
+    #expect(parsedInfo["device_id"] == deviceId)
+    #expect(parsedInfo["version"] == "0.0.11")
+
+    // Invalid device ids are dropped rather than sent.
+    let badInfo = AccountClientInfo(
+      name: "iPhone", os: "iOS 26.5.1", arch: "arm64", version: "0.0.11", deviceId: "short")
+    #expect(badInfo.deviceId == nil)
+
+    // check() syncs current client metadata once and deduplicates repeated checks in the same generation.
+    _ = await account.check()
+    _ = await account.check()
+    let patches = setup.service.state.withLock { $0.patches }
+    #expect(patches.count == 1)
+    #expect(patches.first?["name"]?.stringValue == "iPhone")
+    #expect(patches.first?["version"]?.stringValue == "0.0.11")
+    #expect(patches.first?["os"]?.stringValue == "iOS 26.5.1")
+    #expect(patches.first?["arch"]?.stringValue == "arm64")
+    #expect(patches.first?["deviceId"]?.stringValue == deviceId)
+  }
+
+  @Test func degradesQuietlyWhenMetadataPatchIsUnsupported() async throws {
+    let setup = AccountSetup()
+    setup.service.state.withLock { $0.patchStatus = 404 }
+    let account = await setup.signedIn()
+    let status = await account.check()
+    #expect(status.account != nil)
+    // Repeating check does not sign the user out or fail.
+    let again = await account.check()
+    #expect(again.account != nil)
   }
 }
