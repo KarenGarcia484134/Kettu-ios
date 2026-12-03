@@ -1,0 +1,168 @@
+name: Build Unsigned IPA (Sideloadly)
+
+on:
+  push:
+    branches:
+      - ext/quosparr
+    paths-ignore:
+      - 'README*.md'
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      skip_tests:
+        description: 'Skip KettuKit unit tests before building'
+        required: false
+        type: boolean
+        default: false
+      publish_release:
+        description: 'Update rolling GitHub Release (sideloadly-latest) with built IPAs'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    name: Build Unsigned IPA
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Show toolchain
+        run: xcodebuild -version && swift --version
+
+      - name: Resolve version and build number
+        id: meta
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/.*MARKETING_VERSION = \([^;]*\);/\1/p' Kettu.xcodeproj/project.pbxproj | head -n 1)
+          if [ -z "$version" ]; then
+            echo "::error::Could not determine MARKETING_VERSION"
+            exit 1
+          fi
+          build="${GITHUB_RUN_NUMBER}"
+          short_sha=$(git rev-parse --short HEAD)
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "build=${build}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "Building Kettu iOS ${version} (${build}) @ ${short_sha}"
+
+      - name: Test KettuKit
+        if: ${{ !inputs.skip_tests }}
+        run: swift test --package-path Packages/KettuKit --no-parallel
+
+      # SwiftTerm ships a Metal shader, and Xcode 26+ installs the Metal toolchain separately.
+      - name: Install Metal toolchain
+        run: >-
+          xcodebuild -showComponent MetalToolchain | grep -q 'Status: installed'
+          || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Archive unsigned Release app
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD: ${{ steps.meta.outputs.build }}
+        run: |
+          set -euo pipefail
+          archive_path="$RUNNER_TEMP/Kettu.xcarchive"
+          xcodebuild \
+            -project Kettu.xcodeproj \
+            -scheme Kettu \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$archive_path" \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD" \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            archive
+
+          test -d "$archive_path/Products/Applications/Kettu.app"
+
+      - name: Package IPAs (Sideloadly + Full)
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD: ${{ steps.meta.outputs.build }}
+        run: |
+          set -euo pipefail
+          src_app="$RUNNER_TEMP/Kettu.xcarchive/Products/Applications/Kettu.app"
+          out_dir="$RUNNER_TEMP/ipa-out"
+          mkdir -p "$out_dir"
+
+          package_ipa() {
+            local stage_name="$1"
+            local out_name="$2"
+            local strip_plugins="$3"
+            local stage_dir="$RUNNER_TEMP/stage-${stage_name}"
+            rm -rf "$stage_dir"
+            mkdir -p "$stage_dir/Payload"
+            ditto "$src_app" "$stage_dir/Payload/Kettu.app"
+
+            find "$stage_dir/Payload/Kettu.app" -name '_CodeSignature' -type d -exec rm -rf {} +
+            find "$stage_dir/Payload/Kettu.app" -name 'embedded.mobileprovision' -type f -delete
+
+            if [ "$strip_plugins" = "1" ]; then
+              rm -rf "$stage_dir/Payload/Kettu.app/PlugIns"
+            fi
+
+            (cd "$stage_dir" && zip -qry "$out_dir/$out_name" Payload)
+            ls -lh "$out_dir/$out_name"
+          }
+
+          # Free Apple ID Sideloadly friendly (strips 3 app extensions to stay within 3 App ID limit)
+          package_ipa "sideloadly" "Kettu-quosparr-sideloadly.ipa" "1"
+          # Full bundle with Widgets, Share, and Notifications extensions (paid dev cert / TrollStore)
+          package_ipa "full" "Kettu-quosparr-full.ipa" "0"
+
+          echo "IPA_DIR=${out_dir}" >> "$GITHUB_ENV"
+
+      - name: Upload IPA artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kettu-ios-ipa-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.build }}-${{ steps.meta.outputs.short_sha }}
+          path: ${{ env.IPA_DIR }}/*.ipa
+          retention-days: 30
+
+      - name: Publish rolling release (sideloadly-latest)
+        if: ${{ github.event_name == 'push' || inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD: ${{ steps.meta.outputs.build }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          tag="sideloadly-latest"
+          title="Kettu iOS ${VERSION} (${BUILD}) - Unsigned IPA"
+          notes="Unsigned IPAs built from \`${GITHUB_REF_NAME}\` @ \`${SHORT_SHA}\` (v${VERSION}+${BUILD}).
+
+          - \`Kettu-quosparr-sideloadly.ipa\`: Stripped app extensions (Widgets/Share/Notifications) for free Apple ID signing in Sideloadly.
+          - \`Kettu-quosparr-full.ipa\`: Full bundle with all extensions (for paid developer accounts or TrollStore)."
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            git tag -f "$tag" "$GITHUB_SHA"
+            git push -f origin "refs/tags/${tag}"
+            gh release upload "$tag" "${IPA_DIR}/Kettu-quosparr-sideloadly.ipa" "${IPA_DIR}/Kettu-quosparr-full.ipa" --clobber
+            gh release edit "$tag" --title "$title" --notes "$notes"
+          else
+            gh release create "$tag" \
+              "${IPA_DIR}/Kettu-quosparr-sideloadly.ipa" \
+              "${IPA_DIR}/Kettu-quosparr-full.ipa" \
+              --title "$title" \
+              --notes "$notes" \
+              --target "$GITHUB_SHA" \
+              --prerelease
+          fi
