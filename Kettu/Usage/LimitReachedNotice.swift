@@ -12,11 +12,16 @@ struct LimitReachedNotice: View {
   /// The used-up window that holds back the session's model, if one is.
   static func limit(_ model: SessionModel, _ session: SessionView) -> PlanLimit? {
     let now = Date.now.timeIntervalSince1970 * 1000
-    let option = session.config.first { $0.category == .model }
+    let option =
+      model.config.first { $0.category == .model }
+      ?? session.config.first { $0.category == .model }
+      ?? ConfigOption.modelOption(nil, value: model.summary?.model)
     let agent = model.host.agents.first { $0.id == session.agentId }
-    return agent.map(model.host.planLimits)?.holding(option).first {
-      $0.isReached(now: now) || ($0.state == .reached && $0.resetsAt == nil)
-    }
+    let reached =
+      agent.map(model.host.planLimits)?.holding(option).filter {
+        $0.isReached(now: now) || ($0.state == .reached && $0.resetsAt == nil)
+      } ?? []
+    return reached.max { ($0.resetsAt ?? .infinity) < ($1.resetsAt ?? .infinity) }
   }
 
   var body: some View {

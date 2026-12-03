@@ -188,8 +188,8 @@ struct StepPickSheet<Footer: View>: View {
     }) {
       return String(localized: "It doesn't review its own work")
     }
-    var option = options(agent.id)?.modelOption
-    if let model { option?.value = .string(model) }
+    let baseOption = options(agent.id)?.modelOption
+    let option = model.flatMap { ConfigOption.modelOption(baseOption, value: $0) } ?? baseOption
     let now = Date.now.timeIntervalSince1970 * 1000
     guard let window = host.planLimits(of: agent).holding(option).tightest(now: now), window.reached else { return nil }
     let until = window.limit.resetsAt.map(UsageFormat.reset) ?? ""

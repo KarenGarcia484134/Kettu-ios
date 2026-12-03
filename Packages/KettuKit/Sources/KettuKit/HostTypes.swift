@@ -245,6 +245,27 @@ public struct PlanLimit: Codable, Hashable, Sendable {
   public var resetsAt: Double?
   public var state: State
   public var observedAt: Double
+  /// The models a group window counts, by the names the agent reports; nil for whole-plan windows
+  /// or older hosts that do not send it.
+  public var models: [String]?
+
+  public init(
+    window: String,
+    label: String,
+    usedPercent: Double?,
+    resetsAt: Double?,
+    state: State,
+    observedAt: Double,
+    models: [String]? = nil
+  ) {
+    self.window = window
+    self.label = label
+    self.usedPercent = usedPercent
+    self.resetsAt = resetsAt
+    self.state = state
+    self.observedAt = observedAt
+    self.models = models
+  }
 }
 
 /// Money left with a model provider, in its own currency.

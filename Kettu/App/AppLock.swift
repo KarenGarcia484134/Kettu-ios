@@ -111,6 +111,11 @@ final class AppLock {
     case failed(String)
   }
 
+  /// The biometry currently configured on this device.
+  static var biometry: LABiometryType {
+    LAContext().biometryKindNow
+  }
+
   static func confirm(reason: String) async -> Outcome {
     let context = LAContext()
     var problem: NSError?

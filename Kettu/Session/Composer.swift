@@ -777,8 +777,11 @@ struct ComposerArea: View {
       PromptCacheClock(expiry: cacheSnapshot.expiry) { nowMs in
         let cacheAlert = CacheTrayIndicator.showsAlert(snapshot: cacheSnapshot, running: running, nowMs: nowMs)
         HStack(spacing: 8) {
+          let modelOption =
+            options.first { $0.category == .model }
+            ?? (model.switchingTo == nil ? ConfigOption.modelOption(nil, value: model.summary?.model) : nil)
           if let agent = model.host.agents.first(where: { $0.id == agentId }),
-            let window = model.host.planLimits(of: agent).holding(options.first { $0.category == .model })
+            let window = model.host.planLimits(of: agent).holding(modelOption)
               .tightest(now: nowMs)
           {
             Button {

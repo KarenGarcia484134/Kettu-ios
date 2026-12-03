@@ -34,9 +34,11 @@ final class PairingRequests {
   @ObservationIgnored weak var app: AppModel?
   /// The requests this iPhone added, by computer and device name, so their joined notice is not
   /// shown again.
-  @ObservationIgnored private var added: [(hostId: String, name: String, at: Date)] = []
-  /// What this iPhone answered itself, by request: whether it added.
-  @ObservationIgnored private var answered: [String: Bool] = [:]
+  @ObservationIgnored private var added: [(id: UUID, hostId: String, name: String, at: Date)] = []
+  /// What this iPhone answered itself, by request: whether it added and the device name used.
+  @ObservationIgnored private var answered: [String: (add: Bool, name: String)] = [:]
+  /// Requests the user swiped away on this device without answering the host.
+  private var dismissed: Set<String> = []
   /// Devices that just joined, so one notice can offer to remove a device from every computer it
   /// joined at once; a device's id is the same on each.
   @ObservationIgnored private var joins: [(host: HostModel, device: JoinedDevice, at: Date)] = []
@@ -45,24 +47,38 @@ final class PairingRequests {
   /// notice as it was added.
   @ObservationIgnored private var addedElsewhere: (hostIds: Set<String>, message: String, at: Date)?
 
-  /// The first card, which the sheet shows: the one asked for, else the oldest.
+  /// The first visible card, which the sheet shows: the one asked for, else the oldest.
   var front: Card? {
-    let cards = cards
-    return cards.first { $0.requests.contains { $0.hostId == forward } } ?? cards.first
+    let visible = cards.filter { !isDismissed($0) }
+    return visible.first { $0.requests.contains { $0.hostId == forward } } ?? visible.first
   }
-  /// The computer whose request was asked for, from its row in the account's computers.
+  /// The computer whose request was asked for, from a notification or its row in Computers.
   private var forward: String?
 
-  /// Shows the request that waits on the computer first.
-  func bringForward(_ hostId: String) { forward = hostId }
+  /// Shows the request that waits on the computer first, fetching from the host if connected.
+  func bringForward(_ hostId: String) {
+    app?.computerMenu.close()
+    forward = hostId
+    let prefix = "\(hostId):"
+    dismissed = dismissed.filter { !$0.hasPrefix(prefix) }
+    if let host = app?.host(hostId), host.state.isConnected, !waits(on: hostId) {
+      connected(host)
+    }
+  }
 
-  /// Dismisses a read-only discovery notice on this device without affecting the host.
+  /// Hides a waiting request sheet on this device without answering the host, so it can still be
+  /// reopened from a notification or from Computers while it remains pending.
   func dismiss(_ card: Card) {
-    let keys = Set(card.requests.map(Self.key))
-    waiting.removeAll { keys.contains(Self.key($0)) }
+    for request in card.requests {
+      dismissed.insert(Self.key(request))
+    }
     if let forward, card.requests.contains(where: { $0.hostId == forward }) {
       self.forward = nil
     }
+  }
+
+  private func isDismissed(_ card: Card) -> Bool {
+    card.requests.allSatisfy { dismissed.contains(Self.key($0)) }
   }
 
   /// Each request once: those of one group together when this iPhone may use every computer in
@@ -121,13 +137,20 @@ final class PairingRequests {
     case .confirm(let confirm):
       let next = Waiting(hostId: host.id, requestId: request.requestId, confirm: confirm)
       if let index = waiting.firstIndex(where: { Self.key($0) == key }) {
+        let becameConfirmed = !waiting[index].confirm.deviceConfirmed && confirm.deviceConfirmed
         waiting[index] = next
+        if becameConfirmed || forward == host.id {
+          dismissed.remove(key)
+        }
       } else {
+        dismissed.remove(key)
         waiting.append(next)
       }
     case .closed(let reason, let answeredOn):
+      dismissed.remove(key)
       guard let index = waiting.firstIndex(where: { Self.key($0) == key }) else { return }
       let closed = waiting.remove(at: index)
+      if forward == host.id, !waits(on: host.id) { forward = nil }
       let mine = answered.removeValue(forKey: key)
       // A group's other requests close with it, with one note.
       if let group = closed.confirm.group,
@@ -135,9 +158,9 @@ final class PairingRequests {
       {
         return
       }
-      let name = closed.confirm.device.name
+      let name = mine?.name ?? closed.confirm.device.name
       if let mine {
-        if mine && reason == "added" {
+        if mine.add && reason == "added" {
           note(String(localized: "“\(name)” is added"))
         } else if let said = Self.endedNote(reason: reason, name: name) {
           // Ended while the answer was on its way.
@@ -165,7 +188,7 @@ final class PairingRequests {
   func connected(_ host: HostModel) {
     guard host.info.sharedBy == nil else { return }
     Task {
-      guard let request = try? await host.client.pendingDiscovery() else { return }
+      guard let request = try? await host.client.pendingDiscovery(), host.state.isConnected else { return }
       receive(request, from: host)
     }
   }
@@ -173,7 +196,9 @@ final class PairingRequests {
   /// A computer this iPhone stopped hearing from takes its requests with it; they come again once
   /// it connects, if they still wait.
   func dropped(_ hostId: String) {
+    let prefix = "\(hostId):"
     waiting.removeAll { $0.hostId == hostId }
+    dismissed = dismissed.filter { !$0.hasPrefix(prefix) }
   }
 
   /// Requests past their time end on the computer too, which the first of them says.
@@ -181,7 +206,12 @@ final class PairingRequests {
     let ended = waiting.filter { $0.confirm.expiresAt / 1000 <= now.timeIntervalSince1970 }
     guard let first = ended.first else { return }
     waiting.removeAll { $0.confirm.expiresAt / 1000 <= now.timeIntervalSince1970 }
-    ended.forEach { answered.removeValue(forKey: Self.key($0)) }
+    for request in ended {
+      let key = Self.key(request)
+      answered.removeValue(forKey: key)
+      dismissed.remove(key)
+    }
+    if let forward, !waits(on: forward) { self.forward = nil }
     if let said = Self.endedNote(reason: "expired", name: first.confirm.device.name) { note(said) }
   }
 
@@ -263,45 +293,109 @@ final class PairingRequests {
 
   // MARK: Answering
 
-  /// Adds the asking device to every computer of the card as `name`, after Face ID or the
-  /// passcode, or turns it away; the first answer anywhere counts.
+  /// Adds the asking device to every computer of the card as `name`, after Face ID, Touch ID, or
+  /// the device passcode, or turns it away; the first answer anywhere counts. Returns an inline
+  /// error message if answering failed; returns nil on success, biometric cancellation, or when
+  /// the request already ended.
   @discardableResult
-  func answer(_ card: Card, add: Bool, name: String) async -> Bool {
-    guard let app else { return false }
+  func answer(_ card: Card, add: Bool, name: String) async -> String? {
+    guard let app else { return nil }
+
+    let cleanedName: String
     if add {
+      let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else {
+        return String(localized: "Enter a name for this device.")
+      }
+      guard trimmed.unicodeScalars.count <= maxDeviceName,
+        let normalized = normalizedDeviceName(trimmed)
+      else {
+        return String(localized: "Device name must be 64 characters or fewer.")
+      }
+      cleanedName = normalized
+
       let hosts = card.requests.compactMap { app.host($0.hostId)?.displayName }
       let reason =
         hosts.count == 1
-        ? String(localized: "Add \(card.device.name) to \(hosts[0])")
-        : String(localized: "Add \(card.device.name) to \(hosts.count) computers")
+        ? String(localized: "Add \(cleanedName) to \(hosts[0])")
+        : String(localized: "Add \(cleanedName) to \(max(hosts.count, card.requests.count)) computers")
       switch await AppLock.confirm(reason: reason) {
       case .confirmed: break
-      case .cancelled: return false
+      case .cancelled: return nil
       case .failed(let message):
-        note(message)
-        return false
+        return message.isEmpty ? String(localized: "Authentication failed.") : message
       }
+    } else {
+      cleanedName = ""
     }
+
     var gone = 0
+    var succeeded = 0
+    var addedWithoutClosedEvent = false
     var failure: String?
+
     for request in card.requests {
-      guard let host = app.host(request.hostId) else { continue }
-      answered[Self.key(request)] = add
-      if add { added.append((host.id, name, .now)) }
+      let key = Self.key(request)
+      // Skip requests that already closed while authentication or an earlier host RPC ran.
+      guard waiting.contains(where: { Self.key($0) == key }) else { continue }
+      guard let host = app.host(request.hostId) else {
+        waiting.removeAll { Self.key($0) == key }
+        dismissed.remove(key)
+        gone += 1
+        continue
+      }
+
+      answered[key] = (add: add, name: add ? cleanedName : request.confirm.device.name)
+      let addedToken: UUID?
+      if add {
+        let token = UUID()
+        added.append((id: token, hostId: host.id, name: cleanedName, at: .now))
+        addedToken = token
+      } else {
+        addedToken = nil
+      }
+
       do {
         // The hosts ignore the name of a request turned down.
-        if try await !host.client.answerDiscovery(request.requestId, add: add, name: add ? name : "") { gone += 1 }
+        let accepted = try await host.client.answerDiscovery(
+          request.requestId, add: add, name: add ? cleanedName : "")
+        if accepted {
+          if answered.removeValue(forKey: key) != nil, add {
+            addedWithoutClosedEvent = true
+          }
+          waiting.removeAll { Self.key($0) == key }
+          dismissed.remove(key)
+          succeeded += 1
+        } else {
+          answered.removeValue(forKey: key)
+          if let addedToken { added.removeAll { $0.id == addedToken } }
+          waiting.removeAll { Self.key($0) == key }
+          dismissed.remove(key)
+          gone += 1
+        }
       } catch {
+        answered.removeValue(forKey: key)
+        if let addedToken { added.removeAll { $0.id == addedToken } }
         failure = error.localizedDescription
       }
-      waiting.removeAll { Self.key($0) == Self.key(request) }
     }
+
+    if let forward, !waits(on: forward) { self.forward = nil }
+
     if let failure {
-      note(failure)
-    } else if gone > 0 {
-      note(String(localized: "The request from \(card.device.name) was already answered somewhere else, or it ended"))
+      if card.requests.count > 1 && (succeeded > 0 || gone > 0) {
+        note(failure)
+      }
+      return failure
     }
-    return failure == nil && gone == 0
+    if gone > 0 {
+      note(String(localized: "The request from \(card.device.name) was already answered somewhere else, or it ended"))
+      return nil
+    }
+    if addedWithoutClosedEvent {
+      note(String(localized: "“\(cleanedName)” is added"))
+    }
+    return nil
   }
 
   private func note(_ message: String) {
@@ -331,6 +425,9 @@ final class PairingRequests {
 
   #if DEBUG
     /// A gallery's requests, in place of the computers'.
-    func showGallery(_ requests: [Waiting]) { waiting = requests }
+    func showGallery(_ requests: [Waiting]) {
+      dismissed.removeAll()
+      waiting = requests
+    }
   #endif
 }

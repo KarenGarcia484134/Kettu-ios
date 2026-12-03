@@ -11089,6 +11089,22 @@
         }
       }
     },
+    "Authentication failed.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authentication failed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "身份验证失败。"
+          }
+        }
+      }
+    },
     "Authorization": {
       "localizations": {
         "zh-Hans": {
@@ -17515,6 +17531,38 @@
         }
       }
     },
+    "Device name": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备名称"
+          }
+        }
+      }
+    },
+    "Device name must be 64 characters or fewer.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device name must be 64 characters or fewer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备名称不能超过 64 个字符。"
+          }
+        }
+      }
+    },
     "Device screenshot": {
       "localizations": {
         "zh-Hans": {
@@ -19059,6 +19107,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "输入验证码%@"
+          }
+        }
+      }
+    },
+    "Enter a name for this device.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a name for this device."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请为这台设备输入名称。"
           }
         }
       }
@@ -37231,6 +37295,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "必填"
+          }
+        }
+      }
+    },
+    "Requires Face ID or passcode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requires Face ID or passcode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要面容 ID 或密码验证"
+          }
+        }
+      }
+    },
+    "Requires Touch ID or passcode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requires Touch ID or passcode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要触控 ID 或密码验证"
+          }
+        }
+      }
+    },
+    "Requires device passcode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requires device passcode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要设备密码验证"
           }
         }
       }

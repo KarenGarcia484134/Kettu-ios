@@ -217,7 +217,7 @@ struct GroupPairSheet: View {
           VStack(spacing: 12) {
             PairCodeDigits(code: model.code, dim: !model.canMatchAll)
             Text(
-              "Check that each computer shows its code. Confirm the code on each computer to add this device."
+              "Check that the computers, or another of your devices, show this code. One Codes match confirms them all."
             )
             .font(Typography.scaled(14, relativeTo: .subheadline))
             .foregroundStyle(Palette.ink2)
@@ -296,7 +296,7 @@ private struct GroupMemberRow: View {
     switch member.step {
     case .connecting: Text("Connecting…")
     // Before it is matched, its row shows its code instead.
-    case .compare: Text("Waiting to be added on \(member.host.name)")
+    case .compare: Text("Waiting to be added there or on another of your devices")
     case .added: Text("Added").foregroundStyle(Palette.success)
     case .failed(let failure):
       AccountPairingAlert(name: member.host.name, failure: failure).title.foregroundStyle(Palette.danger)

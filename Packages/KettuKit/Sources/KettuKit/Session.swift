@@ -418,12 +418,21 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
     public var name: String
     public var description: String?
     public var group: String?
+    /// The canonical model identifier this choice represents, when reported by the host.
+    public var modelId: String?
 
-    public init(value: String, name: String, description: String? = nil, group: String? = nil) {
+    public init(
+      value: String,
+      name: String,
+      description: String? = nil,
+      group: String? = nil,
+      modelId: String? = nil
+    ) {
       self.value = value
       self.name = name
       self.description = description
       self.group = group
+      self.modelId = modelId
     }
   }
 
@@ -507,6 +516,26 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
     case .bool(let on): return on ? "On" : "Off"
     case .string(let value): return choices?.first(where: { $0.value == value })?.name ?? value
     }
+  }
+
+  /// Builds a model option focused on `value`, falling back to a synthetic select option when
+  /// cached model choices are not loaded yet so model-pool filtering still runs.
+  public static func modelOption(_ option: ConfigOption?, value: String?) -> ConfigOption? {
+    guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    if var option {
+      option.value = .string(value)
+      return option
+    }
+    return ConfigOption(
+      id: "model",
+      name: "Model",
+      description: nil,
+      category: .model,
+      type: "select",
+      value: .string(value),
+      choices: [],
+      idleOnly: nil
+    )
   }
 }
 

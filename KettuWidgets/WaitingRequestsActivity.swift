@@ -1147,8 +1147,8 @@ private struct IslandLeading: View {
   }
 }
 
-/// Compact trailing slot: strictly bounded to <= 5 characters so the status bar time is never squeezed.
-/// D2: uses a blue status dot + native ticking timer when running without a Plan.
+/// Compact trailing slot: strictly bounded so the status bar time is never squeezed, with adaptive
+/// horizontal fallbacks for narrow slots such as vertical Dynamic Islands.
 private struct IslandTrailing: View {
   let shown: LiveShown
 
@@ -1158,29 +1158,27 @@ private struct IslandTrailing: View {
       case .requests:
         if let count = shown.shown.count, count > 0 {
           WaitingCount(count: count)
+            .padding(.trailing, 2)
         }
       case .error:
-        Image(icon: .alert).font(.system(size: 15.5)).foregroundStyle(LiveInk.bad)
+        Image(icon: .alert)
+          .font(.system(size: 15.5))
+          .foregroundStyle(LiveInk.bad)
+          .padding(.trailing, 2)
       case .running:
         if let plan = shown.shown.facts.plan {
-          let label =
-            plan.done >= plan.total ? "\(plan.total)/\(plan.total)" : "\(min(plan.done + 1, plan.total))/\(plan.total)"
-          HStack(spacing: 4.5) {
-            PlanProgressRing(done: plan.done, total: plan.total, size: 14.5, width: 2.2, track: LiveInk.track)
-            Text(verbatim: label)
-          }
+          runningPlan(plan)
         } else if let started = shown.shown.facts.turnStartedAt {
-          HStack(spacing: 4) {
-            RunPulseDot(size: 6)
-            LiveElapsedTimer(started: started, compact: true)
-              .font(.system(size: 12.5, weight: .semibold))
-              .foregroundStyle(LiveInk.runText)
-          }
+          runningTimer(started)
         } else {
           RunPulseDot(size: 7)
+            .padding(.trailing, 2)
         }
       case .ended:
-        Image(icon: .checkCircle).font(.system(size: 15.5)).foregroundStyle(LiveInk.success)
+        Image(icon: .checkCircle)
+          .font(.system(size: 15.5))
+          .foregroundStyle(LiveInk.success)
+          .padding(.trailing, 2)
       case .limit:
         if let short = shown.resetsCompact {
           Text(verbatim: short)
@@ -1188,25 +1186,77 @@ private struct IslandTrailing: View {
             .foregroundStyle(LiveInk.dangerText)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
+            .padding(.trailing, 2)
         } else {
           Text(verbatim: "100%")
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(LiveInk.dangerText)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .padding(.trailing, 2)
         }
       case .feedback:
         Image(icon: shown.isDenyFeedback ? .close : .checkCircle)
           .font(.system(size: 15.5))
           .foregroundStyle(shown.isDenyFeedback ? LiveInk.danger : LiveInk.success)
+          .padding(.trailing, 2)
       case .paused, .unavailable:
         Image(icon: .wifiOff)
           .font(.system(size: 14))
           .foregroundStyle(LiveInk.tertiary)
+          .padding(.trailing, 2)
       }
     }
     .font(.system(size: 13, weight: .semibold))
     .monospacedDigit()
     .foregroundStyle(LiveInk.primary)
-    .padding(.trailing, 2)
+  }
+
+  /// Renders running plan progress with full ring + count on standard horizontal Dynamic Islands
+  /// and tighter fallbacks on narrow slots so digits are never clipped.
+  private func runningPlan(_ plan: ActivityFacts.Plan) -> some View {
+    let label =
+      plan.done >= plan.total ? "\(plan.total)/\(plan.total)" : "\(min(plan.done + 1, plan.total))/\(plan.total)"
+    return ViewThatFits(in: .horizontal) {
+      HStack(spacing: 4.5) {
+        PlanProgressRing(done: plan.done, total: plan.total, size: 14.5, width: 2.2, track: LiveInk.track)
+        Text(verbatim: label)
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+      }
+      .padding(.trailing, 2)
+
+      HStack(spacing: 2.5) {
+        PlanProgressRing(done: plan.done, total: plan.total, size: 11, width: 1.8, track: LiveInk.track)
+        Text(verbatim: label)
+          .font(.system(size: 11, weight: .semibold))
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+      }
+
+      Text(verbatim: label)
+        .font(.system(size: 11.5, weight: .semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.65)
+    }
+  }
+
+  /// Renders running elapsed time with pulse dot + timer on standard horizontal Dynamic Islands,
+  /// falling back to a centered shrinkable timer without the pulse dot on narrow slots.
+  private func runningTimer(_ started: Date) -> some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 4) {
+        RunPulseDot(size: 6)
+        LiveElapsedTimer(started: started, compact: true)
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(LiveInk.runText)
+      }
+      .padding(.trailing, 2)
+
+      LiveElapsedTimer(started: started, compact: true, allowsShrinking: true, centered: true)
+        .font(.system(size: 11.5, weight: .semibold))
+        .foregroundStyle(LiveInk.runText)
+    }
   }
 }
 
@@ -1276,6 +1326,8 @@ private struct RunPulseDot: View {
 private struct LiveElapsedTimer: View {
   let started: Date
   var compact = false
+  var allowsShrinking = false
+  var centered = false
 
   private static func sizingSample(elapsed: TimeInterval, compact: Bool) -> String {
     if !compact {
@@ -1289,18 +1341,37 @@ private struct LiveElapsedTimer: View {
 
   var body: some View {
     let sample = Self.sizingSample(elapsed: max(0, Date.now.timeIntervalSince(started)), compact: compact)
-    Text(verbatim: sample)
-      .lineLimit(1)
-      .fixedSize(horizontal: true, vertical: false)
-      .hidden()
-      .padding(.trailing, 1)
-      .overlay(alignment: .leading) {
-        Text(timerInterval: started...Date.distantFuture, countsDown: false)
+    let overlayAlignment: Alignment = centered ? .center : .leading
+    let textAlignment: TextAlignment = centered ? .center : .leading
+    Group {
+      if allowsShrinking {
+        // Avoid horizontal fixedSize so narrow Dynamic Island slots can compress the timer via
+        // minimumScaleFactor instead of clipping horizontally.
+        Text(verbatim: sample)
           .lineLimit(1)
           .minimumScaleFactor(0.65)
-          .multilineTextAlignment(.leading)
+          .hidden()
+          .overlay(alignment: overlayAlignment) {
+            Text(timerInterval: started...Date.distantFuture, countsDown: false)
+              .lineLimit(1)
+              .minimumScaleFactor(0.65)
+              .multilineTextAlignment(textAlignment)
+          }
+      } else {
+        Text(verbatim: sample)
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+          .hidden()
+          .padding(.trailing, 1)
+          .overlay(alignment: overlayAlignment) {
+            Text(timerInterval: started...Date.distantFuture, countsDown: false)
+              .lineLimit(1)
+              .minimumScaleFactor(0.65)
+              .multilineTextAlignment(textAlignment)
+          }
       }
-      .monospacedDigit()
+    }
+    .monospacedDigit()
   }
 }
 

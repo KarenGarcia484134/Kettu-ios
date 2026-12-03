@@ -2,7 +2,7 @@ import KettuKit
 import SwiftUI
 
 /// Pairing with one of the account's computers: both screens show the same six-digit code, this
-/// iPhone's user confirms it, and the computer's owner adds the device there. Once added, the
+/// iPhone's user confirms it, and the computer or another paired device adds it. Once added, the
 /// computer joins the list and the sheet closes.
 struct AccountPairSheet: View {
   let host: AccountHost
@@ -31,8 +31,8 @@ struct AccountPairSheet: View {
 
       switch step {
       case .compare(_, matched: true), .added:
-        ProgressView().padding(.top, 18)
-        Text("Codes match.\nAdd this \(UIDevice.current.model) on \(host.name).")
+        DotMatrix(phase: .think, size: 16, tint: Palette.ink3).padding(.top, 18)
+        Text("Codes match.\nAdd this \(UIDevice.current.model) on \(host.name) or on another of your devices.")
           .font(Typography.scaled(16, .medium, relativeTo: .callout))
           .foregroundStyle(Palette.ink)
           .multilineTextAlignment(.center)
@@ -51,7 +51,7 @@ struct AccountPairSheet: View {
           .padding(.bottom, 16)
       default:
         if case .compare = step {
-          Text("Check that \(host.name) shows the same code.")
+          Text("Check that \(host.name), or another of your devices, shows the same code.")
             .font(Typography.scaled(16, .medium, relativeTo: .callout))
             .foregroundStyle(Palette.ink)
             .multilineTextAlignment(.center)

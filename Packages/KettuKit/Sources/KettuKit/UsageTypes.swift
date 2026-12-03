@@ -530,6 +530,61 @@ extension PlanLimit {
     name.replace(#/\s+\d+(?:\.\d+)*$/#, with: "")
     return name.prefix(1).uppercased() + name.dropFirst()
   }
+
+  private static let wholePlanLengths: Set<String> = [
+    "five_hour", "rolling", "seven_day", "weekly", "daily", "1_day", "monthly", "annual",
+  ]
+
+  private static func isWholePlanLength(_ id: String) -> Bool {
+    wholePlanLengths.contains(id) || id.wholeMatch(of: #/^\d+_(?:minute|hour|day)$/#) != nil
+  }
+
+  /// The model, model group, or pool scope parsed from `window` and `label` in parity with
+  /// desktop's `windowParts(limit).scope`; nil for whole-plan or non-model windows.
+  var matchingScope: String? {
+    let separator = " · "
+    var id = window
+    var currentLabel = label
+    if let colon = id.firstIndex(of: ":") {
+      id = String(id[id.index(after: colon)...])
+      if let split = currentLabel.range(of: separator) {
+        currentLabel = String(currentLabel[split.upperBound...])
+      }
+    }
+
+    let named: String? =
+      if let dot = currentLabel.range(of: separator) {
+        String(currentLabel[dot.upperBound...])
+      } else {
+        nil
+      }
+
+    if Self.isWholePlanLength(id) { return nil }
+
+    if let led = id.prefixMatch(of: #/^(?:five_hour|seven_day)_/#) {
+      if let named { return named }
+      if let match = currentLabel.wholeMatch(of: #/^(?:Weekly|5-hour) (.+)$/#) {
+        return String(match.1)
+      }
+      let suffix = id[led.range.upperBound...]
+      return suffix
+        .split(separator: "_")
+        .map { word in
+          guard let first = word.first else { return "" }
+          return first.uppercased() + word.dropFirst()
+        }
+        .joined(separator: " ")
+    }
+
+    if let named,
+      let ending = id.firstMatch(of: #/_(five_hour|seven_day|monthly|annual|\d+_(?:minute|hour|day))$/#),
+      Self.isWholePlanLength(String(ending.1))
+    {
+      return named
+    }
+
+    return nil
+  }
 }
 
 /// A card's windows that count the same models: the whole plan's, or one model's or group's.
@@ -605,6 +660,21 @@ public struct CardWindow: Hashable, Sendable {
   }
 }
 
+private enum PlanModelFamily: Hashable {
+  case gemini, claude, gpt
+}
+
+private struct AnalyzedPlanLimit {
+  let limit: PlanLimit
+  let isGrouped: Bool
+  let isScoped: Bool
+  let exactModel: Bool
+  let exactScope: Bool
+  let familyPool: Bool
+  let sameFamily: Bool
+  let disjointFamily: Bool
+}
+
 extension [PlanLimit] {
   /// The windows with a percentage, the longest first; a window for one model after the window
   /// it narrows, and one of unknown length last.
@@ -654,27 +724,202 @@ extension [PlanLimit] {
     }
   }
 
-  /// The windows that hold back a session on the model `option` has chosen. A per-model weekly
-  /// window, such as the Fable one, counts only on a model that names it, so a used-up Fable week
-  /// does not stop Opus; a window naming none of the menu's models counts for all of them.
+  private static let effortWords: Set<String> = [
+    "low", "medium", "high", "xhigh", "minimal", "max", "thinking",
+  ]
+  private static let orchestratorCodenames = ["neon", "carbon", "argon", "hydrogen"]
+  private static let pureFamilyBranch: [String: PlanModelFamily] = [
+    "gemini": .gemini,
+    "claude": .claude,
+    "gpt": .gpt,
+    "chatgpt": .gpt,
+    "openai": .gpt,
+  ]
+
+  /// The windows that hold back a session on the model `option` has chosen. A per-model window,
+  /// such as `seven_day_fable` or a Codex pool, counts only on a model that names it, so a used-up
+  /// Fable week does not stop Opus; a window naming none of the menu's models or families counts
+  /// for all of them, and so does every window when the model is not known. Model-pool windows
+  /// (such as Antigravity's Gemini Models vs Claude and GPT models) match by explicit model list,
+  /// scope branch, or model family, and never fall back across disjoint model families.
   public func holding(_ option: ConfigOption?) -> [PlanLimit] {
-    guard let option, let choices = option.choices, case .string(let value) = option.value,
-      let current = choices.first(where: { $0.value == value })
-    else { return self }
-    let known = Self.words(choices.flatMap { [$0.value, $0.name] })
-    let own = Self.words([current.value, current.name, current.description ?? ""])
-    return filter { limit in
-      guard let names = limit.model?.split(separator: "_").map(String.init), !names.isEmpty,
-        names.allSatisfy(known.contains)
-      else { return true }
-      return names.allSatisfy(own.contains)
+    guard let option, case .string(let selected) = option.value else { return self }
+    let rawValue = selected.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !rawValue.isEmpty else { return self }
+
+    let choices = option.choices ?? []
+    let baseValue = Self.stripEffortValue(rawValue).lowercased()
+    let current =
+      choices.first(where: { $0.value == rawValue })
+      ?? choices.first(where: { $0.modelId == rawValue })
+      ?? choices.first(where: {
+        $0.value.lowercased() == baseValue || $0.modelId?.lowercased() == baseValue
+      })
+
+    let known = Self.words([rawValue] + choices.flatMap { [$0.value, $0.name, $0.modelId] })
+    let ownIdentity =
+      if let current {
+        Self.words([rawValue, current.value, current.name, current.modelId])
+      } else {
+        Self.words([rawValue])
+      }
+    // Only inspect choice description when the model's own id and name do not establish its family
+    // (e.g. a "Default" alias whose description names the resolved model).
+    let own: Set<String> =
+      if Self.modelFamilies(ownIdentity).isEmpty, let description = current?.description, !description.isEmpty {
+        Self.words([rawValue, current?.value, current?.name, current?.modelId, description])
+      } else {
+        ownIdentity
+      }
+    let ownFamilies = Self.modelFamilies(own)
+
+    let analyzed: [AnalyzedPlanLimit] = map { limit in
+      let listed = (limit.models ?? [])
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+      let scope = limit.matchingScope
+      let branches = scope.map(Self.scopeBranches) ?? []
+      let families = Self.modelFamilies(Self.words(listed.map(Optional.some) + [scope]))
+      let poolFamilies = Self.familyPoolFamilies(branches)
+      let scopeKnown = !branches.isEmpty && branches.contains { $0.allSatisfy(known.contains) }
+      let isGrouped = !listed.isEmpty
+      let isScoped = isGrouped || (scope != nil && (!families.isEmpty || scopeKnown))
+      let exactModel = isGrouped && listed.contains { Self.matchesModelName(own, $0) }
+      let exactScope = !branches.isEmpty && Self.matchesScopeBranches(own, branches)
+      let familyPool = Self.hasFamilyOverlap(ownFamilies, poolFamilies)
+      let sameFamily = Self.hasFamilyOverlap(ownFamilies, families)
+      let disjointFamily = !ownFamilies.isEmpty && !families.isEmpty && !sameFamily
+      return AnalyzedPlanLimit(
+        limit: limit,
+        isGrouped: isGrouped,
+        isScoped: isScoped,
+        exactModel: exactModel,
+        exactScope: exactScope,
+        familyPool: familyPool,
+        sameFamily: sameFamily,
+        disjointFamily: disjointFamily
+      )
+    }
+
+    let hasExactGroupedModel = analyzed.contains { $0.isGrouped && $0.exactModel }
+    let hasExactGroupedScope = !hasExactGroupedModel && analyzed.contains { $0.isGrouped && $0.exactScope }
+    let hasFamilyGrouped =
+      !hasExactGroupedModel
+      && !hasExactGroupedScope
+      && analyzed.contains { $0.isGrouped && ($0.familyPool || $0.sameFamily) }
+
+    return analyzed.compactMap { entry in
+      if !entry.isScoped { return entry.limit }
+      if entry.isGrouped {
+        if hasExactGroupedModel { return entry.exactModel ? entry.limit : nil }
+        if hasExactGroupedScope { return entry.exactScope ? entry.limit : nil }
+        if hasFamilyGrouped { return (entry.familyPool || entry.sameFamily) ? entry.limit : nil }
+        if entry.disjointFamily { return nil }
+        return ownFamilies.isEmpty ? entry.limit : nil
+      }
+      return (entry.exactScope || entry.familyPool) ? entry.limit : nil
     }
   }
 
-  private static func words(_ texts: [String]) -> Set<String> {
-    Set(
-      texts.joined(separator: " ").lowercased().split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.map(String.init)
-    )
+  private static func normalizeVersion(_ text: String) -> String {
+    text.replacing(#/(\d+)\.0(?=$|[^0-9])/#) { match in
+      String(match.1)
+    }
+  }
+
+  private static func wordList(_ texts: [String?]) -> [String] {
+    texts
+      .compactMap { $0.map(normalizeVersion) }
+      .joined(separator: " ")
+      .lowercased()
+      .split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }
+      .map(String.init)
+  }
+
+  private static func words(_ texts: [String?]) -> Set<String> {
+    Set(wordList(texts))
+  }
+
+  private static func stripEffortTokens(_ tokens: [String]) -> [String] {
+    var end = tokens.count
+    while end > 0 && effortWords.contains(tokens[end - 1]) {
+      end -= 1
+    }
+    if end == 0 || end == tokens.count { return tokens }
+    let core = [String](tokens[..<end])
+    return core.contains(where: { word in !word.allSatisfy { $0.isASCII && $0.isNumber } }) ? core : tokens
+  }
+
+  private static func stripEffortValue(_ value: String) -> String {
+    value
+      .replacing(
+        #/(?i)(?:\s*\(\s*(?:low|medium|high|xhigh|minimal|max|thinking)\s*\)|[-_\s]+(?:low|medium|high|xhigh|minimal|max|thinking))+$/#,
+        with: ""
+      )
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private static func matchesModelName(_ own: Set<String>, _ name: String) -> Bool {
+    let tokens = wordList([name])
+    guard !tokens.isEmpty else { return false }
+    if tokens.allSatisfy(own.contains) { return true }
+    let core = stripEffortTokens(tokens)
+    return core.count < tokens.count && core.allSatisfy(own.contains)
+  }
+
+  private static func modelFamilies(_ tokens: Set<String>) -> Set<PlanModelFamily> {
+    var families: Set<PlanModelFamily> = []
+    if tokens.contains("gemini")
+      || (tokens.contains("orchestrator") && orchestratorCodenames.contains(where: tokens.contains))
+    {
+      families.insert(.gemini)
+    }
+    if tokens.contains("claude") || tokens.contains("opus") || tokens.contains("sonnet")
+      || tokens.contains("haiku") || tokens.contains("fable")
+    {
+      families.insert(.claude)
+    }
+    if tokens.contains("gpt") || tokens.contains("chatgpt") || tokens.contains("openai")
+      || tokens.contains("codex") || tokens.contains("o1") || tokens.contains("o3")
+      || tokens.contains("o4")
+      || tokens.contains(where: { word in
+        word.hasPrefix("gpt") && word.dropFirst(3).first.map { $0.isASCII && $0.isNumber } == true
+      })
+    {
+      families.insert(.gpt)
+    }
+    return families
+  }
+
+  private static func hasFamilyOverlap(_ a: Set<PlanModelFamily>, _ b: Set<PlanModelFamily>) -> Bool {
+    !a.isEmpty && !b.isEmpty && !a.isDisjoint(with: b)
+  }
+
+  private static func scopeBranches(_ scope: String) -> [[String]] {
+    let stripped = scope.replacing(#/(?i)\s+models?$/#, with: "")
+    return stripped
+      .split(separator: #/(?i)\s*(?:,|\/|&|\band\b|\bor\b)\s*/#)
+      .map { part in
+        let cleaned = String(part).replacing(#/(?i)\s+models?$/#, with: "")
+        return wordList([cleaned])
+      }
+      .filter { !$0.isEmpty }
+  }
+
+  private static func familyPoolFamilies(_ branches: [[String]]) -> Set<PlanModelFamily> {
+    var families: Set<PlanModelFamily> = []
+    for branch in branches where branch.count == 1 {
+      if let family = pureFamilyBranch[branch[0]] {
+        families.insert(family)
+      }
+    }
+    return families
+  }
+
+  private static func matchesScopeBranches(_ own: Set<String>, _ branches: [[String]]) -> Bool {
+    branches.contains { branch in
+      !branch.isEmpty && branch.allSatisfy(own.contains)
+    }
   }
 }
 
