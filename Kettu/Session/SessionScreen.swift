@@ -171,7 +171,7 @@ struct SessionScreen: View {
 
   private var phase: PlanPhase { PlanPhase(model.session?.status ?? .ready) }
 
-  var body: some View {
+  private var screenCore: some View {
     Group {
       if let thread = model.thread {
         conversation(thread)
@@ -293,6 +293,10 @@ struct SessionScreen: View {
       }
     }
     .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: model.flashed)
+  }
+
+  private var screenOverlaysAndSheets: some View {
+    screenCore
     .overlay(alignment: .top) {
       if menu == .viewers, let viewers {
         GeometryReader { geometry in
@@ -433,6 +437,10 @@ struct SessionScreen: View {
       \.openFileLink,
       OpenFileLinkAction { url in openFileLink(url) }
     )
+  }
+
+  var body: some View {
+    screenOverlaysAndSheets
     .environment(\.githubReferences, model.host.references)
     .onChange(of: liveSession, initial: true) { _, live in
       guard let live else { return }
