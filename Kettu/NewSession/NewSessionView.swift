@@ -145,7 +145,33 @@ struct NewSessionView: View {
     return !(agent.map(StepAgents.canDoSteps) ?? false)
   }
 
-  var body: some View {
+  private func handleAppear() {
+    if keeping == .notYet, target.draft.isEmpty, target.files.isEmpty {
+      restoreDraft()
+      keeping = .on
+    }
+    if prompt.isEmpty { prompt = target.draft }
+    let last = app.lastSessionPlace
+    if hostId == nil {
+      hostId =
+        target.hostId ?? last.flatMap { place in hosts.contains { $0.id == place.host.id } ? place.host.id : nil }
+        ?? hosts.first?.id
+    }
+    if projectPath == nil {
+      projectPath =
+        target.projectPath
+        ?? (last?.host.id == hostId ? last?.projectPath : nil) ?? host?.projects.first?.path
+    }
+    if let picked = target.agentId {
+      agentId = picked
+    } else if let last, last.host.id == hostId {
+      agentId = last.agentId
+    }
+    // The sheet opens for typing; the pushed page shows its projects first.
+    if !pushed { focused = true }
+  }
+
+  private var screenContent: some View {
     Group {
       if pushed {
         page
@@ -168,31 +194,11 @@ struct NewSessionView: View {
       Text(failure ?? "")
     }
     .attachmentPickers(attachments, photos: $choosingPhotos, camera: $takingPhoto, files: $choosingFiles)
-    .onAppear {
-      if keeping == .notYet, target.draft.isEmpty, target.files.isEmpty {
-        restoreDraft()
-        keeping = .on
-      }
-      if prompt.isEmpty { prompt = target.draft }
-      let last = app.lastSessionPlace
-      if hostId == nil {
-        hostId =
-          target.hostId ?? last.flatMap { place in hosts.contains { $0.id == place.host.id } ? place.host.id : nil }
-          ?? hosts.first?.id
-      }
-      if projectPath == nil {
-        projectPath =
-          target.projectPath
-          ?? (last?.host.id == hostId ? last?.projectPath : nil) ?? host?.projects.first?.path
-      }
-      if let picked = target.agentId {
-        agentId = picked
-      } else if let last, last.host.id == hostId {
-        agentId = last.agentId
-      }
-      // The sheet opens for typing; the pushed page shows its projects first.
-      if !pushed { focused = true }
-    }
+    .onAppear { handleAppear() }
+  }
+
+  private var screenLifecycle: some View {
+    screenContent
     .onChange(of: hostId) {
       if let host, !host.projects.contains(where: { $0.path == projectPath }) {
         projectPath = host.projects.first?.path
@@ -213,6 +219,10 @@ struct NewSessionView: View {
     .onChange(of: hostId) { role = nil }
     .onChange(of: workflow?.entry.id, initial: true) { firstToStepAgent() }
     .onChange(of: agents.map(\.id)) { firstToStepAgent() }
+  }
+
+  var body: some View {
+    screenLifecycle
     .sheet(item: $picking) { choice in
       if let host { stepSheet(choice, host: host) }
     }
