@@ -39,8 +39,32 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Show toolchain
-        run: xcodebuild -version && swift --version
+      - name: Select compatible Xcode 26
+        id: xcode
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          selected=""
+          for app in $(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V); do
+            ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || true)"
+            minor="$(echo "$ver" | cut -d. -f2)"
+            if [ -n "$minor" ] && [ "$minor" -lt 6 ]; then
+              selected="$app"
+            fi
+          done
+          if [ -n "$selected" ]; then
+            echo "Selecting $selected to avoid Xcode 26.6 Swift 6.3.3 EarlyPerfInliner crash"
+            sudo xcode-select -s "$selected"
+          fi
+          xcodebuild -version
+          swift --version
+          active_ver="$(xcodebuild -version | head -n 1 | awk '{print $2}')"
+          active_minor="$(echo "$active_ver" | cut -d. -f2)"
+          if [ "$(echo "$active_ver" | cut -d. -f1)" = "26" ] && [ "${active_minor:-0}" -ge 6 ]; then
+            echo "extra_flags=SWIFT_OPTIMIZATION_LEVEL=-Onone" >> "$GITHUB_OUTPUT"
+          else
+            echo "extra_flags=" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Resolve version and build number
         id: meta
@@ -72,6 +96,7 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           BUILD: ${{ steps.meta.outputs.build }}
+          EXTRA_FLAGS: ${{ steps.xcode.outputs.extra_flags }}
         run: |
           set -euo pipefail
           archive_path="$RUNNER_TEMP/Kettu.xcarchive"
@@ -88,6 +113,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            ${EXTRA_FLAGS} \
             archive
 
           test -d "$archive_path/Products/Applications/Kettu.app"
