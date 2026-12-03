@@ -24,13 +24,13 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-unsigned-ipa-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-unsigned-ipa
+  cancel-in-progress: false
 
 jobs:
   build-ipa:
     name: Build Unsigned IPA
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - name: Checkout repository
@@ -39,32 +39,23 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Select compatible Xcode 26
-        id: xcode
+      - name: Select Xcode 26
         run: |
           set -euo pipefail
           ls -d /Applications/Xcode*.app || true
-          selected=""
-          for app in $(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V); do
-            ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || true)"
-            minor="$(echo "$ver" | cut -d. -f2)"
-            if [ -n "$minor" ] && [ "$minor" -lt 6 ]; then
-              selected="$app"
-            fi
-          done
-          if [ -n "$selected" ]; then
-            echo "Selecting $selected to avoid Xcode 26.6 Swift 6.3.3 EarlyPerfInliner crash"
-            sudo xcode-select -s "$selected"
+          if [ -d /Applications/Xcode_26.3.app ]; then
+            selected="/Applications/Xcode_26.3.app"
+          else
+            selected="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
           fi
+          if [ -z "$selected" ]; then
+            echo "::error::No Xcode 26 installation found"
+            exit 1
+          fi
+          echo "Selecting $selected"
+          sudo xcode-select -s "$selected"
           xcodebuild -version
           swift --version
-          active_ver="$(xcodebuild -version | head -n 1 | awk '{print $2}')"
-          active_minor="$(echo "$active_ver" | cut -d. -f2)"
-          if [ "$(echo "$active_ver" | cut -d. -f1)" = "26" ] && [ "${active_minor:-0}" -ge 6 ]; then
-            echo "extra_flags=SWIFT_OPTIMIZATION_LEVEL=-Onone" >> "$GITHUB_OUTPUT"
-          else
-            echo "extra_flags=" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Resolve version and build number
         id: meta
@@ -92,11 +83,12 @@ jobs:
           xcodebuild -showComponent MetalToolchain | grep -q 'Status: installed'
           || xcodebuild -downloadComponent MetalToolchain
 
+      # Workaround for swiftlang/swift#87462 & #88173 (Xcode 26.3-26.6): EarlyPerfInliner crashes
+      # under -O on isolated deinit of generic @MainActor classes when targeting iOS 18.0.
       - name: Archive unsigned Release app
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           BUILD: ${{ steps.meta.outputs.build }}
-          EXTRA_FLAGS: ${{ steps.xcode.outputs.extra_flags }}
         run: |
           set -euo pipefail
           archive_path="$RUNNER_TEMP/Kettu.xcarchive"
@@ -113,10 +105,12 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=NO \
-            ${EXTRA_FLAGS} \
+            SWIFT_OPTIMIZATION_LEVEL=-Onone \
             archive
 
-          test -d "$archive_path/Products/Applications/Kettu.app"
+          app_bin="$archive_path/Products/Applications/Kettu.app/Kettu"
+          test -f "$app_bin"
+          lipo -archs "$app_bin" | grep -qw arm64
 
       - name: Package IPAs (Sideloadly + Full)
         env:
@@ -150,7 +144,7 @@ jobs:
 
           # Free Apple ID Sideloadly friendly (strips 3 app extensions to stay within 3 App ID limit)
           package_ipa "sideloadly" "Kettu-quosparr-sideloadly.ipa" "1"
-          # Full bundle with Widgets, Share, and Notifications extensions (paid dev cert / TrollStore)
+          # Full bundle with Widgets, Share, and Notifications extensions (paid dev cert resigning)
           package_ipa "full" "Kettu-quosparr-full.ipa" "0"
 
           echo "IPA_DIR=${out_dir}" >> "$GITHUB_ENV"
@@ -173,15 +167,15 @@ jobs:
           set -euo pipefail
           tag="sideloadly-latest"
           title="Kettu iOS ${VERSION} (${BUILD}) - Unsigned IPA"
-          notes="Unsigned IPAs built from \`${GITHUB_REF_NAME}\` @ \`${SHORT_SHA}\` (v${VERSION}+${BUILD}).
+          notes="Unsigned IPAs built from \`${GITHUB_REF_NAME}\` @ \`${SHORT_SHA}\` (v${VERSION}+${BUILD}). Requires iOS 18.0+.
 
-          - \`Kettu-quosparr-sideloadly.ipa\`: Stripped app extensions (Widgets/Share/Notifications) for free Apple ID signing in Sideloadly.
-          - \`Kettu-quosparr-full.ipa\`: Full bundle with all extensions (for paid developer accounts or TrollStore)."
+          - \`Kettu-quosparr-sideloadly.ipa\`: Stripped app extensions (Widgets/Share/Notifications) for free Apple ID signing in Sideloadly (no extensions or APNs push).
+          - \`Kettu-quosparr-full.ipa\`: Full bundle with all extensions for paid Apple Developer resigning (requires matching provisioning profiles and App Group \`group.sh.kettu.ios\` / Keychain entitlements for the app and extensions)."
 
           if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${IPA_DIR}/Kettu-quosparr-sideloadly.ipa" "${IPA_DIR}/Kettu-quosparr-full.ipa" --clobber
             git tag -f "$tag" "$GITHUB_SHA"
             git push -f origin "refs/tags/${tag}"
-            gh release upload "$tag" "${IPA_DIR}/Kettu-quosparr-sideloadly.ipa" "${IPA_DIR}/Kettu-quosparr-full.ipa" --clobber
             gh release edit "$tag" --title "$title" --notes "$notes"
           else
             gh release create "$tag" \
