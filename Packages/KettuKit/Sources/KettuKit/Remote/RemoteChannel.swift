@@ -602,6 +602,77 @@ public actor RemoteChannel: HostChannel {
     }
   }
 
+  /// Updates this host's per-host relay route preference (`auto`, `own`, or `official`), persists
+  /// it to the known-host store, and re-evaluates active or standby connections.
+  public func setRelayRoutePreference(_ preference: RelayRoutePreference) async {
+    guard host.relayRoutePreference != preference else { return }
+    host.relayRoutePreference = preference
+    keep()
+    continuation.yield(.host(host))
+    guard !stopped, !ended else { return }
+    if session == nil {
+      activeAttempt?.cancel()
+      retry()
+    } else {
+      await preferenceChanged()
+    }
+  }
+
+  /// Updates stored official relay metadata from same-account discovery when this host is offline
+  /// or disconnected, preserving any owner-hosted relay, seeds verified regional endpoints, and
+  /// wakes the channel to reconnect immediately.
+  @discardableResult
+  public func healDiscoveredRelay(from discovered: AccountHost, main: String? = nil) async -> Bool {
+    guard !stopped, !ended, !host.wasRemoved, pairing == nil, session == nil else { return false }
+    guard discovered.publicKey == host.publicKey, Relay.isHostId(discovered.relayId) else { return false }
+    let signedIn = account()
+    if host.belongsElsewhere(signedIn: signedIn) && !host.onlyRefused(signedIn: signedIn) {
+      return false
+    }
+    let effectiveMain = main ?? relay?.main ?? Relay.main
+    let endpoints =
+      discovered.relayEndpoints.isEmpty
+      ? discovered.relays.map { RelayEndpoint(origin: $0) }
+      : discovered.relayEndpoints
+    var trustedUrls: [String] = []
+    for endpoint in endpoints {
+      if let origin = Relay.origin(of: endpoint.origin), Relay.isTrusted(origin, main: effectiveMain),
+        !trustedUrls.contains(origin)
+      {
+        trustedUrls.append(origin)
+      }
+    }
+    if trustedUrls.isEmpty {
+      trustedUrls = [effectiveMain]
+    }
+    let preservedOwn = host.relay?.ownEndpoint(main: effectiveMain)
+    let nextRelay = HostRelay(id: discovered.relayId, urls: trustedUrls, pin: nil, own: preservedOwn)
+    var updated = false
+    if host.relay != nextRelay {
+      host.relay = nextRelay
+      updated = true
+    }
+    if let firstTrusted = trustedUrls.first, host.lastRelay != firstTrusted {
+      host.lastRelay = firstTrusted
+      updated = true
+    }
+    if host.onlyRefused(signedIn: signedIn) {
+      host.refusedAccount = nil
+      updated = true
+    }
+    if updated {
+      keep()
+      continuation.yield(.host(host))
+    }
+    if let regions = relay?.regions {
+      await regions.seedDiscoveredHost(host.id, endpoints: endpoints)
+    }
+    failures = 0
+    activeAttempt?.cancel()
+    wake()
+    return true
+  }
+
   /// Tries to connect at once rather than at the end of the wait after a failed round, as once this
   /// device signed in to the account the relay needs.
   public func retry() {
@@ -1038,11 +1109,12 @@ public actor RemoteChannel: HostChannel {
     guard hasOfficial || (own != nil && own?.url != excluding) else { return nil }
 
     let (hostId, timeout, main, lastRelay) = (host.id, timing.attempt, access.main, host.lastRelay)
+    let isPairing = pairing != nil
+    let routePreference = host.relayRoutePreference
     let regions = access.regions
     let drained: @Sendable (String) -> Void = { [weak self] origin in Task { await self?.regionDrained(origin) } }
     let officialNamed =
       hasOfficial ? Relay.relays(for: hostRelay, main: main, last: lastRelay).filter { $0 != excluding } : []
-    let officialSet = Set(hostRelay.officialURLs(main: main))
 
     return {
       let token: String? = hasOfficial ? await access.token(nil) : nil
@@ -1055,17 +1127,45 @@ public actor RemoteChannel: HostChannel {
       let resolveEndpoints: @Sendable () async -> [RelayEndpoint] = {
         if let regions {
           let combined = await regions.rankedEndpoints(
-            for: hostId, hostRelay: hostRelay, includeOfficial: allowOfficialWithToken, excluding: excluding)
+            for: hostId,
+            hostRelay: hostRelay,
+            includeOfficial: allowOfficialWithToken,
+            excluding: excluding,
+            routePreference: routePreference,
+            forPairing: isPairing)
           if !combined.isEmpty { return combined }
         }
-        var endpoints: [RelayEndpoint] = []
+        var officialEndpoints: [RelayEndpoint] = []
         if allowOfficialWithToken {
-          endpoints.append(contentsOf: officialNamed.map { RelayEndpoint(origin: $0) })
+          officialEndpoints = officialNamed.map { RelayEndpoint(origin: $0) }
         }
-        if let own, own.url != excluding, !endpoints.contains(where: { $0.origin == own.url }) {
-          endpoints.append(RelayEndpoint(origin: own.url, pin: own.pin, sendsToken: false))
+        let ownEndpoint: RelayEndpoint? =
+          own.flatMap { info in
+            info.url == excluding ? nil : RelayEndpoint(origin: info.url, pin: info.pin, sendsToken: false)
+          }
+        switch routePreference {
+        case .own:
+          if let ownEndpoint {
+            return [ownEndpoint] + officialEndpoints.filter { $0.origin != ownEndpoint.origin }
+          }
+          return officialEndpoints
+        case .official:
+          if !officialEndpoints.isEmpty {
+            if excluding == nil, let ownEndpoint,
+              !officialEndpoints.contains(where: { $0.origin == ownEndpoint.origin })
+            {
+              return officialEndpoints + [ownEndpoint]
+            }
+            return officialEndpoints
+          }
+          return ownEndpoint.map { [$0] } ?? []
+        case .auto:
+          var endpoints = officialEndpoints
+          if let ownEndpoint, !endpoints.contains(where: { $0.origin == ownEndpoint.origin }) {
+            endpoints.append(ownEndpoint)
+          }
+          return endpoints
         }
-        return endpoints
       }
 
       var relays = await resolveEndpoints()
@@ -1074,12 +1174,17 @@ public actor RemoteChannel: HostChannel {
       }
       Logger.remote.debug("Relays to try, in order: \(relays.map(\.origin), privacy: .public)")
 
+      // Race all pairing relay candidates (fastest verified regions, advertised URLs, and own)
+      // concurrently alongside direct LAN addresses; keep staggered dialing for normal reconnects.
+      let dialStagger: Duration = isPairing ? .zero : access.stagger
       let dial: @Sendable ([RelayEndpoint], String?) async throws -> RelayDialResult = { relays, token in
-        try await Relay.dial(
-          relays: relays, id: hostRelay.id, token: token, timeout: timeout, stagger: access.stagger,
+        let officialOrigins = Set(relays.filter(\.sendsToken).map(\.origin))
+        return try await Relay.dial(
+          relays: relays, id: hostRelay.id, token: token, timeout: timeout, stagger: dialStagger,
           open: access.open,
           attempted: { origin, attempt in
-            guard !Relay.isOwn(origin, main: main) else { return }
+            // Count all official endpoints (including bare-IP pinned regions), never owner-run relays.
+            guard officialOrigins.contains(origin) else { return }
             Task { await regions?.dialed(origin, attempt) }
           })
       }
@@ -1094,7 +1199,8 @@ public actor RemoteChannel: HostChannel {
       }
       switch result {
       case .joined(let socket, let origin):
-        let isOwn = own?.url == origin && !officialSet.contains(origin) && Relay.isOwn(origin, main: main)
+        let joinedEndpoint = relays.first { $0.origin == origin }
+        let isOwn = joinedEndpoint.map { !$0.sendsToken } ?? (own?.url == origin && Relay.isOwn(origin, main: main))
         Logger.remote.info("Joined the host through \(origin, privacy: .public)")
         // Read through a handoff, so the connection can pass to the standby and back.
         let transport = HandoffTransport(RelayTransport(socket) { drained(origin) })
@@ -1110,11 +1216,27 @@ public actor RemoteChannel: HostChannel {
     }
   }
 
-  /// Whether `reach` goes through the Kettu relay, which turning the relay off on this device ends;
-  /// a relay the host's owner runs is not it.
+  /// Whether `reach` goes through the Kettu relay (including bare-IP pinned official regions),
+  /// which turning the relay off on this device ends; a relay the host's owner runs is not it.
   private func onKettuRelay(_ reach: HostReach?) -> Bool {
-    guard case .relay(let origin, _)? = reach else { return false }
-    return !Relay.isOwn(origin, main: relay?.main ?? Relay.main)
+    guard case .relay(let origin, let region)? = reach else { return false }
+    return !RelayUse.isOwnReach(origin: origin, region: region, main: relay?.main ?? Relay.main)
+  }
+
+  /// Resolves the preferred relay origin for this specific host, or `nil` when neither the per-host
+  /// route preference nor the global relay preference matches an available route on this host.
+  private func currentPreferredOrigin() async -> String? {
+    let main = relay?.main ?? Relay.main
+    if host.relayRoutePreference == .own {
+      return host.relay?.ownEndpoint(main: main)?.url
+    }
+    guard let regions = relay?.regions else { return nil }
+    let includeOfficial = (relay?.allowed() ?? false) && (host.relay?.isOwn(main: main) == false)
+    return await regions.preferredOrigin(
+      for: host.id,
+      hostRelay: host.relay,
+      includeOfficial: includeOfficial,
+      routePreference: host.relayRoutePreference)
   }
 
   /// Connects to every address and through the relay at once, and returns the first connection
@@ -1216,15 +1338,12 @@ public actor RemoteChannel: HostChannel {
     else { return false }
     let from = connection
     let current = session.reach
-    let regions = relay?.regions
-    let preference: RelayPreference =
-      if let regions { await regions.currentPreference() } else { .automatic }
-    let lockedOnPreferred: Bool
-    if !failing, current.isRelay, let regions {
-      lockedOnPreferred = await regions.matchesPreference(current, hostRelay: host.relay)
-    } else {
-      lockedOnPreferred = false
-    }
+    let preferredOrigin: String? = failing ? nil : await currentPreferredOrigin()
+    let currentOrigin: String? = if case .relay(let origin, _) = current { origin } else { nil }
+    let lockedOnPreferred = !failing && current.isRelay && preferredOrigin != nil && currentOrigin == preferredOrigin
+    let preferOfficialOverOwn =
+      !failing && host.relayRoutePreference == .official && (relay?.allowed() ?? false)
+      && host.relay?.isOwn(main: relay?.main ?? Relay.main) == false
     var candidates: [Candidate] = []
     let connect = connect
     for address in dialableAddresses where address.key != session.address?.key {
@@ -1268,20 +1387,28 @@ public actor RemoteChannel: HostChannel {
     let target =
       best.flatMap { best in times.shouldMove(from: currentPath, to: best, failing: failing) ? best : nil }
     var preferredIndex: Int?
-    if !failing, !lockedOnPreferred, current.isRelay, let regions {
-      for (index, item) in opened.enumerated() {
-        if await regions.matchesPreference(item.reach, hostRelay: host.relay) {
-          preferredIndex = index
-          break
+    if !failing, !lockedOnPreferred, current.isRelay {
+      if let preferredOrigin {
+        preferredIndex = opened.firstIndex {
+          if case .relay(let origin, _) = $0.reach { origin == preferredOrigin } else { false }
         }
+      } else if preferOfficialOverOwn, !onKettuRelay(current) {
+        preferredIndex = opened.firstIndex { onKettuRelay($0.reach) }
       }
     }
     let chosen: Int?
-    if let preferredIndex {
+    if let target, !target.relay, let directIndex = opened.firstIndex(where: { PathRef($0.reach) == target }) {
+      chosen = directIndex
+    } else if let preferredIndex {
       chosen = preferredIndex
-    } else if !failing, preference != .automatic, current.isRelay {
+    } else if !failing, preferredOrigin != nil, current.isRelay {
+      // Only lock relay-to-relay switching when the preference actually applies to this host.
       chosen = target.flatMap { target in
         opened.firstIndex { PathRef($0.reach) == target && !$0.reach.isRelay }
+      }
+    } else if preferOfficialOverOwn, current.isRelay, onKettuRelay(current) {
+      chosen = target.flatMap { target in
+        opened.firstIndex { PathRef($0.reach) == target && (!$0.reach.isRelay || onKettuRelay($0.reach)) }
       }
     } else {
       chosen = target.flatMap { target in opened.firstIndex { PathRef($0.reach) == target } }
@@ -1758,15 +1885,24 @@ public actor RemoteChannel: HostChannel {
     sendJSON(prefer)
   }
 
-  /// Re-evaluates active paths and standby connections when the user changes their preferred relay.
+  /// Re-evaluates active paths and standby connections when the relay preference changes.
+  /// Only rotates a direct connection's standby socket when this host has a non-nil preferred
+  /// origin that differs from the current standby (or when per-host official preference rejects an
+  /// own-relay standby), avoiding unnecessary standby churn on unrelated hosts.
   private func preferenceChanged() async {
     guard !stopped, !ended else { return }
-    if let standby, let regions = relay?.regions,
-      !(await regions.matchesPreference(standby.reach, hostRelay: host.relay))
-    {
-      standby.close()
-      self.standby = nil
-      Task { await joinStandby() }
+    let preferred = await currentPreferredOrigin()
+    if let standby {
+      let standbyOrigin: String? = if case .relay(let origin, _) = standby.reach { origin } else { nil }
+      let violatesOfficialPreference =
+        host.relayRoutePreference == .official && (relay?.allowed() ?? false)
+        && host.relay?.isOwn(main: relay?.main ?? Relay.main) == false
+        && !onKettuRelay(standby.reach)
+      if (preferred != nil && standbyOrigin != preferred) || violatesOfficialPreference {
+        standby.close()
+        self.standby = nil
+        Task { await joinStandby() }
+      }
     }
     if session?.reach.isRelay == true {
       compareSoon(.zero)

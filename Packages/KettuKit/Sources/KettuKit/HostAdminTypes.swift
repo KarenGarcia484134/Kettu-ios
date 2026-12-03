@@ -450,7 +450,32 @@ public struct RelayLink: Hashable, Sendable {
 public struct RelayRegionStatus: Hashable, Sendable, Identifiable {
   public var id: String
   public var url: String
+  /// Fallback display name reported by the host's signed region list, if available.
+  public var name: String?
+  /// Optional localized display names keyed by BCP 47 language tag (e.g. `en`, `zh-CN`).
+  public var names: [String: String]
+  /// Host-measured round-trip latency in milliseconds, if measured.
+  public var rtt: Int?
   public var connection: RelayLink
+
+  public init(
+    id: String, url: String, name: String? = nil, names: [String: String] = [:], rtt: Int? = nil,
+    connection: RelayLink
+  ) {
+    self.id = id
+    self.url = url
+    self.name = name
+    self.names = names
+    self.rtt = rtt
+    self.connection = connection
+  }
+
+  /// Localized display name using host-provided localized names when available, falling back to
+  /// `name`; nil when the host omitted display labels.
+  public func localizedName(for language: String? = nil) -> String? {
+    guard let fallback = name, !fallback.isEmpty else { return nil }
+    return RelayRegions.localizedName(fallback: fallback, names: names, language: language)
+  }
 }
 
 /// The Kettu relay as the host reports it.
@@ -578,6 +603,46 @@ public struct RemoteAccessStatus: Hashable, Sendable {
     guard let mine = account, let theirs = device.account else { return false }
     return mine != theirs
   }
+
+  /// Paired devices on this account that are currently offline, excluding `excludingDeviceId` when provided.
+  public func offlinePairedDevices(excluding excludingDeviceId: String? = nil) -> [PairedDevice] {
+    let onlineIds = Set(online)
+    return devices.filter { device in
+      device.id != excludingDeviceId && !isOtherAccount(device) && !onlineIds.contains(device.id)
+    }
+  }
+}
+
+/// Evaluates whether disabling one relay on a dual-relay host risks stranding offline paired devices.
+public struct RelayDisableWarning: Hashable, Sendable {
+  /// Which relay is about to be turned off on a dual-relay host.
+  public enum Target: Hashable, Sendable {
+    case official
+    case own
+  }
+
+  public var target: Target
+  public var offlineDevices: [PairedDevice]
+
+  public init(target: Target, offlineDevices: [PairedDevice]) {
+    self.target = target
+    self.offlineDevices = offlineDevices
+  }
+
+  /// Returns a warning when both official and own relays are currently enabled and at least one
+  /// paired device (excluding `currentDeviceId`) is offline.
+  public static func evaluate(
+    target: Target,
+    officialEnabled: Bool,
+    ownEnabled: Bool,
+    status: RemoteAccessStatus,
+    excluding currentDeviceId: String? = nil
+  ) -> RelayDisableWarning? {
+    guard officialEnabled && ownEnabled else { return nil }
+    let offline = status.offlinePairedDevices(excluding: currentDeviceId)
+    guard !offline.isEmpty else { return nil }
+    return RelayDisableWarning(target: target, offlineDevices: offline)
+  }
 }
 
 extension RemoteAccessStatus: Decodable {
@@ -620,8 +685,19 @@ extension RemoteAccessStatus: Decodable {
           guard let id = item["id"]?.stringValue, let state = item["connection"]?["state"]?.stringValue else {
             return nil
           }
+          var localizedNames: [String: String] = [:]
+          if case .object(let rawNames)? = item["names"] {
+            for (locale, value) in rawNames {
+              if let label = value.stringValue, !label.isEmpty { localizedNames[locale] = label }
+            }
+          }
+          let rtt = item["rtt"]?.numberValue.map { Int($0.rounded()) }
           return RelayRegionStatus(
-            id: id, url: item["url"]?.stringValue ?? "",
+            id: id,
+            url: item["url"]?.stringValue ?? "",
+            name: item["name"]?.stringValue,
+            names: localizedNames,
+            rtt: rtt,
             connection: RelayLink(state: state, error: item["connection"]?["error"]?.stringValue))
         })
     default: self.relay = nil
@@ -824,12 +900,15 @@ public struct HostDetails: Codable, Hashable, Sendable {
   public var ownRelay: Bool?
   /// Supporting independent official and own relay switches; absent from older hosts.
   public var dualRelay: Bool?
+  /// Supporting host-side official relay speed testing (`remote.measureRelays`); absent from older hosts.
+  public var relayMeasure: Bool?
   /// Listing a Windows host's drives with `paths.drives`; absent from hosts before it.
   public var drives: Bool?
 
   public init(
     name: String, version: String, system: String, sharing: Bool, updates: Bool, remoteUpdateFlow: Bool? = nil,
-    remoteSwitch: Bool, remoteReset: Bool, ownRelay: Bool? = nil, dualRelay: Bool? = nil, drives: Bool? = nil
+    remoteSwitch: Bool, remoteReset: Bool, ownRelay: Bool? = nil, dualRelay: Bool? = nil,
+    relayMeasure: Bool? = nil, drives: Bool? = nil
   ) {
     self.name = name
     self.version = version
@@ -841,6 +920,7 @@ public struct HostDetails: Codable, Hashable, Sendable {
     self.remoteReset = remoteReset
     self.ownRelay = ownRelay
     self.dualRelay = dualRelay
+    self.relayMeasure = relayMeasure
     self.drives = drives
   }
 }

@@ -3,6 +3,17 @@ import Foundation
 import Synchronization
 import os
 
+/// Per-host relay route preference controlling how a host picks between owner-hosted and official
+/// Kettu relays when both are available.
+public enum RelayRoutePreference: String, Codable, Hashable, Sendable, CaseIterable {
+  /// Automatically pick the fastest available relay path (default).
+  case auto
+  /// Prefer the host's owner-hosted relay when configured.
+  case own
+  /// Prefer official Kettu relays when enabled and signed in.
+  case official
+}
+
 /// A host this device can connect to: its name, the public key the handshake checks, and where it
 /// was last reachable.
 public struct KnownHost: Codable, Hashable, Sendable, Identifiable {
@@ -32,10 +43,12 @@ public struct KnownHost: Codable, Hashable, Sendable, Identifiable {
   /// The account this device was signed in to when the host closed it as another account's; the
   /// next welcome clears it.
   public var refusedAccount: String?
+  /// Per-host relay route preference (`auto`, `own`, or `official`); defaults to `auto`.
+  public var relayRoutePreference: RelayRoutePreference = .auto
 
   public init(
     name: String, publicKey: Data, addresses: [DirectAddress], platform: String? = nil, version: String? = nil,
-    deviceName: String? = nil, relay: HostRelay? = nil
+    deviceName: String? = nil, relay: HostRelay? = nil, relayRoutePreference: RelayRoutePreference = .auto
   ) {
     self.name = name
     self.publicKey = publicKey
@@ -44,6 +57,7 @@ public struct KnownHost: Codable, Hashable, Sendable, Identifiable {
     self.version = version
     self.deviceName = deviceName
     self.relay = relay
+    self.relayRoutePreference = relayRoutePreference
   }
 
   public init(from decoder: any Decoder) throws {
@@ -61,6 +75,8 @@ public struct KnownHost: Codable, Hashable, Sendable, Identifiable {
     signingKey = try container.decodeIfPresent(Data.self, forKey: .signingKey)
     account = try container.decodeIfPresent(String.self, forKey: .account)
     refusedAccount = try container.decodeIfPresent(String.self, forKey: .refusedAccount)
+    relayRoutePreference =
+      try container.decodeIfPresent(RelayRoutePreference.self, forKey: .relayRoutePreference) ?? .auto
   }
 
   /// Whether the host belongs to another Kettu account than `signedIn`, the one this device is

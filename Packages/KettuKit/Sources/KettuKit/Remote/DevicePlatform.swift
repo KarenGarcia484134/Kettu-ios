@@ -35,6 +35,7 @@ public enum DevicePlatform {
     "ios": "iOS",
     "ipados": "iPadOS",
     "android": "Android",
+    "harmonyos": "HarmonyOS",
     "darwin": "macOS",
     "macos": "macOS",
     "win32": "Windows",

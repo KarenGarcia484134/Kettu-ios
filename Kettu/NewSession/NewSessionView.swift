@@ -1097,7 +1097,7 @@ struct HostMenuItem: View {
   private var note: String? {
     if host.info.sharedBy != nil { return String(localized: "Shared") }
     if !host.state.isConnected && host.state != .connecting { return String(localized: "Offline") }
-    return host.reach?.label
+    return host.reachLabel
   }
 }
 

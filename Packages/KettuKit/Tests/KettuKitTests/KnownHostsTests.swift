@@ -101,4 +101,42 @@ final class MemorySecrets: SecretStore {
     try Data("{nope".utf8).write(to: file)
     #expect(KnownHostStore(file: file).hosts.isEmpty)
   }
+
+  @Test func persistsRelayRoutePreferenceAndDefaultsLegacyEntriesToAuto() throws {
+    let file = file()
+    let store = KnownHostStore(file: file)
+    var host = KnownHost(
+      name: "Dual Host", publicKey: NoiseKeyPair().publicKey, addresses: [], relayRoutePreference: .own)
+    try store.save(host)
+    #expect(KnownHostStore(file: file).hosts.first?.relayRoutePreference == .own)
+
+    host.relayRoutePreference = .official
+    try store.save(host)
+    #expect(KnownHostStore(file: file).hosts.first?.relayRoutePreference == .official)
+
+    // Legacy file written before relayRoutePreference existed defaults to `.auto`.
+    let legacyFile = self.file()
+    try FileManager.default.createDirectory(
+      at: legacyFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let key = Data(repeating: 2, count: 32).base64EncodedString()
+    let json = #"{"version":1,"hosts":[{"name":"Legacy","publicKey":"\#(key)","addresses":[]}]}"#
+    try Data(json.utf8).write(to: legacyFile)
+    #expect(KnownHostStore(file: legacyFile).hosts.first?.relayRoutePreference == .auto)
+  }
+
+  @Test func classifiesOfficialRelayUsageWithoutMisclassifyingDirectOrOwnOnlyHosts() {
+    let main = "https://relay.kettu.sh"
+    let id = Relay.hostId(publicKey: Data(repeating: 7, count: 32))
+    let ownOnly = HostRelay(id: id, urls: ["https://own.example.com"])
+    let v4OwnOnly = HostRelay(id: id, urls: [], own: OwnRelayEndpoint(url: "https://own.example.com"))
+    let officialOnly = HostRelay(id: id, urls: [main])
+    let dual = HostRelay(id: id, urls: [main], own: OwnRelayEndpoint(url: "https://own.example.com"))
+    let directOnly: HostRelay? = nil
+
+    #expect(directOnly?.usesOfficialRelay(main: main) ?? false == false)
+    #expect(!ownOnly.usesOfficialRelay(main: main))
+    #expect(!v4OwnOnly.usesOfficialRelay(main: main))
+    #expect(officialOnly.usesOfficialRelay(main: main))
+    #expect(dual.usesOfficialRelay(main: main))
+  }
 }

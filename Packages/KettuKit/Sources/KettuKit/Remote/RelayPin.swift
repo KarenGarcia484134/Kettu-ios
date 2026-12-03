@@ -55,6 +55,65 @@ public enum RelayPin {
     return (trimmed, port, hostHeader)
   }
 
+  /// Full HTTP/1.1 response from an SPKI-pinned bare-IP relay endpoint.
+  public struct PinnedHTTPResponse: Equatable, Sendable {
+    public var statusCode: Int
+    public var headers: [String: String]
+    public var body: Data
+
+    public init(statusCode: Int, headers: [String: String] = [:], body: Data) {
+      self.statusCode = statusCode
+      self.headers = headers
+      self.body = body
+    }
+  }
+
+  /// Performs a single HTTP/1.1 GET over `NWConnection` with SPKI certificate pinning so bare-IP
+  /// self-signed regional nodes bypass iOS ATS while enforcing exact leaf SPKI pin verification.
+  public static func get(
+    origin: String,
+    path: String,
+    pin: String,
+    headers: [String: String] = [:],
+    timeout: Duration = .seconds(15)
+  ) async throws -> PinnedHTTPResponse {
+    guard let target = pinnedTarget(origin: origin),
+      path.hasPrefix("/"),
+      !path.contains(where: { $0 == "\r" || $0 == "\n" || $0 == " " })
+    else {
+      throw URLError(.badURL)
+    }
+    let queue = DispatchQueue(label: "sh.kettu.relay-pin-http")
+    let tcp = NWProtocolTCP.Options()
+    tcp.noDelay = true
+    let parameters = NWParameters(tls: tlsOptions(pin: pin, queue: queue), tcp: tcp)
+    let connection = NWConnection(host: NWEndpoint.Host(target.host), port: target.port, using: parameters)
+    var lines = [
+      "GET \(path) HTTP/1.1",
+      "Host: \(target.hostHeader)",
+      "Connection: close",
+    ]
+    for (name, value) in headers.sorted(by: { $0.key < $1.key }) {
+      guard !name.isEmpty,
+        !name.contains(where: { $0 == "\r" || $0 == "\n" || $0 == ":" }),
+        !value.contains(where: { $0 == "\r" || $0 == "\n" })
+      else { continue }
+      lines.append("\(name): \(value)")
+    }
+    let request = Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+    let deadline = Task {
+      try? await Task.sleep(for: timeout)
+      connection.cancel()
+    }
+    defer {
+      deadline.cancel()
+      connection.cancel()
+    }
+    try await startConnection(connection, queue: queue)
+    var reader = PinnedHTTPReader(connection: connection)
+    return try await reader.exchangeFull(request: request)
+  }
+
   /// 对带 `pin` 的裸 IP 节点通过单条保活 `NWConnection` 连续执行两次 `GET /v1/ping`：
   /// 首次请求完成建连与 TLS 握手预热，第二次测量真实热连接往返耗时（毫秒）；失败或超时返回 nil。
   static func ping(origin: String, pin: String, timeout: Duration = .seconds(5)) async -> Int? {
@@ -202,13 +261,127 @@ func parsePinnedHTTPResponseHead(_ buffer: Data) -> PinnedHTTPResponseHead? {
     bodyStartOffset: range.upperBound - buffer.startIndex)
 }
 
-/// 基于单条 `NWConnection` 的极简 HTTP/1.1 保活往返读取器，仅用于 `GET /v1/ping` 测速。
+/// Parsed HTTP/1.1 response head including normalized headers and transfer framing.
+struct PinnedHTTPFullHead: Equatable, Sendable {
+  var statusCode: Int
+  var contentLength: Int?
+  var isChunked: Bool
+  var headers: [String: String]
+  var bodyStartOffset: Int
+}
+
+/// Parses an HTTP/1.1 response head for pinned GET requests; returns nil while incomplete.
+func parsePinnedHTTPFullHead(_ buffer: Data) -> PinnedHTTPFullHead? {
+  let delimiter = Data([0x0d, 0x0a, 0x0d, 0x0a])
+  guard let range = buffer.range(of: delimiter) else { return nil }
+  guard let headerText = String(data: buffer[buffer.startIndex..<range.lowerBound], encoding: .utf8) else {
+    return nil
+  }
+  let lines = headerText.components(separatedBy: "\r\n")
+  guard let statusLine = lines.first else { return nil }
+  let parts = statusLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+  guard parts.count >= 2, parts[0].hasPrefix("HTTP/1."), let statusCode = Int(parts[1]) else {
+    return nil
+  }
+  var headers: [String: String] = [:]
+  var contentLength: Int?
+  var isChunked = false
+  let bodyless = statusCode == 204 || statusCode == 304 || (100..<200).contains(statusCode)
+  for line in lines.dropFirst() {
+    guard let colon = line.firstIndex(of: ":") else { continue }
+    let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+    let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+    guard !name.isEmpty else { continue }
+    headers[name] = value
+    if !bodyless {
+      if name == "transfer-encoding" {
+        let tokens = value.lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        if tokens.contains("chunked") { isChunked = true }
+      } else if name == "content-length" {
+        guard let parsed = Int(value), parsed >= 0 else { return nil }
+        contentLength = parsed
+      }
+    }
+  }
+  if bodyless {
+    contentLength = 0
+    isChunked = false
+  } else if isChunked {
+    contentLength = nil
+  }
+  return PinnedHTTPFullHead(
+    statusCode: statusCode,
+    contentLength: contentLength,
+    isChunked: isChunked,
+    headers: headers,
+    bodyStartOffset: range.upperBound - buffer.startIndex)
+}
+
+/// Decodes a complete HTTP/1.1 chunked transfer-encoded body up to `maxBytes`.
+/// Returns `.complete(data)` when the terminating zero-length chunk and CRLF trailer end are present,
+/// `.incomplete` while more bytes are required, or `.invalid` on malformed input or size overflow.
+enum PinnedChunkedParseResult: Equatable, Sendable {
+  case complete(Data)
+  case incomplete
+  case invalid
+}
+
+func decodePinnedChunkedBody(_ raw: Data, maxBytes: Int) -> PinnedChunkedParseResult {
+  let crlf = Data([0x0d, 0x0a])
+  var offset = raw.startIndex
+  var output = Data()
+
+  while true {
+    guard let lineEnd = raw.range(of: crlf, in: offset..<raw.endIndex) else {
+      return .incomplete
+    }
+    guard let sizeLine = String(data: raw[offset..<lineEnd.lowerBound], encoding: .ascii) else {
+      return .invalid
+    }
+    let sizeToken =
+      sizeLine.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+      .first?
+      .trimmingCharacters(in: .whitespaces) ?? ""
+    guard !sizeToken.isEmpty, let chunkSize = Int(sizeToken, radix: 16), chunkSize >= 0 else {
+      return .invalid
+    }
+    offset = lineEnd.upperBound
+    if chunkSize == 0 {
+      // Consume optional trailer lines terminated by an empty CRLF line.
+      while true {
+        guard let trailerEnd = raw.range(of: crlf, in: offset..<raw.endIndex) else {
+          return .incomplete
+        }
+        if trailerEnd.lowerBound == offset {
+          return .complete(output)
+        }
+        offset = trailerEnd.upperBound
+      }
+    }
+    guard chunkSize <= maxBytes - output.count else {
+      return .invalid
+    }
+    guard chunkSize <= raw.endIndex - offset - 2 else {
+      return .incomplete
+    }
+    let chunkEnd = offset + chunkSize
+    guard raw[chunkEnd] == 0x0d, raw[chunkEnd + 1] == 0x0a else {
+      return .invalid
+    }
+    output.append(raw[offset..<chunkEnd])
+    offset = chunkEnd + 2
+  }
+}
+
+/// Minimal HTTP/1.1 reader over a single `NWConnection` supporting pinned ping and pinned GET.
 private struct PinnedHTTPReader {
   private static let maxHeaderBytes = 16 * 1024
-  private static let maxBodyBytes = 64 * 1024
+  private static let maxPingBodyBytes = 64 * 1024
+  private static let maxGetBodyBytes = 256 * 1024
 
   let connection: NWConnection
   private var buffer = Data()
+  private var reachedEOF = false
 
   init(connection: NWConnection) {
     self.connection = connection
@@ -217,13 +390,58 @@ private struct PinnedHTTPReader {
   mutating func exchange(request: Data) async throws -> Int {
     try await send(request)
     let head = try await readHead()
-    guard head.contentLength <= Self.maxBodyBytes else { throw URLError(.badServerResponse) }
+    guard head.contentLength <= Self.maxPingBodyBytes else { throw URLError(.badServerResponse) }
     let totalNeeded = head.bodyStartOffset + head.contentLength
     while buffer.count < totalNeeded {
       buffer.append(try await receiveChunk())
     }
     buffer.removeFirst(totalNeeded)
     return head.statusCode
+  }
+
+  mutating func exchangeFull(request: Data) async throws -> RelayPin.PinnedHTTPResponse {
+    try await send(request)
+    let head = try await readFullHead()
+    buffer.removeFirst(head.bodyStartOffset)
+
+    if head.isChunked {
+      while true {
+        switch decodePinnedChunkedBody(buffer, maxBytes: Self.maxGetBodyBytes) {
+        case .complete(let body):
+          return RelayPin.PinnedHTTPResponse(statusCode: head.statusCode, headers: head.headers, body: body)
+        case .invalid:
+          throw URLError(.badServerResponse)
+        case .incomplete:
+          if buffer.count > Self.maxGetBodyBytes + Self.maxHeaderBytes {
+            throw URLError(.badServerResponse)
+          }
+          guard let chunk = try await receiveChunkOrEOF() else {
+            throw URLError(.networkConnectionLost)
+          }
+          buffer.append(chunk)
+        }
+      }
+    }
+
+    if let contentLength = head.contentLength {
+      guard contentLength <= Self.maxGetBodyBytes else { throw URLError(.badServerResponse) }
+      while buffer.count < contentLength {
+        guard let chunk = try await receiveChunkOrEOF() else {
+          throw URLError(.networkConnectionLost)
+        }
+        buffer.append(chunk)
+      }
+      let body = Data(buffer.prefix(contentLength))
+      return RelayPin.PinnedHTTPResponse(statusCode: head.statusCode, headers: head.headers, body: body)
+    }
+
+    // Read until EOF when server uses Connection: close without Content-Length or chunked framing.
+    while !reachedEOF {
+      guard let chunk = try await receiveChunkOrEOF() else { break }
+      guard buffer.count + chunk.count <= Self.maxGetBodyBytes else { throw URLError(.badServerResponse) }
+      buffer.append(chunk)
+    }
+    return RelayPin.PinnedHTTPResponse(statusCode: head.statusCode, headers: head.headers, body: buffer)
   }
 
   private mutating func readHead() async throws -> PinnedHTTPResponseHead {
@@ -235,6 +453,21 @@ private struct PinnedHTTPReader {
         throw URLError(.badServerResponse)
       }
       buffer.append(try await receiveChunk())
+    }
+  }
+
+  private mutating func readFullHead() async throws -> PinnedHTTPFullHead {
+    while true {
+      if let head = parsePinnedHTTPFullHead(buffer) {
+        return head
+      }
+      if buffer.count > Self.maxHeaderBytes {
+        throw URLError(.badServerResponse)
+      }
+      guard let chunk = try await receiveChunkOrEOF() else {
+        throw URLError(.badServerResponse)
+      }
+      buffer.append(chunk)
     }
   }
 
@@ -267,10 +500,26 @@ private struct PinnedHTTPReader {
     }
   }
 
-  private func receiveChunk() async throws -> Data {
+  private mutating func receiveChunk() async throws -> Data {
+    guard let data = try await receiveChunkOrEOF() else {
+      throw URLError(.networkConnectionLost)
+    }
+    return data
+  }
+
+  private mutating func receiveChunkOrEOF() async throws -> Data? {
+    if reachedEOF { return nil }
+    let (data, isComplete) = try await receivePacket()
+    if isComplete { reachedEOF = true }
+    if let data, !data.isEmpty { return data }
+    if isComplete { return nil }
+    throw URLError(.cannotDecodeRawData)
+  }
+
+  private func receivePacket() async throws -> (Data?, Bool) {
     let connection = connection
-    let waiting = OSAllocatedUnfairLock<CheckedContinuation<Data, any Error>?>(initialState: nil)
-    let finish: @Sendable (Result<Data, any Error>) -> Void = { result in
+    let waiting = OSAllocatedUnfairLock<CheckedContinuation<(Data?, Bool), any Error>?>(initialState: nil)
+    let finish: @Sendable (Result<(Data?, Bool), any Error>) -> Void = { result in
       waiting.withLock { pending in
         let continuation = pending
         pending = nil
@@ -278,15 +527,15 @@ private struct PinnedHTTPReader {
       }?.resume(with: result)
     }
     return try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, any Error>) in
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data?, Bool), any Error>) in
         waiting.withLock { $0 = continuation }
         connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, isComplete, error in
           if let data, !data.isEmpty {
-            finish(.success(data))
+            finish(.success((data, isComplete)))
           } else if let error {
             finish(.failure(error))
           } else if isComplete {
-            finish(.failure(URLError(.networkConnectionLost)))
+            finish(.success((nil, true)))
           } else {
             finish(.failure(URLError(.cannotDecodeRawData)))
           }

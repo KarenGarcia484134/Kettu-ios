@@ -228,6 +228,8 @@ public struct AccountHost: Hashable, Sendable, Identifiable {
   public var platform: String
   /// The relays that listed it, in the order to try them.
   public var relays: [String]
+  /// The relay endpoints that listed it, preserving SPKI pins for verified bare-IP regional nodes.
+  public var relayEndpoints: [RelayEndpoint]
   /// The host's signed-in client id at the account service, as the relay verified it; nil from
   /// older relays or hosts signed in without one.
   public var clientId: String?
@@ -235,13 +237,15 @@ public struct AccountHost: Hashable, Sendable, Identifiable {
   public var id: String { relayId }
 
   public init(
-    relayId: String, publicKey: Data, name: String, platform: String, relays: [String], clientId: String? = nil
+    relayId: String, publicKey: Data, name: String, platform: String, relays: [String],
+    relayEndpoints: [RelayEndpoint]? = nil, clientId: String? = nil
   ) {
     self.relayId = relayId
     self.publicKey = publicKey
     self.name = name
     self.platform = platform
     self.relays = relays
+    self.relayEndpoints = relayEndpoints ?? relays.map { RelayEndpoint(origin: $0) }
     self.clientId = clientId
   }
 }
@@ -256,6 +260,9 @@ public enum AccountHosts: Hashable, Sendable {
 }
 
 extension Discovery {
+  /// Endpoint-aware fetcher for `GET /v1/hosts`, supporting SPKI-pinned bare-IP regional nodes.
+  public typealias EndpointFetch = @Sendable (RelayEndpoint, URL, String) async throws -> (Int, Data)
+
   /// Reads `GET /v1/hosts` with this device's token from each relay it may go to, and keeps the
   /// computers this device has not paired with, each once with every relay that listed it.
   /// - Parameters:
@@ -266,11 +273,38 @@ extension Discovery {
     relays: [String], token: String?, paired: Set<Data>,
     fetch: @escaping @Sendable (URL, String) async throws -> (Int, Data) = Discovery.fetch
   ) async -> AccountHosts {
+    await accountHosts(
+      endpoints: relays.map { RelayEndpoint(origin: $0) },
+      token: token,
+      paired: paired,
+      fetch: { _, url, token in try await fetch(url, token) })
+  }
+
+  /// Reads `GET /v1/hosts` with this device's token across `endpoints` (including SPKI-pinned
+  /// verified regional IP nodes), merging and deduplicating by relay id while preserving each
+  /// endpoint's origin and optional SPKI pin.
+  public static func accountHosts(
+    endpoints: [RelayEndpoint], token: String?, paired: Set<Data>,
+    fetch: @escaping EndpointFetch = Discovery.fetchEndpoint
+  ) async -> AccountHosts {
     guard let token else { return .signedOut }
+    var uniqueEndpoints: [RelayEndpoint] = []
+    for endpoint in endpoints {
+      let origin = Relay.origin(of: endpoint.origin) ?? endpoint.origin
+      if let existing = uniqueEndpoints.firstIndex(where: { $0.origin == origin }) {
+        if uniqueEndpoints[existing].pin == nil, let pin = endpoint.pin {
+          uniqueEndpoints[existing].pin = pin
+        }
+      } else {
+        uniqueEndpoints.append(RelayEndpoint(origin: origin, pin: endpoint.pin, sendsToken: endpoint.sendsToken))
+      }
+    }
     let answers = await withTaskGroup(of: (Int, [ListedHost]?, Bool).self) { group in
-      for (index, relay) in relays.enumerated() {
+      for (index, endpoint) in uniqueEndpoints.enumerated() {
         group.addTask {
-          guard let url = URL(string: relay + hostsPath), let (status, body) = try? await fetch(url, token) else {
+          guard let url = URL(string: endpoint.origin + hostsPath),
+            let (status, body) = try? await fetch(endpoint, url, token)
+          else {
             return (index, nil, false)
           }
           return (index, status == 200 ? listed(body) : nil, status == 401)
@@ -286,9 +320,17 @@ extension Discovery {
     var byId: [String: AccountHost] = [:]
     var order: [String] = []
     for (index, list, _) in answers {
+      let endpoint = uniqueEndpoints[index]
       for host in list ?? [] where !paired.contains(host.publicKey) {
         if byId[host.id] != nil {
-          if !byId[host.id]!.relays.contains(relays[index]) { byId[host.id]!.relays.append(relays[index]) }
+          if !byId[host.id]!.relays.contains(endpoint.origin) {
+            byId[host.id]!.relays.append(endpoint.origin)
+            byId[host.id]!.relayEndpoints.append(endpoint)
+          } else if let epIdx = byId[host.id]!.relayEndpoints.firstIndex(where: { $0.origin == endpoint.origin }),
+            byId[host.id]!.relayEndpoints[epIdx].pin == nil, let pin = endpoint.pin
+          {
+            byId[host.id]!.relayEndpoints[epIdx].pin = pin
+          }
           if byId[host.id]!.clientId == nil, let clientId = host.clientId {
             byId[host.id]!.clientId = clientId
           }
@@ -296,11 +338,25 @@ extension Discovery {
         }
         byId[host.id] = AccountHost(
           relayId: host.id, publicKey: host.publicKey, name: host.name, platform: host.platform,
-          relays: [relays[index]], clientId: host.clientId)
+          relays: [endpoint.origin], relayEndpoints: [endpoint], clientId: host.clientId)
         order.append(host.id)
       }
     }
     return .listed(order.compactMap { byId[$0] })
+  }
+
+  public static let fetchEndpoint: EndpointFetch = { endpoint, url, token in
+    if let pin = endpoint.pin {
+      let path = url.path.isEmpty ? hostsPath : url.path
+      let response = try await RelayPin.get(
+        origin: endpoint.origin,
+        path: path,
+        pin: pin,
+        headers: ["Authorization": "Bearer \(token)", "Accept": "application/json"],
+        timeout: .seconds(10))
+      return (response.statusCode, response.body)
+    }
+    return try await fetch(url, token)
   }
 
   public static let fetch: @Sendable (URL, String) async throws -> (Int, Data) = { url, token in
@@ -397,7 +453,8 @@ public actor AccountPairing {
     relay access: RemoteChannel.RelayAccess,
     timeout: Duration = .seconds(15)
   ) {
-    let (relays, id) = (host.relays.map { RelayEndpoint(origin: $0) }, host.relayId)
+    let endpoints = host.relayEndpoints.isEmpty ? host.relays.map { RelayEndpoint(origin: $0) } : host.relayEndpoints
+    let (relays, id) = (endpoints, host.relayId)
     self.init(host: host, group: group, device: device, client: client, deviceKey: deviceKey, store: store) {
       guard access.allowed() else { throw Unreached(.unreachable) }
       guard let token = await access.token(nil) else { throw Unreached(.signedOut) }
@@ -533,10 +590,12 @@ public actor AccountPairing {
 
   private func added(_ welcome: Welcome, via origin: String) {
     guard !done else { return }
+    let fallbackUrls = host.relayEndpoints.filter { $0.pin == nil }.map(\.origin)
+    let fallbackRelay = HostRelay(id: host.relayId, urls: fallbackUrls.isEmpty ? [Relay.main] : fallbackUrls)
     var known = KnownHost(
       name: welcome.name, publicKey: host.publicKey, addresses: welcome.addresses, platform: welcome.platform,
       version: welcome.hostVersion, deviceName: welcome.deviceName,
-      relay: welcome.relay ?? HostRelay(id: host.relayId, urls: host.relays))
+      relay: welcome.relay ?? fallbackRelay)
     known.lastRelay = origin
     known.account = welcome.account
     do {

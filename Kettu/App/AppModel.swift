@@ -482,6 +482,8 @@ final class AppModel {
   }
 
   /// The account's computers the relay lists, the ones this device has among them.
+  /// Queries `main` plus active verified regional nodes (including SPKI-pinned bare-IP nodes)
+  /// and automatically heals offline already-paired hosts whose public key matches.
   func accountHosts() async -> AccountHosts {
     #if DEBUG
       if PairingGallery.isOn { return .listed(PairingGallery.listed) }
@@ -489,7 +491,30 @@ final class AppModel {
     let access = account.relayAccess
     guard account.relayOn else { return .unavailable }
     guard let token = await access.token(nil) else { return .signedOut }
-    return await Discovery.accountHosts(relays: [access.main], token: token, paired: [])
+    var endpoints = await account.regions.discoveryEndpoints()
+    var result = await Discovery.accountHosts(endpoints: endpoints, token: token, paired: [])
+    if result == .signedOut, let fresh = await access.token(token), fresh != token {
+      endpoints = await account.regions.discoveryEndpoints()
+      result = await Discovery.accountHosts(endpoints: endpoints, token: fresh, paired: [])
+    }
+    if case .listed(let discovered) = result {
+      await healOfflineHosts(from: discovered)
+    }
+    return result
+  }
+
+  /// Auto-heals already-paired offline hosts discovered under the current account by updating
+  /// their stored official relay metadata, seeding verified regional endpoints, and waking them.
+  private func healOfflineHosts(from discovered: [AccountHost]) async {
+    guard !discovered.isEmpty else { return }
+    let main = account.services.relay
+    let byHostId = Dictionary(
+      discovered.map { (KnownHost.deviceId($0.publicKey), $0) },
+      uniquingKeysWith: { first, _ in first })
+    for host in allHosts where host.state != .connected {
+      guard let match = byHostId[host.id], let remote = host.remote else { continue }
+      await remote.healDiscoveredRelay(from: match, main: main)
+    }
   }
 
   /// Every computer of the account with its state: the relay's list and the account's clients
@@ -531,7 +556,7 @@ final class AppModel {
     let deviceKeys = deviceKeys
     let channel = RemoteChannel(
       host: host, client: client, deviceKey: { try deviceKeys.key() }, store: knownHosts, relay: account.relayAccess,
-      account: account.signedInId.read)
+      account: account.signedInId.read, cellularOnly: cellularOnly)
     return added(host, on: channel)
   }
 
@@ -748,6 +773,12 @@ final class AppModel {
     }
     host.deleteCache()
     allHosts.removeAll { $0.id == host.id }
+    let removedId = host.id
+    let remainingOwnRelays = allHosts.compactMap(\.ownRelayEndpoint)
+    Task {
+      await account.regions.removeHost(removedId)
+      await account.regions.registerOwnRelays(remainingOwnRelays)
+    }
     if selection?.hostId == host.id { selection = nil }
     if hostFilter == host.id { hostFilter = nil }
     let beforeFocus = focusedSession

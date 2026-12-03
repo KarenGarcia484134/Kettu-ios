@@ -28,10 +28,14 @@ final class PairingRequests {
     var expiresAt: Double { requests.map(\.confirm.expiresAt).min() ?? 0 }
     /// The asking device's user confirmed the code on every computer.
     var confirmed: Bool { requests.allSatisfy(\.confirm.deviceConfirmed) }
+    /// The six-digit code grouped into two threes, such as "482 915".
+    var formattedCode: String { "\(code.prefix(3)) \(code.suffix(3))" }
   }
 
   private(set) var waiting: [Waiting] = []
   @ObservationIgnored weak var app: AppModel?
+  /// Background timer that expires dismissed or active pending requests when their deadline passes.
+  @ObservationIgnored private var expirationTask: Task<Void, Never>?
   /// The requests this iPhone added, by computer and device name, so their joined notice is not
   /// shown again.
   @ObservationIgnored private var added: [(id: UUID, hostId: String, name: String, at: Date)] = []
@@ -52,6 +56,10 @@ final class PairingRequests {
     let visible = cards.filter { !isDismissed($0) }
     return visible.first { $0.requests.contains { $0.hostId == forward } } ?? visible.first
   }
+  /// Pending approval cards that the user collapsed/dismissed without answering, kept for the banner.
+  var dismissedCards: [Card] {
+    cards.filter { isDismissed($0) }
+  }
   /// The computer whose request was asked for, from a notification or its row in Computers.
   private var forward: String?
 
@@ -66,14 +74,38 @@ final class PairingRequests {
     }
   }
 
+  /// Reopens a previously dismissed pending approval card without altering the pending request.
+  func reopen(_ card: Card) {
+    app?.computerMenu.close()
+    for request in card.requests {
+      dismissed.remove(Self.key(request))
+    }
+    forward = card.requests.first?.hostId
+  }
+
   /// Hides a waiting request sheet on this device without answering the host, so it can still be
-  /// reopened from a notification or from Computers while it remains pending.
+  /// reopened from the persistent banner, a notification, or Computers while it remains pending.
   func dismiss(_ card: Card) {
     for request in card.requests {
       dismissed.insert(Self.key(request))
     }
     if let forward, card.requests.contains(where: { $0.hostId == forward }) {
       self.forward = nil
+    }
+    scheduleExpiration()
+  }
+
+  private func scheduleExpiration() {
+    expirationTask?.cancel()
+    expirationTask = nil
+    guard let soonest = waiting.map(\.confirm.expiresAt).min() else { return }
+    let delay = max(0, soonest / 1000 - Date.now.timeIntervalSince1970)
+    expirationTask = Task { [weak self] in
+      if delay > 0 {
+        try? await Task.sleep(for: .seconds(delay + 0.2))
+      }
+      guard !Task.isCancelled else { return }
+      self?.expire()
     }
   }
 
@@ -146,10 +178,12 @@ final class PairingRequests {
         dismissed.remove(key)
         waiting.append(next)
       }
+      scheduleExpiration()
     case .closed(let reason, let answeredOn):
       dismissed.remove(key)
       guard let index = waiting.firstIndex(where: { Self.key($0) == key }) else { return }
       let closed = waiting.remove(at: index)
+      scheduleExpiration()
       if forward == host.id, !waits(on: host.id) { forward = nil }
       let mine = answered.removeValue(forKey: key)
       // A group's other requests close with it, with one note.
@@ -199,12 +233,16 @@ final class PairingRequests {
     let prefix = "\(hostId):"
     waiting.removeAll { $0.hostId == hostId }
     dismissed = dismissed.filter { !$0.hasPrefix(prefix) }
+    scheduleExpiration()
   }
 
   /// Requests past their time end on the computer too, which the first of them says.
   func expire(now: Date = .now) {
     let ended = waiting.filter { $0.confirm.expiresAt / 1000 <= now.timeIntervalSince1970 }
-    guard let first = ended.first else { return }
+    guard let first = ended.first else {
+      scheduleExpiration()
+      return
+    }
     waiting.removeAll { $0.confirm.expiresAt / 1000 <= now.timeIntervalSince1970 }
     for request in ended {
       let key = Self.key(request)
@@ -212,6 +250,7 @@ final class PairingRequests {
       dismissed.remove(key)
     }
     if let forward, !waits(on: forward) { self.forward = nil }
+    scheduleExpiration()
     if let said = Self.endedNote(reason: "expired", name: first.confirm.device.name) { note(said) }
   }
 
@@ -381,6 +420,7 @@ final class PairingRequests {
     }
 
     if let forward, !waits(on: forward) { self.forward = nil }
+    scheduleExpiration()
 
     if let failure {
       if card.requests.count > 1 && (succeeded > 0 || gone > 0) {
@@ -428,6 +468,7 @@ final class PairingRequests {
     func showGallery(_ requests: [Waiting]) {
       dismissed.removeAll()
       waiting = requests
+      scheduleExpiration()
     }
   #endif
 }

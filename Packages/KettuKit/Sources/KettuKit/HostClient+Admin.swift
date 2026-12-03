@@ -136,6 +136,8 @@ extension HostClient {
   public func resetRemoteAccess() async throws { try await send("remote.reset", .null) }
   public func retryDirect() async throws { try await send("remote.retryDirect", .null) }
   public func retryRelay() async throws { try await send("remote.retryRelay", .null) }
+  /// Triggers a fresh latency probe across official relay regions on the host.
+  public func measureRelays() async throws { try await send("remote.measureRelays", .null) }
 
   /// Asks the host to check the owner's own relay and switch to it once it passes. The key goes
   /// to the host alone, which keeps it and never answers with it; nil keeps the key it has.

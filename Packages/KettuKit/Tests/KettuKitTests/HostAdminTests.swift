@@ -542,4 +542,125 @@ private let sharingStatus: JSONValue = [
     }
     #expect(eventOlder.cloudEnabled)
   }
+
+  @Test func decodesRelayRegionMetadataAndEvaluatesOfflineDeviceDisableWarning() throws {
+    let payload: JSONValue = [
+      "state": "on",
+      "hostName": "Studio Mac",
+      "systemName": "Studio Mac",
+      "account": "acct-1",
+      "devices": [
+        [
+          "id": "dev-phone",
+          "name": "Sam's iPhone",
+          "kind": "ios",
+          "platform": "iOS 26.1",
+          "model": "iPhone",
+          "addedAt": 1_700_000_000_000,
+          "lastConnectedAt": 1_700_000_100_000,
+          "account": "acct-1",
+        ],
+        [
+          "id": "dev-laptop",
+          "name": "Work Studio Mac",
+          "kind": "desktop",
+          "platform": "macOS 26.1",
+          "model": "MacBook Pro",
+          "addedAt": 1_700_000_000_000,
+          "lastConnectedAt": 1_700_000_050_000,
+          "account": "acct-1",
+        ],
+        [
+          "id": "dev-other-acct",
+          "name": "Guest Laptop",
+          "kind": "desktop",
+          "platform": "macOS 26.1",
+          "model": "MacBook Air",
+          "addedAt": 1_700_000_000_000,
+          "lastConnectedAt": nil,
+          "account": "acct-2",
+        ],
+      ],
+      "online": ["dev-phone"],
+      "direct": ["state": "listening", "port": 51760, "addresses": []],
+      "relay": [
+        "state": "on",
+        "relays": [
+          [
+            "id": "sh-1",
+            "url": "https://203.0.113.10:8443",
+            "name": "Shanghai",
+            "names": ["en": "Shanghai", "zh-CN": "上海"],
+            "rtt": 16,
+            "connection": ["state": "connected"],
+          ],
+          [
+            "id": "main",
+            "url": "https://relay.kettu.sh",
+            "rtt": 142.4,
+            "connection": ["state": "connected"],
+          ],
+        ],
+      ],
+    ]
+
+    let status = try payload.decode(as: RemoteAccessStatus.self)
+    guard case .on(let relays)? = status.relay else {
+      Issue.record("expected .on relay report")
+      return
+    }
+    #expect(relays.count == 2)
+    #expect(relays[0].id == "sh-1")
+    #expect(relays[0].rtt == 16)
+    #expect(relays[0].localizedName(for: "zh-CN") == "上海")
+    #expect(relays[0].localizedName(for: "en") == "Shanghai")
+    #expect(relays[1].rtt == 142)
+    #expect(relays[1].localizedName(for: "zh-CN") == nil)
+
+    // Only same-account offline devices (excluding current device) trigger the warning.
+    let offline = status.offlinePairedDevices(excluding: "dev-phone")
+    #expect(offline.map(\.id) == ["dev-laptop"])
+
+    let warnOfficial = RelayDisableWarning.evaluate(
+      target: .official, officialEnabled: true, ownEnabled: true, status: status, excluding: "dev-phone")
+    #expect(warnOfficial?.target == .official)
+    #expect(warnOfficial?.offlineDevices.map(\.name) == ["Work Studio Mac"])
+
+    let warnOwn = RelayDisableWarning.evaluate(
+      target: .own, officialEnabled: true, ownEnabled: true, status: status, excluding: "dev-phone")
+    #expect(warnOwn?.target == .own)
+    #expect(warnOwn?.offlineDevices.count == 1)
+
+    // No warning when only one relay is active.
+    #expect(
+      RelayDisableWarning.evaluate(
+        target: .official, officialEnabled: true, ownEnabled: false, status: status, excluding: "dev-phone") == nil)
+    #expect(
+      RelayDisableWarning.evaluate(
+        target: .own, officialEnabled: false, ownEnabled: true, status: status, excluding: "dev-phone") == nil)
+  }
+
+  @Test func sendsRemoteMeasureRelaysRPC() async throws {
+    let channel = FakeAdminChannel()
+    let client = HostClient(channel: channel)
+    try await client.measureRelays()
+    #expect(channel.calls.map(\.method) == ["remote.measureRelays"])
+  }
+}
+
+private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
+  struct Call {
+    let method: String
+    let params: JSONValue
+  }
+  private(set) var calls: [Call] = []
+
+  func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    calls.append(Call(method: method, params: params))
+    return .null
+  }
+
+  func messages() -> AsyncStream<ChannelMessage> {
+    AsyncStream { $0.finish() }
+  }
 }

@@ -54,15 +54,22 @@ extension RelayProblem {
 }
 
 extension HostReach {
-  /// How the host is reached, as "Direct · 192.168.1.8" or "Relay · Hong Kong"; nil while not.
+  /// Privacy-safe fallback label for a reach value when no `RelayRegionStatus` is in scope;
+  /// never exposes raw official relay hostnames or IP addresses.
   var label: String? {
     switch self {
     case .direct(let address): String(localized: "Direct · \(address.host)")
     case .relay(let origin, let region)
     where RelayUse.isOwnReach(origin: origin, region: region, main: CloudServices.current.relay):
-      String(localized: "Relay · \(OwnRelay.name(origin))")
-    case .relay(_, let region?): String(localized: "Relay · \(region)")
-    case .relay(_, nil): String(localized: "Kettu relay")
+      String(localized: "Own relay · \(OwnRelay.name(origin))")
+    case .relay(_, let region?):
+      // Guard against leaking raw hostnames or IP addresses as region text.
+      if region.contains(".") || region.contains(":") || region.hasPrefix("[") {
+        String(localized: "Official relay")
+      } else {
+        String(localized: "Official relay · \(region)")
+      }
+    case .relay(_, nil): String(localized: "Official relay")
     case .missed: nil
     }
   }

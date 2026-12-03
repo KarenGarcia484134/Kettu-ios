@@ -287,7 +287,7 @@ private struct GitPage: View {
     if toolsError != nil {
       Image(icon: .alertCircle).foregroundStyle(Palette.dangerStrong)
     } else {
-      ProgressView().controlSize(.small)
+      DotMatrix(phase: .think, size: 14, tint: Palette.ink3)
     }
   }
 

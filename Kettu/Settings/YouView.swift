@@ -284,18 +284,17 @@ struct YouView: View {
     }
   }
 
-  /// How a computer is reached, as Home says it with the relay region by its name, and an offline
-  /// one without its time.
+  /// How a computer is reached, with localized official relay region names and no offline timestamp.
   private func connection(_ host: HostModel) -> String {
     let main = app.account.services.relay
     switch (host.signal, host.reach) {
     case (.offline, _): return String(localized: "Offline")
     case (.online, .relay(let origin, let region)?)
     where RelayUse.isOwnReach(origin: origin, region: region, main: main):
-      return String(localized: "Through \(OwnRelay.name(origin))")
+      return String(localized: "Own relay · \(OwnRelay.name(origin))")
     case (.online, .relay(let origin, _)?):
       let name = app.account.regionStatus.name(origin, main: main)
-      return String(localized: "Kettu relay · \(name)")
+      return String(localized: "Official relay · \(name)")
     default: return host.homeConnection
     }
   }

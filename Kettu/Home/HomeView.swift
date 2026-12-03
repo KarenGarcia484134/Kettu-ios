@@ -70,6 +70,12 @@ struct HomeView: View {
     let items = NeedItem.items(needsYou, botWaiting: botWaiting, asks: asks)
     List {
       Group {
+        if !app.pairingRequests.dismissedCards.isEmpty {
+          PendingPairingBanner()
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+        }
         if inSplitLayout {
           HostFilterChips().padding(.horizontal, 20).padding(.top, 8)
         }

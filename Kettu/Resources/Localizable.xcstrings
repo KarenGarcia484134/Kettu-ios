@@ -237,6 +237,26 @@
         }
       }
     },
+    "%@ Allowing only lets %@ control %@, never the reverse.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 批准后仅允许 %2$@ 控制 %3$@，不会反向开放访问权限。"
+          }
+        }
+      }
+    },
+    "%@ Allowing only lets %@ control these computers, never the reverse.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 批准后仅允许 %2$@ 控制这些电脑，不会反向开放访问权限。"
+          }
+        }
+      }
+    },
     "%@ Cache %lld min left": {
       "localizations": {
         "zh-Hans": {
@@ -273,6 +293,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 点这一行会打开代码仓库。"
+          }
+        }
+      }
+    },
+    "%@ This %@ can access %@. %@ does not gain access to this %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 此 %2$@ 可以访问 %3$@；%4$@ 不会获得访问此 %5$@ 的权限。"
           }
         }
       }
@@ -5771,6 +5801,16 @@
         }
       }
     },
+    "%lld pending approvals: ": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条待审批连接："
+          }
+        }
+      }
+    },
     "%lld people have it installed and get it on their next update. Nothing uploads until you tap Publish.": {
       "localizations": {
         "zh-Hans": {
@@ -7223,6 +7263,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "1 分钟"
+          }
+        }
+      }
+    },
+    "1 pending approval: ": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 条待审批连接："
           }
         }
       }
@@ -9715,6 +9765,16 @@
         }
       }
     },
+    "Allow %@ to connect to %@?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许 %1$@ 连接到 %2$@？"
+          }
+        }
+      }
+    },
     "Allow Accessibility": {
       "localizations": {
         "zh-Hans": {
@@ -11265,12 +11325,72 @@
         }
       }
     },
+    "Automatic regions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动区域"
+          }
+        }
+      }
+    },
     "Automatic updates": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "自动更新"
+          }
+        }
+      }
+    },
+    "Automatic · Current: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动择优（当前：%@）"
+          }
+        }
+      }
+    },
+    "Automatic · Current: %@ · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动择优（当前：%1$@ · %2$@）"
+          }
+        }
+      }
+    },
+    "Automatic · Picks the fastest official region": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动择优（选择最快官方区域）"
+          }
+        }
+      }
+    },
+    "Automatically connects to the main relay, the fastest regions for %@, and regions preferred by your paired devices.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动接入主节点、%@ 最快区域及已配对设备的偏好区域。"
+          }
+        }
+      }
+    },
+    "Automatically joins the main relay and fastest regions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动接入主节点及最快区域节点。"
           }
         }
       }
@@ -11291,6 +11411,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这一轮结束后可用"
+          }
+        }
+      }
+    },
+    "Available paths": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用通道"
           }
         }
       }
@@ -11737,6 +11867,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "官方中继与自建中继同时运行，设备会自动选择最快的一条。中继设置需在 %@ 上修改。"
+          }
+        }
+      }
+    },
+    "Both relays run at once; pairing codes carry both routes. Change relay switches on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双中继同时运行，生成的配对码会自动携带两条路线。请在 %@ 上更改中继开关。"
           }
         }
       }
@@ -14791,6 +14931,16 @@
         }
       }
     },
+    "Connecting shows a 6-digit code on both devices. Confirm it on that computer or on another paired device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击连接后两端会显示 6 位验证码，请在目标电脑或另一台已配对设备上确认。"
+          }
+        }
+      }
+    },
     "Connecting shows a code on both. Check that it matches, then add this %@ on that computer or on another of your devices.": {
       "localizations": {
         "zh-Hans": {
@@ -16811,6 +16961,16 @@
         }
       }
     },
+    "Current route": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前路线"
+          }
+        }
+      }
+    },
     "Current step": {
       "localizations": {
         "zh-Hans": {
@@ -17787,6 +17947,46 @@
         }
       }
     },
+    "Direct (LAN / VPN)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连（局域网 / VPN）"
+          }
+        }
+      }
+    },
+    "Direct (LAN)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "局域网直连"
+          }
+        }
+      }
+    },
+    "Direct LAN comes first; otherwise picks the fastest path between official and own relay.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "局域网直连优先；无直连时自动在官方中继与自建中继间择优并热备。"
+          }
+        }
+      }
+    },
+    "Direct address": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连地址"
+          }
+        }
+      }
+    },
     "Direct connections": {
       "localizations": {
         "zh-Hans": {
@@ -18481,6 +18681,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "不再使用"
+          }
+        }
+      }
+    },
+    "Dual relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双中继热备"
           }
         }
       }
@@ -20383,6 +20593,26 @@
         }
       }
     },
+    "Fixed: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "固定区域：%@"
+          }
+        }
+      }
+    },
+    "Fixed: %@ · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "固定区域：%1$@（%2$@）"
+          }
+        }
+      }
+    },
     "Flashlight": {
       "localizations": {
         "zh-Hans": {
@@ -21523,6 +21753,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "硬件按键"
+          }
+        }
+      }
+    },
+    "HarmonyOS app": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HarmonyOS 应用"
           }
         }
       }
@@ -26035,6 +26275,16 @@
         }
       }
     },
+    "Later": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂不处理"
+          }
+        }
+      }
+    },
     "Later match": {
       "localizations": {
         "zh-Hans": {
@@ -26851,6 +27101,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看 Kettu 工具"
+          }
+        }
+      }
+    },
+    "Looking for your computers…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查找同账号下的电脑…"
           }
         }
       }
@@ -29153,6 +29413,16 @@
         }
       }
     },
+    "No other computers on your account yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同账号下暂无其他电脑。"
+          }
+        }
+      }
+    },
     "No other computers yet.": {
       "localizations": {
         "zh-Hans": {
@@ -30005,6 +30275,16 @@
         }
       }
     },
+    "Not needed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无需登录"
+          }
+        }
+      }
+    },
     "Not needed for this computer": {
       "localizations": {
         "zh-Hans": {
@@ -30761,6 +31041,16 @@
         }
       }
     },
+    "Official Kettu regions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kettu 官方中继区域"
+          }
+        }
+      }
+    },
     "Official Kettu relay": {
       "localizations": {
         "zh-Hans": {
@@ -30787,6 +31077,116 @@
           "stringUnit": {
             "state": "translated",
             "value": "官方安装脚本"
+          }
+        }
+      }
+    },
+    "Official only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅官方"
+          }
+        }
+      }
+    },
+    "Official relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继"
+          }
+        }
+      }
+    },
+    "Official relay + Own relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继 + 自建中继"
+          }
+        }
+      }
+    },
+    "Official relay + Own relay (pinned)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继 + 自建中继（证书固定）"
+          }
+        }
+      }
+    },
+    "Official relay is off. Official regional connections are disconnected, while your own relay connections for %@ remain active and unaffected.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭官方中继：仅断开所有官方区域连接，%@ 的自建中继仍保持独立在线不受影响。"
+          }
+        }
+      }
+    },
+    "Official relay is off. Official regional connections are disconnected; local network, VPN, and any owner-hosted relay connections remain unaffected.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭官方中继：仅断开所有官方区域连接，局域网直连、VPN 及自建中继连接不受影响。"
+          }
+        }
+      }
+    },
+    "Official relay off (direct only)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继已关（仅直连可达）"
+          }
+        }
+      }
+    },
+    "Official relay region": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方节点偏好"
+          }
+        }
+      }
+    },
+    "Official relay regions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继节点"
+          }
+        }
+      }
+    },
+    "Official relay · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继 · %@"
+          }
+        }
+      }
+    },
+    "Official relay · %@ (%@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继 · %1$@（%2$@）"
           }
         }
       }
@@ -31285,6 +31685,36 @@
         }
       }
     },
+    "One-way authorization:": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单向授权："
+          }
+        }
+      }
+    },
+    "One-way connection:": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单向连接："
+          }
+        }
+      }
+    },
+    "One-way connection: this %@ can access %@, not the other way around.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单向连接：此 %1$@ 可以访问 %2$@，不会反向开放访问权限。"
+          }
+        }
+      }
+    },
     "Online": {
       "localizations": {
         "zh-Hans": {
@@ -31301,6 +31731,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "在线 · %lld 个在运行"
+          }
+        }
+      }
+    },
+    "Online · Direct": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 直连"
+          }
+        }
+      }
+    },
+    "Online · Direct (LAN)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 局域网直连"
           }
         }
       }
@@ -31331,6 +31781,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "在线 · 内网"
+          }
+        }
+      }
+    },
+    "Online · Official relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 官方中继"
+          }
+        }
+      }
+    },
+    "Online · Official relay · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 官方中继 · %@"
+          }
+        }
+      }
+    },
+    "Online · Own relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 自建中继"
+          }
+        }
+      }
+    },
+    "Online · Own relay · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 自建中继 · %@"
           }
         }
       }
@@ -31491,6 +31981,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "只列文件夹。路径按 %@ 的格式。"
+          }
+        }
+      }
+    },
+    "Only localized official Kettu regions are shown here. Owner-hosted relays are configured per computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅展示本地化官方中继区域，绝不混入自建中继。自建中继偏好请在对应电脑详情页调整。"
           }
         }
       }
@@ -32641,6 +33141,16 @@
         }
       }
     },
+    "Other computers on your account": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同账号下的其他电脑"
+          }
+        }
+      }
+    },
     "Other harnesses use a percent or the tokens kept free. Each shows here as its harness writes it.": {
       "localizations": {
         "zh-Hans": {
@@ -32737,6 +33247,56 @@
           "stringUnit": {
             "state": "translated",
             "value": "自建"
+          }
+        }
+      }
+    },
+    "Own relay · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建中继 · %@"
+          }
+        }
+      }
+    },
+    "Own relay · %@ (pinned)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建中继 · %@（证书固定）"
+          }
+        }
+      }
+    },
+    "Own relay · Prefer own": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建中继 · 优先自建"
+          }
+        }
+      }
+    },
+    "Own · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建 · %@"
+          }
+        }
+      }
+    },
+    "Owner-hosted relays are configured per computer. Open any computer's page to adjust its relay route preference.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全局不再混排自建中继选项。若某台电脑配置了自建中继，请点击进入该电脑详情页调整单机路线偏好。"
           }
         }
       }
@@ -33431,6 +33991,16 @@
         }
       }
     },
+    "Picks the fastest official region": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动选择最快的官方区域节点"
+          }
+        }
+      }
+    },
     "Pictures and videos open in the viewer from the file list.": {
       "localizations": {
         "zh-Hans": {
@@ -33877,6 +34447,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "已关机"
+          }
+        }
+      }
+    },
+    "Prefer own": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优先自建"
+          }
+        }
+      }
+    },
+    "Prefers %@'s own relay and falls back to the official relay if unavailable.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优先走 %@ 的自建中继；自建不可用时自动回退至官方中继。"
           }
         }
       }
@@ -35213,6 +35803,16 @@
         }
       }
     },
+    "Reach computers without your own relay and enable one-tap discovery": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨网访问未配自建中继的电脑，支持账号一键发现"
+          }
+        }
+      }
+    },
     "Reach your computers from any network, and hear from them when an agent needs you.": {
       "localizations": {
         "zh-Hans": {
@@ -36205,6 +36805,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "中继节点"
+          }
+        }
+      }
+    },
+    "Relay route preference": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中继路线偏好（单机）"
           }
         }
       }
@@ -37215,6 +37825,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "第 %1$lld 个请求，共 %2$lld 个"
+          }
+        }
+      }
+    },
+    "Requesting device": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发起设备"
           }
         }
       }
@@ -43521,12 +44141,32 @@
         }
       }
     },
+    "Target computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标电脑"
+          }
+        }
+      }
+    },
     "Target computer & project": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "目标电脑与项目"
+          }
+        }
+      }
+    },
+    "Target computers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标电脑"
           }
         }
       }
@@ -45635,6 +46275,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "它们属于另一个 Kettu 账号，不是这里登录的这个。用那个账号登录后就会回来。"
+          }
+        }
+      }
+    },
+    "They can ask to connect. Approve each one on %@ or on a paired phone.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "They can ask to connect. Approve each one on %@ or on a paired phone."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它们可以请求连接，可在 %@ 或已配对手机上批准每台设备。"
           }
         }
       }
@@ -47943,6 +48599,16 @@
         }
       }
     },
+    "Turn on the official Kettu relay in Connection settings to find other computers on your account.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在「设置 › 连接」中开启 Kettu 官方中继，以发现同账号下的其他电脑。"
+          }
+        }
+      }
+    },
     "Turn them off for one agent on its page.": {
       "localizations": {
         "zh-Hans": {
@@ -49763,6 +50429,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "比直接做多用不少额度"
+          }
+        }
+      }
+    },
+    "Uses only the official Kettu relay, skipping the own relay and following your global official region preference.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅使用 Kettu 官方中继连接，跳过自建中继并遵循全局官方节点偏好。"
           }
         }
       }
@@ -53359,6 +54035,16 @@
         }
       }
     },
+    "^[%lld paired device](inflect: true) (%@) is currently offline. Before turning off either relay on %@, let offline devices reconnect to sync both routes or update their pairing link.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前有 %1$lld 台已配对设备（%2$@）处于离线状态。在 %3$@ 上关闭任一中继前，请先让离线设备上线同步双中继路线或更新配对链接。"
+          }
+        }
+      }
+    },
     "^[%lld problem](inflect: true)": {
       "localizations": {
         "zh-Hans": {
@@ -55827,6 +56513,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的智能体"
+          }
+        }
+      }
+    },
+    "your computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的电脑"
           }
         }
       }

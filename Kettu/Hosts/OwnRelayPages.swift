@@ -158,7 +158,7 @@ struct OwnRelayPage: View {
           use()
         } label: {
           HStack(spacing: 8) {
-            if checking { ProgressView() }
+            if checking { DotMatrix(phase: .chase, size: 14, tint: Palette.primaryInk) }
             Text("Use this relay")
           }
           .frame(maxWidth: .infinity)

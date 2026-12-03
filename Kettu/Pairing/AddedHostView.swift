@@ -96,6 +96,13 @@ private struct AddedHostPage: View {
             if way == .local && !editing && !app.star.starred(app) {
               StarBlock().padding(.top, 12)
             }
+            Text(
+              "One-way connection: this \(UIDevice.current.model) can access \(host.info.name), not the other way around."
+            )
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 8)
           }
           .padding(.top, 22)
           .task { await app.star.refresh(app) }
@@ -141,6 +148,14 @@ private struct AddedHostPage: View {
         }
         .padding(.top, 44)
 
+        Banner(tone: .blue, icon: .shieldCheck) {
+          Text(
+            "\(Text("One-way connection:").fontWeight(.semibold)) This \(UIDevice.current.model) can access \(host.info.name). \(host.info.name) does not gain access to this \(UIDevice.current.model)."
+          )
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+
         SectionTitle(text: Text("This \(UIDevice.current.model) on \(host.info.name)"), count: nil) { EmptyView() }
         HStack(spacing: 12) {
           Bubble {
@@ -185,17 +200,19 @@ private struct AddedHostPage: View {
     }
   }
 
-  /// "macOS 26.1 · Kettu 0.3.0 · direct".
+  /// "macOS 26.1 · Kettu 0.3.0 · direct" or "Official relay · Shanghai" (never raw official hostnames).
   private var detail: String {
     var parts: [String] = []
     if let system = host.info.system { parts.append(system) }
     if let version = host.info.version { parts.append("Kettu \(version)") }
+    let main = app.account.services.relay
     switch host.reach {
     case .relay(let origin, let region)
-    where RelayUse.isOwnReach(origin: origin, region: region, main: CloudServices.current.relay):
-      parts.append(String(localized: "via \(OwnRelay.name(origin))"))
-    case .relay: parts.append(String(localized: "via relay"))
-    case .direct: parts.append(String(localized: "direct"))
+    where RelayUse.isOwnReach(origin: origin, region: region, main: main):
+      parts.append(String(localized: "Own relay · \(OwnRelay.name(origin))"))
+    case .relay(let origin, _):
+      parts.append(String(localized: "Official relay · \(app.account.regionStatus.name(origin, main: main))"))
+    case .direct: parts.append(String(localized: "Direct"))
     case .missed, nil: break
     }
     return parts.joined(separator: " · ")

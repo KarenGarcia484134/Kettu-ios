@@ -3,8 +3,9 @@ import Foundation
 
 /// A host's pairing code, as its QR code and its link carry it: the host's key, the secret the
 /// IKpsk1 handshake proves, where the device may connect directly, from version 2 the host's id on
-/// the relay and its relays, and from version 3 the pin of a relay its owner runs at an address. A code is valid for five minutes and one device; the host
-/// decides that, not the device.
+/// the relay and its relays, from version 3 the pin of a relay its owner runs at an address, and
+/// from version 4 both official relays and an owner-hosted relay endpoint with optional pin. A code
+/// is valid for five minutes and one device; the host decides that, not the device.
 public struct PairingCode: Sendable, Hashable {
   /// The page a code's link opens; the code is all in its fragment.
   public static let page = "https://kettu.sh/pair"
@@ -12,9 +13,12 @@ public struct PairingCode: Sendable, Hashable {
   public static let directVersion = 1
   /// The version that adds the relay; the hosts write it only while they use a relay.
   public static let relayVersion = 2
-  /// The newest version this side reads, which adds the pin of the first relay's certificate; the
-  /// hosts write it only for a relay their owner runs at an address.
+  /// The version that adds the pin of the first relay's certificate; the hosts write it only for a
+  /// relay their owner runs at an address.
   public static let pinnedVersion = 3
+  /// The newest version this side reads, carrying both official relay origins and an owner-hosted
+  /// relay endpoint with an optional SPKI pin.
+  public static let dualRelayVersion = 4
   /// Domain separation prefix for deriving the 6-digit link/QR pairing verification code.
   public static let verificationCodeContext = Data("kettu-link-pair-code/1".utf8)
   static let maxAddresses = 16
@@ -36,7 +40,17 @@ public struct PairingCode: Sendable, Hashable {
   public let relay: HostRelay?
 
   init(hostKey: Data, secret: Data, addresses: [DirectAddress], relay: HostRelay? = nil) {
-    version = relay == nil ? Self.directVersion : relay?.pin == nil ? Self.relayVersion : Self.pinnedVersion
+    if let relay {
+      if relay.own != nil {
+        version = Self.dualRelayVersion
+      } else if relay.pin != nil {
+        version = Self.pinnedVersion
+      } else {
+        version = Self.relayVersion
+      }
+    } else {
+      version = Self.directVersion
+    }
     self.hostKey = hostKey
     self.secret = secret
     self.addresses = addresses
@@ -47,10 +61,78 @@ public struct PairingCode: Sendable, Hashable {
   public var needsRelay: Bool { addresses.isEmpty && relay != nil }
 
   /// Whether the code reaches its host only through the Kettu relay under `main`, which needs a
-  /// Kettu sign-in; a relay the host's owner runs needs none.
+  /// Kettu sign-in; a relay the host's owner runs (alone or alongside official relays) needs none.
   public func needsAccount(main: String) -> Bool {
     guard needsRelay, let relay else { return false }
-    return !relay.isOwn(main: main)
+    return relay.ownEndpoint(main: main) == nil && !relay.isOwn(main: main)
+  }
+
+  /// Encodes this pairing code as its unpadded base64url fragment, matching the hosts' binary
+  /// format for versions 1 through 4; nil when any field violates format constraints.
+  public func encode() -> String? {
+    guard (Self.directVersion...Self.dualRelayVersion).contains(version),
+      hostKey.count == Self.keyBytes,
+      secret.count == Self.secretBytes,
+      addresses.count <= Self.maxAddresses
+    else { return nil }
+
+    var bytes: [UInt8] = [UInt8(version)]
+    bytes.append(contentsOf: hostKey)
+    bytes.append(contentsOf: secret)
+
+    if version != Self.directVersion {
+      guard let relay, let idBytes = Relay.idBytes(relay.id), relay.urls.count <= Self.maxRelays else {
+        return nil
+      }
+      bytes.append(contentsOf: idBytes)
+      bytes.append(UInt8(relay.urls.count))
+      for url in relay.urls {
+        guard Relay.origin(of: url) == url, let urlBytes = url.data(using: .ascii),
+          (1...255).contains(urlBytes.count)
+        else { return nil }
+        bytes.append(UInt8(urlBytes.count))
+        bytes.append(contentsOf: urlBytes)
+      }
+      if version == Self.pinnedVersion {
+        guard let pin = relay.pin, let pinBytes = Data(base64URL: pin), pinBytes.count == Self.pinBytes,
+          relay.urls.first?.hasPrefix("https:") == true
+        else { return nil }
+        bytes.append(contentsOf: pinBytes)
+      } else if version == Self.dualRelayVersion {
+        guard let own = relay.own, Relay.origin(of: own.url) == own.url,
+          let ownUrlBytes = own.url.data(using: .ascii), (1...255).contains(ownUrlBytes.count)
+        else { return nil }
+        bytes.append(UInt8(ownUrlBytes.count))
+        bytes.append(contentsOf: ownUrlBytes)
+        if let ownPin = own.pin {
+          guard own.url.hasPrefix("https:"), let pinBytes = Data(base64URL: ownPin),
+            pinBytes.count == Self.pinBytes
+          else { return nil }
+          bytes.append(1)
+          bytes.append(contentsOf: pinBytes)
+        } else {
+          bytes.append(0)
+        }
+      }
+    }
+
+    for address in addresses {
+      let hostBytes = Array(address.host.utf8)
+      guard (1...255).contains(hostBytes.count), hostBytes.allSatisfy(Self.isHostByte),
+        (1...65535).contains(address.port)
+      else { return nil }
+      bytes.append(UInt8(hostBytes.count))
+      bytes.append(contentsOf: hostBytes)
+      bytes.append(UInt8((address.port >> 8) & 0xff))
+      bytes.append(UInt8(address.port & 0xff))
+    }
+
+    return Data(bytes).base64URL
+  }
+
+  /// The full pairing link (`https://kettu.sh/pair#<fragment>`), or nil if encoding fails.
+  public var link: String? {
+    encode().map { "\(Self.page)#\($0)" }
   }
 
   /// Derives the deterministic 6-digit out-of-band verification code from a completed
@@ -83,7 +165,7 @@ public struct PairingCode: Sendable, Hashable {
   public init?(fragment: String) {
     guard let bytes = Self.fromBase64URL(fragment), bytes.count >= Self.headerBytes else { return nil }
     let version = Int(bytes[0])
-    guard (Self.directVersion...Self.pinnedVersion).contains(version) else { return nil }
+    guard (Self.directVersion...Self.dualRelayVersion).contains(version) else { return nil }
     var offset = Self.headerBytes
     var relay: HostRelay?
     if version != Self.directVersion {
@@ -108,6 +190,28 @@ public struct PairingCode: Sendable, Hashable {
         guard offset + Self.pinBytes <= bytes.count, urls.first?.hasPrefix("https:") == true else { return nil }
         relay?.pin = Data(bytes[offset..<offset + Self.pinBytes]).base64URL
         offset += Self.pinBytes
+      } else if version == Self.dualRelayVersion {
+        guard offset < bytes.count else { return nil }
+        let ownUrlLen = Int(bytes[offset])
+        guard ownUrlLen > 0, offset + 1 + ownUrlLen <= bytes.count else { return nil }
+        let ownUrlBytes = bytes[offset + 1..<offset + 1 + ownUrlLen]
+        guard ownUrlBytes.allSatisfy({ $0 < 0x80 }) else { return nil }
+        let ownUrl = String(decoding: ownUrlBytes, as: UTF8.self)
+        guard Relay.origin(of: ownUrl) == ownUrl else { return nil }
+        offset += 1 + ownUrlLen
+
+        guard offset < bytes.count else { return nil }
+        let hasOwnPin = bytes[offset]
+        guard hasOwnPin == 0 || hasOwnPin == 1 else { return nil }
+        offset += 1
+
+        var ownPin: String?
+        if hasOwnPin == 1 {
+          guard offset + Self.pinBytes <= bytes.count, ownUrl.hasPrefix("https:") else { return nil }
+          ownPin = Data(bytes[offset..<offset + Self.pinBytes]).base64URL
+          offset += Self.pinBytes
+        }
+        relay?.own = OwnRelayEndpoint(url: ownUrl, pin: ownPin)
       }
     }
     var addresses: [DirectAddress] = []

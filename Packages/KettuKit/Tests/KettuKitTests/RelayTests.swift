@@ -135,6 +135,9 @@ private func base64URLDecoded(_ text: String) -> Data? {
     #expect(Relay.relays(for: HostRelay(id: "a", urls: []), main: main, last: "https://x.example") == [main])
     #expect(Relay.region(of: "https://hk.relay.kettu.sh", main: main) == "hk")
     #expect(Relay.region(of: main, main: main) == nil)
+    // Bare IP origins must never leak an IP octet as a region code.
+    #expect(Relay.region(of: "https://203.0.113.10:8443", main: main) == nil)
+    #expect(Relay.region(of: "https://[2001:db8::1]:8443", main: main) == nil)
   }
 
   @Test func readsWhatTheMainRelayOffers() {
