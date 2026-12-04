@@ -368,11 +368,11 @@ private struct TokenComposition: View {
       }
       GeometryReader { proxy in
         let shown = parts.enumerated().filter { $0.element.1 > 0 }
-        let room = proxy.size.width - CGFloat(max(0, shown.count - 1)) * 2
+        let room = max(0, GeometrySafety.nonNegativeFinite(proxy.size.width) - CGFloat(max(0, shown.count - 1)) * 2)
         HStack(spacing: 2) {
           ForEach(shown, id: \.offset) { index, part in
             Rectangle().fill(Palette.mix(index))
-              .frame(width: max(2, room * CGFloat(Double(part.1) / total)))
+              .frame(width: total > 0 ? max(2, room * CGFloat(Double(part.1) / total)) : 2)
           }
         }
       }

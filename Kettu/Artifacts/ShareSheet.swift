@@ -316,10 +316,14 @@ struct ShareSheet: View {
     let limit = Int64(storage.limit).formatted(.byteCount(style: .file))
     return VStack(alignment: .leading, spacing: 7) {
       GeometryReader { geometry in
+        let width = GeometrySafety.nonNegativeFinite(geometry.size.width)
+        let ratio =
+          storage.limit > 0 && storage.used.isFinite && storage.limit.isFinite
+          ? GeometrySafety.clamped(storage.used / storage.limit, min: 0, max: 1) : 0
         Capsule().fill(Palette.ringTrack)
           .overlay(alignment: .leading) {
             Capsule().fill(Palette.limitOk)
-              .frame(width: max(4, geometry.size.width * min(1, storage.used / storage.limit)))
+              .frame(width: min(width, max(4, width * CGFloat(ratio))))
           }
       }
       .frame(height: 4)

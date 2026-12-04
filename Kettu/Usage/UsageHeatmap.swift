@@ -18,7 +18,7 @@ struct HeatmapCard: View {
     let heat = calendar.heatmapRange(today: page.today)
     let heatDays = days.filter { $0.day >= heat.from && $0.day < heat.to }
     let levels = UsageCalendar.heatLevels(heatDays.map { model.metric.value($0.parts, model.scope) ?? 0 })
-    let level = Dictionary(uniqueKeysWithValues: zip(heatDays.map(\.day), levels))
+    let level = Dictionary(zip(heatDays.map(\.day), levels), uniquingKeysWith: { _, latest in latest })
     let weeks = (0..<UsageCalendar.heatmapWeeks).map { calendar.add(days: $0 * 7, to: heat.from) }
     let canPickDay =
       page.hours == nil && calendar.days(from: page.range.from, to: page.range.to) <= UsageCalendar.dailyBars
@@ -46,7 +46,7 @@ struct HeatmapCard: View {
                     guard day < heat.to else { continue }
                     let y = CGFloat(row) * step
                     let rect = CGRect(x: x, y: y, width: cell, height: cell)
-                    let cellLevel = level[day] ?? 0
+                    let cellLevel = min(max(level[day] ?? 0, 0), max(0, Palette.activity.count - 1))
                     context.fill(
                       Path(roundedRect: rect, cornerRadius: radius, style: .continuous),
                       with: .color(Palette.activity[cellLevel])
@@ -72,12 +72,12 @@ struct HeatmapCard: View {
               .frame(width: gridWidth + pad * 2, height: gridHeight + pad * 2)
               .contentShape(Rectangle())
               .onTapGesture { location in
-                guard canPickDay else { return }
+                guard canPickDay, location.x.isFinite, location.y.isFinite, step > 0, !weeks.isEmpty else { return }
                 let x = location.x - pad
                 let y = location.y - pad
                 guard x >= 0, y >= 0 else { return }
-                let col = Int(x / step)
-                let row = Int(y / step)
+                let col = GeometrySafety.safeInt(x / step, rounding: .down, in: 0...weeks.count)
+                let row = GeometrySafety.safeInt(y / step, rounding: .down, in: 0...7)
                 guard weeks.indices.contains(col), (0..<7).contains(row) else { return }
                 let day = calendar.add(days: row, to: weeks[col])
                 guard day < heat.to, day >= page.range.from, day < page.range.to else { return }

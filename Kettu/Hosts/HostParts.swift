@@ -31,6 +31,8 @@ enum HostPage: Hashable {
   case addDevice
   case updates
   case report
+  case reportRecording(RecordedSpan)
+  case advanced
 }
 
 /// A page under Manage, which reads what the owner manages on the host first.
@@ -55,6 +57,8 @@ struct HostManagePage: View {
     case .addDevice: AddDevicePage(host: host)
     case .updates: UpdatesPage(host: host)
     case .report: ReportPage(host: host)
+    case .reportRecording(let span): ReportPage(host: host, recordedSpan: span)
+    case .advanced: AdvancedPage(host: host)
     }
   }
 }

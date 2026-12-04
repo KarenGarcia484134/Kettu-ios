@@ -302,22 +302,26 @@ struct TypedThumbnail: View {
       case .slides(let deck):
         ZStack {
           SlidePalette(deck.theme).background
-          SlideStage(size: deck.size) {
-            SlideView(deck: deck, slide: deck.slides[0], version: preview.version, files: preview.files)
+          if let firstSlide = deck.slides.first {
+            SlideStage(size: deck.size) {
+              SlideView(deck: deck, slide: firstSlide, version: preview.version, files: preview.files)
+            }
           }
         }
       case .document(let blocks):
-        // 1280 wide enlarged 1.6 times, as the desktop takes it: a viewport 800 wide, as tall as
-        // the card's shape. At its own height, cut off at the card's edge rather than squeezed into it.
-        // 卡片缩略图关闭文本选择，用纯轻量 Text 渲染，彻底消除活体 UITextView 开销。
+        let containerWidth = GeometrySafety.nonNegativeFinite(geometry.size.width)
+        let containerHeight = GeometrySafety.nonNegativeFinite(geometry.size.height)
+        let docHeight = containerWidth > 0 ? 800 * containerHeight / containerWidth : 800
+        let scale = containerWidth > 0 ? containerWidth / 800 : 1
+        // Render card thumbnails with lightweight non-selectable Text to avoid live UITextView overhead.
         DocumentContent(blocks: blocks, version: preview.version, files: preview.files, selectsText: false)
           .fixedSize(horizontal: false, vertical: true)
           .frame(width: 608, alignment: .topLeading)
           .padding(.top, 48)
-          .frame(width: 800, height: 800 * geometry.size.height / max(geometry.size.width, 1), alignment: .top)
+          .frame(width: 800, height: GeometrySafety.nonNegativeFinite(docHeight), alignment: .top)
           .clipped()
-          .scaleEffect(geometry.size.width / 800, anchor: .topLeading)
-          .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+          .scaleEffect(scale, anchor: .topLeading)
+          .frame(width: containerWidth, height: containerHeight, alignment: .topLeading)
           .background(Palette.desk)
       }
     }

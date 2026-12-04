@@ -154,15 +154,34 @@ private struct NewSessionGroup: View {
           HostIcon(host.info, size: 13)
           Text(verbatim: host.info.displayName)
         }
+        let selectedProject = host.projects.first { $0.path == model.projectPath }
         PickRow(title: "Project") {
           Picker("Project", selection: $model.projectPath) {
             ForEach(host.projects) { project in
-              Text(verbatim: project.name).tag(Optional(project.path))
+              switch project.icon {
+              case nil:
+                Text(verbatim: project.name).tag(Optional(project.path))
+              case .icon(let builtIn, _):
+                Label {
+                  Text(verbatim: project.name)
+                } icon: {
+                  Image(icon: builtIn.imageResource)
+                }
+                .tag(Optional(project.path))
+              case .emoji(let emoji):
+                Text(verbatim: "\(emoji) \(project.name)").tag(Optional(project.path))
+              }
             }
           }
         } value: {
-          Image(icon: .folder).font(.system(size: 15)).foregroundStyle(Palette.folder)
-          Text(verbatim: host.projects.first { $0.path == model.projectPath }?.name ?? "")
+          ProjectIconMark(
+            icon: selectedProject?.icon,
+            size: 15,
+            fallback: .line(Palette.folder),
+            defaultIconTint: Palette.iconInk,
+            dynamicType: false
+          )
+          Text(verbatim: selectedProject?.name ?? "")
         }
         if let agents = host.agents, !agents.isEmpty {
           PickRow(title: "Agent") {

@@ -216,7 +216,7 @@ private struct NeedRow: View {
         HStack(spacing: 0) {
           BotOriginBadge(ref: botRef, bot: host.bot(botRef.botId), sourceLabel: host.botSourceLabel(for: summary))
             .layoutPriority(1)
-          HomeFact(icon: .folder, text: Text(verbatim: host.projectName(summary.projectPath)))
+          ProjectHomeFact(icon: host.projectIcon(summary.projectPath), name: host.projectName(summary.projectPath))
             .padding(.leading, gap)
             .layoutPriority(1)
           Spacer(minLength: 0)
@@ -230,7 +230,7 @@ private struct NeedRow: View {
       }
     case .task(let task):
       HStack(spacing: 0) {
-        HomeFact(icon: .folder, text: Text(verbatim: host.projectName(task.projectPath)))
+        ProjectHomeFact(icon: host.projectIcon(task.projectPath), name: host.projectName(task.projectPath))
           .layoutPriority(1)
         Spacer(minLength: 0)
           .layoutPriority(-2)
@@ -241,7 +241,7 @@ private struct NeedRow: View {
     case .run(let need):
       HStack(spacing: 0) {
         if let path = need.routine.projectPath {
-          HomeFact(icon: .folder, text: Text(verbatim: host.projectName(path)))
+          ProjectHomeFact(icon: host.projectIcon(path), name: host.projectName(path))
             .layoutPriority(1)
         } else {
           HomeFact(icon: .chat, text: Text("No project"))

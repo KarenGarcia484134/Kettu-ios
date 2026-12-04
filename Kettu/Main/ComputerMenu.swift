@@ -86,7 +86,8 @@ struct ComputerMenuLayer: View {
   var body: some View {
     let menu = app.computerMenu
     GeometryReader { geometry in
-      let topOffset = menu.anchor.maxY + 6
+      let topOffset =
+        (GeometrySafety.isValidRect(menu.anchor) ? GeometrySafety.nonNegativeFinite(menu.anchor.maxY) : 0) + 6
       let maxHeight = FloatingMenuLayout.maxHeightBelow(
         containerHeight: geometry.size.height,
         topOffset: topOffset,
@@ -269,8 +270,8 @@ private struct ComputerMenuRow<Icon: View, Title: View, Line: View>: View {
     .buttonStyle(ComputerMenuPress(lifted: menu.pressed == row, radius: 15))
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .global)
-    } action: {
-      menu.frames[row] = $0
+    } action: { frame in
+      if GeometrySafety.isValidRect(frame) { menu.frames[row] = frame }
     }
     .accessibilityAddTraits(on ? .isSelected : [])
   }
@@ -299,8 +300,8 @@ private struct ComputerMenuFootButton: View {
     .buttonStyle(ComputerMenuPress(lifted: menu.pressed == row, radius: 13))
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .global)
-    } action: {
-      menu.frames[row] = $0
+    } action: { frame in
+      if GeometrySafety.isValidRect(frame) { menu.frames[row] = frame }
     }
   }
 }

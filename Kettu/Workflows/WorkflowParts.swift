@@ -264,38 +264,50 @@ struct WrapLayout: Layout {
   var lineSpacing: CGFloat = 6
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let width = proposal.width ?? .infinity
+    let proposedWidth = GeometrySafety.proposalWidth(proposal.width)
+    let limit = proposedWidth ?? .infinity
+    let gap = GeometrySafety.nonNegativeFinite(spacing)
+    let rowGap = GeometrySafety.nonNegativeFinite(lineSpacing)
     var x: CGFloat = 0
     var y: CGFloat = 0
     var line: CGFloat = 0
     var widest: CGFloat = 0
     for view in subviews {
-      let size = view.sizeThatFits(.unspecified)
-      if x > 0 && x + size.width > width {
-        y += line + lineSpacing
+      let raw = view.sizeThatFits(.unspecified)
+      let width = GeometrySafety.nonNegativeFinite(raw.width)
+      let height = GeometrySafety.nonNegativeFinite(raw.height)
+      if x > 0 && x + width > limit {
+        y += line + rowGap
         x = 0
         line = 0
       }
-      x += size.width + spacing
-      widest = max(widest, x - spacing)
-      line = max(line, size.height)
+      x += width + gap
+      widest = max(widest, x - gap)
+      line = max(line, height)
     }
-    return CGSize(width: min(widest, width), height: y + line)
+    let resolvedWidth = proposedWidth.map { min(widest, $0) } ?? widest
+    return CGSize(width: resolvedWidth, height: y + line)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let gap = GeometrySafety.nonNegativeFinite(spacing)
+    let rowGap = GeometrySafety.nonNegativeFinite(lineSpacing)
     var x = bounds.minX
     var y = bounds.minY
     var line: CGFloat = 0
     for view in subviews {
-      let size = view.sizeThatFits(.unspecified)
+      let raw = view.sizeThatFits(.unspecified)
+      let size = CGSize(
+        width: GeometrySafety.nonNegativeFinite(raw.width),
+        height: GeometrySafety.nonNegativeFinite(raw.height)
+      )
       if x > bounds.minX && x + size.width > bounds.maxX {
-        y += line + lineSpacing
+        y += line + rowGap
         x = bounds.minX
         line = 0
       }
       view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-      x += size.width + spacing
+      x += size.width + gap
       line = max(line, size.height)
     }
   }

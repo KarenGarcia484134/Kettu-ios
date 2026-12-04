@@ -219,28 +219,31 @@ public enum AdaptiveButtonPairArrangement: Equatable, Sendable {
 }
 
 public enum AdaptiveButtonPairMetrics {
-  /// 根据可用总宽、间距与两个按钮的理想单行宽度计算最终排布方案。
+  /// Computes the button-pair arrangement from available width, spacing, and ideal button widths.
   public static func arrange(
     availableWidth: Double,
     spacing: Double,
     secondaryIdealWidth: Double,
     primaryIdealWidth: Double
   ) -> AdaptiveButtonPairArrangement {
+    let safeSpacing = GeometrySafety.nonNegativeFinite(spacing)
+    let safeSecondary = GeometrySafety.nonNegativeFinite(secondaryIdealWidth)
+    let safePrimary = GeometrySafety.nonNegativeFinite(primaryIdealWidth)
     guard availableWidth.isFinite else {
-      return .horizontal(secondaryWidth: secondaryIdealWidth, primaryWidth: primaryIdealWidth)
+      return .horizontal(secondaryWidth: safeSecondary, primaryWidth: safePrimary)
     }
-    let room = availableWidth - spacing
-    guard room > 0, secondaryIdealWidth + primaryIdealWidth <= room else {
+    let room = availableWidth - safeSpacing
+    guard room > 0, safeSecondary + safePrimary <= room else {
       return .stacked
     }
     let half = room / 2
-    if max(secondaryIdealWidth, primaryIdealWidth) <= half {
+    if max(safeSecondary, safePrimary) <= half {
       return .horizontal(secondaryWidth: half, primaryWidth: half)
     }
-    let extra = room - secondaryIdealWidth - primaryIdealWidth
+    let extra = room - safeSecondary - safePrimary
     return .horizontal(
-      secondaryWidth: secondaryIdealWidth + extra / 2,
-      primaryWidth: primaryIdealWidth + extra / 2
+      secondaryWidth: safeSecondary + extra / 2,
+      primaryWidth: safePrimary + extra / 2
     )
   }
 }

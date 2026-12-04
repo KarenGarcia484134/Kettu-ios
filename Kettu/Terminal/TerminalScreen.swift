@@ -1,3 +1,4 @@
+import KettuKit
 import KettuTerminal
 import SwiftUI
 import UIKit
@@ -71,12 +72,21 @@ final class TerminalHolder: UIView {
 
   /// The space above the keyboard, less a margin the key bar's band reaches into, in whole rows.
   private func rowsHeight(for view: TerminalView) -> CGFloat {
-    let available = max(0, min(bounds.height, keyboardLayoutGuide.layoutFrame.minY - 10))
+    let boundsHeight = GeometrySafety.nonNegativeFinite(bounds.height)
+    let keyboardFrame = keyboardLayoutGuide.layoutFrame
+    let keyboardTop =
+      GeometrySafety.isValidRect(keyboardFrame)
+      ? GeometrySafety.nonNegativeFinite(keyboardFrame.minY - 10)
+      : boundsHeight
+    let available = max(0, min(boundsHeight, keyboardTop))
     let scale = traitCollection.displayScale
-    guard let cell = view.cellSizeInPixels(source: view.getTerminal()), cell.height > 0, scale > 0 else {
+    guard let cell = view.cellSizeInPixels(source: view.getTerminal()),
+      cell.height.isFinite, cell.height > 0, scale.isFinite, scale > 0
+    else {
       return available
     }
     let row = CGFloat(cell.height) / scale
+    guard row.isFinite, row > 0 else { return available }
     return floor(available / row) * row
   }
 }

@@ -14,10 +14,14 @@ nonisolated struct DiffDocument: Sendable {
   let words: [Int: Range<Int>]
 
   init(_ file: FileDiff) {
-    let language = CodeLanguage(path: file.path)
-    diff = LineDiff(old: file.oldText, new: file.newText)
-    old = CodeLines(file.oldText ?? "", language: language).lines
-    new = CodeLines(file.newText ?? "", language: language).lines
+    self.init(path: file.path, oldText: file.oldText, newText: file.newText)
+  }
+
+  init(path: String, oldText: String?, newText: String?) {
+    let language = CodeLanguage(path: path)
+    diff = LineDiff(old: oldText, new: newText)
+    old = CodeLines(oldText ?? "", language: language).lines
+    new = CodeLines(newText ?? "", language: language).lines
     words = Self.words(diff.lines)
   }
 

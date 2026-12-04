@@ -407,11 +407,7 @@ struct BotChatView: View {
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .global)
     } action: { frame in
-      if abs(firstComposerArea.origin.x - frame.origin.x) > 0.5
-        || abs(firstComposerArea.origin.y - frame.origin.y) > 0.5
-        || abs(firstComposerArea.width - frame.width) > 0.5
-        || abs(firstComposerArea.height - frame.height) > 0.5
-      {
+      if GeometrySafety.rectChangedMeaningfully(from: firstComposerArea, to: frame) {
         firstComposerArea = frame
       }
     }
@@ -547,10 +543,12 @@ struct BotChatView: View {
           .opacity(connected ? 1 : 0.38)
           .accessibilityLabel("Send")
         }
-        .onGeometryChange(for: CGFloat.self) {
-          $0.frame(in: .named(ComposerCard.space)).minY
-        } action: {
-          firstControlTop = $0
+        .onGeometryChange(for: CGFloat?.self) {
+          let frame = $0.frame(in: .named(ComposerCard.space))
+          return GeometrySafety.isValidRect(frame) ? frame.minY : nil
+        } action: { top in
+          guard let top, GeometrySafety.valueChangedMeaningfully(from: firstControlTop, to: top) else { return }
+          firstControlTop = top
         }
       }
     } row: {
@@ -589,10 +587,11 @@ struct BotChatView: View {
 
   /// Model and agent picker card presented directly above the empty-state composer button.
   private func firstCardLayer(_ bot: BotView) -> some View {
-    let above = max(0, firstComposerArea.minY)
-    let bottom = max(0, firstComposerArea.height - firstControlTop + 7)
+    let bounds = GeometrySafety.overlayVerticalBounds(area: firstComposerArea, controlTop: firstControlTop)
+    let above = bounds.above
+    let bottom = bounds.bottom
     let room = FloatingMenuLayout.maxHeightAbove(
-      anchorY: above + firstComposerArea.height - bottom,
+      anchorY: bounds.anchorY,
       containerTop: firstSafeTop
     )
     let agentId = firstAgentId(for: bot)
@@ -629,7 +628,7 @@ struct BotChatView: View {
         .transition(firstCardTransition)
       }
     }
-    .frame(height: firstComposerArea.height + above, alignment: .bottom)
+    .frame(height: bounds.totalHeight, alignment: .bottom)
     .frame(maxWidth: .infinity)
   }
 

@@ -148,6 +148,14 @@ extension PendingAsk {
       return Text("\(host.agentName(summary.agentId)) wants to use \(Text(access.deviceName).fontWeight(.semibold))")
     case .settings(let change):
       return Text("Change \(change.items.count) settings on \(host.displayName)")
+    case .routineChange(let change):
+      let name = Text(verbatim: change.routine.name).fontWeight(.semibold)
+      switch change.action {
+      case .create: return Text("Create routine \(name)")
+      case .update: return Text("Change routine \(name)")
+      case .delete: return Text("Delete routine \(name)")
+      case .run: return Text("Run routine \(name)")
+      }
     case .surface(let access):
       return Text("\(host.agentName(summary.agentId)) wants to use \(Text(access.targetName).fontWeight(.semibold))")
     case .genui(let card):
@@ -354,6 +362,7 @@ extension PendingAsk {
     case .tool(let tool): tool.permission?.questions != nil ? .chatQuestion : tool.kindIcon
     case .device: .phone
     case .settings: .settings
+    case .routineChange: .routines
     case .surface(let access): access.surface == .terminal ? .terminal : .browser
     case .genui: .sliders
     }

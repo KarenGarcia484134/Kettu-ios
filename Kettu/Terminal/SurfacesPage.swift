@@ -1,10 +1,12 @@
 import KettuKit
 import SwiftUI
+import UIKit
 
-/// A terminal or a device of a session, as its tab names it.
+/// A terminal, a device, or the session's open desktop browser tabs.
 enum SessionSurface: Hashable {
   case terminal(String)
   case device(String)
+  case browser
 }
 
 /// Who operates a surface, drawn on its whole tab: the agent using it, a step it asks of the user,
@@ -62,6 +64,7 @@ struct SurfacesPage: View {
 
   private var terminalList: [TerminalInfo] { terminals?.terminals(of: sessionId) ?? [] }
   private var deviceList: [MobileDevice] { devices.devices(of: sessionId) }
+  private var browserTabList: [SessionBrowserTab] { host.browserTabs.tabs(for: sessionId) }
   private var devicesOffered: Bool { devices.offered == true }
 
   private var canType: Bool { host.state.isConnected && terminals?.connection == .connected }
@@ -76,9 +79,10 @@ struct SurfacesPage: View {
   }
 
   /// The surface on screen: the one chosen while it is still there, else the one shown last, the
-  /// first terminal, then the first device.
+  /// first terminal, the first device, then the session's browser tabs.
   private var shown: SessionSurface? {
-    let surfaces = terminalList.map { SessionSurface.terminal($0.id) } + deviceList.map { .device($0.id) }
+    var surfaces = terminalList.map { SessionSurface.terminal($0.id) } + deviceList.map { .device($0.id) }
+    if !browserTabList.isEmpty { surfaces.append(.browser) }
     let opening = devices.opening[sessionId].map(SessionSurface.device)
     if let choice, surfaces.contains(choice) || choice == opening { return choice }
     if let last = lastShown[sessionId], surfaces.contains(last) { return last }
@@ -109,7 +113,9 @@ struct SurfacesPage: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      if !terminalList.isEmpty || !deviceList.isEmpty || devices.opening[sessionId] != nil || canAdd {
+      if !terminalList.isEmpty || !deviceList.isEmpty || !browserTabList.isEmpty || devices.opening[sessionId] != nil
+        || canAdd
+      {
         tabRow.disabled(lock.locked && shownTerminal != nil)
       }
       surface
@@ -171,11 +177,12 @@ struct SurfacesPage: View {
         _ = lock.arrive(phase: scenePhase, appLocked: appLocked)
       }
       async let loaded: Void = devices.load()
+      async let loadedBrowserTabs: [SessionBrowserTab] = host.refreshBrowserTabs(for: sessionId)
       if let model = terminals {
         await model.reopenIfNeeded()
         if !model.loaded { await model.reload() }
       }
-      await loaded
+      _ = await (loaded, loadedBrowserTabs)
       startFirst()
       if guardsTerminal {
         _ = lock.arrive(phase: scenePhase, appLocked: appLocked)
@@ -189,7 +196,7 @@ struct SurfacesPage: View {
       case .device(let id):
         terminals?.show(nil, in: sessionId)
         devices.select(id, in: sessionId)
-      case nil: terminals?.show(nil, in: sessionId)
+      case .browser, nil: terminals?.show(nil, in: sessionId)
       }
     }
     .onChange(of: streaming?.id, initial: true) { _, id in
@@ -273,6 +280,9 @@ struct SurfacesPage: View {
               SurfaceTab(
                 icon: .phone, name: devices.devices.first { $0.id == opening }?.name ?? "", state: .on, busy: true)
             }
+            if !browserTabList.isEmpty {
+              browserTab.id(SessionSurface.browser)
+            }
           }
           .padding(.horizontal, 12)
         }
@@ -348,6 +358,24 @@ struct SurfacesPage: View {
     .buttonStyle(.plain)
     .contextMenu { deviceActions(device) }
     .accessibilityLabel(Text("\(device.name), \(device.kindName)"))
+    .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+  }
+
+  private var browserTab: some View {
+    let selected = shown == .browser
+    let count = browserTabList.count
+    return Button {
+      choose(.browser)
+    } label: {
+      SurfaceTab(
+        icon: .browser,
+        name: String(localized: "Browser tabs"),
+        state: selected ? .on : .plain,
+        note: count > 1 ? "\(count)" : nil
+      )
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(Text("Browser tabs, \(count)"))
     .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
   }
 
@@ -533,6 +561,16 @@ struct SurfacesPage: View {
       terminalSurface(info, terminals)
     } else if let device = shownDevice {
       deviceSurface(device)
+    } else if shown == .browser {
+      BrowserTabsSurface(
+        hostName: host.displayName,
+        tabs: browserTabList,
+        reference: { reference(SessionResource(browserTab: $0)) },
+        copyLink: { raw in
+          UIPasteboard.general.string = raw
+          toast = MarketToast(text: String(localized: "Copied the link"), ok: true)
+        }
+      )
     } else if terminals == nil && devices.offered == false {
       PanelEmpty(
         icon: .terminal, title: Text("Terminals are off on \(host.displayName)"),
@@ -958,7 +996,9 @@ struct SurfacesPage: View {
 
   /// A session with nothing open starts a terminal, as the desktop's panel does.
   private func startFirst() {
-    guard !startedFirst, terminalList.isEmpty, deviceList.isEmpty, terminals != nil, canType else { return }
+    guard !startedFirst, terminalList.isEmpty, deviceList.isEmpty, browserTabList.isEmpty,
+      terminals != nil, canType
+    else { return }
     startedFirst = true
     Task { await newTerminal() }
   }
@@ -1094,6 +1134,134 @@ extension MobileDevice {
     var parts = [kind == .physical ? (model ?? kindName) : kindName]
     if let osVersion { parts.append((platform == .android ? "Android " : "iOS ") + osVersion) }
     return parts.joined(separator: " · ")
+  }
+}
+
+/// Lists a session's open desktop browser tabs so the user can reference any page in the
+/// conversation, open it in a browser, or copy its address.
+private struct BrowserTabsSurface: View {
+  let hostName: String
+  let tabs: [SessionBrowserTab]
+  let reference: (SessionBrowserTab) -> Void
+  let copyLink: (String) -> Void
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        VStack(spacing: 0) {
+          ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+            if index > 0 {
+              Rectangle().fill(Palette.lineSubtle).frame(height: 0.5).padding(.leading, 48)
+            }
+            tabRow(tab)
+          }
+        }
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5)
+        )
+        Text("Pages the agent opens are in Kettu's browser on \(hostName).")
+          .font(Typography.scaled(12.5, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink3)
+          .padding(.horizontal, 6)
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 12)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Palette.app)
+    .task(id: tabs.compactMap(\.webURL)) {
+      let urls = tabs.compactMap(\.webURL)
+      if !urls.isEmpty { await SiteIcons.shared.load(urls) }
+    }
+  }
+
+  private func tabRow(_ tab: SessionBrowserTab) -> some View {
+    let url = tab.webURL
+    let detail = tabDetail(tab)
+    return Button {
+      reference(tab)
+    } label: {
+      HStack(spacing: 12) {
+        Group {
+          if let url, let icon = SiteIcons.shared.icon(for: url) {
+            Image(uiImage: icon).resizable().frame(width: 18, height: 18)
+          } else {
+            Image(icon: .browser).font(Typography.icon(18)).foregroundStyle(Palette.iconInk)
+          }
+        }
+        .frame(width: 24, height: 24)
+        .accessibilityHidden(true)
+
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 6) {
+            Text(verbatim: tab.displayName)
+              .font(Typography.body.weight(tab.active ? .medium : .regular))
+              .foregroundStyle(Palette.ink)
+              .lineLimit(1)
+            if tab.active {
+              Circle().fill(Palette.online).frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+            }
+          }
+          if let detail {
+            Text(verbatim: detail)
+              .font(Typography.scaled(13, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+        }
+        Spacer(minLength: 8)
+        Image(icon: .chatAdd)
+          .font(Typography.icon(17))
+          .foregroundStyle(Palette.ink3)
+          .accessibilityHidden(true)
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 10)
+      .frame(minHeight: 52)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(PanelRowStyle())
+    .contextMenu {
+      Button {
+        reference(tab)
+      } label: {
+        Label("Reference in conversation", image: .chatAdd)
+      }
+      if let url {
+        Button {
+          _ = LinkConfirmation.shared.ask(url)
+        } label: {
+          Label("Open in browser", image: .external)
+        }
+      }
+      if let raw = tab.url, !raw.isEmpty {
+        Button {
+          copyLink(raw)
+        } label: {
+          Label("Copy link", image: .copy)
+        }
+      }
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(accessibilityLabel(for: tab, detail: detail))
+    .accessibilityHint(Text("Reference in conversation"))
+  }
+
+  private func tabDetail(_ tab: SessionBrowserTab) -> String? {
+    var parts: [String] = []
+    if let subtitle = tab.subtitle { parts.append(subtitle) }
+    if tab.by == .user { parts.append(String(localized: "Opened by you")) }
+    return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
+  }
+
+  private func accessibilityLabel(for tab: SessionBrowserTab, detail: String?) -> Text {
+    var parts = [tab.displayName]
+    if let detail { parts.append(detail) }
+    if tab.active { parts.append(String(localized: "Active")) }
+    return Text(verbatim: parts.joined(separator: ", "))
   }
 }
 

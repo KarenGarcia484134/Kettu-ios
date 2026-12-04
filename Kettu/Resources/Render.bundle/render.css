@@ -31,4 +31,6 @@ body {
 
 #stage img {
   display: block;
+  max-width: none;
+  max-height: none;
 }

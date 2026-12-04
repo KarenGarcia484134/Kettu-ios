@@ -51,6 +51,8 @@ enum AppRoute: Hashable {
   /// A project on a host, with what the desktop's project menu does.
   case project(hostId: String, path: String)
   case routines(hostId: String?)
+  /// A single routine's page pushed directly from a session entry.
+  case routine(hostId: String, routineId: String)
   case usage(hostId: String?)
   /// One account's plan limits: an agent, or an OpenCode provider as `agentId:providerId`.
   case planLimits(hostId: String, card: String)
@@ -117,7 +119,10 @@ struct MainView: View {
     .onOpenURL { app.handle($0, regular: sizeClass == .regular) }
     .onChange(of: app.openedPairing?.id, initial: true) { showOpenedPairing() }
     .onChange(of: app.lock.locked) { showOpenedPairing() }
-    .onChange(of: sizeClass, initial: true) { app.regular = sizeClass == .regular }
+    .onChange(of: sizeClass, initial: true) {
+      let isRegular = sizeClass == .regular
+      if app.regular != isRegular { app.regular = isRegular }
+    }
     .onChange(of: sharedKey, initial: true) { openShared() }
     .alert(
       "Something went wrong",
@@ -392,6 +397,8 @@ struct RouteView: View {
     case .project(let hostId, let path):
       if let host = app.host(hostId) { ProjectPage(host: host, path: path) }
     case .routines(let hostId): RoutinesView(hostId: hostId)
+    case .routine(let hostId, let routineId):
+      if let host = app.host(hostId) { RoutineRouteView(host: host, routineId: routineId) }
     case .usage(let hostId): UsageView(hostId: hostId, pushed: true)
     case .planLimits(let hostId, let card):
       if let host = app.host(hostId) { UsageAccountPage(host: host, cardId: card) }
@@ -439,16 +446,23 @@ private struct SplitMain: View {
     Binding {
       app.selection.map(SidebarItem.session) ?? .section(app.section)
     } set: { item in
-      app.paths[.sessions] = NavigationPath()
+      let current = app.selection.map(SidebarItem.session) ?? .section(app.section)
+      let hasPushedDetail = !(app.paths[.sessions]?.isEmpty ?? true)
+      if item == current {
+        if hasPushedDetail { app.paths[.sessions] = NavigationPath() }
+        return
+      }
+      if hasPushedDetail { app.paths[.sessions] = NavigationPath() }
       switch item {
       case .session(let ref):
-        app.section = .sessions
+        if app.section != .sessions { app.section = .sessions }
         app.prefetch(ref)
-        app.selection = ref
+        if app.selection != ref { app.selection = ref }
       case .section(let section):
-        app.section = section
-        app.selection = nil
-      case nil: app.selection = nil
+        if app.section != section { app.section = section }
+        if app.selection != nil { app.selection = nil }
+      case nil:
+        if app.selection != nil { app.selection = nil }
       }
     }
   }
@@ -460,11 +474,12 @@ private struct SplitMain: View {
         .onAppear { sidebarMounted = true }
         .onDisappear { sidebarMounted = false }
         .onGeometryChange(for: Bool?.self) { proxy in
-          guard containerFrame.width > 0, containerFrame.height > 0 else { return nil }
-          let frame = proxy.frame(in: .global)
-          return frame.width > 1 && frame.intersection(containerFrame).width > 1
+          GeometrySafety.splitSidebarIsVisible(
+            sidebarFrame: proxy.frame(in: .global),
+            containerFrame: containerFrame
+          )
         } action: { visible in
-          guard let visible else { return }
+          guard let visible, sidebarInBounds != visible else { return }
           sidebarInBounds = visible
         }
     } detail: {
@@ -475,11 +490,7 @@ private struct SplitMain: View {
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .global)
     } action: { frame in
-      if abs(splitFrame.origin.x - frame.origin.x) > 0.5
-        || abs(splitFrame.origin.y - frame.origin.y) > 0.5
-        || abs(splitFrame.width - frame.width) > 0.5
-        || abs(splitFrame.height - frame.height) > 0.5
-      {
+      if GeometrySafety.rectChangedMeaningfully(from: splitFrame, to: frame) {
         splitFrame = frame
       }
     }

@@ -77,8 +77,7 @@ struct ComposerQueue: View {
   }
 
   private var frontIndex: Int {
-    guard !queue.isEmpty else { return 0 }
-    return min(queue.count - 1, max(0, Int(scrollOffset.rounded())))
+    ComposerQueueStackLayout.frontIndex(scrollOffset: scrollOffset, count: queue.count)
   }
 
   private var effectiveFocusedId: String? {

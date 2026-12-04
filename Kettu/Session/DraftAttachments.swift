@@ -108,6 +108,75 @@ final class DraftAttachments {
     surfaces = taken.surfaces + surfaces.filter { surface in !taken.surfaces.contains { $0.token == surface.token } }
   }
 
+  /// Prepends host-held attachments and surface references from a rewound message ahead of what
+  /// the composer already holds, deduplicating by record id and token.
+  func prependRestored(attachments restored: [Attachment], surfaces restoredSurfaces: [ContentRef]) {
+    if !restored.isEmpty {
+      let existingIds = Set(items.compactMap(\.record?.id))
+      var seen = existingIds
+      var added: [DraftAttachment] = []
+      for record in restored where seen.insert(record.id).inserted {
+        added.append(DraftAttachment(record: record))
+      }
+      if !added.isEmpty {
+        items = Array((added + items).prefix(AttachmentLimits.count))
+      }
+    }
+    if !restoredSurfaces.isEmpty {
+      var seenTokens = Set(surfaces.map(\.token))
+      var addedSurfaces: [(token: String, ref: ContentRef)] = []
+      for ref in restoredSurfaces {
+        guard let token = Self.surfaceToken(for: ref), seenTokens.insert(token).inserted else { continue }
+        addedSurfaces.append((token, ref))
+      }
+      if !addedSurfaces.isEmpty {
+        surfaces = addedSurfaces + surfaces
+      }
+    }
+  }
+
+  /// Replaces the draft's attachments and surface references with what Put back restored, reusing
+  /// matching tiles and releasing only newly uploaded unsent records that are no longer kept.
+  func replaceRestored(attachments restored: [Attachment], surfaces restoredSurfaces: [ContentRef]) {
+    let existingById = Dictionary(
+      items.compactMap { item in item.record.map { ($0.id, item) } },
+      uniquingKeysWith: { first, _ in first }
+    )
+    var seenIds: Set<String> = []
+    var nextItems: [DraftAttachment] = []
+    for record in restored where seenIds.insert(record.id).inserted {
+      nextItems.append(existingById[record.id] ?? DraftAttachment(record: record))
+    }
+    let keptIds = seenIds
+    if let client = host?.client {
+      // Only remove unsent uploads added during the edit; never remove already-sent message records.
+      let droppedUnsent = items.compactMap { item -> String? in
+        guard let record = item.record, !keptIds.contains(record.id), record.sent == nil else { return nil }
+        return record.id
+      }
+      if !droppedUnsent.isEmpty {
+        Task {
+          for id in droppedUnsent { try? await client.removeAttachment(id) }
+        }
+      }
+    }
+    items = Array(nextItems.prefix(AttachmentLimits.count))
+
+    var existingTokens: [ContentRef: String] = [:]
+    for entry in surfaces where existingTokens[entry.ref] == nil {
+      existingTokens[entry.ref] = entry.token
+    }
+    var seenTokens: Set<String> = []
+    var nextSurfaces: [(token: String, ref: ContentRef)] = []
+    for ref in restoredSurfaces {
+      guard let token = existingTokens[ref] ?? Self.surfaceToken(for: ref),
+        seenTokens.insert(token).inserted
+      else { continue }
+      nextSurfaces.append((token, ref))
+    }
+    surfaces = nextSurfaces
+  }
+
   /// What a saved draft keeps: the attachments the host holds, without their bytes, and the
   /// mentions of terminals, tabs and devices.
   var saved: (items: [SessionDraft.Item], surfaces: [SessionDraft.Surface]) { Self.saved(items, surfaces) }
@@ -158,8 +227,18 @@ final class DraftAttachments {
   /// How the text mentions a terminal, tab or device, as the desktop writes it: its kind and
   /// enough of its id, since a name with spaces would end the mention.
   static func surfaceToken(kind: String, id: String) -> String {
-    let own = id.split(separator: ":").last.map(String.init) ?? id
-    return "@\(kind):" + String(own.filter { $0.isLetter || $0.isNumber }.prefix(8))
+    "@\(kind):" + SessionBrowserTab.shortId(for: id)
+  }
+
+  /// The mention token for a terminal, browser page, device, or plugin reference, or nil for other refs.
+  static func surfaceToken(for ref: ContentRef) -> String? {
+    switch ref {
+    case .terminal(let id, _): surfaceToken(kind: "terminal", id: id)
+    case .page(let tabId, _): surfaceToken(kind: "page", id: tabId)
+    case .device(let id, _): surfaceToken(kind: "device", id: id)
+    case .plugin(let mention): "@" + mention.word
+    default: nil
+    }
   }
 
   /// Adds a picture from the photo library or the camera as "Image 1", "Image 2", its tile at once
@@ -386,10 +465,15 @@ struct DraftAttachment: Identifiable {
 
   /// A tile of a saved draft, as the host held its attachment then.
   init(saved item: SessionDraft.Item) {
-    self.init(name: item.attachment.name, kind: Kind(item.attachment.type))
-    thumb = Self.image(dataURL: item.attachment.thumb)
+    self.init(record: item.attachment)
     mention = item.mention
-    status = .ready(item.attachment)
+  }
+
+  /// A ready tile restored from a host attachment record (for example after Edit from here or Put back).
+  init(record: Attachment) {
+    self.init(name: record.name, kind: Kind(record.type))
+    thumb = Self.image(dataURL: record.thumb)
+    status = .ready(record)
   }
 
   var record: Attachment? {

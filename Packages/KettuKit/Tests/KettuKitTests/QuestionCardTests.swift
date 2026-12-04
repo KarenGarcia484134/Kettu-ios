@@ -236,6 +236,15 @@ private func pendingQuestion(
     let extreme = AdaptiveButtonPairMetrics.arrange(
       availableWidth: 6, spacing: 8, secondaryIdealWidth: 40, primaryIdealWidth: 40)
     #expect(extreme == .stacked)
+
+    // Non-finite widths and spacing never propagate NaN or negative dimensions.
+    let nanProposal = AdaptiveButtonPairMetrics.arrange(
+      availableWidth: .nan, spacing: 8, secondaryIdealWidth: .nan, primaryIdealWidth: 96)
+    #expect(nanProposal == .horizontal(secondaryWidth: 0, primaryWidth: 96))
+
+    let negativeProposal = AdaptiveButtonPairMetrics.arrange(
+      availableWidth: -20, spacing: .nan, secondaryIdealWidth: 60, primaryIdealWidth: 80)
+    #expect(negativeProposal == .stacked)
   }
 }
 

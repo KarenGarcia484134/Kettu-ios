@@ -6,9 +6,9 @@ public enum BlockSnapshotSizing {
   /// Maximum rendered point dimension on either axis before clamping.
   public static let largestPointSide: Double = 4096
   /// Maximum rasterized pixel dimension on either axis.
-  public static let maxPixelSide: Double = 2048
-  /// Maximum rasterized pixel count per image (~8 MB at 4 bytes/pixel).
-  public static let maxImagePixels: Double = 2_000_000
+  public static let maxPixelSide: Double = 4096
+  /// Maximum rasterized pixel count per image (~16 MB at 4 bytes/pixel).
+  public static let maxImagePixels: Double = 4_000_000
 
   public struct Plan: Equatable, Sendable {
     public let pointWidth: Double
@@ -36,15 +36,27 @@ public enum BlockSnapshotSizing {
   ///
   /// WebKit multiplies `WKSnapshotConfiguration.snapshotWidth` by the display's native scale factor
   /// (`2.0` or `3.0`). Passing `size.width * 2` on a 3x iPhone therefore produced 6x pixel bitmaps
-  /// (40-90 MB per Mermaid diagram), immediately thrashing the renderer cache.
+  /// (40-90 MB per Mermaid diagram), immediately thrashing the renderer cache. Keeping the pixel
+  /// side limit at 4096 and total pixel budget at 4M preserves sharp typography on wide multi-subgraph
+  /// flowcharts while keeping each rasterized bitmap within ~16 MB.
   public static func plan(
     width: Double,
     height: Double,
     displayScale: Double,
     isMath: Bool
   ) -> Plan {
-    let clampedWidth = max(1, min(width, largestPointSide))
-    let clampedHeight = max(1, min(height, largestPointSide))
+    let safeWidth = max(1, width)
+    let safeHeight = max(1, height)
+    let clampedWidth: Double
+    let clampedHeight: Double
+    if isMath {
+      clampedWidth = min(safeWidth, largestPointSide)
+      clampedHeight = min(safeHeight, largestPointSide)
+    } else {
+      let clampScale = min(1, largestPointSide / max(safeWidth, safeHeight))
+      clampedWidth = max(1, safeWidth * clampScale)
+      clampedHeight = max(1, safeHeight * clampScale)
+    }
     let screenScale = max(1, displayScale)
     // Formulas render at native screen scale so inline math stays 1:1 in points; diagrams target
     // 2x-2.5x pixel density for pinch-to-zoom clarity while staying within the pixel budget.
@@ -62,6 +74,49 @@ public enum BlockSnapshotSizing {
       estimatedPixelsWidth: estimatedWidth,
       estimatedPixelsHeight: estimatedHeight
     )
+  }
+}
+
+/// Computes target dimensions for the shared off-screen `WKWebView` so wide or tall diagrams never
+/// clip against a stale smaller viewport while idle or oversized canvases reclaim backing memory.
+public enum BlockViewportSizing {
+  /// Baseline viewport side in points; keeps Mermaid layout unconstrained and avoids resizing for
+  /// typical formulas and medium diagrams.
+  public static let defaultSide: Double = 800
+  /// Reclaim oversized viewports once a subsequent block fits well below this threshold.
+  public static let shrinkThresholdSide: Double = 1280
+
+  public struct Plan: Equatable, Sendable {
+    public let width: Double
+    public let height: Double
+    public let needsResize: Bool
+
+    public init(width: Double, height: Double, needsResize: Bool) {
+      self.width = width
+      self.height = height
+      self.needsResize = needsResize
+    }
+  }
+
+  public static func plan(
+    currentWidth: Double,
+    currentHeight: Double,
+    contentWidth: Double,
+    contentHeight: Double
+  ) -> Plan {
+    let requiredWidth = min(BlockSnapshotSizing.largestPointSide, max(defaultSide, ceil(max(1, contentWidth))))
+    let requiredHeight = min(BlockSnapshotSizing.largestPointSide, max(defaultSide, ceil(max(1, contentHeight))))
+    let needsGrow = currentWidth + 0.5 < requiredWidth || currentHeight + 0.5 < requiredHeight
+    if needsGrow {
+      return Plan(width: requiredWidth, height: requiredHeight, needsResize: true)
+    }
+    let shrinkLimitWidth = max(requiredWidth * 1.5, shrinkThresholdSide)
+    let shrinkLimitHeight = max(requiredHeight * 1.5, shrinkThresholdSide)
+    let needsShrink = currentWidth > shrinkLimitWidth + 0.5 || currentHeight > shrinkLimitHeight + 0.5
+    if needsShrink {
+      return Plan(width: requiredWidth, height: requiredHeight, needsResize: true)
+    }
+    return Plan(width: currentWidth, height: currentHeight, needsResize: false)
   }
 }
 

@@ -35,6 +35,16 @@ public enum SessionOrigin: String, Codable, Sendable {
   public var isBot: Bool { self == .botMain || self == .botWork }
 }
 
+/// Set-aside turns held by an in-progress Edit from here until the next send or Put back.
+public struct RewoundView: Codable, Hashable, Sendable {
+  /// Number of user turns set aside, which Put back returns to the thread.
+  public var turns: Int
+
+  public init(turns: Int) {
+    self.turns = turns
+  }
+}
+
 public struct SessionView: Codable, Hashable, Sendable {
   public var id: String
   public var agentId: String
@@ -80,6 +90,12 @@ public struct SessionView: Codable, Hashable, Sendable {
   public var mcpChanged: [String]?
   /// Ephemeral prompt cache hit drop observed after the latest completed turn; nil when none occurred.
   public var cacheDrop: PromptCacheDrop?
+  /// Set while an edit from a message holds set-aside turns until the next send or Put back;
+  /// nil otherwise and from older hosts.
+  public var rewound: RewoundView?
+  /// True when the agent reported this conversation cannot be cut (for example legacy Codex
+  /// threads); nil otherwise and from older hosts.
+  public var noRewind: Bool?
 }
 
 /// A command or monitor an agent runs beside its turn.

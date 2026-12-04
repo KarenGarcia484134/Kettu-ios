@@ -38,4 +38,13 @@ extension HostClient {
   public func cancelRun(_ runId: String) async throws {
     try await send("routines.cancelRun", ["runId": .string(runId)])
   }
+
+  /// Confirms or declines a routine creation, update, deletion, or run confirmation card.
+  public func answerRoutineChange(
+    _ sessionId: String, entryId: String, decision: RoutineChangeEntry.Decision
+  ) async throws {
+    try await send(
+      "routines.answerChange",
+      ["sessionId": .string(sessionId), "entryId": .string(entryId), "decision": .string(decision.rawValue)])
+  }
 }

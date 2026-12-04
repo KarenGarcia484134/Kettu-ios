@@ -201,9 +201,17 @@ public struct HostSettings: Codable, Hashable, Sendable {
   public var workflow: Workflow?
   /// Read-only cloud availability reported by the host; absent from older hosts, which are treated as on.
   public var cloud: Cloud?
+  /// Read-only computer use settings reported by the host; absent from older hosts and from hosts
+  /// without computer use (such as the daemon).
+  public var computerUse: ComputerUse?
+  /// Detailed records window on the host; absent from older hosts, which default to off.
+  public var diagnostics: Diagnostics?
 
   /// Effective host cloud availability, defaulting to `true` when older hosts omit `cloud`.
   public var cloudEnabled: Bool { cloud?.enabled ?? true }
+
+  /// Effective host computer use settings, defaulting to off when absent from older or headless hosts.
+  public var effectiveComputerUse: ComputerUse { computerUse ?? .default }
 
   public struct Cloud: Codable, Hashable, Sendable {
     /// Whether Kettu's cloud services are turned on for this host; read-only for paired devices.
@@ -214,11 +222,102 @@ public struct HostSettings: Codable, Hashable, Sendable {
     }
   }
 
+  /// Read-only computer use settings of the host; changes stay local to the computer.
+  public struct ComputerUse: Hashable, Sendable {
+    /// An app always allowed for computer use on the host.
+    public struct App: Codable, Hashable, Sendable, Identifiable {
+      /// Bundle identifier on macOS, or lowercased executable file name on Windows and Linux.
+      public var id: String
+      public var name: String
+
+      public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+      }
+    }
+
+    public var enabled: Bool
+    /// Apps the user allowed for every session on the host.
+    public var allowedApps: [App]
+    /// Whether a click or key in the app an agent uses pauses the agent until handed back.
+    public var pauseOnUse: Bool
+    /// Global Electron accelerator that stops computer use from anywhere; empty means the platform default.
+    public var stopShortcut: String
+
+    public static let `default` = ComputerUse(enabled: false, allowedApps: [], pauseOnUse: true, stopShortcut: "")
+
+    public init(enabled: Bool, allowedApps: [App] = [], pauseOnUse: Bool = true, stopShortcut: String = "") {
+      self.enabled = enabled
+      self.allowedApps = allowedApps
+      self.pauseOnUse = pauseOnUse
+      self.stopShortcut = stopShortcut
+    }
+  }
+
+  public struct Diagnostics: Codable, Hashable, Sendable {
+    /// Unix milliseconds until detailed records stay on; nil when off.
+    public var verboseUntil: Double?
+
+    /// How long enabling detailed records lasts on the host (24 hours), in milliseconds.
+    public static let verboseDurationMs: Double = 24 * 60 * 60 * 1000
+
+    public init(verboseUntil: Double? = nil) {
+      self.verboseUntil = verboseUntil
+    }
+
+    /// Whether detailed records are currently on at `nowMs` (Unix milliseconds).
+    public func isVerboseActive(at nowMs: Double) -> Bool {
+      guard let verboseUntil, verboseUntil.isFinite else { return false }
+      return verboseUntil > nowMs
+    }
+
+    /// Whole hours remaining while detailed records are on, rounded up; nil when off.
+    public func verboseHoursLeft(at nowMs: Double) -> Int? {
+      guard let verboseUntil, verboseUntil.isFinite, verboseUntil > nowMs else { return nil }
+      return max(1, Int(ceil((verboseUntil - nowMs) / (60 * 60 * 1000))))
+    }
+  }
+
   public struct Workflow: Codable, Hashable, Sendable {
     /// How many step sessions work at once across the host's tasks.
     public var maxWorkingSteps: Int
 
     public static let workingStepLimits = Array(1...12)
+  }
+}
+
+extension HostSettings.ComputerUse: Codable {
+  private enum Keys: String, CodingKey { case enabled, allowedApps, pauseOnUse, stopShortcut }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: Keys.self)
+    guard let enabled = try? container.decode(Bool.self, forKey: .enabled) else {
+      self = .default
+      return
+    }
+    self.enabled = enabled
+    if let rawApps = try? container.decodeIfPresent([JSONValue].self, forKey: .allowedApps) {
+      var seen: Set<String> = []
+      var parsed: [App] = []
+      for item in rawApps {
+        guard let id = item["id"]?.stringValue, !id.isEmpty, id.count <= 512,
+          let name = item["name"]?.stringValue, name.count <= 512,
+          seen.insert(id).inserted
+        else { continue }
+        parsed.append(App(id: id, name: name))
+      }
+      allowedApps = parsed
+    } else {
+      allowedApps = []
+    }
+    pauseOnUse = (try? container.decodeIfPresent(Bool.self, forKey: .pauseOnUse)) ?? true
+    if let shortcut = try? container.decodeIfPresent(String.self, forKey: .stopShortcut),
+      ComputerUseShortcut.isValid(shortcut)
+    {
+      stopShortcut = shortcut
+    } else {
+      stopShortcut = ""
+    }
   }
 }
 
@@ -323,6 +422,17 @@ public struct HostSettingsPatch: Hashable, Sendable {
   }
   public func usageFromComputer(_ on: Bool) -> Self { setting("usage", ["fromComputer": .bool(on)]) }
   public func automaticUpdates(_ mode: String) -> Self { setting("updates", ["automatic": .string(mode)]) }
+  /// Turns detailed records on until `until` (Unix milliseconds), or off when nil.
+  public func verboseUntil(_ until: Double?) -> Self {
+    let value: JSONValue
+    if let until, until.isFinite {
+      let rounded = until.rounded()
+      value = Int(exactly: rounded).map(JSONValue.int) ?? .double(rounded)
+    } else {
+      value = .null
+    }
+    return setting("diagnostics", ["verboseUntil": value])
+  }
 
   public func disabledAgents(_ ids: [String]) -> Self {
     replacing("disabledAgents", .array(ids.map(JSONValue.string)))
@@ -904,11 +1014,20 @@ public struct HostDetails: Codable, Hashable, Sendable {
   public var relayMeasure: Bool?
   /// Listing a Windows host's drives with `paths.drives`; absent from hosts before it.
   public var drives: Bool?
+  /// Reading the host's computer use state (`computer.status` and read-only `computerUse` in
+  /// `settings.get`), which the desktop app has and the daemon does not; absent from older hosts.
+  public var computerUse: Bool?
+  /// The host's log folder path; absent from older hosts or hosts without file logs.
+  public var logsPath: String?
+  /// Reaching the host's diagnostics (`diagnostics.*` RPCs, `diagnostics.verboseUntil` and
+  /// `diagnostics.changed` events); absent from hosts before it.
+  public var diagnostics: Bool?
 
   public init(
     name: String, version: String, system: String, sharing: Bool, updates: Bool, remoteUpdateFlow: Bool? = nil,
     remoteSwitch: Bool, remoteReset: Bool, ownRelay: Bool? = nil, dualRelay: Bool? = nil,
-    relayMeasure: Bool? = nil, drives: Bool? = nil
+    relayMeasure: Bool? = nil, drives: Bool? = nil, computerUse: Bool? = nil, logsPath: String? = nil,
+    diagnostics: Bool? = nil
   ) {
     self.name = name
     self.version = version
@@ -922,6 +1041,9 @@ public struct HostDetails: Codable, Hashable, Sendable {
     self.dualRelay = dualRelay
     self.relayMeasure = relayMeasure
     self.drives = drives
+    self.computerUse = computerUse
+    self.logsPath = logsPath
+    self.diagnostics = diagnostics
   }
 }
 
@@ -1557,11 +1679,180 @@ public struct PathCompletion: Codable, Hashable, Sendable {
   public var exact: Exact?
 }
 
+// MARK: Diagnostics
+
+/// Steps to reproduce being recorded on the host, in Unix milliseconds.
+public struct ReportRecording: Codable, Hashable, Sendable {
+  public var startedAt: Double
+  public var endsAt: Double
+
+  public init(startedAt: Double, endsAt: Double) {
+    self.startedAt = startedAt
+    self.endsAt = endsAt
+  }
+
+  /// Formats elapsed recording time as `m:ss`, clamped to `0:00` if clocks differ.
+  public func elapsedText(at nowMs: Double) -> String {
+    let elapsedMs = nowMs - startedAt
+    let totalSeconds = elapsedMs.isFinite ? max(0, Int(floor(elapsedMs / 1000))) : 0
+    let minutes = totalSeconds / 60
+    let seconds = totalSeconds % 60
+    return "\(minutes):\(seconds < 10 ? "0" : "")\(seconds)"
+  }
+}
+
+/// A finished recording's time span in Unix milliseconds, matching a `span` report range.
+public struct RecordedSpan: Codable, Hashable, Sendable {
+  public var from: Double
+  public var to: Double
+
+  public init(from: Double, to: Double) {
+    self.from = from
+    self.to = to
+  }
+}
+
+/// A debug run's open local ports on the host, as reported in diagnostics status.
+public struct HostDebugStatus: Hashable, Sendable {
+  /// The renderer's Chrome DevTools Protocol port, pipe, failure, or nil until known.
+  public enum CDP: Hashable, Sendable {
+    case port(Int)
+    case pipe
+    case failed
+  }
+
+  /// One process's Node.js inspector listening on 127.0.0.1.
+  public struct Inspector: Codable, Hashable, Sendable, Identifiable {
+    public var name: String
+    public var url: String
+
+    public var id: String { name }
+
+    public init(name: String, url: String) {
+      self.name = name
+      self.url = url
+    }
+  }
+
+  public var on: Bool
+  public var cdp: CDP?
+  public var inspectors: [Inspector]
+  public var file: String?
+
+  public init(on: Bool = false, cdp: CDP? = nil, inspectors: [Inspector] = [], file: String? = nil) {
+    self.on = on
+    self.cdp = cdp
+    self.inspectors = inspectors
+    self.file = file
+  }
+
+  public static let off = HostDebugStatus()
+
+  /// Loopback address when `cdp` is a numeric port; nil otherwise.
+  public var cdpAddress: String? {
+    if case .port(let port) = cdp { "127.0.0.1:\(port)" } else { nil }
+  }
+}
+
+extension HostDebugStatus: Codable {
+  private enum Keys: String, CodingKey { case on, cdp, inspectors, file }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: Keys.self)
+    on = try container.decode(Bool.self, forKey: .on)
+    if let rawCDP = try container.decodeIfPresent(JSONValue.self, forKey: .cdp) {
+      switch rawCDP {
+      case .int(let port): cdp = .port(port)
+      case .double(let value): cdp = Int(exactly: value).map(CDP.port)
+      case .string("pipe"): cdp = .pipe
+      case .string("failed"): cdp = .failed
+      default: cdp = nil
+      }
+    } else {
+      cdp = nil
+    }
+    inspectors = (try? container.decodeIfPresent([Inspector].self, forKey: .inspectors)) ?? []
+    file = try? container.decodeIfPresent(String.self, forKey: .file)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: Keys.self)
+    try container.encode(on, forKey: .on)
+    switch cdp {
+    case .port(let port): try container.encode(port, forKey: .cdp)
+    case .pipe: try container.encode("pipe", forKey: .cdp)
+    case .failed: try container.encode("failed", forKey: .cdp)
+    case nil: try container.encodeNil(forKey: .cdp)
+    }
+    try container.encode(inspectors, forKey: .inspectors)
+    try container.encode(file, forKey: .file)
+  }
+}
+
+/// The host's live diagnostics state and which diagnostics actions this host supports. Turning
+/// debug mode on stays strictly local on the host computer itself and is never exposed remotely.
+public struct HostDiagnosticsStatus: Codable, Hashable, Sendable {
+  public var recording: ReportRecording?
+  public var debug: HostDebugStatus
+  public var canRecord: Bool
+  public var canClearVerbose: Bool
+  public var canRestartNormally: Bool
+
+  public init(
+    recording: ReportRecording? = nil, debug: HostDebugStatus = .off, canRecord: Bool = false,
+    canClearVerbose: Bool = false, canRestartNormally: Bool = false
+  ) {
+    self.recording = recording
+    self.debug = debug
+    self.canRecord = canRecord
+    self.canClearVerbose = canClearVerbose
+    self.canRestartNormally = canRestartNormally
+  }
+
+  /// Whether the DevTools Protocol row should appear when debug mode is on.
+  public var showsCDP: Bool { debug.cdp != nil || canRestartNormally }
+
+  /// Whether the debug ports list has any rows to show.
+  public var showsDebugPorts: Bool { debug.on && (showsCDP || !debug.inspectors.isEmpty) }
+}
+
+/// Answer to `diagnostics.stopRecording`: updated diagnostics state and the recorded span, if any.
+public struct DiagnosticsStopRecordingResult: Codable, Hashable, Sendable {
+  public var status: HostDiagnosticsStatus
+  public var span: RecordedSpan?
+
+  public init(status: HostDiagnosticsStatus, span: RecordedSpan? = nil) {
+    self.status = status
+    self.span = span
+  }
+}
+
 // MARK: Problem reports
 
-/// What a problem report covers: a named range ending now.
-public enum ReportRange: String, Sendable, CaseIterable {
-  case hour, today, twoDays
+/// What a problem report covers: a named range ending now, or the span of a recording.
+public enum ReportRange: Hashable, Sendable {
+  case hour
+  case today
+  case twoDays
+  case span(from: Double, to: Double)
+
+  /// Named ranges offered in the problem report form.
+  public static let namedCases: [ReportRange] = [.hour, .today, .twoDays]
+
+  var json: JSONValue {
+    switch self {
+    case .hour: ["kind": "hour"]
+    case .today: ["kind": "today"]
+    case .twoDays: ["kind": "twoDays"]
+    case .span(let from, let to):
+      ["kind": "span", "from": Self.wholeMilliseconds(from), "to": Self.wholeMilliseconds(to)]
+    }
+  }
+
+  private static func wholeMilliseconds(_ ms: Double) -> JSONValue {
+    let rounded = ms.rounded()
+    return Int(exactly: rounded).map(JSONValue.int) ?? .double(rounded)
+  }
 }
 
 /// What a report may add to the host's logs, each off unless chosen.
@@ -1611,6 +1902,7 @@ public enum HostAdminEvent: Hashable, Sendable {
   case pairing(codeId: Int, HostPairing)
   case sharingChanged(SharingStatus)
   case updatesChanged(HostUpdateStatus)
+  case diagnosticsChanged(HostDiagnosticsStatus)
   /// A device of the account asks to join the host, or its request ended.
   case discovery(DiscoveryRequest)
   /// A device joined the host, by any path; not to the device that joined.
@@ -1636,6 +1928,9 @@ public enum HostAdminEvent: Hashable, Sendable {
     case "updates.changed":
       guard let status = try? (json["status"] ?? .null).decode(as: HostUpdateStatus.self) else { return nil }
       self = .updatesChanged(status)
+    case "diagnostics.changed":
+      guard let status = try? (json["status"] ?? .null).decode(as: HostDiagnosticsStatus.self) else { return nil }
+      self = .diagnosticsChanged(status)
     case "remote.discovery":
       guard let request = DiscoveryRequest(json: json["event"] ?? .null) else { return nil }
       self = .discovery(request)

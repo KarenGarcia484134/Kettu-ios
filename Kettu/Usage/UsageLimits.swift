@@ -718,7 +718,7 @@ private struct PlanHeaderLayout: Layout {
     let status = subviews.count > 3 ? subviews[3].sizeThatFits(.unspecified) : .zero
     let hasStatus = subviews.count > 3 && status.width > 0
 
-    let width = bounds.width
+    let width = GeometrySafety.nonNegativeFinite(bounds.width)
     let trailing = tierIdeal.width + (hasStatus ? status.width + Self.spacing : 0)
     let singleRoom = width - mark.width - Self.spacing * 2 - trailing
 
@@ -839,9 +839,11 @@ struct LimitBar: View {
 
   var body: some View {
     GeometryReader { proxy in
+      let width = GeometrySafety.nonNegativeFinite(proxy.size.width)
+      let clampedShare = GeometrySafety.clamped(share, min: 0, max: 1)
       Capsule().fill(Palette.ringTrack)
         .overlay(alignment: .leading) {
-          Capsule().fill(fill).frame(width: proxy.size.width * min(1, max(0, share)))
+          Capsule().fill(fill).frame(width: width * CGFloat(clampedShare))
         }
     }
     .frame(height: height)

@@ -147,10 +147,12 @@ struct NewSubSessionPage: View {
         )
         .padding(.horizontal, 8)
         controls
-          .onGeometryChange(for: CGFloat.self) {
-            $0.frame(in: .named(ComposerCard.space)).minY
-          } action: {
-            controlTop = $0
+          .onGeometryChange(for: CGFloat?.self) {
+            let frame = $0.frame(in: .named(ComposerCard.space))
+            return GeometrySafety.isValidRect(frame) ? frame.minY : nil
+          } action: { top in
+            guard let top, GeometrySafety.valueChangedMeaningfully(from: controlTop, to: top) else { return }
+            controlTop = top
           }
       }
     } row: {
@@ -159,7 +161,13 @@ struct NewSubSessionPage: View {
         .padding(.trailing, 3)
       Text(host.displayName).lineLimit(1).truncationMode(.tail)
       Text(verbatim: "/").foregroundStyle(.quaternary).padding(.horizontal, 2)
-      ProjectFolderMark(size: 15)
+      ProjectIconMark(
+        icon: parent.flatMap { $0.scratch ? nil : host.projectIcon($0.projectPath) },
+        size: 15,
+        fallback: .folder(),
+        defaultIconTint: Palette.iconInk,
+        dynamicType: false
+      )
       Text(parent.map { host.projectName($0.projectPath) } ?? "").lineLimit(1).truncationMode(.tail)
       Spacer(minLength: 4).layoutPriority(-1)
       if let branch = parent?.branch {
@@ -171,11 +179,7 @@ struct NewSubSessionPage: View {
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .global)
     } action: { frame in
-      if abs(area.origin.x - frame.origin.x) > 0.5
-        || abs(area.origin.y - frame.origin.y) > 0.5
-        || abs(area.width - frame.width) > 0.5
-        || abs(area.height - frame.height) > 0.5
-      {
+      if GeometrySafety.rectChangedMeaningfully(from: area, to: frame) {
         area = frame
       }
     }
@@ -240,10 +244,11 @@ struct NewSubSessionPage: View {
 
   /// The open menu over the page, right above its button, over a layer that closes it on a tap.
   private var cardLayer: some View {
-    let above = max(0, area.minY)
-    let bottom = max(0, area.height - controlTop + 7)
+    let bounds = GeometrySafety.overlayVerticalBounds(area: area, controlTop: controlTop)
+    let above = bounds.above
+    let bottom = bounds.bottom
     let room = FloatingMenuLayout.maxHeightAbove(
-      anchorY: above + area.height - bottom,
+      anchorY: bounds.anchorY,
       containerTop: safeTop
     )
     return ZStack(alignment: card == .mode ? .bottomLeading : .bottomTrailing) {
@@ -282,7 +287,7 @@ struct NewSubSessionPage: View {
         .transition(cardTransition(anchor: .bottomLeading))
       }
     }
-    .frame(height: area.height + above, alignment: .bottom)
+    .frame(height: bounds.totalHeight, alignment: .bottom)
     .frame(maxWidth: .infinity)
   }
 

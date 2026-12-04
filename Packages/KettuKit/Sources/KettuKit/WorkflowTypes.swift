@@ -195,6 +195,10 @@ public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
   /// The file on the host; nil for an official workflow.
   public var file: String?
   public var addedAt: Double?
+  /// When the current or last approved version was approved; nil before approval or on an older record or host.
+  public var approvedAt: Double?
+  /// When an approved workflow's file changed; nil while unchanged, unapproved, or on an older host.
+  public var changedAt: Double?
   /// Who does each step for every task of this workflow, by step id; Auto for the rest.
   public var pins: [String: StepPick]
 
@@ -204,10 +208,28 @@ public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
   }
 }
 
-/// A workflow's entry with the file's text as read, for its page; the text is nil for an official one.
+/// What a changed workflow was when the user last approved it, returned when the workflow is read
+/// so clients can show what changed, when it was approved and when it changed.
+public struct ApprovedWorkflow: Decodable, Hashable, Sendable {
+  /// SHA-256 of the approved file as read, hex.
+  public var hash: String
+  /// The approved YAML file; nil when the approval predates keeping a copy.
+  public var text: String?
+  /// The parsed approved workflow; nil when `text` is absent or no longer reads.
+  public var workflow: Workflow?
+  /// When this version was approved; nil when the record predates keeping the time.
+  public var approvedAt: Double?
+  /// When the file changed after approval; nil while unchanged.
+  public var changedAt: Double?
+}
+
+/// A workflow's entry with the file's text as read, for its page; the text is nil for an official
+/// one, and `approved` carries what was approved before the file changed.
 public struct WorkflowFile: Decodable, Hashable, Sendable {
   public var entry: WorkflowEntry
   public var text: String?
+  /// What was approved before the file changed; nil while unapproved, unchanged, or from an older host.
+  public var approved: ApprovedWorkflow?
 }
 
 /// A GitHub workflow read again; a changed file waits for approval again.

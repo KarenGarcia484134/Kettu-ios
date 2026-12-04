@@ -8,6 +8,27 @@ extension HostClient {
     try await call("projects.add", ["path": .string(path)])
   }
 
+  /// Updates a project's display name, source folders, or custom icon. Pass `.set(nil)` for
+  /// `name` or `icon` to reset to the default; `.unchanged` omits the field from the request.
+  public func updateProject(
+    _ path: String,
+    name: FieldPatch<String?> = .unchanged,
+    folders: FieldPatch<[String]> = .unchanged,
+    icon: FieldPatch<ProjectIcon?> = .unchanged
+  ) async throws -> Project {
+    var params: JSONObject = ["path": .string(path)]
+    if case .set(let nextName) = name {
+      params["name"] = nextName.map(JSONValue.string) ?? .null
+    }
+    if case .set(let nextFolders) = folders {
+      params["folders"] = .array(nextFolders.map(JSONValue.string))
+    }
+    if case .set(let nextIcon) = icon {
+      params["icon"] = nextIcon?.jsonValue ?? .null
+    }
+    return try await call("projects.update", .object(params))
+  }
+
   /// Takes the project out of Kettu: its sessions leave the list and the running ones stop. The
   /// folder stays.
   public func removeProject(_ path: String) async throws {

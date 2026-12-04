@@ -28,6 +28,7 @@ private struct HostPageContent: View {
   @State private var routines: [Routine]?
   @State private var failure: String?
   @State private var openingFolder = false
+  @State private var iconPickerProject: Project?
   /// Each project folder's repository as read once, for its row's branch.
   @State private var folders: [String: GitStatus] = [:]
 
@@ -76,6 +77,9 @@ private struct HostPageContent: View {
           try await admin.update(HostSettingsPatch().hostName(name))
         }
       }
+    }
+    .sheet(item: $iconPickerProject) { project in
+      ProjectIconPickerSheet(host: host, project: project)
     }
     .alert(Text("Remove \(host.displayName) from this \(model)?"), isPresented: $confirmRemove) {
       Button("Cancel", role: .cancel) {}
@@ -175,6 +179,9 @@ private struct HostPageContent: View {
         .formBareRow()
       }
     }
+    if online && isOwner {
+      HostDiagnosticsBanners(host: host) { failure = $0 }
+    }
     load
     agents
     projects
@@ -224,7 +231,9 @@ private struct HostPageContent: View {
     case .own:
       Text("Prefers \(host.displayName)'s own relay and falls back to the official relay if unavailable.")
     case .official:
-      Text("Uses only the official Kettu relay, skipping the own relay and following your global official region preference.")
+      Text(
+        "Uses only the official Kettu relay, skipping the own relay and following your global official region preference."
+      )
     }
   }
 
@@ -405,6 +414,14 @@ private struct HostPageContent: View {
             branch: folders[project.path].map { $0.repo != nil ? $0.head.branch : nil } ?? latestBranch(project.path))
         }
         .buttonStyle(.plain)
+        .contextMenu {
+          Button {
+            iconPickerProject = project
+          } label: {
+            Label("Customize icon…", image: .paint)
+          }
+          .disabled(!online)
+        }
       }
       Button {
         openingFolder = true
@@ -668,7 +685,13 @@ struct ProjectListRow: View {
 
   var body: some View {
     HStack(spacing: 12) {
-      Image(icon: .folder).font(Typography.icon(20)).foregroundStyle(Palette.iconInk).frame(width: 30)
+      ProjectIconMark(
+        icon: project.icon,
+        size: 20,
+        fallback: .line(Palette.iconInk),
+        defaultIconTint: Palette.iconInk
+      )
+      .frame(width: 30)
       VStack(alignment: .leading, spacing: 1) {
         Text(verbatim: project.name).font(Typography.scaled(16, .medium, relativeTo: .callout)).lineLimit(1)
         Group {
@@ -700,6 +723,7 @@ struct ProjectListRow: View {
 /// Every project on a computer, each opening its page.
 struct HostProjectsPage: View {
   let host: HostModel
+  @State private var iconPickerProject: Project?
 
   var body: some View {
     let list = host.projects.filter { !$0.missing }.sorted {
@@ -711,12 +735,23 @@ struct HostProjectsPage: View {
           NavigationLink(value: AppRoute.project(hostId: host.id, path: project.path)) {
             ProjectListRow(host: host, project: project, branch: nil)
           }
+          .contextMenu {
+            Button {
+              iconPickerProject = project
+            } label: {
+              Label("Customize icon…", image: .paint)
+            }
+            .disabled(!host.state.isConnected)
+          }
         }
       } header: {
         CountedHeader(title: Text("Projects"), count: list.count)
       }
     }
     .formPage(Text("Projects"), computer: host, density: .compact)
+    .sheet(item: $iconPickerProject) { project in
+      ProjectIconPickerSheet(host: host, project: project)
+    }
   }
 }
 
@@ -894,7 +929,8 @@ private struct HostLoadSection: View {
         PowerMark(power: power)
       }
       if let battery {
-        let text = compactBattery
+        let text =
+          compactBattery
           ? (LoadText.charge(battery) ?? LoadText.battery(battery))
           : LoadText.battery(battery, power: power)
         BatteryMark(battery: battery, text: text, power: power)

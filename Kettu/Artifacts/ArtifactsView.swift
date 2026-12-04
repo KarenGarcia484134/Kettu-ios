@@ -133,6 +133,7 @@ struct ArtifactsView: View {
   struct ProjectGroup: Identifiable {
     var host: HostModel
     var name: String
+    var icon: ProjectIcon?
     var items: [Item]
     var id: String
   }
@@ -148,8 +149,9 @@ struct ArtifactsView: View {
       } else {
         let name =
           item.artifact.scratch ? String(localized: "No project") : item.host.projectName(item.artifact.project)
+        let icon = item.artifact.scratch ? nil : item.host.projectIcon(item.artifact.project)
         indexById[id] = groups.count
-        groups.append(ProjectGroup(host: item.host, name: name, items: [item], id: id))
+        groups.append(ProjectGroup(host: item.host, name: name, icon: icon, items: [item], id: id))
       }
     }
     return groups
@@ -184,14 +186,7 @@ struct ArtifactsView: View {
             if searching { searchField }
             if grouped {
               ForEach(groups(items)) { group in
-                SectionTitle(text: Text(group.name), count: group.items.count) {
-                  HStack(spacing: 5) {
-                    HostIcon(group.host.info, size: 12, relativeTo: .footnote)
-                    Text(group.host.displayName).lineLimit(1)
-                  }
-                  .font(.footnote)
-                  .foregroundStyle(.tertiary)
-                }
+                projectGroupHeader(group)
                 grid(group.items, recency, hostNames: false)
               }
             } else {
@@ -403,16 +398,53 @@ struct ArtifactsView: View {
   }
 
   /// The projects the artifacts shown are in, each with its computer where several show.
-  private var projectChoices: [(key: String, name: String)] {
+  private var projectChoices: [(key: String, name: String, icon: ProjectIcon?, scratch: Bool)] {
     var seen = Set<String>()
-    var choices: [(key: String, name: String)] = []
+    var choices: [(key: String, name: String, icon: ProjectIcon?, scratch: Bool)] = []
     for item in allItems {
       let key = projectKey(item)
       guard seen.insert(key).inserted else { continue }
-      let name = item.artifact.scratch ? String(localized: "No project") : item.host.projectName(item.artifact.project)
-      choices.append((key, hosts.count > 1 ? "\(name) · \(item.host.displayName)" : name))
+      let scratch = item.artifact.scratch
+      let name = scratch ? String(localized: "No project") : item.host.projectName(item.artifact.project)
+      let icon = scratch ? nil : item.host.projectIcon(item.artifact.project)
+      choices.append((key, hosts.count > 1 ? "\(name) · \(item.host.displayName)" : name, icon, scratch))
     }
     return choices.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+  }
+
+  private func projectGroupHeader(_ group: ProjectGroup) -> some View {
+    HStack(spacing: 8) {
+      HStack(spacing: 6) {
+        if let icon = group.icon {
+          ProjectIconMark(
+            icon: icon,
+            size: 14,
+            fallback: .line(Palette.ink3),
+            defaultIconTint: Palette.ink3,
+            relativeTo: .footnote
+          )
+          .fixedSize()
+        }
+        Text(
+          "\(Text(verbatim: group.name))  \(Text(group.items.count, format: .number).foregroundStyle(Palette.faint).fontWeight(.regular))"
+        )
+        .lineLimit(1)
+      }
+      .accessibilityAddTraits(.isHeader)
+      .padding(.vertical, 1.25)
+      Spacer(minLength: 0)
+      HStack(spacing: 5) {
+        HostIcon(group.host.info, size: 12, relativeTo: .footnote)
+        Text(verbatim: group.host.displayName).lineLimit(1)
+      }
+      .font(.footnote)
+      .foregroundStyle(.tertiary)
+    }
+    .font(Typography.section)
+    .foregroundStyle(Palette.ink3)
+    .padding(.horizontal, 20)
+    .padding(.top, 22)
+    .padding(.bottom, 6)
   }
 
   private func flip(_ set: inout Set<String>, _ value: String) {
@@ -454,7 +486,16 @@ struct ArtifactsView: View {
         MenuButton(title: Text(verbatim: choice.name), on: projectFilter.contains(choice.key)) {
           flip(&projectFilter, choice.key)
         } lead: {
-          MenuIcon(.folder)
+          if choice.scratch {
+            MenuIcon(.dashed)
+          } else {
+            ProjectIconMark(
+              icon: choice.icon,
+              size: 18,
+              fallback: .line(Palette.iconInk),
+              defaultIconTint: Palette.iconInk
+            )
+          }
         }
       }
     }

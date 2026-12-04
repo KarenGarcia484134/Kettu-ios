@@ -75,6 +75,12 @@ struct RequestAnswerer {
     }
   }
 
+  func routineChange(_ entryId: String, decision: RoutineChangeEntry.Decision) {
+    send(allows: decision == .confirm) {
+      try await $0.answerRoutineChange($1, entryId: entryId, decision: decision)
+    }
+  }
+
   func projectHooks(_ entryId: String, _ choice: ProjectHooksEntry.Choice) {
     send(allows: choice != .skip) { try await $0.answerProjectHooks($1, entryId: entryId, choice: choice) }
   }

@@ -325,12 +325,22 @@ struct DocumentTableView: View {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
       guard let cell = subviews.first else { return .zero }
-      let width = min(proposal.width ?? cell.sizeThatFits(.unspecified).width, max)
-      return CGSize(width: width, height: cell.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
+      let cap = GeometrySafety.nonNegativeFinite(max)
+      let rawWidth =
+        GeometrySafety.proposalWidth(proposal.width)
+        ?? GeometrySafety.nonNegativeFinite(cell.sizeThatFits(.unspecified).width)
+      let width = GeometrySafety.clamped(rawWidth, min: 0, max: cap)
+      let height = GeometrySafety.nonNegativeFinite(
+        cell.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+      )
+      return CGSize(width: width, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-      subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+      subviews.first?.place(
+        at: bounds.origin,
+        proposal: ProposedViewSize(width: GeometrySafety.nonNegativeFinite(bounds.width), height: nil)
+      )
     }
   }
 }
@@ -415,7 +425,9 @@ struct ArtifactImage: View {
         failed = true
         return
       }
-      let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
+      let rawCost =
+        Double(decoded.size.width) * Double(decoded.size.height) * Double(decoded.scale) * Double(decoded.scale) * 4
+      let cost = GeometrySafety.safeInt(rawCost, rounding: .towardZero, in: 0...Int.max)
       Self.cache.setObject(decoded, forKey: key, cost: cost)
       image = decoded
     }

@@ -102,6 +102,38 @@ private let summary: JSONValue = [
     #expect(channel.requests.map(\.params) == [["path": "/Users/a/habits-api"], ["path": "/Users/a/habits-api"]])
   }
 
+  @Test func updatesProjectIconsAndOmitsUnchangedFields() async throws {
+    let updated: JSONValue = [
+      "path": "/Users/a/habits-api",
+      "name": "habits-api",
+      "icon": ["kind": "icon", "value": "rocket", "color": "blue"],
+      "missing": false,
+      "lastOpenedAt": 5,
+    ]
+    let channel = RecordingChannel(["projects.update": updated])
+    let client = HostClient(channel: channel)
+
+    let saved = try await client.updateProject(
+      "/Users/a/habits-api",
+      icon: .set(.icon(.rocket, color: .blue)))
+    #expect(saved.icon == .icon(.rocket, color: .blue))
+
+    _ = try await client.updateProject("/Users/a/habits-api", icon: .set(.icon(.terminal, color: nil)))
+    _ = try await client.updateProject("/Users/a/habits-api", icon: .set(.emoji("🦊")))
+    _ = try await client.updateProject("/Users/a/habits-api", icon: .set(nil))
+    _ = try await client.updateProject("/Users/a/habits-api", name: .set("API"))
+
+    #expect(channel.requests.map(\.method) == Array(repeating: "projects.update", count: 5))
+    #expect(
+      channel.requests.map(\.params) == [
+        ["path": "/Users/a/habits-api", "icon": ["kind": "icon", "value": "rocket", "color": "blue"]],
+        ["path": "/Users/a/habits-api", "icon": ["kind": "icon", "value": "terminal"]],
+        ["path": "/Users/a/habits-api", "icon": ["kind": "emoji", "value": "🦊"]],
+        ["path": "/Users/a/habits-api", "icon": nil],
+        ["path": "/Users/a/habits-api", "name": "API"],
+      ])
+  }
+
   @Test func listsAFoldersEntriesWithItsRepositories() throws {
     let json: JSONValue = [
       "folder": "/Users/a/Developer",

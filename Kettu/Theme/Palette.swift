@@ -78,6 +78,15 @@ enum Palette {
   static let lineStrong = Color(light: 0x000000, 0.16, dark: 0xFFFFFF, 0.18)
   /// `--folder`: the desktop's blue folder mark.
   static let folder = Color(light: 0x47A5F5, dark: 0x4AA3F0)
+  /// `--project-icon-*`: theme-adapted preset colors for custom built-in project icons.
+  static let projectIconRed = Color(light: 0xCF4237, dark: 0xF07B72)
+  static let projectIconOrange = Color(light: 0xD45E16, dark: 0xF5904C)
+  static let projectIconYellow = Color(light: 0xB07908, dark: 0xE6B84C)
+  static let projectIconGreen = Color(light: 0x2A854E, dark: 0x5CC185)
+  static let projectIconBlue = Color(light: 0x246FD1, dark: 0x68A6F8)
+  static let projectIconPurple = Color(light: 0x7A56C4, dark: 0xA98BE8)
+  static let projectIconPink = Color(light: 0xC44474, dark: 0xEB7CA4)
+  static let projectIconSlate = Color(light: 0x626D7C, dark: 0x9AA4B2)
   /// Selected text in a reply.
   static let selection = Color(light: 0x0060E2, 0.18, dark: 0x5B9AFF, 0.30)
   /// `--mark`: a search's words marked in a result.

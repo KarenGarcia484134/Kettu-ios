@@ -547,36 +547,47 @@ struct MarketFlow: Layout {
   var spacing: CGFloat = 6
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let width = proposal.width ?? .infinity
+    let proposedWidth = GeometrySafety.proposalWidth(proposal.width)
+    let limit = proposedWidth ?? .infinity
+    let gap = GeometrySafety.nonNegativeFinite(spacing)
     var x: CGFloat = 0
     var y: CGFloat = 0
     var line: CGFloat = 0
+    var widest: CGFloat = 0
     for subview in subviews {
-      let size = subview.sizeThatFits(.unspecified)
-      if x > 0, x + size.width > width {
-        y += line + spacing
+      let raw = subview.sizeThatFits(.unspecified)
+      let width = GeometrySafety.nonNegativeFinite(raw.width)
+      let height = GeometrySafety.nonNegativeFinite(raw.height)
+      if x > 0, x + width > limit {
+        y += line + gap
         x = 0
         line = 0
       }
-      x += size.width + spacing
-      line = max(line, size.height)
+      x += width + gap
+      widest = max(widest, x - gap)
+      line = max(line, height)
     }
-    return CGSize(width: proposal.width ?? x, height: y + line)
+    return CGSize(width: proposedWidth ?? widest, height: y + line)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let gap = GeometrySafety.nonNegativeFinite(spacing)
     var x = bounds.minX
     var y = bounds.minY
     var line: CGFloat = 0
     for subview in subviews {
-      let size = subview.sizeThatFits(.unspecified)
+      let raw = subview.sizeThatFits(.unspecified)
+      let size = CGSize(
+        width: GeometrySafety.nonNegativeFinite(raw.width),
+        height: GeometrySafety.nonNegativeFinite(raw.height)
+      )
       if x > bounds.minX, x + size.width > bounds.maxX {
-        y += line + spacing
+        y += line + gap
         x = bounds.minX
         line = 0
       }
       subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-      x += size.width + spacing
+      x += size.width + gap
       line = max(line, size.height)
     }
   }

@@ -89,6 +89,13 @@ struct RequestCard: View {
       case .delete: return wants(Text("delete a Bot"))
       case .roleEdit: return wants(Text("update a Bot role"))
       }
+    case .routineChange(let e):
+      switch e.action {
+      case .create: return wants(Text("create a routine"))
+      case .update: return wants(Text("change a routine"))
+      case .delete: return wants(Text("delete a routine"))
+      case .run: return wants(Text("run a routine now"))
+      }
     case .projectHooks(let e): return wants(Text("run \(e.hooks.count) project hooks"))
     case .memory(let e):
       switch e.action {
@@ -199,6 +206,19 @@ struct RequestCard: View {
       RequestResource(icon: .bot, name: "\(e.bot.name) (@\(e.bot.handle))")
       if !e.bot.description.isEmpty {
         RequestWhy(text: Text(verbatim: e.bot.description), lines: 2)
+      }
+    case .routineChange(let e):
+      RequestResource(
+        icon: .routines,
+        name: e.routine.name,
+        note: e.action == .run ? nil : Text(verbatim: RoutineFormat.words(e.routine.schedule, short: true)))
+      if e.action == .create, !e.routine.prompt.isEmpty {
+        RequestWhy(text: Text(verbatim: e.routine.prompt), lines: 2)
+      } else if e.action == .update, let before = e.before, before.prompt != e.routine.prompt, !e.routine.prompt.isEmpty
+      {
+        RequestWhy(text: Text(verbatim: e.routine.prompt), lines: 2)
+      } else if e.action == .delete, let sessions = e.sessions, sessions > 0 {
+        RequestWhy(text: Text("Its \(sessions) run sessions are deleted with it."), lines: 2)
       }
     case .projectHooks(let e):
       RequestRows {
@@ -391,16 +411,21 @@ private struct AnswerRow: Layout {
   /// one to one and a half, and a button whose words would not fit keeps their width.
   private func widths(_ width: CGFloat, _ subviews: Subviews) -> [CGFloat] {
     let count = subviews.count
+    let safeWidth = GeometrySafety.nonNegativeFinite(width)
+    let safeSpacing = GeometrySafety.nonNegativeFinite(spacing)
     guard count == 2 else {
-      let each = (width - spacing * CGFloat(max(count - 1, 0))) / CGFloat(max(count, 1))
+      let each = max(0, (safeWidth - safeSpacing * CGFloat(max(count - 1, 0))) / CGFloat(max(count, 1)))
       return Array(repeating: each, count: count)
     }
     let sides: CGFloat = 28
-    let share = max(0, width - spacing - 2 * sides) / 2.5
-    var widths = [sides + share, sides + share * 1.5]
-    let room = max(0, width - spacing)
+    let room = max(0, safeWidth - safeSpacing)
+    let share = max(0, room - 2 * sides) / 2.5
+    var widths = [min(room, sides + share), max(0, room - min(room, sides + share))]
+    if room >= 2 * sides {
+      widths = [sides + share, sides + share * 1.5]
+    }
     for index in 0..<2 {
-      let words = subviews[index].sizeThatFits(.unspecified).width
+      let words = GeometrySafety.nonNegativeFinite(subviews[index].sizeThatFits(.unspecified).width)
       if words > widths[index] {
         widths[index] = min(words, room)
         widths[1 - index] = max(0, room - widths[index])
@@ -411,18 +436,20 @@ private struct AnswerRow: Layout {
   }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let width = proposal.width ?? 320
+    let width = GeometrySafety.proposalWidth(proposal.width) ?? 320
     let heights = zip(subviews, widths(width, subviews)).map { view, w in
-      view.sizeThatFits(ProposedViewSize(width: w, height: nil)).height
+      GeometrySafety.nonNegativeFinite(view.sizeThatFits(ProposedViewSize(width: w, height: nil)).height)
     }
     return CGSize(width: width, height: heights.max() ?? 0)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let safeSpacing = GeometrySafety.nonNegativeFinite(spacing)
+    let safeHeight = GeometrySafety.nonNegativeFinite(bounds.height)
     var x = bounds.minX
     for (view, w) in zip(subviews, widths(bounds.width, subviews)) {
-      view.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: w, height: bounds.height))
-      x += w + spacing
+      view.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: w, height: safeHeight))
+      x += w + safeSpacing
     }
   }
 }

@@ -1,6 +1,8 @@
 import AVKit
 import KettuKit
+import QuartzCore
 import SwiftUI
+import UIKit
 
 /// The viewer's colors: dark in both themes, since pictures read best on dark, as the desktop's
 /// viewer scrim is.
@@ -8,6 +10,13 @@ enum ViewerPalette {
   static let background = Color.black
   static let text = Color(hex: 0xEAEAEA)
   static let secondary = Color(hex: 0x979797)
+}
+
+/// Loading state for one picture inside `MediaViewer`.
+private enum MediaPictureState {
+  case loading
+  case ready(LoadedPicture, file: URL)
+  case failed(MediaFailure?, String)
 }
 
 /// Pictures and videos full screen, a conversation's or a folder's: swipe through them, pinch or
@@ -18,31 +27,28 @@ struct MediaViewer: View {
   let items: [MediaItem]
   /// Shows a project's file in the Files sheet, closing the viewer; nil where there is none.
   let showInFiles: ((String) -> Void)?
-  /// 最初点击打开的条目，即便文件缺失也保留该页以便向用户明确反馈错误。
+  /// Keeps the initially tapped item visible even when missing so the viewer can explain the error.
   private let initialSource: MediaItem.Source?
-  /// 以 `MediaItem.Source` 作为翻页选中值，后台剔除前置不可用项时当前画面不跳动。
+  /// Tracks the selected page by `MediaItem.Source` so pruning earlier unavailable entries never jumps pages.
   @State private var current: MediaItem.Source?
-  /// 后台探测确认为不存在/无权/非媒体的会话条目集合。
+  /// Conversation file entries confirmed missing, forbidden, or non-media by background probing.
   @State private var gone: Set<MediaItem.Source> = []
-  @State private var pictures: [MediaItem.Source: Picture] = [:]
+  /// Whether background availability probing has finished (or had nothing to probe).
+  @State private var probeFinished = false
+  @State private var pictures: [MediaItem.Source: MediaPictureState] = [:]
+  @State private var pictureTasks: [MediaItem.Source: PictureLoadTask] = [:]
   @State private var videos: [MediaItem.Source: VideoModel] = [:]
-  /// 切离视频页时记录的播放进度，再次滑回时平滑恢复。
+  /// Playback positions remembered when swiping away from a video and restored on return.
   @State private var videoTimes: [MediaItem.Source: CMTime] = [:]
-  /// 记录本轮查看生成的分享临时目录，关闭查看器时一并清理。
+  /// Temporary folders written for sharing, removed when the viewer closes.
   @State private var tempFolders: [URL] = []
-  /// The screen's safe area and the bars' heights, so a video sits between the bars and its
-  /// controls stay clear of them.
+  /// The screen's safe area and the bars' heights, so media sits between the bars and controls stay clear.
   @State private var safeArea = EdgeInsets()
   @State private var topBarHeight: CGFloat = 0
   @State private var bottomBarHeight: CGFloat = 0
   @State private var zoom: ZoomCommand?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.dismiss) private var dismiss
-
-  private enum Picture {
-    case loading
-    case ready(LoadedPicture, file: URL)
-    case failed(MediaFailure?, String)
-  }
 
   init(host: HostModel, items: [MediaItem], start: Int, showInFiles: ((String) -> Void)? = nil) {
     self.host = host
@@ -53,7 +59,7 @@ struct MediaViewer: View {
     _current = State(initialValue: initial)
   }
 
-  /// 当前可滑动浏览的条目列表，自动隐藏后台探测确认不存在的非当前会话条目。
+  /// Currently browsable items, hiding non-current conversation entries confirmed unavailable.
   private var visibleItems: [MediaItem] {
     MediaViewerOrder.visibleItems(
       from: items, id: \.source, initial: initialSource, current: current, gone: gone)
@@ -69,51 +75,87 @@ struct MediaViewer: View {
     return visibleItems.first { $0.source == current } ?? visibleItems.first
   }
 
+  private var pageInsets: UIEdgeInsets {
+    UIEdgeInsets(
+      top: safeArea.top + topBarHeight + 8,
+      left: 0,
+      bottom: safeArea.bottom + bottomBarHeight,
+      right: 0)
+  }
+
   var body: some View {
     let shown = visibleItems
     ZStack {
       ViewerPalette.background.ignoresSafeArea()
-      TabView(selection: $current) {
-        ForEach(shown, id: \.source) { entry in
-          page(entry)
-            .tag(Optional(entry.source))
-            .task {
-              if entry.kind != .video { await loadPicture(entry) }
-            }
+      MediaPager(
+        items: shown,
+        current: current,
+        pictures: pictures,
+        videos: videos,
+        insets: pageInsets,
+        zoomCommand: zoom,
+        reduceMotion: reduceMotion,
+        onSelect: { selected in
+          if current != selected {
+            current = selected
+          }
+        },
+        onReveal: { revealed in
+          ensurePictureLoaded(revealed)
+        },
+        onRetryPicture: { failedItem in
+          retryPicture(failedItem)
+        },
+        onRetryVideo: { failedItem in
+          retryVideo(failedItem)
         }
-      }
-      .tabViewStyle(.page(indexDisplayMode: .never))
+      )
       .ignoresSafeArea()
     }
     .overlay(alignment: .top) {
       topBar.onGeometryChange(for: CGFloat.self) {
         $0.size.height
-      } action: {
-        topBarHeight = $0
+      } action: { next in
+        if abs(topBarHeight - next) > 0.5 {
+          topBarHeight = next
+        }
       }
     }
     .overlay(alignment: .bottom) {
       bottomBar(shown: shown).onGeometryChange(for: CGFloat.self) {
         $0.size.height
-      } action: {
-        bottomBarHeight = $0
+      } action: { next in
+        if abs(bottomBarHeight - next) > 0.5 {
+          bottomBarHeight = next
+        }
       }
     }
     .onGeometryChange(for: EdgeInsets.self) {
       $0.safeAreaInsets
-    } action: {
-      safeArea = $0
+    } action: { next in
+      if abs(safeArea.top - next.top) > 0.5 || abs(safeArea.bottom - next.bottom) > 0.5
+        || abs(safeArea.leading - next.leading) > 0.5 || abs(safeArea.trailing - next.trailing) > 0.5
+      {
+        safeArea = next
+      }
     }
     .environment(\.colorScheme, .dark)
     .task {
       await probeConversationFiles()
     }
-    // 仅激活当前页视频，滑离时保存进度并停止流读取，避免未展示视频占用主机流配额或请求挂死。
+    // Activate only the current video and schedule current/neighbor picture loads.
     .onChange(of: current, initial: true) {
       syncActiveVideo()
+      preloadAdjacentIfNeeded()
+      pruneDistantPictures()
+    }
+    .onChange(of: gone) {
+      preloadAdjacentIfNeeded()
       pruneDistantPictures()
     }
     .onDisappear {
+      pictureTasks.values.forEach { $0.task.cancel() }
+      pictureTasks = [:]
       videos.values.forEach { $0.stop() }
       videos = [:]
       videoTimes = [:]
@@ -125,61 +167,6 @@ struct MediaViewer: View {
         }
       }
     }
-  }
-
-  @ViewBuilder private func page(_ item: MediaItem) -> some View {
-    if item.kind == .video {
-      if let video = videos[item.source] {
-        if let failure = video.failure {
-          VStack(spacing: 14) {
-            message(failure.message)
-            if failure.retries {
-              Button("Try again") {
-                retryVideo(item)
-              }
-              .foregroundStyle(ViewerPalette.text)
-            }
-          }
-        } else {
-          VideoPlayer(player: video.player)
-            .padding(.top, safeArea.top + topBarHeight + 8)
-            .padding(.bottom, safeArea.bottom + bottomBarHeight)
-            .accessibilityLabel(Text(item.name))
-        }
-      } else {
-        ProgressView().tint(ViewerPalette.text)
-      }
-    } else {
-      switch pictures[item.source] {
-      case .ready(let picture, _):
-        // Between the bars, as a video is, so a light picture never hides their controls.
-        ZoomableImage(image: picture.image, label: item.name, command: item.source == self.item?.source ? zoom : nil)
-          .padding(.top, safeArea.top + topBarHeight + 8)
-          .padding(.bottom, safeArea.bottom + bottomBarHeight)
-      case .failed(let failure, let text):
-        VStack(spacing: 14) {
-          message(text)
-          if failure?.retries ?? true {
-            Button("Try again") {
-              MediaLoading.invalidateAvailability(for: item, host: host)
-              pictures[item.source] = nil
-              Task { await loadPicture(item) }
-            }
-            .foregroundStyle(ViewerPalette.text)
-          }
-        }
-      case .loading, nil:
-        ProgressView().tint(ViewerPalette.text)
-      }
-    }
-  }
-
-  private func message(_ text: String) -> some View {
-    Text(text)
-      .font(.subheadline)
-      .foregroundStyle(ViewerPalette.secondary)
-      .multilineTextAlignment(.center)
-      .padding(32)
   }
 
   private var topBar: some View {
@@ -296,7 +283,7 @@ struct MediaViewer: View {
     return "\(width) × \(height) · \(FilePreview.bytes(picture.media?.size ?? picture.data.count))"
   }
 
-  /// 同步当前页的视频播放器：切离时保存进度并完全停止旧流，切入时按需创建并恢复进度。
+  /// Keeps only the active video streaming, saving playback time when swiping away.
   private func syncActiveVideo() {
     let activeSource = item?.source
     for (source, video) in Array(videos) where source != activeSource {
@@ -309,28 +296,81 @@ struct MediaViewer: View {
     videos[active.source] = VideoModel(item: active, client: host.client, resumeAt: videoTimes[active.source])
   }
 
-  /// 重试失败的视频：清掉可用性缓存并重建播放器实例。
+  /// Retries a failed video by clearing cached availability and rebuilding its player.
   private func retryVideo(_ item: MediaItem) {
     MediaLoading.invalidateAvailability(for: item, host: host)
     videos.removeValue(forKey: item.source)?.stop()
     videos[item.source] = VideoModel(item: item, client: host.client, resumeAt: videoTimes[item.source])
   }
 
-  /// 滑出当前页一定距离后主动回收远离的解码位图，防止长媒体列表撑爆内存。
-  private func pruneDistantPictures() {
+  /// Retries a failed picture by clearing cached availability and starting a fresh load.
+  private func retryPicture(_ item: MediaItem) {
+    MediaLoading.invalidateAvailability(for: item, host: host)
+    pictureTasks.removeValue(forKey: item.source)?.task.cancel()
+    pictures[item.source] = nil
+    ensurePictureLoaded(item)
+  }
+
+  /// Loads the current picture unconditionally and preloads confirmed adjacent pictures.
+  private func preloadAdjacentIfNeeded() {
     let shown = visibleItems
-    guard !shown.isEmpty else { return }
-    let index = currentIndex
-    let keepPicture = Set(
-      (max(0, index - 3)...min(shown.count - 1, index + 3)).compactMap { i in
-        shown.indices.contains(i) ? shown[i].source : nil
-      })
-    for source in Array(pictures.keys) where !keepPicture.contains(source) {
-      pictures.removeValue(forKey: source)
+    guard let active = item else { return }
+    ensurePictureLoaded(active)
+    guard let range = MediaViewerOrder.windowRange(count: shown.count, center: currentIndex, radius: 1) else {
+      return
+    }
+    for index in range {
+      let entry = shown[index]
+      guard entry.source != active.source, entry.kind != .video else { continue }
+      let isSessionFile: Bool =
+        if case .file(_, _, _?) = entry.source { true } else { false }
+      let cached = MediaLoading.cachedAvailability(for: entry, host: host)
+      guard
+        MediaViewerOrder.shouldPreloadNeighbor(
+          isSessionFile: isSessionFile, cachedAvailability: cached, probeFinished: probeFinished)
+      else { continue }
+      ensurePictureLoaded(entry)
     }
   }
 
-  /// 跨并发任务传递的纯值探测目标，确保严格并发检查下不捕获非 Sendable UI 状态。
+  private struct PictureLoadTask {
+    let token: UUID
+    let task: Task<Void, Never>
+  }
+
+  private func ensurePictureLoaded(_ item: MediaItem) {
+    guard item.kind != .video else { return }
+    switch pictures[item.source] {
+    case .ready, .loading: return
+    default: break
+    }
+    guard pictureTasks[item.source] == nil else { return }
+    let token = UUID()
+    let task = Task {
+      await loadPicture(item)
+      if pictureTasks[item.source]?.token == token {
+        pictureTasks.removeValue(forKey: item.source)
+      }
+    }
+    pictureTasks[item.source] = PictureLoadTask(token: token, task: task)
+  }
+
+  /// Releases decoded bitmaps and cancels pending fetches far from the active page.
+  private func pruneDistantPictures() {
+    let shown = visibleItems
+    guard let range = MediaViewerOrder.windowRange(count: shown.count, center: currentIndex, radius: 3) else {
+      return
+    }
+    let keepPicture = Set(range.map { shown[$0].source })
+    for source in Array(pictures.keys) where !keepPicture.contains(source) {
+      pictures.removeValue(forKey: source)
+    }
+    for source in Array(pictureTasks.keys) where !keepPicture.contains(source) {
+      pictureTasks.removeValue(forKey: source)?.task.cancel()
+    }
+  }
+
+  /// Value-type probe target passed across concurrency boundaries under strict Swift 6 checking.
   private struct ProbeTarget: Sendable {
     let index: Int
     let projectPath: String
@@ -338,23 +378,57 @@ struct MediaViewer: View {
     let sessionId: String
   }
 
-  /// 对会话列表中的其他文件条目按由近及远顺序做轻量 `length = 0` 探测（最多 4 并发），
-  /// 静默剔除已删除临时文件与不存在的文本提及（如聊天中顺嘴提到的文件名）。
+  /// Batches newly discovered unavailable sources so background probing does not churn viewer state
+  /// on every individual response.
+  private final class ProbeBatcher {
+    private static let flushInterval: Duration = .milliseconds(180)
+    private var pending: Set<MediaItem.Source> = []
+    private var lastFlush: ContinuousClock.Instant = .now
+
+    func recordGone(_ source: MediaItem.Source) -> Set<MediaItem.Source>? {
+      pending.insert(source)
+      guard lastFlush.duration(to: .now) >= Self.flushInterval else { return nil }
+      return drain()
+    }
+
+    func drain() -> Set<MediaItem.Source>? {
+      guard !pending.isEmpty else { return nil }
+      let flushed = pending
+      pending.removeAll(keepingCapacity: true)
+      lastFlush = .now
+      return flushed
+    }
+  }
+
+  /// Probes other conversation file entries nearest-first with `length = 0` (up to 4 concurrent)
+  /// to silently prune deleted temp files and non-existent text mentions.
   private func probeConversationFiles() async {
-    guard items.count > 1 else { return }
+    guard items.count > 1 else {
+      probeFinished = true
+      return
+    }
     let startIndex = initialSource.flatMap { source in items.firstIndex { $0.source == source } } ?? 0
     let ordered = MediaViewerOrder.probeOrder(in: items, around: startIndex)
+    var cachedGone: Set<MediaItem.Source> = []
     var toProbe: [ProbeTarget] = []
     for (orderedIndex, entry) in ordered.enumerated() {
       guard case .file(let projectPath, let path, let sessionId?) = entry.source else { continue }
       if let cached = MediaLoading.cachedAvailability(for: entry, host: host) {
-        if cached == .gone { gone.insert(entry.source) }
+        if cached == .gone { cachedGone.insert(entry.source) }
         continue
       }
       toProbe.append(ProbeTarget(index: orderedIndex, projectPath: projectPath, path: path, sessionId: sessionId))
     }
-    guard !toProbe.isEmpty else { return }
+    if !cachedGone.isEmpty {
+      gone.formUnion(cachedGone)
+    }
+    guard !toProbe.isEmpty else {
+      probeFinished = true
+      preloadAdjacentIfNeeded()
+      return
+    }
     let client = host.client
+    let batcher = ProbeBatcher()
     await MediaViewerOrder.probeAvailability(
       items: toProbe,
       maxConcurrency: 4,
@@ -372,10 +446,20 @@ struct MediaViewer: View {
           let entry = ordered[target.index]
           MediaLoading.recordAvailability(availability, for: entry, host: host)
           if availability == .gone {
-            gone.insert(entry.source)
+            if let batch = batcher.recordGone(entry.source) {
+              gone.formUnion(batch)
+            }
+          } else if availability == .available {
+            preloadAdjacentIfNeeded()
           }
         }
       })
+    guard !Task.isCancelled else { return }
+    if let remaining = batcher.drain() {
+      gone.formUnion(remaining)
+    }
+    probeFinished = true
+    preloadAdjacentIfNeeded()
   }
 
   private func loadPicture(_ item: MediaItem) async {
@@ -386,7 +470,7 @@ struct MediaViewer: View {
     pictures[item.source] = .loading
     do {
       let picture = try await MediaLoading.picture(item, host: host)
-      // 在后台写入原名分享临时文件，不阻塞主线程。
+      // Write the shareable temporary file off the main thread so large images never stall UI.
       let file = try await MediaLoading.shareableAsync(picture, name: item.name)
       guard !Task.isCancelled else {
         let folder = file.deletingLastPathComponent()
@@ -396,9 +480,690 @@ struct MediaViewer: View {
       tempFolders.append(file.deletingLastPathComponent())
       pictures[item.source] = .ready(picture, file: file)
     } catch is CancellationError {
-      pictures[item.source] = nil
+      if case .loading = pictures[item.source] {
+        pictures[item.source] = nil
+      }
     } catch {
       pictures[item.source] = .failed(error as? MediaFailure, error.localizedDescription)
     }
+  }
+}
+
+// MARK: - Native Pager
+
+/// UIKit paging container for `MediaViewer`. Unlike SwiftUI's paged `TabView`, pruning off-screen
+/// entries or updating sibling picture states never crossfades or recreates the active
+/// `ZoomingScrollView`, preserving active zoom and pan without flicker.
+private struct MediaPager: UIViewControllerRepresentable {
+  let items: [MediaItem]
+  let current: MediaItem.Source?
+  let pictures: [MediaItem.Source: MediaPictureState]
+  let videos: [MediaItem.Source: VideoModel]
+  let insets: UIEdgeInsets
+  let zoomCommand: ZoomCommand?
+  let reduceMotion: Bool
+  let onSelect: (MediaItem.Source) -> Void
+  let onReveal: (MediaItem) -> Void
+  let onRetryPicture: (MediaItem) -> Void
+  let onRetryVideo: (MediaItem) -> Void
+
+  func makeUIViewController(context: Context) -> MediaPagerViewController {
+    MediaPagerViewController()
+  }
+
+  func updateUIViewController(_ controller: MediaPagerViewController, context: Context) {
+    controller.onSelect = onSelect
+    controller.onReveal = onReveal
+    controller.onRetryPicture = onRetryPicture
+    controller.onRetryVideo = onRetryVideo
+    controller.apply(
+      items: items,
+      current: current,
+      pictures: pictures,
+      videos: videos,
+      insets: insets,
+      zoomCommand: zoomCommand,
+      reduceMotion: reduceMotion)
+  }
+}
+
+/// Horizontal paging scroll view that yields vertical drags to the system zoom-dismiss gesture.
+private final class HorizontalPagingScrollView: UIScrollView {
+  override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    if gestureRecognizer === panGestureRecognizer {
+      let velocity = panGestureRecognizer.velocity(in: self)
+      if abs(velocity.y) > abs(velocity.x) {
+        return false
+      }
+    }
+    return super.gestureRecognizerShouldBegin(gestureRecognizer)
+  }
+}
+
+private final class MediaPagerViewController: UIViewController, UIScrollViewDelegate {
+  private let scrollView = HorizontalPagingScrollView()
+  private var items: [MediaItem] = []
+  private var currentSource: MediaItem.Source?
+  private var lastExternalCurrent: MediaItem.Source?
+  private var pendingItems: [MediaItem]?
+  private var slots: [MediaItem.Source: MediaPageSlot] = [:]
+  private var pictures: [MediaItem.Source: MediaPictureState] = [:]
+  private var videos: [MediaItem.Source: VideoModel] = [:]
+  private var pageInsets: UIEdgeInsets = .zero
+  private var lastCommand: UUID?
+  private var reduceMotion = false
+  private var lastBoundsSize: CGSize = .zero
+  private var isProgrammaticScroll = false
+
+  var onSelect: ((MediaItem.Source) -> Void)?
+  var onReveal: ((MediaItem) -> Void)?
+  var onRetryPicture: ((MediaItem) -> Void)?
+  var onRetryVideo: ((MediaItem) -> Void)?
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .clear
+    scrollView.isPagingEnabled = true
+    scrollView.showsHorizontalScrollIndicator = false
+    scrollView.showsVerticalScrollIndicator = false
+    scrollView.contentInsetAdjustmentBehavior = .never
+    scrollView.bounces = true
+    scrollView.alwaysBounceHorizontal = false
+    scrollView.alwaysBounceVertical = false
+    scrollView.delaysContentTouches = false
+    scrollView.backgroundColor = .clear
+    scrollView.delegate = self
+    view.addSubview(scrollView)
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    let size = view.bounds.size
+    guard size.width > 0, size.height > 0 else { return }
+    guard size != lastBoundsSize else { return }
+    lastBoundsSize = size
+    let targetIndex = currentIndex(in: items, source: currentSource) ?? 0
+    repositionWithoutFlicker(indexChanged: true, targetIndex: targetIndex)
+  }
+
+  func apply(
+    items nextItems: [MediaItem],
+    current nextCurrent: MediaItem.Source?,
+    pictures nextPictures: [MediaItem.Source: MediaPictureState],
+    videos nextVideos: [MediaItem.Source: VideoModel],
+    insets nextInsets: UIEdgeInsets,
+    zoomCommand: ZoomCommand?,
+    reduceMotion: Bool
+  ) {
+    self.pictures = nextPictures
+    self.videos = nextVideos
+    self.reduceMotion = reduceMotion
+
+    let insetsChanged = Self.insetsDiffer(pageInsets, nextInsets)
+    if insetsChanged {
+      pageInsets = nextInsets
+      for slot in slots.values {
+        slot.updateInsets(nextInsets)
+      }
+    }
+
+    let externalSelectionChanged = nextCurrent != nil && nextCurrent != lastExternalCurrent
+    let sourcesChanged = nextItems.map(\.source) != items.map(\.source)
+
+    if sourcesChanged {
+      let activeSource = currentSource ?? nextCurrent
+      let oldIndex = currentIndex(in: items, source: activeSource)
+      let newIndex = currentIndex(in: nextItems, source: activeSource)
+      let pagerBusy = scrollView.isDragging || scrollView.isDecelerating || isProgrammaticScroll
+      let zoomBusy = activeSource.flatMap { slots[$0]?.isInteracting } ?? false
+      let needsDefer = !externalSelectionChanged && (pagerBusy || (oldIndex != newIndex && zoomBusy))
+      if needsDefer {
+        pendingItems = nextItems
+      } else {
+        commitItems(nextItems, preferredCurrent: nextCurrent, externalSelectionChanged: externalSelectionChanged)
+      }
+    } else {
+      pendingItems = nil
+      if currentSource == nil, let nextCurrent {
+        currentSource = nextCurrent
+        lastExternalCurrent = nextCurrent
+      } else if externalSelectionChanged, let nextCurrent {
+        lastExternalCurrent = nextCurrent
+        if nextCurrent != currentSource {
+          scrollTo(source: nextCurrent, animated: !reduceMotion)
+        }
+      }
+    }
+
+    refreshMountedSlots()
+
+    if let zoomCommand, zoomCommand.id != lastCommand {
+      lastCommand = zoomCommand.id
+      if let currentSource {
+        slots[currentSource]?.performZoom(zoomCommand.action)
+      }
+    }
+  }
+
+  private func commitItems(
+    _ nextItems: [MediaItem],
+    preferredCurrent: MediaItem.Source?,
+    externalSelectionChanged: Bool
+  ) {
+    pendingItems = nil
+    let previousIndex = currentIndex(in: items, source: currentSource)
+    items = nextItems
+    let resolved = MediaViewerOrder.reconcileSelection(
+      in: items, id: \.source, current: currentSource, initial: preferredCurrent)
+    let anchoredSource = resolved?.id
+    let anchoredIndex = resolved?.index ?? 0
+    currentSource = anchoredSource
+
+    if externalSelectionChanged, let preferredCurrent {
+      lastExternalCurrent = preferredCurrent
+      if preferredCurrent != anchoredSource, items.contains(where: { $0.source == preferredCurrent }) {
+        repositionWithoutFlicker(indexChanged: previousIndex != anchoredIndex, targetIndex: anchoredIndex)
+        scrollTo(source: preferredCurrent, animated: !reduceMotion)
+        return
+      }
+    } else if lastExternalCurrent == nil {
+      lastExternalCurrent = preferredCurrent ?? anchoredSource
+    }
+
+    repositionWithoutFlicker(indexChanged: previousIndex != anchoredIndex, targetIndex: anchoredIndex)
+  }
+
+  private func flushPendingItemsIfPossible() {
+    guard let pending = pendingItems else { return }
+    guard !scrollView.isDragging, !scrollView.isDecelerating, !isProgrammaticScroll else { return }
+    let oldIndex = currentIndex(in: items, source: currentSource)
+    let newIndex = currentIndex(in: pending, source: currentSource)
+    let zoomBusy = currentSource.flatMap { slots[$0]?.isInteracting } ?? false
+    if oldIndex != newIndex, zoomBusy { return }
+    commitItems(pending, preferredCurrent: currentSource, externalSelectionChanged: false)
+    refreshMountedSlots()
+  }
+
+  private func repositionWithoutFlicker(indexChanged: Bool, targetIndex: Int) {
+    let width = view.bounds.width
+    let height = view.bounds.height
+    scrollView.isScrollEnabled = items.count > 1
+    guard width > 0, height > 0 else { return }
+
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    isProgrammaticScroll = true
+    defer {
+      isProgrammaticScroll = false
+      CATransaction.commit()
+    }
+
+    if scrollView.frame != view.bounds {
+      scrollView.frame = view.bounds
+    }
+
+    let targetContentSize = CGSize(width: CGFloat(max(1, items.count)) * width, height: height)
+    if scrollView.contentSize != targetContentSize {
+      scrollView.contentSize = targetContentSize
+    }
+
+    syncMountedSlots(around: targetIndex, width: width, height: height)
+
+    // Move the paging offset in lockstep with the active slot's x-origin so its on-screen position
+    // and zoom state remain completely undisturbed.
+    let targetOffset = CGPoint(x: CGFloat(targetIndex) * width, y: 0)
+    if indexChanged || abs(scrollView.contentOffset.x - targetOffset.x) > 0.5 {
+      scrollView.contentOffset = targetOffset
+    }
+  }
+
+  private func scrollTo(source: MediaItem.Source, animated: Bool) {
+    guard let targetIndex = items.firstIndex(where: { $0.source == source }) else { return }
+    currentSource = source
+    let width = view.bounds.width
+    let height = view.bounds.height
+    guard width > 0, height > 0 else { return }
+
+    ensureSlotMounted(at: targetIndex, width: width, height: height)
+    let targetOffset = CGPoint(x: CGFloat(targetIndex) * width, y: 0)
+    guard abs(scrollView.contentOffset.x - targetOffset.x) > 0.5 else {
+      resetInactiveZooms()
+      syncMountedSlots(around: targetIndex, width: width, height: height)
+      flushPendingItemsIfPossible()
+      return
+    }
+
+    if animated {
+      isProgrammaticScroll = true
+      scrollView.setContentOffset(targetOffset, animated: true)
+    } else {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      isProgrammaticScroll = true
+      scrollView.contentOffset = targetOffset
+      isProgrammaticScroll = false
+      CATransaction.commit()
+      resetInactiveZooms()
+      syncMountedSlots(around: targetIndex, width: width, height: height)
+      flushPendingItemsIfPossible()
+    }
+  }
+
+  private func resetInactiveZooms() {
+    for (source, slot) in slots where source != currentSource {
+      slot.resetZoom()
+    }
+  }
+
+  private func syncMountedSlots(around centerIndex: Int, width: CGFloat, height: CGFloat) {
+    guard width > 0, height > 0,
+      let range = MediaViewerOrder.windowRange(count: items.count, center: centerIndex, radius: 1)
+    else {
+      for slot in slots.values { slot.detach() }
+      slots.removeAll()
+      return
+    }
+
+    let wantedSources = Set(range.map { items[$0].source })
+    for (source, slot) in Array(slots) where !wantedSources.contains(source) {
+      slot.detach()
+      slots.removeValue(forKey: source)
+    }
+    for index in range {
+      ensureSlotMounted(at: index, width: width, height: height)
+    }
+  }
+
+  private func ensureSlotMounted(at index: Int, width: CGFloat, height: CGFloat) {
+    guard items.indices.contains(index), width > 0, height > 0 else { return }
+    let item = items[index]
+    let frame = CGRect(x: CGFloat(index) * width, y: 0, width: width, height: height)
+    if let existing = slots[item.source] {
+      existing.setPageFrame(frame, insets: pageInsets)
+      return
+    }
+    let slot = MediaPageSlot(
+      item: item,
+      onInteractionEnded: { [weak self] in
+        self?.flushPendingItemsIfPossible()
+      })
+    slot.setPageFrame(frame, insets: pageInsets)
+    scrollView.addSubview(slot.containerView)
+    slots[item.source] = slot
+    configure(slot)
+  }
+
+  private func refreshMountedSlots() {
+    for slot in slots.values {
+      configure(slot)
+    }
+  }
+
+  private func configure(_ slot: MediaPageSlot) {
+    let item = slot.item
+    if item.kind == .video {
+      slot.updateVideo(
+        videos[item.source],
+        parent: self,
+        onRetry: { [weak self] in
+          self?.onRetryVideo?(item)
+        })
+    } else {
+      slot.updatePicture(
+        pictures[item.source],
+        animates: !reduceMotion,
+        onRetry: { [weak self] in
+          self?.onRetryPicture?(item)
+        })
+    }
+  }
+
+  private func currentIndex(in list: [MediaItem], source: MediaItem.Source?) -> Int? {
+    guard let source else { return nil }
+    return list.firstIndex { $0.source == source }
+  }
+
+  private func settleInteractiveScroll() {
+    let width = view.bounds.width
+    let height = view.bounds.height
+    guard width.isFinite, width > 0, !items.isEmpty else {
+      flushPendingItemsIfPossible()
+      return
+    }
+    let clampedIndex = GeometrySafety.safeInt(scrollView.contentOffset.x / width, in: 0...(items.count - 1))
+    let nextSource = items[clampedIndex].source
+    let previousSource = currentSource
+
+    if nextSource != previousSource {
+      if let previousSource {
+        slots[previousSource]?.resetZoom()
+      }
+      currentSource = nextSource
+      lastExternalCurrent = nextSource
+      syncMountedSlots(around: clampedIndex, width: width, height: height)
+      onSelect?(nextSource)
+    } else {
+      syncMountedSlots(around: clampedIndex, width: width, height: height)
+    }
+    flushPendingItemsIfPossible()
+  }
+
+  // MARK: UIScrollViewDelegate
+
+  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    if isProgrammaticScroll {
+      isProgrammaticScroll = false
+    }
+  }
+
+  func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    guard !isProgrammaticScroll else { return }
+    let width = view.bounds.width
+    let height = view.bounds.height
+    guard width.isFinite, height.isFinite, width > 0, height > 0, !items.isEmpty else { return }
+    let progress = scrollView.contentOffset.x / width
+    guard progress.isFinite else { return }
+    let lower = GeometrySafety.safeInt(progress, rounding: .down, in: 0...(items.count - 1))
+    let upper = GeometrySafety.safeInt(progress, rounding: .up, in: 0...(items.count - 1))
+    let interactive = scrollView.isDragging || scrollView.isDecelerating
+    for index in lower...upper {
+      let item = items[index]
+      ensureSlotMounted(at: index, width: width, height: height)
+      if interactive, item.kind != .video, item.source != currentSource, pictures[item.source] == nil {
+        onReveal?(item)
+      }
+    }
+  }
+
+  func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+    if !decelerate {
+      settleInteractiveScroll()
+    }
+  }
+
+  func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+    settleInteractiveScroll()
+  }
+
+  func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+    isProgrammaticScroll = false
+    resetInactiveZooms()
+    if let index = currentIndex(in: items, source: currentSource) {
+      syncMountedSlots(around: index, width: view.bounds.width, height: view.bounds.height)
+    }
+    flushPendingItemsIfPossible()
+  }
+
+  private static func insetsDiffer(_ lhs: UIEdgeInsets, _ rhs: UIEdgeInsets) -> Bool {
+    abs(lhs.top - rhs.top) > 0.5 || abs(lhs.left - rhs.left) > 0.5 || abs(lhs.bottom - rhs.bottom) > 0.5
+      || abs(lhs.right - rhs.right) > 0.5
+  }
+}
+
+/// Manages one persistent page slot inside `MediaPagerViewController`.
+private final class MediaPageSlot {
+  let item: MediaItem
+  let containerView = UIView()
+  private let contentView = UIView()
+  private let onInteractionEnded: () -> Void
+  private var insets: UIEdgeInsets = .zero
+
+  private var zoomView: ZoomingScrollView?
+  private var spinner: UIActivityIndicatorView?
+  private var failureView: MediaFailureView?
+
+  private var videoHost: UIHostingController<MediaVideoPageView>?
+  private var hasConfiguredVideo = false
+  private weak var lastVideo: VideoModel?
+
+  init(item: MediaItem, onInteractionEnded: @escaping () -> Void) {
+    self.item = item
+    self.onInteractionEnded = onInteractionEnded
+    containerView.backgroundColor = .clear
+    containerView.clipsToBounds = true
+    contentView.backgroundColor = .clear
+    containerView.addSubview(contentView)
+  }
+
+  var isInteracting: Bool {
+    zoomView?.isInteracting ?? false
+  }
+
+  func setPageFrame(_ frame: CGRect, insets: UIEdgeInsets) {
+    self.insets = insets
+    if containerView.frame != frame {
+      containerView.frame = frame
+    }
+    layoutContent()
+  }
+
+  func updateInsets(_ insets: UIEdgeInsets) {
+    self.insets = insets
+    layoutContent()
+  }
+
+  func performZoom(_ action: ZoomCommand.Action) {
+    zoomView?.perform(action)
+  }
+
+  func resetZoom() {
+    zoomView?.resetZoom(animated: false)
+  }
+
+  func updatePicture(_ state: MediaPictureState?, animates: Bool, onRetry: @escaping () -> Void) {
+    switch state {
+    case .ready(let picture, _):
+      hideSpinner()
+      failureView?.isHidden = true
+      let zoom: ZoomingScrollView
+      if let existing = zoomView {
+        zoom = existing
+      } else {
+        let created = ZoomingScrollView()
+        created.frame = contentView.bounds
+        created.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        created.onInteractionEnded = onInteractionEnded
+        contentView.addSubview(created)
+        zoomView = created
+        zoom = created
+      }
+      zoom.animates = animates
+      zoom.show(picture.image, label: item.name)
+    case .failed(let failure, let text):
+      removeZoomView()
+      hideSpinner()
+      let view: MediaFailureView
+      if let existing = failureView {
+        view = existing
+      } else {
+        let created = MediaFailureView()
+        created.frame = contentView.bounds
+        created.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        contentView.addSubview(created)
+        failureView = created
+        view = created
+      }
+      view.isHidden = false
+      view.configure(message: text, retries: failure?.retries ?? true, onRetry: onRetry)
+    case .loading, nil:
+      removeZoomView()
+      failureView?.isHidden = true
+      showSpinner()
+    }
+  }
+
+  func updateVideo(_ video: VideoModel?, parent: UIViewController, onRetry: @escaping () -> Void) {
+    if let host = videoHost {
+      guard !hasConfiguredVideo || lastVideo !== video else { return }
+      hasConfiguredVideo = true
+      lastVideo = video
+      host.rootView = MediaVideoPageView(item: item, video: video, onRetry: onRetry)
+      return
+    }
+    hasConfiguredVideo = true
+    lastVideo = video
+    let host = UIHostingController(rootView: MediaVideoPageView(item: item, video: video, onRetry: onRetry))
+    host.view.backgroundColor = .clear
+    host.safeAreaRegions = []
+    parent.addChild(host)
+    host.view.frame = contentView.bounds
+    host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    contentView.addSubview(host.view)
+    host.didMove(toParent: parent)
+    videoHost = host
+  }
+
+  func detach() {
+    if let host = videoHost {
+      host.willMove(toParent: nil)
+      host.view.removeFromSuperview()
+      host.removeFromParent()
+      videoHost = nil
+    }
+    removeZoomView()
+    spinner?.stopAnimating()
+    containerView.removeFromSuperview()
+  }
+
+  private func layoutContent() {
+    let next = Self.insetRect(containerView.bounds, by: insets)
+    if contentView.frame != next {
+      contentView.frame = next
+    }
+    if let zoomView, zoomView.frame != contentView.bounds {
+      zoomView.frame = contentView.bounds
+    }
+    if let failureView, failureView.frame != contentView.bounds {
+      failureView.frame = contentView.bounds
+    }
+    if let videoHost, videoHost.view.frame != contentView.bounds {
+      videoHost.view.frame = contentView.bounds
+    }
+    if let spinner {
+      spinner.center = CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+    }
+  }
+
+  private func showSpinner() {
+    let indicator: UIActivityIndicatorView
+    if let existing = spinner {
+      indicator = existing
+    } else {
+      let created = UIActivityIndicatorView(style: .medium)
+      created.color = UIColor(ViewerPalette.text)
+      created.hidesWhenStopped = true
+      contentView.addSubview(created)
+      spinner = created
+      indicator = created
+    }
+    indicator.center = CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+    if !indicator.isAnimating {
+      indicator.startAnimating()
+    }
+  }
+
+  private func hideSpinner() {
+    spinner?.stopAnimating()
+  }
+
+  private func removeZoomView() {
+    zoomView?.removeFromSuperview()
+    zoomView = nil
+  }
+
+  private static func insetRect(_ bounds: CGRect, by insets: UIEdgeInsets) -> CGRect {
+    let width = max(0, bounds.width - insets.left - insets.right)
+    let height = max(0, bounds.height - insets.top - insets.bottom)
+    return CGRect(x: insets.left, y: insets.top, width: width, height: height)
+  }
+}
+
+/// Native error state for a picture page matching the viewer's typography and spacing.
+private final class MediaFailureView: UIView {
+  private let stack = UIStackView()
+  private let label = UILabel()
+  private let retryButton = UIButton(type: .system)
+  private var onRetry: (() -> Void)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .clear
+
+    stack.axis = .vertical
+    stack.alignment = .center
+    stack.spacing = 14
+    stack.translatesAutoresizingMaskIntoConstraints = false
+
+    label.font = .preferredFont(forTextStyle: .subheadline)
+    label.adjustsFontForContentSizeCategory = true
+    label.textColor = UIColor(ViewerPalette.secondary)
+    label.numberOfLines = 0
+    label.textAlignment = .center
+
+    retryButton.setTitle(String(localized: "Try again"), for: .normal)
+    retryButton.setTitleColor(UIColor(ViewerPalette.text), for: .normal)
+    retryButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+    retryButton.titleLabel?.adjustsFontForContentSizeCategory = true
+    retryButton.addTarget(self, action: #selector(handleRetry), for: .touchUpInside)
+
+    stack.addArrangedSubview(label)
+    stack.addArrangedSubview(retryButton)
+    addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+      stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+      stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 32),
+      stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -32),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  func configure(message: String, retries: Bool, onRetry: @escaping () -> Void) {
+    self.onRetry = onRetry
+    if label.text != message {
+      label.text = message
+    }
+    retryButton.isHidden = !retries
+  }
+
+  @objc private func handleRetry() {
+    onRetry?()
+  }
+}
+
+/// Hosted SwiftUI video page so `AVKit.VideoPlayer` observes `VideoModel` directly.
+private struct MediaVideoPageView: View {
+  let item: MediaItem
+  let video: VideoModel?
+  let onRetry: () -> Void
+
+  var body: some View {
+    ZStack {
+      Color.clear
+      if let video {
+        if let failure = video.failure {
+          VStack(spacing: 14) {
+            Text(failure.message)
+              .font(.subheadline)
+              .foregroundStyle(ViewerPalette.secondary)
+              .multilineTextAlignment(.center)
+              .padding(32)
+            if failure.retries {
+              Button("Try again", action: onRetry)
+                .foregroundStyle(ViewerPalette.text)
+            }
+          }
+        } else {
+          VideoPlayer(player: video.player)
+            .accessibilityLabel(Text(item.name))
+        }
+      } else {
+        ProgressView().tint(ViewerPalette.text)
+      }
+    }
+    .environment(\.colorScheme, .dark)
   }
 }

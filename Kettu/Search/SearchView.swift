@@ -676,7 +676,7 @@ private struct ArtifactHitRow: View {
       } extra: {
         HStack(spacing: 10) {
           if !artifact.scratch {
-            HomeFact(icon: .folder, text: Text(verbatim: host.projectName(artifact.project)))
+            ProjectHomeFact(icon: host.projectIcon(artifact.project), name: host.projectName(artifact.project))
           }
           Text(verbatim: "\(artifact.kind.shortName) · v\(artifact.version)").foregroundStyle(Palette.ink3)
           Spacer(minLength: 0)

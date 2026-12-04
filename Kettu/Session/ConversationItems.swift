@@ -34,6 +34,8 @@ enum ConversationItem: Identifiable, Equatable {
   case botDispatch(BotDispatchEntry)
   case botHandoff(BotHandoffEntry)
   case botChange(BotChangeEntry)
+  /// An agent's card that creates, updates, deletes, or runs a routine, then its line.
+  case routineChange(RoutineChangeEntry)
   case genui(GenUiEntry)
   case takeover(TakeoverEntry)
   case hostRequest(HostRequestEntry)
@@ -88,6 +90,7 @@ enum ConversationItem: Identifiable, Equatable {
     case .botDispatch(let e): e.id
     case .botHandoff(let e): e.id
     case .botChange(let e): e.id
+    case .routineChange(let e): e.id
     case .genui(let e): e.id
     case .takeover(let e): e.id
     case .hostRequest(let e): e.id
@@ -187,6 +190,7 @@ enum ConversationItem: Identifiable, Equatable {
       case .botDispatch(let e): items.append(.botDispatch(e))
       case .botHandoff(let e): items.append(.botHandoff(e))
       case .botChange(let e): items.append(.botChange(e))
+      case .routineChange(let e): items.append(.routineChange(e))
       case .genui(let e): items.append(.genui(e))
       case .unsupported(let id, let kind): items.append(.unsupported(id: id, kind: kind))
       case .tool, .thought, .plan: break

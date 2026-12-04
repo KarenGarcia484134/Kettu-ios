@@ -1,3 +1,4 @@
+import KettuKit
 import SwiftUI
 
 /// A sheet that opens as tall as its header and content, up to the whole height, so nothing is
@@ -11,15 +12,26 @@ struct FittedSheet<Header: View, Content: View>: View {
   @State private var detent = PresentationDetent.medium
 
   private var fit: PresentationDetent {
-    contentHeight > 0 ? .height(headerHeight + contentHeight + 8) : .medium
+    if let total = GeometrySafety.fittedDetentHeight(content: contentHeight, extras: [headerHeight], padding: 8) {
+      return .height(total)
+    }
+    return .medium
   }
 
   var body: some View {
     VStack(spacing: 0) {
-      header.onGeometryChange(for: CGFloat.self, of: \.size.height) { headerHeight = $0 }
+      header.onGeometryChange(for: CGFloat.self) {
+        GeometrySafety.nonNegativeFinite($0.size.height)
+      } action: {
+        if GeometrySafety.valueChangedMeaningfully(from: headerHeight, to: $0) { headerHeight = $0 }
+      }
       ScrollView {
         content
-          .onGeometryChange(for: CGFloat.self, of: \.size.height) { contentHeight = $0 }
+          .onGeometryChange(for: CGFloat.self) {
+            GeometrySafety.nonNegativeFinite($0.size.height)
+          } action: {
+            if GeometrySafety.valueChangedMeaningfully(from: contentHeight, to: $0) { contentHeight = $0 }
+          }
       }
       .scrollBounceBehavior(.basedOnSize)
     }

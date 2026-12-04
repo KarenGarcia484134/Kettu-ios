@@ -638,37 +638,48 @@ struct BotChipFlow: Layout {
   var spacing: CGFloat = 6
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let maxWidth = proposal.width ?? .infinity
+    let proposedWidth = GeometrySafety.proposalWidth(proposal.width)
+    let maxWidth = proposedWidth ?? .infinity
+    let gap = GeometrySafety.nonNegativeFinite(spacing)
     var x: CGFloat = 0
     var y: CGFloat = 0
     var rowHeight: CGFloat = 0
+    var widest: CGFloat = 0
     for view in subviews {
-      let size = view.sizeThatFits(.unspecified)
-      if x > 0 && x + size.width > maxWidth {
+      let raw = view.sizeThatFits(.unspecified)
+      let width = GeometrySafety.nonNegativeFinite(raw.width)
+      let height = GeometrySafety.nonNegativeFinite(raw.height)
+      if x > 0 && x + width > maxWidth {
         x = 0
-        y += rowHeight + spacing
+        y += rowHeight + gap
         rowHeight = 0
       }
-      rowHeight = max(rowHeight, size.height)
-      x += size.width + spacing
+      rowHeight = max(rowHeight, height)
+      x += width + gap
+      widest = max(widest, x - gap)
     }
-    return CGSize(width: maxWidth.isFinite ? maxWidth : x, height: y + rowHeight)
+    return CGSize(width: proposedWidth ?? widest, height: y + rowHeight)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let gap = GeometrySafety.nonNegativeFinite(spacing)
     var x = bounds.minX
     var y = bounds.minY
     var rowHeight: CGFloat = 0
     for view in subviews {
-      let size = view.sizeThatFits(.unspecified)
+      let raw = view.sizeThatFits(.unspecified)
+      let size = CGSize(
+        width: GeometrySafety.nonNegativeFinite(raw.width),
+        height: GeometrySafety.nonNegativeFinite(raw.height)
+      )
       if x > bounds.minX && x + size.width > bounds.maxX {
         x = bounds.minX
-        y += rowHeight + spacing
+        y += rowHeight + gap
         rowHeight = 0
       }
       view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
       rowHeight = max(rowHeight, size.height)
-      x += size.width + spacing
+      x += size.width + gap
     }
   }
 }

@@ -170,47 +170,59 @@ struct AdaptiveButtonPairLayout: Layout {
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     guard !subviews.isEmpty else { return .zero }
-    let maxWidth = proposal.width ?? .infinity
+    let proposedWidth = GeometrySafety.proposalWidth(proposal.width)
+    let maxWidth = proposedWidth ?? .infinity
+    let gap = GeometrySafety.nonNegativeFinite(spacing)
     guard subviews.count == 2 else {
-      let size = subviews[0].sizeThatFits(ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil))
-      let width = maxWidth.isFinite ? maxWidth : size.width
-      return CGSize(width: width, height: size.height)
+      let size = subviews[0].sizeThatFits(ProposedViewSize(width: proposedWidth, height: nil))
+      let width = proposedWidth ?? GeometrySafety.nonNegativeFinite(size.width)
+      return CGSize(width: width, height: GeometrySafety.nonNegativeFinite(size.height))
     }
-    let w0 = Double(subviews[0].sizeThatFits(.unspecified).width)
-    let w1 = Double(subviews[1].sizeThatFits(.unspecified).width)
+    let w0 = Double(GeometrySafety.nonNegativeFinite(subviews[0].sizeThatFits(.unspecified).width))
+    let w1 = Double(GeometrySafety.nonNegativeFinite(subviews[1].sizeThatFits(.unspecified).width))
     switch AdaptiveButtonPairMetrics.arrange(
       availableWidth: Double(maxWidth),
-      spacing: Double(spacing),
+      spacing: Double(gap),
       secondaryIdealWidth: w0,
       primaryIdealWidth: w1
     ) {
     case .horizontal(let secondaryWidth, let primaryWidth):
-      let h0 = subviews[0].sizeThatFits(ProposedViewSize(width: CGFloat(secondaryWidth), height: nil)).height
-      let h1 = subviews[1].sizeThatFits(ProposedViewSize(width: CGFloat(primaryWidth), height: nil)).height
-      let width = maxWidth.isFinite ? maxWidth : CGFloat(secondaryWidth + primaryWidth) + spacing
+      let h0 = GeometrySafety.nonNegativeFinite(
+        subviews[0].sizeThatFits(ProposedViewSize(width: CGFloat(secondaryWidth), height: nil)).height
+      )
+      let h1 = GeometrySafety.nonNegativeFinite(
+        subviews[1].sizeThatFits(ProposedViewSize(width: CGFloat(primaryWidth), height: nil)).height
+      )
+      let width = proposedWidth ?? (CGFloat(secondaryWidth + primaryWidth) + gap)
       return CGSize(width: width, height: max(h0, h1))
     case .stacked:
-      let stackedWidth = maxWidth.isFinite ? maxWidth : nil
-      let hPrimary = subviews[1].sizeThatFits(ProposedViewSize(width: stackedWidth, height: nil)).height
-      let hSecondary = subviews[0].sizeThatFits(ProposedViewSize(width: stackedWidth, height: nil)).height
-      let width = maxWidth.isFinite ? maxWidth : CGFloat(max(w0, w1))
-      return CGSize(width: width, height: hPrimary + spacing + hSecondary)
+      let hPrimary = GeometrySafety.nonNegativeFinite(
+        subviews[1].sizeThatFits(ProposedViewSize(width: proposedWidth, height: nil)).height
+      )
+      let hSecondary = GeometrySafety.nonNegativeFinite(
+        subviews[0].sizeThatFits(ProposedViewSize(width: proposedWidth, height: nil)).height
+      )
+      let width = proposedWidth ?? CGFloat(max(w0, w1))
+      return CGSize(width: width, height: hPrimary + gap + hSecondary)
     }
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
     guard !subviews.isEmpty else { return }
+    let safeWidth = GeometrySafety.nonNegativeFinite(bounds.width)
+    let safeHeight = GeometrySafety.nonNegativeFinite(bounds.height)
+    let gap = GeometrySafety.nonNegativeFinite(spacing)
     guard subviews.count == 2 else {
       subviews[0].place(
         at: CGPoint(x: bounds.minX, y: bounds.minY),
-        proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+        proposal: ProposedViewSize(width: safeWidth, height: safeHeight))
       return
     }
-    let w0 = Double(subviews[0].sizeThatFits(.unspecified).width)
-    let w1 = Double(subviews[1].sizeThatFits(.unspecified).width)
+    let w0 = Double(GeometrySafety.nonNegativeFinite(subviews[0].sizeThatFits(.unspecified).width))
+    let w1 = Double(GeometrySafety.nonNegativeFinite(subviews[1].sizeThatFits(.unspecified).width))
     switch AdaptiveButtonPairMetrics.arrange(
-      availableWidth: Double(bounds.width),
-      spacing: Double(spacing),
+      availableWidth: Double(safeWidth),
+      spacing: Double(gap),
       secondaryIdealWidth: w0,
       primaryIdealWidth: w1
     ) {
@@ -219,19 +231,23 @@ struct AdaptiveButtonPairLayout: Layout {
       let pw = CGFloat(primaryWidth)
       subviews[0].place(
         at: CGPoint(x: bounds.minX, y: bounds.minY),
-        proposal: ProposedViewSize(width: sw, height: bounds.height))
+        proposal: ProposedViewSize(width: sw, height: safeHeight))
       subviews[1].place(
-        at: CGPoint(x: bounds.minX + sw + spacing, y: bounds.minY),
-        proposal: ProposedViewSize(width: pw, height: bounds.height))
+        at: CGPoint(x: bounds.minX + sw + gap, y: bounds.minY),
+        proposal: ProposedViewSize(width: pw, height: safeHeight))
     case .stacked:
-      let primaryHeight = subviews[1].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil)).height
-      let secondaryHeight = subviews[0].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil)).height
+      let primaryHeight = GeometrySafety.nonNegativeFinite(
+        subviews[1].sizeThatFits(ProposedViewSize(width: safeWidth, height: nil)).height
+      )
+      let secondaryHeight = GeometrySafety.nonNegativeFinite(
+        subviews[0].sizeThatFits(ProposedViewSize(width: safeWidth, height: nil)).height
+      )
       subviews[1].place(
         at: CGPoint(x: bounds.minX, y: bounds.minY),
-        proposal: ProposedViewSize(width: bounds.width, height: primaryHeight))
+        proposal: ProposedViewSize(width: safeWidth, height: primaryHeight))
       subviews[0].place(
-        at: CGPoint(x: bounds.minX, y: bounds.minY + primaryHeight + spacing),
-        proposal: ProposedViewSize(width: bounds.width, height: secondaryHeight))
+        at: CGPoint(x: bounds.minX, y: bounds.minY + primaryHeight + gap),
+        proposal: ProposedViewSize(width: safeWidth, height: secondaryHeight))
     }
   }
 }

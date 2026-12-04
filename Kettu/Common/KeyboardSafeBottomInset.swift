@@ -132,7 +132,7 @@ final class KeyboardInsetObserver {
     syncSceneFlags(from: window)
     let covered = Self.isCoveredByPresentedModal(from: view)
     let hasResponder = UIResponder.hasActiveTextInputFirstResponder(in: window)
-    let guideInset = additionalInset(fromGuideOverlap: view.currentGuideOverlapHeight, view: view, window: window)
+    let guideInset = additionalInset(fromGuideFrame: view.currentGuideFrame, view: view, window: window)
     let update = state.reconcile(
       guideInset: guideInset,
       hasTextInputFirstResponder: hasResponder,
@@ -171,7 +171,7 @@ final class KeyboardInsetObserver {
     scheduleReconcile(delayMilliseconds: 180)
   }
 
-  fileprivate func handleGuideOverlapChanged(_ overlapHeight: CGFloat) {
+  fileprivate func handleGuideFrameChanged(_ guideFrame: KeyboardRect) {
     guard let view = anchorView, let window = view.window else { return }
     syncSceneFlags(from: window)
     let covered = Self.isCoveredByPresentedModal(from: view)
@@ -179,7 +179,7 @@ final class KeyboardInsetObserver {
       apply(state.modalCoverageChanged(covered: covered))
       if covered { return }
     }
-    let inset = additionalInset(fromGuideOverlap: overlapHeight, view: view, window: window)
+    let inset = additionalInset(fromGuideFrame: guideFrame, view: view, window: window)
     let hasResponder = UIResponder.hasActiveTextInputFirstResponder(in: window)
     let update = state.guideDidUpdate(
       inset: inset,
@@ -187,6 +187,13 @@ final class KeyboardInsetObserver {
       now: ProcessInfo.processInfo.systemUptime
     )
     apply(update)
+  }
+
+  /// Reconciles the bottom inset whenever container bounds, window size, or hardware safe area
+  /// changes (such as switching between folded/unfolded screens or vertical-bar transitions).
+  fileprivate func handleContainerGeometryChanged() {
+    reconcileNow()
+    scheduleReconcile(delayMilliseconds: 120)
   }
 
   // MARK: Notification Handlers
@@ -308,13 +315,13 @@ final class KeyboardInsetObserver {
   }
 
   private func additionalInset(
-    fromGuideOverlap overlapHeight: CGFloat,
+    fromGuideFrame guideFrame: KeyboardRect,
     view: KeyboardInsetAnchorView,
     window: UIWindow
   ) -> Double {
     let containerInWindow = view.convert(view.bounds, to: window)
     return KeyboardInsetState.additionalBottomInset(
-      guideOverlapHeight: Double(overlapHeight),
+      guideFrame: guideFrame,
       containerFrame: KeyboardRect(containerInWindow),
       windowHeight: Double(window.bounds.height),
       windowBottomSafeArea: Double(window.safeAreaInsets.bottom)
@@ -484,7 +491,10 @@ struct KeyboardInsetAnchor: UIViewRepresentable {
 final class KeyboardInsetAnchorView: UIView {
   weak var observer: KeyboardInsetObserver?
   private let guideSpacer = UIView()
-  private var lastReportedGuideOverlap: CGFloat = -1
+  private var lastReportedGuideFrame: KeyboardRect?
+  private var lastBoundsSize: CGSize = .zero
+  private var lastWindowSize: CGSize = .zero
+  private var lastWindowSafeAreaBottom: CGFloat = -1
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -510,19 +520,18 @@ final class KeyboardInsetAnchorView: UIView {
 
   required init?(coder: NSCoder) { nil }
 
-  /// Raw overlap of the docked keyboard above this view's bottom edge in points.
-  var currentGuideOverlapHeight: CGFloat {
-    guard window != nil, bounds.height > 0 else { return 0 }
-    let frame = keyboardLayoutGuide.layoutFrame
-    guard frame.height > 0.5, frame.minY.isFinite, frame.height.isFinite else { return 0 }
-    let overlap = bounds.height - frame.minY
-    return overlap.isFinite ? max(0, min(bounds.height, overlap)) : 0
+  /// Container-local layout frame of `keyboardLayoutGuide`, or an empty rect when detached.
+  var currentGuideFrame: KeyboardRect {
+    guard window != nil, bounds.height > 0, bounds.width > 0 else {
+      return KeyboardRect(x: 0, y: 0, width: 0, height: 0)
+    }
+    return KeyboardRect(keyboardLayoutGuide.layoutFrame)
   }
 
   override func willMove(toWindow newWindow: UIWindow?) {
     super.willMove(toWindow: newWindow)
     if newWindow == nil {
-      lastReportedGuideOverlap = -1
+      resetTrackedGeometry()
       observer?.handleWindowAttachmentChanged(attached: false)
     }
   }
@@ -532,19 +541,64 @@ final class KeyboardInsetAnchorView: UIView {
     let attached = window != nil
     observer?.handleWindowAttachmentChanged(attached: attached)
     if attached {
-      lastReportedGuideOverlap = -1
+      resetTrackedGeometry()
       observer?.scheduleReconcileAfterWindowAttach()
     }
   }
 
+  override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    checkGeometryChanges(reportGuideDelta: false)
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
-    guard window != nil, bounds.height > 0 else { return }
-    let overlap = currentGuideOverlapHeight
-    if abs(overlap - lastReportedGuideOverlap) > 0.5 || (overlap == 0 && lastReportedGuideOverlap != 0) {
-      lastReportedGuideOverlap = overlap
-      observer?.handleGuideOverlapChanged(overlap)
+    checkGeometryChanges(reportGuideDelta: true)
+  }
+
+  private func resetTrackedGeometry() {
+    lastReportedGuideFrame = nil
+    lastBoundsSize = .zero
+    lastWindowSize = .zero
+    lastWindowSafeAreaBottom = -1
+  }
+
+  private func checkGeometryChanges(reportGuideDelta: Bool) {
+    guard let window, bounds.height > 0, bounds.width > 0 else { return }
+    let windowSize = window.bounds.size
+    let windowBottomSafeArea = window.safeAreaInsets.bottom
+    let geometryChanged =
+      abs(bounds.width - lastBoundsSize.width) > 0.5
+      || abs(bounds.height - lastBoundsSize.height) > 0.5
+      || abs(windowSize.width - lastWindowSize.width) > 0.5
+      || abs(windowSize.height - lastWindowSize.height) > 0.5
+      || abs(windowBottomSafeArea - lastWindowSafeAreaBottom) > 0.5
+
+    if geometryChanged {
+      lastBoundsSize = bounds.size
+      lastWindowSize = windowSize
+      lastWindowSafeAreaBottom = windowBottomSafeArea
+      lastReportedGuideFrame = currentGuideFrame
+      observer?.handleContainerGeometryChanged()
+      return
     }
+
+    guard reportGuideDelta else { return }
+    let guideFrame = currentGuideFrame
+    if Self.guideFrameChanged(lastReportedGuideFrame, guideFrame) {
+      lastReportedGuideFrame = guideFrame
+      observer?.handleGuideFrameChanged(guideFrame)
+    }
+  }
+
+  private static func guideFrameChanged(_ previous: KeyboardRect?, _ next: KeyboardRect) -> Bool {
+    guard let previous else { return true }
+    if previous.isEmpty && next.isEmpty { return false }
+    if previous.isEmpty != next.isEmpty { return true }
+    return abs(previous.x - next.x) > 0.5
+      || abs(previous.y - next.y) > 0.5
+      || abs(previous.width - next.width) > 0.5
+      || abs(previous.height - next.height) > 0.5
   }
 }
 

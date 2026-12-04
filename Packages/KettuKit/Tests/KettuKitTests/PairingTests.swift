@@ -614,3 +614,66 @@ private final class Flag: Sendable {
 extension TestHost {
   func setAddresses(_ addresses: [DirectAddress]) { self.addresses = addresses }
 }
+
+@Suite struct ShortPairingCodes {
+  @Test func normalizesValidShortCodesAndRejectsAmbiguousCharacters() {
+    #expect(ShortPairingCode.normalize("K7M9-P4X2") == "K7M9-P4X2")
+    #expect(ShortPairingCode.normalize("k7m9p4x2") == "K7M9-P4X2")
+    #expect(ShortPairingCode.normalize("  k7m9  p4x2 ") == "K7M9-P4X2")
+    #expect(ShortPairingCode.normalize("K7M9\u{2014}P4X2") == "K7M9-P4X2")
+
+    #expect(ShortPairingCode.normalize("07M9-P4X2") == nil)
+    #expect(ShortPairingCode.normalize("O7M9-P4X2") == nil)
+    #expect(ShortPairingCode.normalize("17M9-P4X2") == nil)
+    #expect(ShortPairingCode.normalize("I7M9-P4X2") == nil)
+    #expect(ShortPairingCode.normalize("L7M9-P4X2") == nil)
+    #expect(ShortPairingCode.normalize("K7M9-P4X") == nil)
+    #expect(ShortPairingCode.normalize("https://kettu.sh/pair#abc") == nil)
+  }
+
+  @Test func redeemsShortCodeAndMapsStatusErrors() async throws {
+    let expected = PairingCode(
+      hostKey: Data(repeating: 0x11, count: 32),
+      secret: Data(repeating: 0x22, count: 32),
+      addresses: [DirectAddress(host: "192.168.1.9", port: 4567)]
+    )
+    let expectedLink = try #require(expected.link)
+    let base = URL(string: "https://account.test")!
+
+    let resolved = try await ShortPairingCode.redeem("k7m9 p4x2", base: base) { request in
+      #expect(request.url?.absoluteString == "https://account.test/api/v1/pairing-codes/redeem")
+      #expect(request.httpMethod == "POST")
+      let body = try JSONDecoder().decode([String: String].self, from: try #require(request.httpBody))
+      #expect(body["code"] == "K7M9-P4X2")
+      let data = try JSONEncoder().encode(["link": expectedLink])
+      let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+      return (data, response)
+    }
+    #expect(resolved == expected)
+
+    await #expect(throws: ShortPairingCode.RedeemError.invalid) {
+      try await ShortPairingCode.redeem("BAD", base: base) { _ in
+        Issue.record("Should not send HTTP request for syntactically invalid code")
+        throw URLError(.cancelled)
+      }
+    }
+
+    await #expect(throws: ShortPairingCode.RedeemError.notFound) {
+      try await ShortPairingCode.redeem("K7M9-P4X2", base: base) { request in
+        (Data(), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+      }
+    }
+
+    await #expect(throws: ShortPairingCode.RedeemError.rateLimited) {
+      try await ShortPairingCode.redeem("K7M9-P4X2", base: base) { request in
+        (Data(), HTTPURLResponse(url: request.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!)
+      }
+    }
+
+    await #expect(throws: ShortPairingCode.RedeemError.unreachable) {
+      try await ShortPairingCode.redeem("K7M9-P4X2", base: base) { _ in
+        throw URLError(.notConnectedToInternet)
+      }
+    }
+  }
+}

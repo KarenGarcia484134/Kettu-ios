@@ -76,11 +76,12 @@ struct UsageResetSheet: View {
     }
     .fixedSize(horizontal: false, vertical: true)
     .onGeometryChange(for: CGFloat.self) {
-      $0.size.height
-    } action: {
-      height = $0
+      GeometrySafety.nonNegativeFinite($0.size.height)
+    } action: { measured in
+      guard measured > 0, GeometrySafety.valueChangedMeaningfully(from: height, to: measured) else { return }
+      height = measured
     }
-    .presentationDetents([.height(height)])
+    .presentationDetents([.height(GeometrySafety.detentHeight(height, fallback: 420))])
     .kettuSheet()
     .interactiveDismissDisabled(spending)
     .onAppear { chosen = chosen ?? credits.first?.id }

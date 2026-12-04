@@ -11,6 +11,8 @@ struct ScannerView: View {
   let close: () -> Void
   @State private var camera = CameraAccess.checking
   @State private var torch = false
+  @State private var showsManualEntry = false
+  @State private var manualInput = ""
 
   var body: some View {
     ZStack {
@@ -33,6 +35,21 @@ struct ScannerView: View {
     .onChange(of: torch) { Torch.set(torch) }
     .onDisappear { if torch { Torch.set(false) } }
     .localNetworkNote(isPresented: $model.showsLocalNetworkNote) { model.continueAfterLocalNetworkNote() }
+    .alert("Enter pairing code", isPresented: $showsManualEntry) {
+      TextField("K7M9-P4X2 or https://kettu.sh/pair#…", text: $manualInput)
+        .autocorrectionDisabled()
+        .textInputAutocapitalization(.characters)
+      Button("Cancel", role: .cancel) {
+        manualInput = ""
+      }
+      Button("Connect") {
+        let submitted = manualInput
+        manualInput = ""
+        model.read(submitted)
+      }
+    } message: {
+      Text("Enter the 8-character code or pairing link shown in Add a device or `kettu pair`.")
+    }
   }
 
   private var topBar: some View {
@@ -107,7 +124,8 @@ struct ScannerView: View {
       if model.notACode {
         Label {
           Text(
-            "That isn't a Kettu pairing link. Pairing links start with kettu.sh/pair.")
+            "That isn't a Kettu pairing code or link. Enter an 8-character code (such as K7M9-P4X2) or a kettu.sh/pair link."
+          )
         } icon: {
           Image(icon: .link)
         }
@@ -118,13 +136,26 @@ struct ScannerView: View {
         .frame(maxWidth: 480)
         .kettuGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), fallback: .darkOverlay)
       }
-      PasteButton(payloadType: String.self) { texts in
-        Task { @MainActor in model.read(texts.first ?? "") }
+      HStack(spacing: 12) {
+        Button {
+          manualInput = ""
+          showsManualEntry = true
+        } label: {
+          Label("Enter code", systemImage: "keyboard")
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
+        .disabled(!model.takesCodes)
+
+        PasteButton(payloadType: String.self) { texts in
+          Task { @MainActor in model.read(texts.first ?? "") }
+        }
+        .labelStyle(.titleAndIcon)
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
+        .disabled(!model.takesCodes)
       }
-      .labelStyle(.titleAndIcon)
-      .buttonBorderShape(.capsule)
-      .controlSize(.large)
-      .disabled(!model.takesCodes)
     }
     .padding(.horizontal, 16)
     .padding(.bottom, 12)

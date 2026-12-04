@@ -358,21 +358,28 @@ struct InlineMedia: View {
 struct SentAttachments: View {
   let attachments: [Attachment]
   let model: SessionModel
+  /// Optional long-press context menu shared with the parent message bubble.
+  var contextMenu: (() -> AnyView)? = nil
 
   var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
     HStack(spacing: 6) {
       Spacer(minLength: 48)
       ForEach(attachments, id: \.id) { attachment in
-        if let item = MediaItem(attachment: attachment, sessionId: model.id) {
-          Button {
-            model.view(item)
-          } label: {
-            tile(attachment).mediaZoomSource(item)
+        Group {
+          if let item = MediaItem(attachment: attachment, sessionId: model.id) {
+            Button {
+              model.view(item)
+            } label: {
+              tile(attachment).mediaZoomSource(item)
+            }
+            .buttonStyle(.plain)
+          } else {
+            tile(attachment)
           }
-          .buttonStyle(.plain)
-        } else {
-          tile(attachment)
         }
+        .contentShape(.contextMenuPreview, shape)
+        .optionalContextMenu(contextMenu)
       }
     }
   }
@@ -413,5 +420,15 @@ struct SentAttachments: View {
     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.lineSubtle, lineWidth: 1))
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Text(attachment.name))
+  }
+}
+
+extension View {
+  @ViewBuilder func optionalContextMenu(_ menu: (() -> AnyView)?) -> some View {
+    if let menu {
+      contextMenu { menu() }
+    } else {
+      self
+    }
   }
 }

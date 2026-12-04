@@ -34,6 +34,12 @@ final class SessionModel {
   private(set) var hasSentMessages = false
   /// The thread has a call of a workflow tool, whose cards the host keeps.
   private(set) var callsWorkflow = false
+  /// Own user prompt IDs after the latest agent switch that are eligible for Edit from here.
+  private(set) var editableOwnPromptIds: Set<String> = []
+  /// ID of the latest non-steered user entry in the thread.
+  private(set) var lastTurnUserId: String?
+  /// ID of the latest `turn_end` entry in the thread.
+  private(set) var lastTurnEndId: String?
   /// What the running turn does, as its status line says it.
   private(set) var runActivity = RunActivity()
   /// What the thread's rows read of the session, kept apart from the thread so that a streaming
@@ -127,6 +133,12 @@ final class SessionModel {
   var finding = false
   /// Comments on passages of replies, sent with the next message.
   var comments: [PassageComment] = []
+  /// True while `sessions.rewind` is in flight, preventing duplicate Edit from here requests.
+  private(set) var rewinding = false
+  /// True while `sessions.putBack` is in flight, disabling the Put back button.
+  private(set) var puttingBack = false
+  /// Pending Edit from here confirmation facts presented as a sheet on `SessionScreen`.
+  var pendingEditFacts: EditFromFacts?
   /// Messages written while the computer was being reached again, sent in order once it is back.
   private(set) var held: [HeldMessage] = [] {
     didSet { keepDraft() }
@@ -343,6 +355,12 @@ final class SessionModel {
     if hasSentMessages != sent { hasSentMessages = sent }
     let workflow = facts.contains { $0.callsWorkflow }
     if callsWorkflow != workflow { callsWorkflow = workflow }
+    let editable = Rewind.editableOwnPromptIds(in: entries)
+    if editableOwnPromptIds != editable { editableOwnPromptIds = editable }
+    let lastUser = Rewind.lastUserEntryId(in: entries)
+    if lastTurnUserId != lastUser { lastTurnUserId = lastUser }
+    let lastEnd = Rewind.lastTurnEndId(in: entries)
+    if lastTurnEndId != lastEnd { lastTurnEndId = lastEnd }
   }
 
   /// The session was tapped and its screen is on its way: the host is asked for it now, under a
@@ -881,10 +899,109 @@ final class SessionModel {
     }
   }
 
+  /// The session's active agent status from the host's agent list, if known.
+  var currentAgent: AgentStatus? {
+    guard let id = session?.agentId ?? agentId else { return nil }
+    return host.agents.first { $0.id == id }
+  }
+
   /// Whether the session's active agent supports steering messages into a running turn.
   var supportsSteering: Bool {
-    guard let id = session?.agentId ?? agentId else { return false }
-    return host.agents.first { $0.id == id }?.capabilities?.steering == true
+    currentAgent?.capabilities?.steering == true
+  }
+
+  /// Whether this session currently accepts Edit from here requests.
+  var canEditSession: Bool {
+    guard host.state.isConnected, cachedAt == nil else { return false }
+    guard session?.heldOutside != true, summary?.worktree?.state != "gone" else { return false }
+    return Rewind.canEditSession(session, agent: currentAgent, archived: host.isArchived(id))
+  }
+
+  /// Whether `entryId` can be edited from right now.
+  func canEditFrom(_ entryId: String) -> Bool {
+    !rewinding && !puttingBack && canEditSession && editableOwnPromptIds.contains(entryId)
+  }
+
+  /// Returns the last turn's user entry ID when `turnEndId` is the latest turn end and that user
+  /// message can be edited from.
+  func canEditCancelledTurn(turnEndId: String) -> String? {
+    guard turnEndId == lastTurnEndId, let userId = lastTurnUserId, canEditFrom(userId) else { return nil }
+    return userId
+  }
+
+  /// Starts Edit from here for `entryId`: rewinds immediately when trivial, or presents the
+  /// confirmation sheet with the affected turns, work, files, and prompt cache facts.
+  func requestEditFrom(_ entryId: String) {
+    guard !rewinding, !puttingBack, canEditSession, let thread else { return }
+    guard let facts = Rewind.facts(in: entries, session: thread.session, agent: currentAgent, entryId: entryId)
+    else { return }
+    if facts.needsConfirmation {
+      pendingEditFacts = facts
+    } else {
+      editFromMessage(entryId)
+    }
+  }
+
+  /// Rewinds the session to before `entryId`, saving the current composer draft on the host for
+  /// Put back and prepending the rewound message above what the composer already holds.
+  func editFromMessage(_ entryId: String) {
+    guard !rewinding, !puttingBack else { return }
+    guard host.state.isConnected else {
+      fail(host.words(for: HostRequestError(code: "offline", message: "")))
+      return
+    }
+    pendingEditFacts = nil
+    actionFailure = nil
+    let draftSnapshot = currentDraftContent()
+    rewinding = true
+    Task {
+      defer { rewinding = false }
+      do {
+        let content = try await host.client.rewind(id, entryId: entryId, draft: draftSnapshot)
+        let payload = Rewind.extractDraftPayload(from: content)
+        draft = Rewind.prependMessage(payload.text, to: draft)
+        attachments.prependRestored(attachments: payload.attachments, surfaces: payload.surfaces)
+        replyingInstead = false
+        focusComposer = true
+      } catch is CancellationError {
+        return
+      } catch {
+        let reason = host.words(for: error) ?? error.localizedDescription
+        fail(String(localized: "Could not edit from here: \(reason)"))
+      }
+    }
+  }
+
+  /// Restores turns set aside by Edit from here and restores the composer draft saved before it.
+  func putBackRewound() {
+    guard !puttingBack, !rewinding else { return }
+    guard host.state.isConnected else {
+      fail(host.words(for: HostRequestError(code: "offline", message: "")))
+      return
+    }
+    actionFailure = nil
+    puttingBack = true
+    Task {
+      defer { puttingBack = false }
+      do {
+        let returned = try await host.client.putBack(id)
+        let payload = Rewind.extractDraftPayload(from: returned)
+        draft = payload.text
+        comments = []
+        attachments.replaceRestored(attachments: payload.attachments, surfaces: payload.surfaces)
+      } catch is CancellationError {
+        return
+      } catch {
+        let reason = host.words(for: error) ?? error.localizedDescription
+        fail(String(localized: "Could not put back: \(reason)"))
+      }
+    }
+  }
+
+  private func currentDraftContent() -> [UserContent] {
+    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    let message = Self.commentedMessage(comments, text)
+    return (message.isEmpty ? [] : [.text(message)]) + attachments.content
   }
 
   /// Sends the draft and its attachments. While a turn is running, respects `runningMode` (or the
@@ -1223,6 +1340,18 @@ final class SessionModel {
     if decision == .confirm, !(await AppLock.mayAllow()) { return }
     do {
       try await host.client.answerBotChange(id, entryId: entryId, decision: decision, keepSessions: keepSessions)
+    } catch let error as HostRequestError where error.code == "not_found" || error.answeredAlready {
+      // Answered already, here or on another device; the entry's update shows the answer.
+    } catch {
+      fail(error)
+    }
+  }
+
+  /// Confirms or declines a routine creation, update, deletion, or run card.
+  func answerRoutineChange(_ entryId: String, decision: RoutineChangeEntry.Decision) async {
+    if decision == .confirm, !(await AppLock.mayAllow()) { return }
+    do {
+      try await host.client.answerRoutineChange(id, entryId: entryId, decision: decision)
     } catch let error as HostRequestError where error.code == "not_found" || error.answeredAlready {
       // Answered already, here or on another device; the entry's update shows the answer.
     } catch {

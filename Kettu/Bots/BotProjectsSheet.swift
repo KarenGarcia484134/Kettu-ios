@@ -347,6 +347,8 @@ struct BotProjectsSheet: View {
         let key = TargetKey(hostId: section.hostId, projectPath: project.path)
         let isSelected = !anyProject && selectedKeys.contains(key)
         let activeCount = activeCount(hostId: section.hostId, projectPath: project.path)
+        let sectionHost = section.hostId.flatMap(app.host) ?? (section.isSelf ? host : nil)
+        let projectIcon = sectionHost?.projectIcon(project.path)
 
         HStack(spacing: 11) {
           Button {
@@ -356,6 +358,16 @@ struct BotProjectsSheet: View {
               checkBox(selected: isSelected)
               VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
+                  if let projectIcon {
+                    ProjectIconMark(
+                      icon: projectIcon,
+                      size: 15,
+                      fallback: .line(Palette.iconInk),
+                      defaultIconTint: Palette.iconInk,
+                      dynamicType: false
+                    )
+                    .fixedSize()
+                  }
                   Text(verbatim: project.name)
                     .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
                     .foregroundStyle(Palette.ink)

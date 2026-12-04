@@ -9,6 +9,7 @@ enum PendingAsk {
   case tool(ToolEntry)
   case device(DeviceAccessEntry)
   case settings(SettingsChangeEntry)
+  case routineChange(RoutineChangeEntry)
   case surface(SurfaceAccessEntry)
   case genui(GenUiEntry)
 
@@ -19,6 +20,7 @@ enum PendingAsk {
       case .tool(let tool) where tool.permission != nil && tool.permissionResult == nil: return .tool(tool)
       case .deviceAccess(let access) where access.decision == nil: return .device(access)
       case .settingsChange(let change) where change.asked && change.outcome == nil: return .settings(change)
+      case .routineChange(let change) where change.outcome == nil: return .routineChange(change)
       case .surfaceAccess(let access) where access.decision == nil: return .surface(access)
       case .genui(let card) where card.status == .waiting: return .genui(card)
       default: continue

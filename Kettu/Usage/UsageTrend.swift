@@ -182,8 +182,9 @@ struct TrendCard: View {
       value: Binding<Double?>(
         get: { picked.map(Double.init) },
         set: { value in
-          guard let value else { return }
-          pick(Int(value.rounded()), bars: bars, skip: stubs + empty, toggles: false)
+          guard let value, value.isFinite, !bars.isEmpty else { return }
+          let index = GeometrySafety.safeInt(value, in: 0...(bars.count - 1))
+          pick(index, bars: bars, skip: stubs + empty, toggles: false)
         })
     )
     // A tap picks a bar, or clears the pick on it or off the bars; a press and drag moves along
@@ -191,8 +192,10 @@ struct TrendCard: View {
     .chartGesture { proxy in
       SpatialTapGesture()
         .onEnded { tap in
-          guard let value: Double = proxy.value(atX: tap.location.x) else { return }
-          pick(Int(value.rounded()), bars: bars, skip: stubs + empty, toggles: true)
+          guard let value: Double = proxy.value(atX: tap.location.x), value.isFinite else { return }
+          guard !bars.isEmpty else { return }
+          let index = GeometrySafety.safeInt(value, in: 0...(bars.count - 1))
+          pick(index, bars: bars, skip: stubs + empty, toggles: true)
         }
         .exclusively(
           before: LongPressGesture(minimumDuration: 0.25)
@@ -355,7 +358,7 @@ struct TimeOfDayCard: View {
 nonisolated enum UsageScale {
   /// The largest bar rounded up to a figure that halves cleanly: 1.95M to 2M, 6.2M to 7M.
   static func top(_ most: Double) -> Double {
-    guard most > 0 else { return 1 }
+    guard most.isFinite, most > 0 else { return 1 }
     let magnitude = pow(10, floor(log10(most)))
     let step = most / magnitude < 2 ? magnitude / 2 : magnitude
     return max(ceil(most / step) * step, step)
@@ -423,9 +426,10 @@ nonisolated enum TrendAxes {
   /// Labels centered under their bars, as the drafts set them.
   static func x(_ labels: [Int: String], ink: Color) -> some AxisContent {
     AxisMarks(values: labels.keys.sorted().map(Double.init)) { value in
-      let index = Int((value.as(Double.self) ?? 0).rounded())
+      let raw = value.as(Double.self) ?? 0
+      let index = GeometrySafety.quantizedBucket(raw, step: 1)
       AxisValueLabel(anchor: .top, collisionResolution: .disabled) {
-        if let label = labels[index] { Text(label).font(.system(size: 11)).foregroundStyle(ink).fixedSize() }
+        if let index, let label = labels[index] { Text(label).font(.system(size: 11)).foregroundStyle(ink).fixedSize() }
       }
     }
   }
@@ -438,38 +442,50 @@ struct UsageFlow: Layout {
   var lineSpacing: CGFloat = 8
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let width = proposal.width ?? .infinity
+    let proposedWidth = GeometrySafety.proposalWidth(proposal.width)
+    let limit = proposedWidth ?? .infinity
+    let gap = GeometrySafety.nonNegativeFinite(spacing)
+    let rowGap = GeometrySafety.nonNegativeFinite(lineSpacing)
     var x: CGFloat = 0
     var y: CGFloat = 0
     var line: CGFloat = 0
     var widest: CGFloat = 0
     for subview in subviews {
-      let size = subview.sizeThatFits(.unspecified)
-      if x > 0, x + size.width > width {
-        y += line + lineSpacing
+      let raw = subview.sizeThatFits(.unspecified)
+      let width = GeometrySafety.nonNegativeFinite(raw.width)
+      let height = GeometrySafety.nonNegativeFinite(raw.height)
+      if x > 0, x + width > limit {
+        y += line + rowGap
         x = 0
         line = 0
       }
-      x += size.width + spacing
-      widest = max(widest, x - spacing)
-      line = max(line, size.height)
+      x += width + gap
+      widest = max(widest, x - gap)
+      line = max(line, height)
     }
-    return CGSize(width: min(widest, width), height: y + line)
+    let resolvedWidth = proposedWidth.map { min(widest, $0) } ?? widest
+    return CGSize(width: resolvedWidth, height: y + line)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let gap = GeometrySafety.nonNegativeFinite(spacing)
+    let rowGap = GeometrySafety.nonNegativeFinite(lineSpacing)
     var x = bounds.minX
     var y = bounds.minY
     var line: CGFloat = 0
     for subview in subviews {
-      let size = subview.sizeThatFits(.unspecified)
+      let raw = subview.sizeThatFits(.unspecified)
+      let size = CGSize(
+        width: GeometrySafety.nonNegativeFinite(raw.width),
+        height: GeometrySafety.nonNegativeFinite(raw.height)
+      )
       if x > bounds.minX, x + size.width > bounds.maxX {
-        y += line + lineSpacing
+        y += line + rowGap
         x = bounds.minX
         line = 0
       }
       subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-      x += size.width + spacing
+      x += size.width + gap
       line = max(line, size.height)
     }
   }

@@ -133,7 +133,12 @@ struct WorktreeSheet: View {
 
   private var worktree: Bool { choice.inWorktree(host: place.host, project: place.project) }
   /// As tall as the first page, which opens whole.
-  private var fit: PresentationDetent { height > 0 ? .height(height) : .medium }
+  private var fit: PresentationDetent {
+    if let total = GeometrySafety.fittedDetentHeight(content: height, padding: 0) {
+      return .height(total)
+    }
+    return .medium
+  }
 
   var body: some View {
     NavigationStack(path: $path) {
@@ -175,7 +180,11 @@ struct WorktreeSheet: View {
       .padding(.bottom, 20)
     }
     .fixedSize(horizontal: false, vertical: true)
-    .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+    .onGeometryChange(for: CGFloat.self) {
+      GeometrySafety.nonNegativeFinite($0.size.height)
+    } action: { measured in
+      if GeometrySafety.valueChangedMeaningfully(from: height, to: measured) { height = measured }
+    }
     .frame(maxHeight: .infinity, alignment: .top)
     .background(Palette.card)
   }

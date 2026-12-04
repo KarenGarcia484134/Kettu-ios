@@ -74,13 +74,14 @@ public struct UnfoldState: Equatable, Sendable {
       settled = nowOpen
       return Transition()
     }
+    let safeOpening = GeometrySafety.nonNegativeFinite(opening)
     if nowOpen {
       if mounted, natural > 0 {
         // Reopened before a closing pass finished unmounting: resume smoothly from the current
         // height instead of zeroing `natural`, since geometry may not re-report an unchanged size.
-        let current = height(at: now) ?? natural
+        let current = GeometrySafety.nonNegativeFinite(height(at: now) ?? natural)
         fading = false
-        let next = Run(from: current, to: natural, start: now, duration: opening, opening: true)
+        let next = Run(from: current, to: natural, start: now, duration: safeOpening, opening: true)
         settled = false
         run = next
         return Transition(started: next)
@@ -99,7 +100,7 @@ public struct UnfoldState: Equatable, Sendable {
       fading = false
       return Transition()
     }
-    let current = height(at: now) ?? natural
+    let current = GeometrySafety.nonNegativeFinite(height(at: now) ?? natural)
     guard current > 0 || natural > 0 else {
       run = nil
       fading = false
@@ -125,9 +126,11 @@ public struct UnfoldState: Equatable, Sendable {
     reduceMotion: Bool,
     at now: Date
   ) -> Run? {
+    guard height.isFinite, height >= 0 else { return nil }
     natural = height
     guard open, !settled, run == nil, mounted, !reduceMotion, height > 0 else { return nil }
-    let next = Run(from: 0, to: height, start: now, duration: opening, opening: true)
+    let next = Run(
+      from: 0, to: height, start: now, duration: GeometrySafety.nonNegativeFinite(opening), opening: true)
     settled = false
     run = next
     return next
@@ -146,13 +149,15 @@ public struct UnfoldState: Equatable, Sendable {
 
   /// Delay in seconds from `now` until `run` should be marked finished.
   public static func completionDelay(for run: Run, at now: Date) -> Double {
-    max(0, run.start.timeIntervalSince(now) + run.duration + settleSlack)
+    GeometrySafety.nonNegativeFinite(run.start.timeIntervalSince(now) + run.duration + settleSlack)
   }
 
   /// The constrained frame height at `date`, or `nil` once open and settled at natural height.
   public func height(at date: Date) -> Double? {
     guard let run else { return settled ? nil : 0 }
-    let time = run.duration > 0 ? max(0, min(1, date.timeIntervalSince(run.start) / run.duration)) : 1
+    let time =
+      run.duration.isFinite && run.duration > 0
+      ? GeometrySafety.clamped(date.timeIntervalSince(run.start) / run.duration, min: 0, max: 1) : 1
     let eased: Double =
       if run.opening {
         1 - pow(1 - time, 5)
@@ -162,7 +167,11 @@ public struct UnfoldState: Equatable, Sendable {
         1 - pow(-2 * time + 2, 2) / 2
       }
     // Content that grew meanwhile, as a step that came, is followed to its end.
-    let to = run.opening ? max(run.to, natural) : run.to
-    return run.from + (to - run.from) * eased
+    let to =
+      run.opening
+      ? max(GeometrySafety.nonNegativeFinite(run.to), natural)
+      : GeometrySafety.nonNegativeFinite(run.to)
+    let from = GeometrySafety.nonNegativeFinite(run.from)
+    return GeometrySafety.nonNegativeFinite(from + (to - from) * eased)
   }
 }

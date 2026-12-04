@@ -13,10 +13,35 @@ public struct ThreadOutlineScroll: Equatable, Sendable {
   public var contentHeight: Double
 
   public init(offset: Double = 0, toEnd: Double = 0, viewportHeight: Double = 0, contentHeight: Double = 0) {
-    self.offset = offset
-    self.toEnd = toEnd
-    self.viewportHeight = viewportHeight
-    self.contentHeight = contentHeight
+    self.offset = GeometrySafety.finite(offset)
+    self.toEnd = GeometrySafety.finite(toEnd)
+    self.viewportHeight = GeometrySafety.nonNegativeFinite(viewportHeight)
+    self.contentHeight = GeometrySafety.nonNegativeFinite(contentHeight)
+  }
+
+  /// Builds a quantized scroll reading from raw `ScrollGeometry` dimensions, sanitizing any
+  /// non-finite values emitted during layout or compact/regular size-class transitions.
+  public static func quantized(
+    contentOffsetY: Double,
+    contentHeight: Double,
+    containerHeight: Double,
+    topInset: Double,
+    bottomInset: Double
+  ) -> ThreadOutlineScroll {
+    let safeOffset = GeometrySafety.finite(contentOffsetY)
+    let safeContent = GeometrySafety.nonNegativeFinite(contentHeight)
+    let safeContainer = GeometrySafety.nonNegativeFinite(containerHeight)
+    let safeTop = GeometrySafety.finite(topInset)
+    let safeBottom = GeometrySafety.finite(bottomInset)
+    let visibleHeight = GeometrySafety.nonNegativeFinite(safeContainer - safeTop - safeBottom)
+    let rawToEnd = GeometrySafety.finite(safeContent + safeBottom - safeContainer - safeOffset)
+    let step: Double = rawToEnd < 160 ? 2 : 12
+    return ThreadOutlineScroll(
+      offset: (safeOffset / step).rounded() * step,
+      toEnd: (rawToEnd / step).rounded() * step,
+      viewportHeight: (visibleHeight / 4).rounded() * 4,
+      contentHeight: (safeContent / step).rounded() * step
+    )
   }
 }
 
@@ -54,19 +79,21 @@ public struct ThreadOutlineBarLayout: Equatable, Sendable {
     roomTop: Double = defaultRoomTop,
     maxStep: Double = defaultMaxStep
   ) {
-    let safeHeight = max(0, height)
-    let room = max(40, safeHeight - roomTop * 2)
+    let safeHeight = GeometrySafety.nonNegativeFinite(height)
+    let safeRoomTop = GeometrySafety.nonNegativeFinite(roomTop, fallback: Self.defaultRoomTop)
+    let safeMaxStep = max(1, GeometrySafety.nonNegativeFinite(maxStep, fallback: Self.defaultMaxStep))
+    let room = max(40, safeHeight - safeRoomTop * 2)
     let clampedCount = max(1, count)
     self.containerHeight = safeHeight
     self.count = clampedCount
     if clampedCount > 1 {
       let intervals = Double(clampedCount - 1)
-      let step = min(room / intervals, maxStep)
+      let step = min(room / intervals, safeMaxStep)
       self.step = step
-      self.top = roomTop + (room - step * intervals) / 2
+      self.top = safeRoomTop + (room - step * intervals) / 2
     } else {
       self.step = 0
-      self.top = roomTop + room / 2
+      self.top = safeRoomTop + room / 2
     }
   }
 
@@ -105,29 +132,33 @@ public struct ThreadOutlineBarLayout: Equatable, Sendable {
   /// Vertical coordinate for a continuous progress value in `0 ... Double(count - 1)`.
   public func y(forPosition progress: Double) -> Double {
     guard count > 1 else { return top }
-    let clamped = min(Double(count - 1), max(0, progress))
+    let clamped = GeometrySafety.clamped(progress, min: 0, max: Double(count - 1))
     return top + clamped * step
   }
 
   /// Clamps a touch coordinate to the track's `[top, bottom]` range.
   public func clamp(_ y: Double) -> Double {
-    min(max(y, top), bottom)
+    GeometrySafety.clamped(y, min: top, max: bottom)
   }
 
   /// Maps a vertical touch coordinate on the track to the nearest message index.
   public func index(forY y: Double) -> Int {
-    guard count > 1, step > 0 else { return 0 }
-    let raw = ((clamp(y) - top) / step).rounded()
-    return min(count - 1, max(0, Int(raw)))
+    guard count > 1, step > 0, y.isFinite else { return 0 }
+    let raw = (clamp(y) - top) / step
+    return GeometrySafety.safeInt(raw, in: 0...(count - 1))
   }
 
   /// Message indices represented by drawn ticks. Always includes `0` and `count - 1` when `count > 1`.
   public func tickIndices(minSpacing: Double = 4) -> [Int] {
     guard count > 1 else { return [0] }
-    let most = max(2, Int((span / max(1, minSpacing)).rounded(.down)) + 1)
+    let safeMinSpacing = max(1, GeometrySafety.nonNegativeFinite(minSpacing, fallback: 4))
+    let maxSlots = max(2, min(count, 4096))
+    let most = GeometrySafety.safeInt(
+      (span / safeMinSpacing).rounded(.down) + 1, rounding: .towardZero, in: 2...maxSlots
+    )
     if count <= most { return Array(0..<count) }
     return (0..<most).map { slot in
-      Int((Double(slot) * Double(count - 1) / Double(most - 1)).rounded())
+      GeometrySafety.safeInt(Double(slot) * Double(count - 1) / Double(most - 1), in: 0...(count - 1))
     }
   }
 
@@ -153,6 +184,7 @@ public struct ThreadOutlineBarLayout: Equatable, Sendable {
     if ticks.count >= count { return hitIndices.contains(current) }
     let lowerBound = slot == 0 ? 0 : (ticks[slot - 1] + current + 1) / 2
     let upperBound = slot == ticks.count - 1 ? count - 1 : (current + ticks[slot + 1]) / 2
+    guard lowerBound <= upperBound else { return hitIndices.contains(current) }
     for index in lowerBound...upperBound where hitIndices.contains(index) {
       return true
     }
@@ -209,10 +241,13 @@ public struct ThreadOutlineTracker: Equatable, Sendable {
 
   /// Updates the ordered user message IDs for the session while preserving already-observed geometry.
   public mutating func setRows(_ ids: [String]) {
-    guard ids != rowIds else { return }
-    rowIds = ids
-    indexById = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
-    let valid = Set(ids)
+    var seen = Set<String>()
+    seen.reserveCapacity(ids.count)
+    let uniqueIds = ids.filter { seen.insert($0).inserted }
+    guard uniqueIds != rowIds else { return }
+    rowIds = uniqueIds
+    indexById = Dictionary(uniqueKeysWithValues: uniqueIds.enumerated().map { ($0.element, $0.offset) })
+    let valid = seen
     visible = visible.intersection(valid)
     hidden = hidden.intersection(valid)
     liveMinY = liveMinY.filter { valid.contains($0.key) }
@@ -220,7 +255,7 @@ public struct ThreadOutlineTracker: Equatable, Sendable {
     if let anchor = anchorEntryId, !valid.contains(anchor) {
       anchorEntryId = nil
     }
-    if anchorEntryId == nil, let last = ids.last {
+    if anchorEntryId == nil, let last = uniqueIds.last {
       anchorEntryId = last
     }
     refreshAnchorFromResolution()
@@ -236,6 +271,7 @@ public struct ThreadOutlineTracker: Equatable, Sendable {
 
   /// Updates the viewport's top edge in global coordinates.
   public mutating func setViewTop(_ value: Double) {
+    guard value.isFinite else { return }
     viewTop = value
   }
 
@@ -266,11 +302,13 @@ public struct ThreadOutlineTracker: Equatable, Sendable {
 
   /// Records the latest global `minY` for a user message row.
   public mutating func recordMinY(_ entryId: String, minY: Double) {
+    guard minY.isFinite else { return }
     if visible.contains(entryId) || !hidden.contains(entryId) {
       liveMinY[entryId] = minY
     }
-    if let offset = scroll?.offset {
+    if let offset = scroll?.offset, offset.isFinite {
       let top = minY + offset
+      guard top.isFinite else { return }
       offscreenTops[entryId] = top
       pruneConflictingOffscreenTops(around: entryId, top: top)
     }
@@ -344,9 +382,9 @@ public struct ThreadOutlineTracker: Equatable, Sendable {
       return ThreadOutlinePosition(progress: Double(index), index: index, entryId: rowIds[index])
     }
     if scrollable > 1 {
-      let ratio = min(1.0, max(0.0, 1.0 - scroll.toEnd / scrollable))
+      let ratio = GeometrySafety.clamped(1.0 - scroll.toEnd / scrollable, min: 0.0, max: 1.0)
       let progress = ratio * Double(lastIndex)
-      let index = min(lastIndex, max(0, Int(progress.rounded(.down))))
+      let index = GeometrySafety.safeInt(progress, rounding: .down, in: 0...lastIndex)
       return ThreadOutlinePosition(progress: progress, index: index, entryId: rowIds[index])
     }
     return ThreadOutlinePosition(progress: Double(lastIndex), index: lastIndex, entryId: rowIds[lastIndex])
@@ -436,8 +474,8 @@ public struct ThreadOutlineTracker: Equatable, Sendable {
         let fraction = min(0.99, max(0, (focusY - current.relY) / max(viewport, 1)))
         progress = Double(current.index) + fraction
       }
-      let clamped = min(Double(lastIndex), max(0, progress))
-      let index = min(lastIndex, max(0, Int(clamped.rounded(.down))))
+      let clamped = GeometrySafety.clamped(progress, min: 0, max: Double(lastIndex))
+      let index = GeometrySafety.safeInt(clamped, rounding: .down, in: 0...lastIndex)
       return ThreadOutlinePosition(progress: clamped, index: index, entryId: rowIds[index])
     }
 

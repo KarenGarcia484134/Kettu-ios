@@ -140,10 +140,15 @@ struct MenuMaxHeightCapLayout: Layout {
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     guard let child = subviews.first else { return .zero }
-    let cap = max(0, maxHeight.isFinite ? maxHeight : 0)
-    let cappedHeight = proposal.height.map { min($0, cap) } ?? cap
-    let size = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: cappedHeight))
-    return CGSize(width: size.width, height: min(size.height, cappedHeight))
+    let cap = GeometrySafety.nonNegativeFinite(maxHeight)
+    let cappedHeight = GeometrySafety.cappedDimension(proposal.height, max: cap)
+    let size = child.sizeThatFits(
+      ProposedViewSize(width: GeometrySafety.proposalWidth(proposal.width), height: cappedHeight)
+    )
+    return CGSize(
+      width: GeometrySafety.nonNegativeFinite(size.width),
+      height: GeometrySafety.clamped(size.height, min: 0, max: cappedHeight)
+    )
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -151,7 +156,10 @@ struct MenuMaxHeightCapLayout: Layout {
     child.place(
       at: bounds.origin,
       anchor: .topLeading,
-      proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+      proposal: ProposedViewSize(
+        width: GeometrySafety.nonNegativeFinite(bounds.width),
+        height: GeometrySafety.nonNegativeFinite(bounds.height)
+      )
     )
   }
 }
@@ -215,10 +223,16 @@ extension View {
   /// only when it moves meaningfully, avoiding churn during scrolling or streaming updates.
   func measureMenuSafeTop(_ safeTop: Binding<CGFloat?>) -> some View {
     background {
-      Color.clear.onGeometryChange(for: CGFloat.self) { proxy in
-        proxy.frame(in: .global).minY + proxy.safeAreaInsets.top
+      Color.clear.onGeometryChange(for: CGFloat?.self) { proxy in
+        let frame = proxy.frame(in: .global)
+        guard GeometrySafety.isValidRect(frame), proxy.safeAreaInsets.top.isFinite else { return nil }
+        let top = frame.minY + proxy.safeAreaInsets.top
+        return top.isFinite ? top : nil
       } action: { next in
-        if let current = safeTop.wrappedValue, abs(current - next) < 0.5 { return }
+        guard let next else { return }
+        if let current = safeTop.wrappedValue, !GeometrySafety.valueChangedMeaningfully(from: current, to: next) {
+          return
+        }
         safeTop.wrappedValue = next
       }
     }

@@ -28,6 +28,8 @@ final class PairingModel {
   @ObservationIgnored let app: AppModel
   /// The code being paired with, kept for trying it again.
   private(set) var code: PairingCode?
+  /// A pending 8-character short code kept so Retry can re-attempt redemption after network errors.
+  private var pendingShortCode: String?
   @ObservationIgnored private var task: Task<Void, Never>?
 
   init(app: AppModel) {
@@ -47,13 +49,25 @@ final class PairingModel {
     }
   }
 
-  /// A text a scan or a paste gave.
+  /// A text a scan, paste, or manual entry gave: either a full pairing link or an 8-character code.
   func read(_ text: String) {
     guard takesCodes else { return }
-    guard let code = PairingCode(link: text) else {
-      notACode = true
+    if let code = PairingCode(link: text) {
+      pendingShortCode = nil
+      start(code: code)
       return
     }
+    if let shortCode = ShortPairingCode.normalize(text) {
+      notACode = false
+      code = nil
+      pendingShortCode = shortCode
+      redeemShortCode(shortCode)
+      return
+    }
+    notACode = true
+  }
+
+  private func start(code: PairingCode) {
     notACode = false
     self.code = code
     // A code with relays alone never connects on the local network.
@@ -64,14 +78,52 @@ final class PairingModel {
     }
   }
 
+  private func redeemShortCode(_ shortCode: String) {
+    task?.cancel()
+    step = .connecting
+    let base = app.account.services.account
+    task = Task { [weak self] in
+      do {
+        let resolved = try await ShortPairingCode.redeem(shortCode, base: base)
+        guard let self, !Task.isCancelled else { return }
+        self.pendingShortCode = nil
+        self.start(code: resolved)
+      } catch is CancellationError {
+        // Cancelled while looking up the short code.
+      } catch let error as ShortPairingCode.RedeemError {
+        guard let self, !Task.isCancelled else { return }
+        switch error {
+        case .invalid:
+          self.pendingShortCode = nil
+          self.notACode = true
+          self.step = .scanning
+        case .notFound:
+          self.pendingShortCode = nil
+          self.step = .failed(.codeNotValid)
+        case .rateLimited, .unreachable:
+          self.step = .failed(.unreachable)
+        }
+      } catch {
+        guard let self, !Task.isCancelled else { return }
+        self.step = .failed(.unreachable)
+      }
+    }
+  }
+
   func continueAfterLocalNetworkNote() {
     app.markLocalNetworkNoteShown()
     showsLocalNetworkNote = false
     connect()
   }
 
-  /// Pairs again with the same code.
-  func retry() { connect() }
+  /// Pairs again with the same code, or re-attempts short-code redemption.
+  func retry() {
+    if code != nil {
+      connect()
+    } else if let pendingShortCode {
+      redeemShortCode(pendingShortCode)
+    }
+  }
 
   /// Signs in to Kettu, as a code with relays alone needs, then pairs again with the same code.
   func signIn(using session: WebAuthenticationSession) {
@@ -91,6 +143,7 @@ final class PairingModel {
   func scanAgain() {
     cancel()
     code = nil
+    pendingShortCode = nil
     notACode = false
     step = .scanning
     scans += 1

@@ -1,3 +1,4 @@
+import KettuKit
 import Observation
 import SwiftUI
 
@@ -121,11 +122,12 @@ private struct LinkConfirmationSheet: View {
     .padding(.top, 24)
     .padding(.bottom, 12)
     .onGeometryChange(for: CGFloat.self) {
-      $0.size.height
-    } action: {
-      height = $0
+      GeometrySafety.nonNegativeFinite($0.size.height)
+    } action: { measured in
+      guard measured > 0, GeometrySafety.valueChangedMeaningfully(from: height, to: measured) else { return }
+      height = measured
     }
-    .presentationDetents([.height(height)])
+    .presentationDetents([.height(GeometrySafety.detentHeight(height, fallback: 260))])
     .presentationDragIndicator(.visible)
     .presentationBackground(Palette.card)
   }

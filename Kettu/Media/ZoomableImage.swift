@@ -31,10 +31,22 @@ struct ZoomCommand: Equatable {
 }
 
 final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
+  private static let zoomTolerance: CGFloat = 0.01
+
   private let imageView = UIImageView()
   private var fittedFor: CGSize = .zero
   var animates = true
   var lastCommand: UUID?
+  /// Called once an active zoom, pan, or deceleration gesture finishes.
+  var onInteractionEnded: (() -> Void)?
+
+  var isZoomed: Bool {
+    zoomScale > minimumZoomScale + Self.zoomTolerance
+  }
+
+  var isInteracting: Bool {
+    isZooming || isZoomBouncing || isDragging || isDecelerating
+  }
 
   init() {
     super.init(frame: .zero)
@@ -60,30 +72,61 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     imageView.accessibilityLabel = label
     guard imageView.image !== image else { return }
     imageView.image = image
-    zoomScale = 1
+    zoomScale = minimumZoomScale
     fittedFor = .zero
-    setNeedsLayout()
+    contentOffset = .zero
+    if bounds.width > 0, bounds.height > 0 {
+      layoutImageIfNeeded()
+    } else {
+      setNeedsLayout()
+    }
+  }
+
+  /// Resets zoom back to the fitted state, used when an off-screen page leaves the viewport.
+  func resetZoom(animated: Bool = false) {
+    guard isZoomed || abs(zoomScale - minimumZoomScale) > 0.001 else { return }
+    setZoomScale(minimumZoomScale, animated: animated)
+    if !animated {
+      layoutImageIfNeeded()
+      contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
+    }
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    // The fitted size is laid out once per size at the unzoomed scale; zooming scales it.
-    if zoomScale == minimumZoomScale, fittedFor != bounds.size, let image = imageView.image, image.size.width > 0,
+    guard bounds.width > 0, bounds.height > 0 else { return }
+    layoutImageIfNeeded()
+  }
+
+  private func layoutImageIfNeeded() {
+    guard bounds.width > 0, bounds.height > 0, let image = imageView.image, image.size.width > 0,
       image.size.height > 0
-    {
+    else { return }
+    // The fitted size is laid out once per viewport size while unzoomed; active zoom stays intact
+    // across bar-height updates, safe-area changes, and rotations.
+    var refitted = false
+    if !isZoomed, !isZooming, fittedFor != bounds.size {
+      if zoomScale != minimumZoomScale {
+        zoomScale = minimumZoomScale
+      }
+      imageView.transform = .identity
       let scale = min(bounds.width / image.size.width, bounds.height / image.size.height)
-      imageView.frame = CGRect(
-        origin: .zero, size: CGSize(width: image.size.width * scale, height: image.size.height * scale))
-      contentSize = imageView.frame.size
+      let fittedSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+      imageView.frame = CGRect(origin: .zero, size: fittedSize)
+      contentSize = fittedSize
       fittedFor = bounds.size
+      refitted = true
     }
     center()
+    if refitted {
+      contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
+    }
   }
 
   // At the fitted size there is nothing to pan, so a drag goes to the pages and to the viewer's
   // swipe down, which this scroll view would otherwise take.
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-    if gestureRecognizer === panGestureRecognizer && zoomScale <= minimumZoomScale { return false }
+    if gestureRecognizer === panGestureRecognizer && !isZoomed { return false }
     return super.gestureRecognizerShouldBegin(gestureRecognizer)
   }
 
@@ -91,10 +134,38 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
 
   func scrollViewDidZoom(_ scrollView: UIScrollView) { center() }
 
+  func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+    if !isZoomed {
+      layoutImageIfNeeded()
+    } else {
+      center()
+    }
+    if !isInteracting {
+      onInteractionEnded?()
+    }
+  }
+
+  func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+    if !decelerate, !isInteracting {
+      onInteractionEnded?()
+    }
+  }
+
+  func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+    if !isInteracting {
+      onInteractionEnded?()
+    }
+  }
+
   private func center() {
     let x = max(0, (bounds.width - contentSize.width) / 2)
     let y = max(0, (bounds.height - contentSize.height) / 2)
-    contentInset = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+    let next = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+    if abs(contentInset.top - next.top) > 0.5 || abs(contentInset.left - next.left) > 0.5
+      || abs(contentInset.bottom - next.bottom) > 0.5 || abs(contentInset.right - next.right) > 0.5
+    {
+      contentInset = next
+    }
   }
 
   func perform(_ action: ZoomCommand.Action) {
@@ -106,11 +177,15 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
   }
 
   @objc private func zoomOnDoubleTap(_ gesture: UITapGestureRecognizer) {
-    if zoomScale > minimumZoomScale {
+    if isZoomed {
       setZoomScale(minimumZoomScale, animated: animates)
       return
     }
-    let point = gesture.location(in: imageView)
+    guard bounds.width > 0, bounds.height > 0, imageView.bounds.width > 0, imageView.bounds.height > 0 else { return }
+    let rawPoint = gesture.location(in: imageView)
+    let point = CGPoint(
+      x: min(max(0, rawPoint.x), imageView.bounds.width),
+      y: min(max(0, rawPoint.y), imageView.bounds.height))
     let scale = min(maximumZoomScale, 2.5)
     let size = CGSize(width: bounds.width / scale, height: bounds.height / scale)
     zoom(

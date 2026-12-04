@@ -184,6 +184,42 @@ public struct KeyboardInsetState: Equatable, Sendable {
     return normalize(clampedOverlap - safeBottom)
   }
 
+  /// Converts a container-local `UIKeyboardLayoutGuide.layoutFrame` into the additional bottom
+  /// inset above the hardware bottom safe area, rejecting detached, floating, horizontally
+  /// disjoint, or off-screen guide frames that can transiently appear during display transitions.
+  public static func additionalBottomInset(
+    guideFrame: KeyboardRect,
+    containerFrame: KeyboardRect,
+    windowHeight: Double,
+    windowBottomSafeArea: Double
+  ) -> Double {
+    guard guideFrame.isFinite, !guideFrame.isEmpty,
+      containerFrame.isFinite, !containerFrame.isEmpty,
+      guideFrame.height > epsilon
+    else {
+      return 0
+    }
+    // Off-screen vertically relative to the container.
+    if guideFrame.minY >= containerFrame.height - epsilon || guideFrame.maxY <= epsilon {
+      return 0
+    }
+    // Horizontally disjoint from the container.
+    if guideFrame.maxX <= epsilon || guideFrame.minX >= containerFrame.width - epsilon {
+      return 0
+    }
+    // Undocked / floating or mid-transition guide hovering above the container's bottom edge.
+    if guideFrame.maxY < containerFrame.height - floatingTolerance {
+      return 0
+    }
+    let rawOverlap = min(containerFrame.height, max(0, containerFrame.height - guideFrame.minY))
+    return additionalBottomInset(
+      guideOverlapHeight: rawOverlap,
+      containerFrame: containerFrame,
+      windowHeight: windowHeight,
+      windowBottomSafeArea: windowBottomSafeArea
+    )
+  }
+
   /// Normalizes non-finite, negative, or sub-threshold heights strictly to `0`.
   public static func normalize(_ inset: Double) -> Double {
     guard inset.isFinite, inset >= epsilon else { return 0 }

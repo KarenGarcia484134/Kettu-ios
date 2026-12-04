@@ -230,10 +230,57 @@ public func sessionTitle(summary: SessionSummary?, session: SessionView?) -> Str
 public struct Project: Codable, Hashable, Sendable, Identifiable {
   public var path: String
   public var name: String
+  /// True when `name` is a user-defined display name rather than the folder basename.
+  public var customName: Bool?
+  /// Custom sidebar icon (built-in icon with optional preset color, or emoji); nil uses the
+  /// default folder icon.
+  public var icon: ProjectIcon?
   public var missing: Bool
   public var lastOpenedAt: Double
 
   public var id: String { path }
+
+  public init(
+    path: String,
+    name: String,
+    customName: Bool? = nil,
+    icon: ProjectIcon? = nil,
+    missing: Bool,
+    lastOpenedAt: Double
+  ) {
+    self.path = path
+    self.name = name
+    self.customName = customName
+    self.icon = icon
+    self.missing = missing
+    self.lastOpenedAt = lastOpenedAt
+  }
+
+  private enum CodingKeys: String, CodingKey { case path, name, customName, icon, missing, lastOpenedAt }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    path = try container.decode(String.self, forKey: .path)
+    name = try container.decode(String.self, forKey: .name)
+    customName = try container.decodeIfPresent(Bool.self, forKey: .customName)
+    if let rawIcon = try container.decodeIfPresent(JSONValue.self, forKey: .icon) {
+      icon = ProjectIcon.parse(rawIcon)
+    } else {
+      icon = nil
+    }
+    missing = try container.decode(Bool.self, forKey: .missing)
+    lastOpenedAt = try container.decode(Double.self, forKey: .lastOpenedAt)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(path, forKey: .path)
+    try container.encode(name, forKey: .name)
+    try container.encodeIfPresent(customName, forKey: .customName)
+    try container.encodeIfPresent(icon, forKey: .icon)
+    try container.encode(missing, forKey: .missing)
+    try container.encode(lastOpenedAt, forKey: .lastOpenedAt)
+  }
 }
 
 public struct PlanLimit: Codable, Hashable, Sendable {
@@ -405,6 +452,28 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
     public var forkAtMessage: Bool?
     /// It accepts a steered message into a running turn.
     public var steering: Bool?
+    /// It cuts a session's conversation before a turn, for Edit from here.
+    public var rewind: Bool?
+    /// That cut also takes back the files the agent changed since.
+    public var rewindFiles: Bool?
+
+    public init(
+      reports: Bool? = nil,
+      listSessions: Bool? = nil,
+      forkSession: Bool? = nil,
+      forkAtMessage: Bool? = nil,
+      steering: Bool? = nil,
+      rewind: Bool? = nil,
+      rewindFiles: Bool? = nil
+    ) {
+      self.reports = reports
+      self.listSessions = listSessions
+      self.forkSession = forkSession
+      self.forkAtMessage = forkAtMessage
+      self.steering = steering
+      self.rewind = rewind
+      self.rewindFiles = rewindFiles
+    }
   }
 
   public var id: String
