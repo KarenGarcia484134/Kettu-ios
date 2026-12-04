@@ -81,7 +81,7 @@ final class TerminalHolder: UIView {
     let available = max(0, min(boundsHeight, keyboardTop))
     let scale = traitCollection.displayScale
     guard let cell = view.cellSizeInPixels(source: view.getTerminal()),
-      cell.height.isFinite, cell.height > 0, scale.isFinite, scale > 0
+      cell.height > 0, scale.isFinite, scale > 0
     else {
       return available
     }

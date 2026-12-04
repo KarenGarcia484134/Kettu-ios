@@ -161,8 +161,8 @@ struct ProjectFolderMark: View {
 /// emoji) or falls back to the caller's default folder appearance when unconfigured.
 struct ProjectIconMark: View {
   enum Fallback {
-    /// Linear folder symbol tinted with `color`.
-    case line(Color = Palette.iconInk)
+    /// Linear folder symbol tinted with `color` (defaults to `Palette.iconInk` when `nil`).
+    case line(Color? = nil)
     /// Two-tone blue folder mark, with an optional Git branch emblem.
     case folder(repo: Bool = false)
   }
@@ -203,7 +203,7 @@ struct ProjectIconMark: View {
         case .line(let tint):
           Image(icon: .folder)
             .font(.system(size: resolvedSize))
-            .foregroundStyle(tint)
+            .foregroundStyle(tint ?? Palette.iconInk)
         case .folder(let repo):
           ProjectFolderMark(size: resolvedSize, repo: repo)
         }

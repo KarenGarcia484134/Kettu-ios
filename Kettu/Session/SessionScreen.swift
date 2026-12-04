@@ -573,9 +573,37 @@ struct SessionScreen: View {
   }
 
   private func conversation(_ thread: ThreadState) -> some View {
+    let offline = !model.host.state.isConnected && model.cachedAt != nil && !reconnecting
+    return conversationList(thread)
+      .overlay(alignment: .bottom) { jumpOverlay(thread) }
+      .overlay(alignment: .top) { loadingOlderOverlay }
+      .overlay { outlineFadeOverlay }
+      .overlay { outlineScrubberOverlay }
+      .overlay {
+        outlineList
+          .animation(
+            reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.36, dampingFraction: 0.86),
+            value: outlineOpen
+          )
+      }
+      .task(id: "\(model.id):\(model.userMessages):\(drawnLive ?? "")") {
+        await outline.refresh(model)
+        track.setRows(outline.rows)
+      }
+      .overlay(alignment: .top) { connectionOverlay(offline: offline) }
+      .safeAreaInset(edge: .top, spacing: 0) { threadTopInset }
+      .task(id: model.finding ? finder.query : nil) {
+        guard model.finding else { return }
+        await finder.search(model)
+      }
+      .animation(.easeOut(duration: 0.2), value: plan == nil)
+      .overlay(alignment: .top) { planList }
+      .safeAreaInset(edge: .bottom, spacing: 0) { threadBottomInset(thread) }
+  }
+
+  private func conversationList(_ thread: ThreadState) -> some View {
     let items = model.items
     let start = drawnStart(items)
-    let offline = !model.host.state.isConnected && model.cachedAt != nil && !reconnecting
     // The first message is held until the worktree is ready.
     let waiting = WorktreeStateCard.waits(summary?.worktree)
     // Only the blocks that can be on screen at the end rise, top to bottom, 20 ms apart.
@@ -585,7 +613,7 @@ struct SessionScreen: View {
     // full CPU when scrolled, its estimates for rows taller than the screen never settling.
     // Scrolling is driven through `ThreadListScroller` rather than `ScrollViewReader` so every
     // UIKit `scrollToItem` call runs outside SwiftUI's update cycle with live bounds checks.
-    return List {
+    let baseList = List {
       Group {
         if start > 0 || model.older != nil {
           // A hair high, so the item held in place moves no more than that.
@@ -675,6 +703,8 @@ struct SessionScreen: View {
     )
     .defaultScrollAnchor(.bottom)
     .scrollDismissesKeyboard(.interactively)
+
+    return baseList
     // One rounded reading for both the distance to the end and the outline: to 2 pt within 160 pt of
     // the end, to 12 pt further up, so most scrolling changes nothing.
     .onScrollGeometryChange(for: ThreadOutlineScroll.self) { geometry in
@@ -786,170 +816,167 @@ struct SessionScreen: View {
         scrollToEnd(animated: false)
       }
     }
-    .overlay(alignment: .bottom) {
-      Group {
-        if farFromEnd {
-          Group {
-            if docks(thread.session), model.dockRequest != nil, !model.replyingInstead {
-              WaitingBelowChip(agentName: model.agentName) { jump() }
-            } else {
-              JumpButton(state: jumpState(thread)) { jump() }
-            }
-          }
-          .padding(.bottom, 12)
-          .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
-        }
-      }
-      // The animation covers the floating button alone, not the whole thread's list.
-      .animation(.easeOut(duration: 0.18), value: farFromEnd)
-    }
-    .overlay(alignment: .top) {
-      Group {
-        if model.loadingOlder {
-          ProgressView().padding(.top, 12).transition(.opacity)
-        }
-      }
-      .animation(.easeOut(duration: 0.15), value: model.loadingOlder)
-    }
-    .overlay {
-      // The thread fades behind the outline's card, so the card never mixes with its text.
-      Palette.app.opacity(0.66)
-        .opacity(outlineHeld || outlineOpen ? 1 : 0)
-        .animation(.easeOut(duration: 0.25), value: outlineHeld || outlineOpen)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-    .overlay {
-      if outline.rows.count > 1 {
-        OutlineScrubber(
-          rows: outline.rows, track: track,
-          hits: model.finding ? Set(finder.matches) : [], pinned: model.finding || outlineOpen,
-          trailingClearance: outlineTrailingClearance,
-          time: messageTime, held: $outlineHeld,
-          pass: { scrub(to: $0) },
-          land: { reveal($0, at: outline.pos(of: $0)) },
-          openList: { y in
-            outlineAnchor = y
-            outlineOpen = true
-          }
-        )
-      }
-    }
-    .overlay {
-      outlineList
-        .animation(
-          reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.36, dampingFraction: 0.86),
-          value: outlineOpen
-        )
-    }
-    .task(id: "\(model.id):\(model.userMessages):\(drawnLive ?? "")") {
-      await outline.refresh(model)
-      track.setRows(outline.rows)
-    }
-    .overlay(alignment: .top) {
-      Group {
-        if !model.host.state.isConnected, model.host.signal == .failed || (isStep && model.host.signal != .offline) {
-          ConnectionCapsule(host: model.host).transition(.opacity)
-        } else if backOnline, isStep {
-          ConnectionCapsule(host: model.host, back: true).transition(.opacity)
-        }
-      }
-      .padding(.top, 6)
-      .animation(.easeOut(duration: 0.2), value: plan == nil)
-      .animation(.easeOut(duration: 0.2), value: offline)
-      .animation(.easeOut(duration: 0.2), value: model.host.signal)
-      .animation(.easeOut(duration: 0.2), value: backOnline)
-      .onChange(of: model.host.state.isConnected) { was, now in
-        guard now, !was else { return }
-        backOnline = true
-        Task {
-          // Once the session is live again, what was written meanwhile goes in order.
-          try? await Task.sleep(for: .seconds(1))
-          model.sendHeld()
-        }
-        Task {
-          try? await Task.sleep(for: .seconds(2.5))
-          backOnline = false
-        }
-      }
-    }
-    .safeAreaInset(edge: .top, spacing: 0) {
-      if model.finding {
-        FindBar(finder: finder, move: {}) {
-          withAnimation(.easeOut(duration: 0.18)) { model.finding = false }
-          finder.query = ""
-        }
-        .background(Palette.app.ignoresSafeArea(edges: .top))
-        .transition(.opacity)
-      } else {
-        VStack(spacing: 0) {
-          taskCrumb
-          if let plan {
-            PlanStrip(plan: plan, phase: phase, open: $planOpen)
-              .transition(.opacity)
-          }
-        }
-      }
-    }
-    .task(id: model.finding ? finder.query : nil) {
-      guard model.finding else { return }
-      await finder.search(model)
-    }
-    .animation(.easeOut(duration: 0.2), value: plan == nil)
-    .overlay(alignment: .top) { planList }
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      VStack(spacing: 0) {
+  }
+
+  @ViewBuilder
+  private func jumpOverlay(_ thread: ThreadState) -> some View {
+    Group {
+      if farFromEnd {
         Group {
-          // A sub-agent takes no messages; its requests are answered on their cards.
-          if thread.session.origin == .subagent {
-            SubagentBar(model: model, session: thread.session)
-          } else if model.host.isArchived(model.id) {
-            ArchivedBar(model: model)
-          } else if let summary, summary.worktree?.state == "gone" {
-            WorktreeGoneBar(model: model, summary: summary)
-          } else if thread.session.status == .authRequired {
-            SignInNeededCard(model: model, agentId: thread.session.agentId)
-          } else if !model.host.state.isConnected && model.host.signal == .offline {
-            AwayBar(host: model.host, since: model.host.cachedAt ?? model.cachedAt)
-          } else if thread.session.heldOutside == true {
-            HeldOutsideBar()
-          } else if let request = model.dockRequest, !model.replyingInstead {
-            dock(request)
-              .transition(.move(edge: .bottom).combined(with: .opacity))
-          } else if let botApprovalDock {
-            botApprovalDock
-              .transition(.move(edge: .bottom).combined(with: .opacity))
+          if docks(thread.session), model.dockRequest != nil, !model.replyingInstead {
+            WaitingBelowChip(agentName: model.agentName) { jump() }
           } else {
-            ComposerArea(model: model, session: thread.session, botContext: botHeader)
+            JumpButton(state: jumpState(thread)) { jump() }
           }
         }
-        .animation(.easeOut(duration: 0.22), value: model.dockRequest?.id)
-        .animation(.easeOut(duration: 0.22), value: model.replyingInstead)
-        .onChange(of: model.dockRequests.map(\.id)) { old, new in
-          // A new request brings the dock back over a reply being written.
-          if new.contains(where: { !old.contains($0) }) { model.replyingInstead = false }
-        }
-        .onGeometryChange(for: CGFloat.self) {
-          GeometrySafety.nonNegativeFinite($0.size.height)
-        } action: {
-          if GeometrySafety.valueChangedMeaningfully(from: bottomHeight, to: $0) { bottomHeight = $0 }
-        }
-        // The thread fades out behind the composer, so nothing shows beside or below it.
-        .background {
-          LinearGradient(
-            stops: [
-              .init(color: Palette.app.opacity(0), location: 0),
-              .init(color: Palette.app, location: 0.3),
-            ], startPoint: .top, endPoint: .bottom
-          )
-          .padding(.top, -24)
-          .ignoresSafeArea(edges: .bottom)
-          .allowsHitTesting(false)
-        }
-        KeyboardInsetSpacer(observer: keyboard)
+        .padding(.bottom, 12)
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
       }
-      .frame(maxWidth: .infinity)
     }
+    // The animation covers the floating button alone, not the whole thread's list.
+    .animation(.easeOut(duration: 0.18), value: farFromEnd)
+  }
+
+  @ViewBuilder
+  private var loadingOlderOverlay: some View {
+    Group {
+      if model.loadingOlder {
+        ProgressView().padding(.top, 12).transition(.opacity)
+      }
+    }
+    .animation(.easeOut(duration: 0.15), value: model.loadingOlder)
+  }
+
+  @ViewBuilder
+  private var outlineFadeOverlay: some View {
+    // The thread fades behind the outline's card, so the card never mixes with its text.
+    Palette.app.opacity(0.66)
+      .opacity(outlineHeld || outlineOpen ? 1 : 0)
+      .animation(.easeOut(duration: 0.25), value: outlineHeld || outlineOpen)
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+  }
+
+  @ViewBuilder
+  private var outlineScrubberOverlay: some View {
+    if outline.rows.count > 1 {
+      OutlineScrubber(
+        rows: outline.rows, track: track,
+        hits: model.finding ? Set(finder.matches) : [], pinned: model.finding || outlineOpen,
+        trailingClearance: outlineTrailingClearance,
+        time: messageTime, held: $outlineHeld,
+        pass: { scrub(to: $0) },
+        land: { reveal($0, at: outline.pos(of: $0)) },
+        openList: { y in
+          outlineAnchor = y
+          outlineOpen = true
+        }
+      )
+    }
+  }
+
+  @ViewBuilder
+  private func connectionOverlay(offline: Bool) -> some View {
+    Group {
+      if !model.host.state.isConnected, model.host.signal == .failed || (isStep && model.host.signal != .offline) {
+        ConnectionCapsule(host: model.host).transition(.opacity)
+      } else if backOnline, isStep {
+        ConnectionCapsule(host: model.host, back: true).transition(.opacity)
+      }
+    }
+    .padding(.top, 6)
+    .animation(.easeOut(duration: 0.2), value: plan == nil)
+    .animation(.easeOut(duration: 0.2), value: offline)
+    .animation(.easeOut(duration: 0.2), value: model.host.signal)
+    .animation(.easeOut(duration: 0.2), value: backOnline)
+    .onChange(of: model.host.state.isConnected) { was, now in
+      guard now, !was else { return }
+      backOnline = true
+      Task {
+        // Once the session is live again, what was written meanwhile goes in order.
+        try? await Task.sleep(for: .seconds(1))
+        model.sendHeld()
+      }
+      Task {
+        try? await Task.sleep(for: .seconds(2.5))
+        backOnline = false
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var threadTopInset: some View {
+    if model.finding {
+      FindBar(finder: finder, move: {}) {
+        withAnimation(.easeOut(duration: 0.18)) { model.finding = false }
+        finder.query = ""
+      }
+      .background(Palette.app.ignoresSafeArea(edges: .top))
+      .transition(.opacity)
+    } else {
+      VStack(spacing: 0) {
+        taskCrumb
+        if let plan {
+          PlanStrip(plan: plan, phase: phase, open: $planOpen)
+            .transition(.opacity)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func threadBottomInset(_ thread: ThreadState) -> some View {
+    VStack(spacing: 0) {
+      Group {
+        // A sub-agent takes no messages; its requests are answered on their cards.
+        if thread.session.origin == .subagent {
+          SubagentBar(model: model, session: thread.session)
+        } else if model.host.isArchived(model.id) {
+          ArchivedBar(model: model)
+        } else if let summary, summary.worktree?.state == "gone" {
+          WorktreeGoneBar(model: model, summary: summary)
+        } else if thread.session.status == .authRequired {
+          SignInNeededCard(model: model, agentId: thread.session.agentId)
+        } else if !model.host.state.isConnected && model.host.signal == .offline {
+          AwayBar(host: model.host, since: model.host.cachedAt ?? model.cachedAt)
+        } else if thread.session.heldOutside == true {
+          HeldOutsideBar()
+        } else if let request = model.dockRequest, !model.replyingInstead {
+          dock(request)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if let botApprovalDock {
+          botApprovalDock
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else {
+          ComposerArea(model: model, session: thread.session, botContext: botHeader)
+        }
+      }
+      .animation(.easeOut(duration: 0.22), value: model.dockRequest?.id)
+      .animation(.easeOut(duration: 0.22), value: model.replyingInstead)
+      .onChange(of: model.dockRequests.map(\.id)) { old, new in
+        // A new request brings the dock back over a reply being written.
+        if new.contains(where: { !old.contains($0) }) { model.replyingInstead = false }
+      }
+      .onGeometryChange(for: CGFloat.self) {
+        GeometrySafety.nonNegativeFinite($0.size.height)
+      } action: {
+        if GeometrySafety.valueChangedMeaningfully(from: bottomHeight, to: $0) { bottomHeight = $0 }
+      }
+      // The thread fades out behind the composer, so nothing shows beside or below it.
+      .background {
+        LinearGradient(
+          stops: [
+            .init(color: Palette.app.opacity(0), location: 0),
+            .init(color: Palette.app, location: 0.3),
+          ], startPoint: .top, endPoint: .bottom
+        )
+        .padding(.top, -24)
+        .ignoresSafeArea(edges: .bottom)
+        .allowsHitTesting(false)
+      }
+      KeyboardInsetSpacer(observer: keyboard)
+    }
+    .frame(maxWidth: .infinity)
   }
 
   /// Whether the session's requests are answered in the dock: not for a sub-agent, whose requests
