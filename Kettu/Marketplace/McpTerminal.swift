@@ -654,7 +654,11 @@ struct McpTerminalDriftSheet: View {
           "In \(file), \(row.changed) entries Kettu wrote were changed outside Kettu. Kettu won’t change them back on its own."
         )
       )
-      .onGeometryChange(for: CGFloat.self, of: \.size.height) { fit.head = $0 }
+      .onGeometryChange(for: CGFloat.self) {
+        GeometrySafety.nonNegativeFinite($0.size.height)
+      } action: { measured in
+        if GeometrySafety.valueChangedMeaningfully(from: fit.head, to: measured) { fit.head = measured }
+      }
       ScrollView {
         VStack(spacing: 10) {
           if let error { SheetError(text: error) }
@@ -662,7 +666,11 @@ struct McpTerminalDriftSheet: View {
           ForEach(drifts ?? []) { drift in entry(drift) }
         }
         .padding(.bottom, 24)
-        .onGeometryChange(for: CGFloat.self, of: \.size.height) { fit.content = $0 }
+        .onGeometryChange(for: CGFloat.self) {
+          GeometrySafety.nonNegativeFinite($0.size.height)
+        } action: { measured in
+          if GeometrySafety.valueChangedMeaningfully(from: fit.content, to: measured) { fit.content = measured }
+        }
       }
       .scrollBounceBehavior(.basedOnSize)
       McpSheetFoot(
@@ -670,14 +678,18 @@ struct McpTerminalDriftSheet: View {
         confirm: Text("Apply"), busy: working, disabled: drifts == nil, onCancel: { dismiss() },
         onConfirm: { Task { await apply() } }
       )
-      .onGeometryChange(for: CGFloat.self, of: \.size.height) { fit.foot = $0 }
+      .onGeometryChange(for: CGFloat.self) {
+        GeometrySafety.nonNegativeFinite($0.size.height)
+      } action: { measured in
+        if GeometrySafety.valueChangedMeaningfully(from: fit.foot, to: measured) { fit.foot = measured }
+      }
     }
     .modifier(McpFitted(fit: fit))
     .task {
       do {
         let read = try await host.client.mcpTerminalDrift(row.target)
         drifts = read
-        choices = Dictionary(uniqueKeysWithValues: read.map { ($0.name, "file") })
+        choices = Dictionary(read.map { ($0.name, "file") }, uniquingKeysWith: { first, _ in first })
       } catch {
         self.error = error.localizedDescription
       }
@@ -755,7 +767,11 @@ struct McpTerminalRestoreSheet: View {
         ),
         note: Text("Kettu backed up the file before each change it made.")
       )
-      .onGeometryChange(for: CGFloat.self, of: \.size.height) { fit.head = $0 }
+      .onGeometryChange(for: CGFloat.self) {
+        GeometrySafety.nonNegativeFinite($0.size.height)
+      } action: { measured in
+        if GeometrySafety.valueChangedMeaningfully(from: fit.head, to: measured) { fit.head = measured }
+      }
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
           if let error { SheetError(text: error) }
@@ -799,7 +815,11 @@ struct McpTerminalRestoreSheet: View {
           }
         }
         .padding(.bottom, 24)
-        .onGeometryChange(for: CGFloat.self, of: \.size.height) { fit.content = $0 }
+        .onGeometryChange(for: CGFloat.self) {
+          GeometrySafety.nonNegativeFinite($0.size.height)
+        } action: { measured in
+          if GeometrySafety.valueChangedMeaningfully(from: fit.content, to: measured) { fit.content = measured }
+        }
       }
       .scrollBounceBehavior(.basedOnSize)
     }
@@ -852,7 +872,12 @@ private struct McpFitted: ViewModifier {
   @State private var detent = PresentationDetent.medium
 
   private var height: PresentationDetent {
-    fit.content > 0 ? .height(fit.head + fit.content + fit.foot + 8) : .medium
+    if let total = GeometrySafety.fittedDetentHeight(
+      content: fit.content, extras: [fit.head, fit.foot], padding: 8
+    ) {
+      return .height(total)
+    }
+    return .medium
   }
 
   func body(content: Content) -> some View {

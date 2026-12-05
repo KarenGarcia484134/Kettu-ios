@@ -223,6 +223,15 @@ struct GroupPairSheet: View {
             .foregroundStyle(Palette.ink2)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
+            if model.members.contains(where: { $0.host.info.kind == .server }) {
+              Text(
+                "Headless server? Approve on a paired Kettu desktop or phone, or run kettu requests and kettu requests add in its terminal."
+              )
+              .font(Typography.scaled(13, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink3)
+              .multilineTextAlignment(.center)
+              .fixedSize(horizontal: false, vertical: true)
+            }
             Button {
               model.matchAll()
             } label: {

@@ -190,7 +190,7 @@ public enum ComposerQueueStackLayout {
   private static let depthContentOpacities: [Double] = [1.0, 0.82, 0.64, 0.52]
 
   private static func clamp(_ value: Double, _ lo: Double, _ hi: Double) -> Double {
-    min(hi, max(lo, value))
+    GeometrySafety.clamped(value, min: lo, max: hi)
   }
 
   private static func lerp(_ a: Double, _ b: Double, _ t: Double) -> Double {
@@ -210,8 +210,14 @@ public enum ComposerQueueStackLayout {
     let fixedChrome =
       tabVisibleHeight + Double(maxOverflowPeeks) * peekStep + topBarHeight + topBarSpacing
     let usableForSteps = max(0, budget - fixedChrome)
-    let fitSteps = Int(floor(usableForSteps / rowStep)) + 1
+    let fitSteps = GeometrySafety.safeInt(usableForSteps / rowStep, rounding: .down, in: 0...preferred) + 1
     return max(minVisibleCards, min(preferred, fitSteps))
+  }
+
+  /// Safely resolves the front card index for a continuous scroll offset.
+  public static func frontIndex(scrollOffset: Double, count: Int) -> Int {
+    guard count > 0 else { return 0 }
+    return GeometrySafety.safeInt(scrollOffset, in: 0...(count - 1))
   }
 
   /// Maximum scroll offset (in rows) for a queue of `count` items within `capacity`.
@@ -227,12 +233,13 @@ public enum ComposerQueueStackLayout {
 
   /// Applies gentle rubber-band resistance when dragging beyond either end of the stack.
   public static func rubberBandOffset(raw: Double, maxOffset: Double) -> Double {
+    let safeMax = GeometrySafety.nonNegativeFinite(maxOffset)
     guard raw.isFinite else { return 0 }
     if raw < 0 {
       return clamp(raw * 0.3, -maxOverscroll, 0)
     }
-    if raw > maxOffset {
-      return clamp(maxOffset + (raw - maxOffset) * 0.3, maxOffset, maxOffset + maxOverscroll)
+    if raw > safeMax {
+      return clamp(safeMax + (raw - safeMax) * 0.3, safeMax, safeMax + maxOverscroll)
     }
     return raw
   }
@@ -246,7 +253,9 @@ public enum ComposerQueueStackLayout {
   ) -> Double {
     let upper = maxOffset(count: count, capacity: capacity)
     guard upper > 0 else { return 0 }
-    let projected = current + clamp(predictedDeltaRows, -1.0, 1.0)
+    let safeCurrent = GeometrySafety.finite(current)
+    let safeDelta = GeometrySafety.finite(predictedDeltaRows)
+    let projected = safeCurrent + clamp(safeDelta, -1.0, 1.0)
     return clamp(projected.rounded(), 0, upper)
   }
 
@@ -319,7 +328,8 @@ public enum ComposerQueueStackLayout {
     }
 
     let safeCapacity = max(minVisibleCards, capacity)
-    let pos = Double(index) - offset
+    let safeOffset = GeometrySafety.finite(offset)
+    let pos = Double(index) - safeOffset
     let zIndex = 100.0 - (pos * 10.0).rounded()
     let last = Double(safeCapacity - 1)
 
@@ -340,7 +350,7 @@ public enum ComposerQueueStackLayout {
       contentOpacity = clamp(1 - d * 1.4, 0, 1)
       cardOpacity = clamp(1 - d, 0, 1)
     } else if pos <= last {
-      let lo = Int(floor(pos))
+      let lo = GeometrySafety.safeInt(pos, rounding: .down, in: 0...(safeCapacity - 1))
       let hi = min(lo + 1, safeCapacity - 1)
       let loFade = depthContentOpacities[min(lo, depthContentOpacities.count - 1)]
       let hiFade = depthContentOpacities[min(hi, depthContentOpacities.count - 1)]

@@ -31,7 +31,7 @@ struct OverviewTimeline<Rows: View>: View {
   private func grid(_ ticks: TimelineTicks) -> some View {
     GeometryReader { geo in
       let inset = OverviewTimelineRow.inset
-      let width = geo.size.width - 2 * inset
+      let width = max(0, GeometrySafety.nonNegativeFinite(geo.size.width) - 2 * inset)
       ZStack(alignment: .topLeading) {
         ForEach(ticks.marks, id: \.self) { at in
           Rectangle().fill(Palette.line).frame(width: 0.5).offset(x: inset + width * ticks.share(at))
@@ -44,7 +44,7 @@ struct OverviewTimeline<Rows: View>: View {
 
   private func axis(_ ticks: TimelineTicks) -> some View {
     GeometryReader { geo in
-      let width = geo.size.width
+      let width = GeometrySafety.nonNegativeFinite(geo.size.width)
       let clock = OverviewTimelineFormat.clock
       ZStack(alignment: .topLeading) {
         // Each time ends just before its tick, as Now does before the end; one with no room
@@ -170,7 +170,7 @@ struct OverviewTimelineRow: View {
       }
       .padding(.trailing, 7)
       GeometryReader { geo in
-        let width = geo.size.width
+        let width = GeometrySafety.nonNegativeFinite(geo.size.width)
         let track = RoundedRectangle(cornerRadius: 6, style: .continuous)
         ZStack(alignment: .leading) {
           track.fill(Palette.subtle)
@@ -178,11 +178,12 @@ struct OverviewTimelineRow: View {
             Text("Earlier than this").font(.system(size: 10.5)).foregroundStyle(.tertiary).padding(.leading, 8)
           }
           ForEach(bars) { bar in
-            let left = width * ticks.share(bar.from)
-            let barWidth = max(width * ticks.share(bar.to) - left, 4)
+            let left = width * CGFloat(GeometrySafety.clamped(Double(ticks.share(bar.from)), min: 0, max: 1))
+            let right = width * CGFloat(GeometrySafety.clamped(Double(ticks.share(bar.to)), min: 0, max: 1))
+            let barWidth = width > 0 ? min(width, max(right - left, 4)) : 0
             TimelineSpan(look: bar.look, name: barWidth > 56 ? bar.name : "", faded: bar.from < ticks.start)
               .frame(width: barWidth, height: 18)
-              .offset(x: min(left, width - barWidth))
+              .offset(x: GeometrySafety.clamped(left, min: 0, max: max(0, width - barWidth)))
               .onLongPressGesture { named = bar.id }
               .popover(
                 isPresented: Binding(get: { named == bar.id }, set: { if !$0 { named = nil } }),
@@ -290,11 +291,13 @@ struct TimelineSpan: View {
 nonisolated struct TimelineHatch: Shape {
   func path(in rect: CGRect) -> Path {
     var path = Path()
+    guard GeometrySafety.isValidRect(rect), rect.width > 0, rect.height > 0 else { return path }
+    let step = 6 * 2.squareRoot()
     var x = -rect.height
     while x < rect.width {
       path.move(to: CGPoint(x: x, y: rect.height))
       path.addLine(to: CGPoint(x: x + rect.height, y: 0))
-      x += 6 * 2.squareRoot()
+      x += step
     }
     return path
   }

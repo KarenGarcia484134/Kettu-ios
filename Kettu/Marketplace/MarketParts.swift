@@ -576,11 +576,14 @@ extension View {
       // Measured at its own height, so a detent once too short cannot hold it short.
       .fixedSize(horizontal: false, vertical: true)
       .onGeometryChange(for: CGFloat.self) {
-        $0.size.height
-      } action: {
-        height.wrappedValue = $0
+        GeometrySafety.nonNegativeFinite($0.size.height)
+      } action: { measured in
+        guard measured > 0, GeometrySafety.valueChangedMeaningfully(from: height.wrappedValue, to: measured) else {
+          return
+        }
+        height.wrappedValue = measured
       }
-      .presentationDetents([.height(max(height.wrappedValue, 200))])
+      .presentationDetents([.height(GeometrySafety.detentHeight(height.wrappedValue, minimum: 200, fallback: 200))])
       .presentationDragIndicator(.visible)
       .presentationBackground(ViewerSheets.ground)
   }

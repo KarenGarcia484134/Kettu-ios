@@ -12,6 +12,8 @@ struct Element: Decodable {
   let cx: Double?
   let cy: Double?
   let r: Double?
+  let rx: Double?
+  let ry: Double?
   let cap: String
   let join: String
   let transform: String?
@@ -260,6 +262,12 @@ func outline(_ elements: [Element]) -> CGPath {
       let r = CGFloat(e.r ?? 0)
       shape = CGPath(
         ellipseIn: CGRect(x: CGFloat(e.cx ?? 0) - r, y: CGFloat(e.cy ?? 0) - r, width: 2 * r, height: 2 * r),
+        transform: nil)
+    case "ellipse":
+      let rx = CGFloat(e.rx ?? 0)
+      let ry = CGFloat(e.ry ?? 0)
+      shape = CGPath(
+        ellipseIn: CGRect(x: CGFloat(e.cx ?? 0) - rx, y: CGFloat(e.cy ?? 0) - ry, width: 2 * rx, height: 2 * ry),
         transform: nil)
     default: fatalError("unsupported element \(e.tag)")
     }

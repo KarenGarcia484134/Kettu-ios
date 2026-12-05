@@ -35,6 +35,13 @@ struct HomeView: View {
   @AppStorage("homeProject") private var projectFilter = ""
   /// Tracks the latest selected child/sub-agent auto-expanded in project view so manual folds stick.
   @State private var lastAutoExpanded: SessionRef?
+  @State private var iconPickerTarget: ProjectIconTarget?
+
+  private struct ProjectIconTarget: Identifiable {
+    let host: HostModel
+    let project: Project
+    var id: String { "\(host.id)/\(project.path)" }
+  }
 
   /// The computer the list is filtered to, while it is still paired.
   private var filtered: HostModel? { app.hostFilter.flatMap(app.host) }
@@ -70,6 +77,12 @@ struct HomeView: View {
     let items = NeedItem.items(needsYou, botWaiting: botWaiting, asks: asks)
     List {
       Group {
+        if !app.pairingRequests.dismissedCards.isEmpty {
+          PendingPairingBanner()
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+        }
         if inSplitLayout {
           HostFilterChips().padding(.horizontal, 20).padding(.top, 8)
         }
@@ -88,7 +101,10 @@ struct HomeView: View {
             NeedsYouCard(items: items, openId: $openNeed, asks: asks, views: views)
           }
           SectionTitle(text: Text("By project"), count: nil) { viewMenu(nodes) }
-          HomeByProject(hosts: hosts, project: projectFilter.isEmpty ? nil : projectFilter, runs: runs)
+          HomeByProject(hosts: hosts, project: projectFilter.isEmpty ? nil : projectFilter, runs: runs) {
+            targetHost, targetProject in
+            iconPickerTarget = ProjectIconTarget(host: targetHost, project: targetProject)
+          }
         } else {
           if !items.isEmpty {
             SectionTitle("Needs you", count: items.count)
@@ -143,6 +159,9 @@ struct HomeView: View {
     }
     .task(id: onScreen ? missingSteps(nodes) : nil) {
       if onScreen { await loadSteps(nodes) }
+    }
+    .sheet(item: $iconPickerTarget) { target in
+      ProjectIconPickerSheet(host: target.host, project: target.project)
     }
   }
 
@@ -256,13 +275,13 @@ struct HomeView: View {
   }
 
   /// Each project that has sessions or tasks on the computers shown, most recent first.
-  private func projects(_ nodes: [HomeNode]) -> [(path: String, name: String)] {
+  private func projects(_ nodes: [HomeNode]) -> [(path: String, name: String, icon: ProjectIcon?)] {
     var latest: [String: HomeNode] = [:]
     for node in nodes where !node.scratch && node.updatedAt > latest[node.projectPath]?.updatedAt ?? -.infinity {
       latest[node.projectPath] = node
     }
     return latest.values.sorted { $0.updatedAt > $1.updatedAt }
-      .map { ($0.projectPath, $0.host.projectName($0.projectPath)) }
+      .map { ($0.projectPath, $0.host.projectName($0.projectPath), $0.host.projectIcon($0.projectPath)) }
   }
 
   /// One of the view menu's choices, checked while it is the one shown; the system's own toggle,
@@ -273,6 +292,28 @@ struct HomeView: View {
         title
       } icon: {
         Image(icon: icon)
+      }
+    }
+    .toggleStyle(.automatic)
+  }
+
+  private func projectChoice(_ name: String, icon: ProjectIcon?, on: Bool, pick: @escaping () -> Void) -> some View {
+    Toggle(isOn: Binding(get: { on }, set: { if $0 { pick() } })) {
+      switch icon {
+      case nil:
+        Label {
+          Text(verbatim: name)
+        } icon: {
+          Image(icon: .folder)
+        }
+      case .icon(let builtIn, _):
+        Label {
+          Text(verbatim: name)
+        } icon: {
+          Image(icon: builtIn.imageResource)
+        }
+      case .emoji(let emoji):
+        Text(verbatim: "\(emoji) \(name)")
       }
     }
     .toggleStyle(.automatic)
@@ -291,7 +332,7 @@ struct HomeView: View {
         Section("Show") {
           choice(Text("All projects"), .layers, on: projectFilter.isEmpty) { projectFilter = "" }
           ForEach(projects, id: \.path) { project in
-            choice(Text(verbatim: project.name), .folder, on: projectFilter == project.path) {
+            projectChoice(project.name, icon: project.icon, on: projectFilter == project.path) {
               projectFilter = project.path
             }
           }

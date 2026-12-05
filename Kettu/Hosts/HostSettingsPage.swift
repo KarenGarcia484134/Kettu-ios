@@ -68,6 +68,9 @@ struct HostSettingsPage: View {
     }
     PluginSettingsGroup(host: host)
     Section {
+      link(Text("Computer use"), icon: .cursor, value: computerUseValue(settings)) {
+        ComputerUsePage(host: host)
+      }
       link(Text("Mobile devices"), icon: .phone, value: nil) {
         AllowedDevicesPage(host: host)
       }
@@ -75,7 +78,7 @@ struct HostSettingsPage: View {
       Text("What agents may use")
     }
     Section {
-      link(Text("Advanced"), icon: .wrench, value: nil) {
+      link(Text("Advanced"), icon: .wrench, value: advancedValue) {
         AdvancedPage(host: host)
       }
     } footer: {
@@ -130,6 +133,26 @@ struct HostSettingsPage: View {
   private var sharingValue: String? {
     if admin.details?.sharing == false { return String(localized: "Not on \(host.displayName)") }
     return admin.sharing?.auto.map { onOff($0.enabled) }
+  }
+
+  private func computerUseValue(_ settings: HostSettings) -> String? {
+    switch admin.computerUseSupport {
+    case .loading: nil
+    case .unsupported: String(localized: "Not on \(host.displayName)")
+    case .older: String(localized: "Update needed")
+    case .supported: onOff(settings.effectiveComputerUse.enabled)
+    }
+  }
+
+  private var advancedValue: String? {
+    let recording = admin.diagnostics?.recording != nil
+    let debugOn = admin.diagnostics?.debug.on == true
+    switch (recording, debugOn) {
+    case (true, true): return String(localized: "Recording · Debug mode")
+    case (true, false): return String(localized: "Recording")
+    case (false, true): return String(localized: "Debug mode")
+    case (false, false): return nil
+    }
   }
 
   /// The shell's program name, or Default for the system's own.
@@ -287,7 +310,7 @@ private struct GitPage: View {
     if toolsError != nil {
       Image(icon: .alertCircle).foregroundStyle(Palette.dangerStrong)
     } else {
-      ProgressView().controlSize(.small)
+      DotMatrix(phase: .think, size: 14, tint: Palette.ink3)
     }
   }
 
@@ -325,12 +348,13 @@ extension HostPathPage {
   }
 }
 
-/// The rest of the host's settings: session titles, the proxy, Kettu's tools for every agent, and
-/// removing every session from the host's list.
-private struct AdvancedPage: View {
+/// The rest of the host's settings: proxy, Kettu's tools, host diagnostics (recording, detailed
+/// records, debug mode status and normal restart), and removing every session from the host's list.
+struct AdvancedPage: View {
   let host: HostModel
   @State private var removing = false
   @State private var failure: String?
+  @State private var notice: String?
 
   private var admin: HostAdminModel { host.admin }
 
@@ -365,6 +389,14 @@ private struct AdvancedPage: View {
             Text("Turn them off for one agent on its page.")
           }
         }
+        HostDiagnosticsSections(
+          host: host,
+          settings: settings,
+          onNotice: { message in
+            withAnimation { notice = message }
+          },
+          onFailure: { failure = $0 }
+        )
         Section {
           Button("Remove all sessions\u{2026}", role: .destructive) { removing = true }
             .disabled(sessionCount == 0 || !host.state.isConnected)
@@ -375,9 +407,25 @@ private struct AdvancedPage: View {
             Text("Clears the list on \(host.displayName) and every device. Agents keep their own transcripts.")
           }
         }
+      } else {
+        Section { LoadingRow(host: host) }
       }
     }
-    .formPage(Text("Advanced"))
+    .formPage(Text("Advanced"), computer: host)
+    .task { admin.start() }
+    .overlay(alignment: .bottom) {
+      if let notice {
+        ToastPill(icon: .check, text: Text(verbatim: notice))
+          .padding(.bottom, 24)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+          .task(id: notice) {
+            AccessibilityNotification.Announcement(notice).post()
+            try? await Task.sleep(for: .seconds(4))
+            withAnimation { self.notice = nil }
+          }
+      }
+    }
+    .animation(.snappy, value: notice)
     .alert(removeTitle, isPresented: $removing) {
       Button("Cancel", role: .cancel) {}
       Button("Remove all", role: .destructive, action: removeAll)
@@ -512,7 +560,13 @@ struct ArchivedSessionsView: View {
             withAnimation(.snappy) { cleared = true }
           } label: {
             HStack(spacing: 6) {
-              ProjectFolderMark(size: 15, repo: repo)
+              ProjectIconMark(
+                icon: host.projectIcon(filter),
+                size: 15,
+                fallback: .folder(repo: repo),
+                defaultIconTint: Palette.iconInk,
+                dynamicType: false
+              )
               Text(verbatim: host.projectName(filter)).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
               Image(icon: .xCircle).font(Typography.icon(14)).foregroundStyle(.tertiary)
             }
@@ -540,7 +594,19 @@ struct ArchivedSessionsView: View {
                       ref: botRef, bot: host.bot(botRef.botId), sourceLabel: host.botSourceLabel(for: summary))
                   }
                 }
-                Text(subtitle(summary)).font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1)
+                HStack(spacing: 5) {
+                  if filter == nil, !summary.scratch, let icon = host.projectIcon(summary.projectPath) {
+                    ProjectIconMark(
+                      icon: icon,
+                      size: 12.5,
+                      fallback: .line(Palette.ink3),
+                      defaultIconTint: Palette.ink3,
+                      relativeTo: .footnote
+                    )
+                    .fixedSize()
+                  }
+                  Text(subtitle(summary)).font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1)
+                }
                 if let parent = summary.parentId.flatMap({ host.summaries[$0] }) {
                   Text("Sub-session of \u{201C}\(parent.shownTitle)\u{201D}")
                     .font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1)

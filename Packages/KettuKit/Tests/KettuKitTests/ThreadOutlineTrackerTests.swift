@@ -250,4 +250,44 @@ struct ThreadOutlineTrackerTests {
     let hitSlot = ticks.indices.first { layout.tickHasHit(at: $0, in: ticks, hitIndices: [101]) }
     #expect(hitSlot != nil)
   }
+
+  @Test func rejectsNonFiniteGeometryAndDuplicateRowIdsWithoutTrapping() {
+    let scroll = ThreadOutlineScroll.quantized(
+      contentOffsetY: .nan,
+      contentHeight: .infinity,
+      containerHeight: -.infinity,
+      topInset: .nan,
+      bottomInset: .infinity
+    )
+    #expect(scroll.offset.isFinite)
+    #expect(scroll.toEnd.isFinite)
+    #expect(scroll.viewportHeight == 0)
+    #expect(scroll.contentHeight == 0)
+
+    let degenerateBar = ThreadOutlineBarLayout(
+      height: .infinity,
+      count: 50,
+      roomTop: .nan,
+      maxStep: .infinity
+    )
+    #expect(degenerateBar.containerHeight == 0)
+    #expect(degenerateBar.top.isFinite)
+    #expect(degenerateBar.clamp(.nan).isFinite)
+    #expect(degenerateBar.index(forY: .nan) == 0)
+    #expect(degenerateBar.index(forY: .infinity) == 0)
+    #expect(!degenerateBar.tickIndices(minSpacing: .nan).isEmpty)
+    #expect(!degenerateBar.tickHasHit(at: 1, in: [10, 5, 2], hitIndices: [7]))
+
+    var tracker = ThreadOutlineTracker()
+    tracker.setRows(["u-0", "u-1", "u-1", "u-2"])
+    #expect(tracker.rowIds == ["u-0", "u-1", "u-2"])
+    tracker.setViewTop(.infinity)
+    #expect(tracker.viewTop == 0)
+    tracker.recordMinY("u-1", minY: .nan)
+    tracker.recordMinY("u-2", minY: .infinity)
+    tracker.applyScroll(scroll)
+    let resolved = tracker.resolve()
+    #expect(resolved != nil)
+    #expect(resolved?.progress.isFinite == true)
+  }
 }

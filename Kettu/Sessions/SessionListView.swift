@@ -230,16 +230,39 @@ struct SessionListView: View {
   // MARK: Project filter
 
   private var projectMenu: some View {
-    Menu {
+    let selected = projects.first { $0.path == projectFilter }
+    return Menu {
       Picker("Project", selection: $projectFilter) {
         Text("All projects").tag(String?.none)
         ForEach(projects, id: \.path) { project in
-          Text(project.name).tag(Optional(project.path))
+          switch project.icon {
+          case nil:
+            Text(verbatim: project.name).tag(Optional(project.path))
+          case .icon(let builtIn, _):
+            Label {
+              Text(verbatim: project.name)
+            } icon: {
+              Image(icon: builtIn.imageResource)
+            }
+            .tag(Optional(project.path))
+          case .emoji(let emoji):
+            Text(verbatim: "\(emoji) \(project.name)").tag(Optional(project.path))
+          }
         }
       }
     } label: {
-      HStack(spacing: 3) {
-        Text(projects.first { $0.path == projectFilter }?.name ?? String(localized: "All projects")).lineLimit(1)
+      HStack(spacing: 4) {
+        if let icon = selected?.icon {
+          ProjectIconMark(
+            icon: icon,
+            size: 13.5,
+            fallback: .line(Palette.ink3),
+            defaultIconTint: Palette.ink3,
+            relativeTo: .subheadline
+          )
+          .fixedSize()
+        }
+        Text(selected?.name ?? String(localized: "All projects")).lineLimit(1)
         Image(icon: .chevronDown).font(.caption2.weight(.semibold))
       }
       .font(.subheadline)
@@ -250,12 +273,13 @@ struct SessionListView: View {
   }
 
   /// The projects that have sessions on the computers shown.
-  private var projects: [(path: String, name: String)] {
+  private var projects: [(path: String, name: String, icon: ProjectIcon?)] {
     var seen: Set<String> = []
-    var list: [(path: String, name: String)] = []
+    var list: [(path: String, name: String, icon: ProjectIcon?)] = []
     for host in hosts {
       for summary in host.visibleSessions where seen.insert(summary.projectPath).inserted {
-        list.append((summary.projectPath, host.projectName(summary.projectPath)))
+        let icon = summary.scratch ? nil : host.projectIcon(summary.projectPath)
+        list.append((summary.projectPath, host.projectName(summary.projectPath), icon))
       }
     }
     return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }

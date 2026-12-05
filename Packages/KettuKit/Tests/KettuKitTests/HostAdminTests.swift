@@ -542,4 +542,290 @@ private let sharingStatus: JSONValue = [
     }
     #expect(eventOlder.cloudEnabled)
   }
+
+  @Test func decodesRelayRegionMetadataAndEvaluatesOfflineDeviceDisableWarning() throws {
+    let payload: JSONValue = [
+      "state": "on",
+      "hostName": "Studio Mac",
+      "systemName": "Studio Mac",
+      "account": "acct-1",
+      "devices": [
+        [
+          "id": "dev-phone",
+          "name": "Sam's iPhone",
+          "kind": "ios",
+          "platform": "iOS 26.1",
+          "model": "iPhone",
+          "addedAt": 1_700_000_000_000,
+          "lastConnectedAt": 1_700_000_100_000,
+          "account": "acct-1",
+        ],
+        [
+          "id": "dev-laptop",
+          "name": "Work Studio Mac",
+          "kind": "desktop",
+          "platform": "macOS 26.1",
+          "model": "MacBook Pro",
+          "addedAt": 1_700_000_000_000,
+          "lastConnectedAt": 1_700_000_050_000,
+          "account": "acct-1",
+        ],
+        [
+          "id": "dev-other-acct",
+          "name": "Guest Laptop",
+          "kind": "desktop",
+          "platform": "macOS 26.1",
+          "model": "MacBook Air",
+          "addedAt": 1_700_000_000_000,
+          "lastConnectedAt": nil,
+          "account": "acct-2",
+        ],
+      ],
+      "online": ["dev-phone"],
+      "direct": ["state": "listening", "port": 51760, "addresses": []],
+      "relay": [
+        "state": "on",
+        "relays": [
+          [
+            "id": "sh-1",
+            "url": "https://203.0.113.10:8443",
+            "name": "Shanghai",
+            "names": ["en": "Shanghai", "zh-CN": "上海"],
+            "rtt": 16,
+            "connection": ["state": "connected"],
+          ],
+          [
+            "id": "main",
+            "url": "https://relay.kettu.sh",
+            "rtt": 142.4,
+            "connection": ["state": "connected"],
+          ],
+        ],
+      ],
+    ]
+
+    let status = try payload.decode(as: RemoteAccessStatus.self)
+    guard case .on(let relays)? = status.relay else {
+      Issue.record("expected .on relay report")
+      return
+    }
+    #expect(relays.count == 2)
+    #expect(relays[0].id == "sh-1")
+    #expect(relays[0].rtt == 16)
+    #expect(relays[0].localizedName(for: "zh-CN") == "上海")
+    #expect(relays[0].localizedName(for: "en") == "Shanghai")
+    #expect(relays[1].rtt == 142)
+    #expect(relays[1].localizedName(for: "zh-CN") == nil)
+
+    // Only same-account offline devices (excluding current device) trigger the warning.
+    let offline = status.offlinePairedDevices(excluding: "dev-phone")
+    #expect(offline.map(\.id) == ["dev-laptop"])
+
+    let warnOfficial = RelayDisableWarning.evaluate(
+      target: .official, officialEnabled: true, ownEnabled: true, status: status, excluding: "dev-phone")
+    #expect(warnOfficial?.target == .official)
+    #expect(warnOfficial?.offlineDevices.map(\.name) == ["Work Studio Mac"])
+
+    let warnOwn = RelayDisableWarning.evaluate(
+      target: .own, officialEnabled: true, ownEnabled: true, status: status, excluding: "dev-phone")
+    #expect(warnOwn?.target == .own)
+    #expect(warnOwn?.offlineDevices.count == 1)
+
+    // No warning when only one relay is active.
+    #expect(
+      RelayDisableWarning.evaluate(
+        target: .official, officialEnabled: true, ownEnabled: false, status: status, excluding: "dev-phone") == nil)
+    #expect(
+      RelayDisableWarning.evaluate(
+        target: .own, officialEnabled: false, ownEnabled: true, status: status, excluding: "dev-phone") == nil)
+  }
+
+  @Test func sendsRemoteMeasureRelaysRPC() async throws {
+    let channel = FakeAdminChannel()
+    let client = HostClient(channel: channel)
+    try await client.measureRelays()
+    #expect(channel.calls.map(\.method) == ["remote.measureRelays"])
+  }
+
+  @Test func decodesHostComputerUseCapabilityAndSettings() throws {
+    let desktopDetails: JSONValue = [
+      "name": "Studio Mac",
+      "version": "0.1.35",
+      "system": "macOS 26.2 (arm64)",
+      "sharing": true,
+      "updates": true,
+      "remoteSwitch": true,
+      "remoteReset": true,
+      "computerUse": true,
+    ]
+    let daemonDetails: JSONValue = [
+      "name": "Build Box",
+      "version": "0.1.35",
+      "system": "Ubuntu 24.04 (x64)",
+      "sharing": false,
+      "updates": false,
+      "remoteSwitch": false,
+      "remoteReset": true,
+      "computerUse": false,
+    ]
+    let olderDetails: JSONValue = [
+      "name": "Old Mac",
+      "version": "0.1.30",
+      "system": "macOS 26.0 (arm64)",
+      "sharing": true,
+      "updates": true,
+      "remoteSwitch": true,
+      "remoteReset": true,
+    ]
+
+    #expect(ComputerUseSupport(details: nil) == .loading)
+    #expect(ComputerUseSupport(details: try desktopDetails.decode(as: HostDetails.self)) == .supported)
+    #expect(ComputerUseSupport(details: try daemonDetails.decode(as: HostDetails.self)) == .unsupported)
+    #expect(ComputerUseSupport(details: try olderDetails.decode(as: HostDetails.self)) == .older)
+
+    guard case .object(var withComputerUse) = settings else {
+      Issue.record("settings fixture is not an object")
+      return
+    }
+    let olderSettings = try settings.decode(as: HostSettings.self)
+    #expect(olderSettings.computerUse == nil)
+    #expect(olderSettings.effectiveComputerUse == .default)
+
+    withComputerUse["computerUse"] = [
+      "enabled": true,
+      "allowedApps": [
+        ["id": "com.apple.Notes", "name": "Notes"],
+        ["id": "com.apple.Notes", "name": "Duplicate"],
+        ["id": "", "name": "Invalid Empty ID"],
+        ["id": "com.apple.TextEdit", "name": "TextEdit"],
+      ],
+      "pauseOnUse": false,
+      "stopShortcut": "Control+Shift+Escape",
+    ]
+    let decodedInvalidShortcut = try JSONValue.object(withComputerUse).decode(as: HostSettings.self)
+    #expect(decodedInvalidShortcut.computerUse?.enabled == true)
+    #expect(decodedInvalidShortcut.computerUse?.pauseOnUse == false)
+    #expect(decodedInvalidShortcut.computerUse?.stopShortcut == "")
+    #expect(
+      decodedInvalidShortcut.computerUse?.allowedApps == [
+        HostSettings.ComputerUse.App(id: "com.apple.Notes", name: "Notes"),
+        HostSettings.ComputerUse.App(id: "com.apple.TextEdit", name: "TextEdit"),
+      ])
+
+    withComputerUse["computerUse"] = [
+      "enabled": true,
+      "allowedApps": [["id": "com.apple.Safari", "name": "Safari"]],
+      "pauseOnUse": true,
+      "stopShortcut": "Control+Alt+Command+K",
+    ]
+    guard
+      case .settingsChanged(let eventSettings) = HostAdminEvent(json: [
+        "type": "settings.changed",
+        "settings": .object(withComputerUse),
+      ])
+    else {
+      Issue.record("missing settings.changed event with computerUse")
+      return
+    }
+    #expect(eventSettings.effectiveComputerUse.enabled)
+    #expect(eventSettings.effectiveComputerUse.stopShortcut == "Control+Alt+Command+K")
+    #expect(eventSettings.effectiveComputerUse.allowedApps.map(\.id) == ["com.apple.Safari"])
+  }
+
+  @Test func requestsAndDecodesComputerStatusAcrossPlatforms() async throws {
+    let macPayload: JSONValue = [
+      "driver": true,
+      "accessibility": "granted",
+      "screenRecording": "not-determined",
+      "sessionType": nil,
+      "desktop": nil,
+    ]
+    let channel = RecordingChannel(["computer.status": macPayload])
+    let client = HostClient(channel: channel)
+    let macStatus = try await client.computerStatus()
+    #expect(channel.requests.map(\.method) == ["computer.status"])
+    #expect(channel.requests.map(\.params) == [.null])
+    #expect(macStatus.driver)
+    #expect(macStatus.accessibility == .granted)
+    #expect(macStatus.screenRecording == .notDetermined)
+    #expect(
+      ComputerUsePlatformDisplay.resolve(hostOS: .macOS, status: macStatus)
+        == .macOSPermissions(accessibility: .granted, screenRecording: .notDetermined))
+
+    // Unknown future permission and session values decode safely without throwing.
+    let futurePayload: JSONValue = [
+      "driver": false,
+      "accessibility": "future-state",
+      "screenRecording": "denied",
+      "sessionType": "mir",
+      "desktop": "CustomDE",
+    ]
+    let future = try futurePayload.decode(as: ComputerUseStatus.self)
+    #expect(!future.driver)
+    #expect(future.accessibility == .unknown)
+    #expect(future.screenRecording == .denied)
+    #expect(future.sessionType == .other("mir"))
+
+    // Windows host shows Windows section without macOS permissions.
+    let winStatus = ComputerUseStatus(driver: true)
+    #expect(ComputerUsePlatformDisplay.resolve(hostOS: .windows, status: winStatus) == .windows)
+    #expect(ComputerUsePlatformDisplay.resolve(hostOS: .windows, status: nil) == .windows)
+
+    // Linux desktop resolution covers X11, Wayland GNOME/KDE/other, and headless.
+    let x11 = ComputerUseStatus(driver: true, sessionType: .x11, desktop: "XFCE")
+    #expect(ComputerUsePlatformDisplay.resolve(hostOS: .linux, status: x11) == .linux(.x11(desktop: "XFCE")))
+
+    let gnome = ComputerUseStatus(driver: true, sessionType: .wayland, desktop: "ubuntu:GNOME")
+    #expect(
+      ComputerUsePlatformDisplay.resolve(hostOS: .linux, status: gnome)
+        == .linux(.waylandGNOME(desktop: "ubuntu:GNOME")))
+
+    let kde = ComputerUseStatus(driver: true, sessionType: .wayland, desktop: "KDE")
+    #expect(ComputerUsePlatformDisplay.resolve(hostOS: .linux, status: kde) == .linux(.waylandKDE(desktop: "KDE")))
+
+    let sway = ComputerUseStatus(driver: true, sessionType: .wayland, desktop: "Sway")
+    #expect(
+      ComputerUsePlatformDisplay.resolve(hostOS: .linux, status: sway) == .linux(.waylandOther(desktop: "Sway")))
+
+    let noDesktop = ComputerUseStatus(driver: true, sessionType: nil, desktop: nil)
+    #expect(ComputerUsePlatformDisplay.resolve(hostOS: .linux, status: noDesktop) == .linux(.none))
+
+    // Pending macOS status resolves to .none until computer.status arrives.
+    #expect(ComputerUsePlatformDisplay.resolve(hostOS: .macOS, status: nil) == .none)
+  }
+
+  @Test func validatesAndFormatsComputerUseStopShortcuts() {
+    #expect(ComputerUseShortcut.isValid(""))
+    #expect(ComputerUseShortcut.isValid("Control+Alt+Command+."))
+    #expect(ComputerUseShortcut.isValid("Control+Shift+F12"))
+    #expect(!ComputerUseShortcut.isValid("Command+."))
+    #expect(!ComputerUseShortcut.isValid("Control+Control+A"))
+    #expect(!ComputerUseShortcut.isValid("Control+Alt+Escape"))
+    #expect(!ComputerUseShortcut.isValid("Control+Alt+a"))
+    #expect(!ComputerUseShortcut.isValid("Control+Alt++"))
+
+    #expect(ComputerUseShortcut.keys(for: "", os: .macOS) == ["⌃", "⌥", "⌘", "."])
+    #expect(ComputerUseShortcut.displayText(for: "", os: .macOS) == "⌃⌥⌘.")
+    #expect(ComputerUseShortcut.keys(for: "", os: .windows) == ["Ctrl", "Alt", "Shift", "."])
+    #expect(ComputerUseShortcut.displayText(for: "", os: .linux) == "Ctrl+Alt+Shift+.")
+    #expect(ComputerUseShortcut.keys(for: "Control+Shift+K", os: .macOS) == ["⌃", "⇧", "K"])
+    #expect(ComputerUseShortcut.keys(for: "invalid", os: .macOS) == ["⌃", "⌥", "⌘", "."])
+  }
+}
+
+private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
+  struct Call {
+    let method: String
+    let params: JSONValue
+  }
+  private(set) var calls: [Call] = []
+
+  func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    calls.append(Call(method: method, params: params))
+    return .null
+  }
+
+  func messages() -> AsyncStream<ChannelMessage> {
+    AsyncStream { $0.finish() }
+  }
 }

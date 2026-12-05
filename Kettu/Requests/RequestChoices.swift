@@ -20,8 +20,10 @@ extension OpenRequest {
   /// The answers given in place, in the dock's order; none for the requests answered in a dock or
   /// card of their own (questions, plans, MCP forms, publishes and reports).
   func answers(_ answerer: RequestAnswerer) -> [RequestAnswer] {
-    func main(_ id: String, _ title: Text, _ action: @escaping () -> Void) -> RequestAnswer {
-      RequestAnswer(id: id, title: title, icon: .check, role: .main, action: action)
+    func main(
+      _ id: String, _ title: Text, icon: ImageResource = .check, _ action: @escaping () -> Void
+    ) -> RequestAnswer {
+      RequestAnswer(id: id, title: title, icon: icon, role: .main, action: action)
     }
     func decline(_ id: String, _ title: Text, _ action: @escaping () -> Void) -> RequestAnswer {
       RequestAnswer(id: id, title: title, icon: .close, role: .decline, tint: Palette.dangerStrong, action: action)
@@ -96,6 +98,18 @@ extension OpenRequest {
         main("confirm", act) { answerer.botChange(e.id, decision: .confirm, keepSessions: e.bot.keepSessions) },
         decline("decline", Text("Don’t")) { answerer.botChange(e.id, decision: .decline) },
       ]
+    case .routineChange(let e):
+      let confirm: (title: Text, icon: ImageResource) =
+        switch e.action {
+        case .create: (Text("Create"), .check)
+        case .update: (Text("Change"), .check)
+        case .delete: (Text("Delete"), .trash)
+        case .run: (Text("Run"), .play)
+        }
+      return [
+        main("confirm", confirm.title, icon: confirm.icon) { answerer.routineChange(e.id, decision: .confirm) },
+        decline("decline", Text("Don’t")) { answerer.routineChange(e.id, decision: .decline) },
+      ]
     case .projectHooks(let e):
       return [
         main("use", Text("Run")) { answerer.projectHooks(e.id, .use) },
@@ -151,6 +165,7 @@ extension OpenRequest {
     case .projectMcp(let e): e.whole ? .folder : .mcp
     case .mcpChange: .mcp
     case .botChange: .bot
+    case .routineChange: .routines
     case .projectHooks: .terminal
     case .memory: .brain
     case .control(let e):
@@ -222,6 +237,13 @@ extension OpenRequest {
       case .update: return Text("Update Bot \(bold(e.bot.name))")
       case .delete: return Text("Delete Bot \(bold(e.bot.name))")
       case .roleEdit: return Text("Update role for \(bold(e.bot.name))")
+      }
+    case .routineChange(let e):
+      switch e.action {
+      case .create: return Text("Create routine \(bold(e.routine.name))")
+      case .update: return Text("Change routine \(bold(e.routine.name))")
+      case .delete: return Text("Delete routine \(bold(e.routine.name))")
+      case .run: return Text("Run routine \(bold(e.routine.name))")
       }
     case .projectHooks(let e):
       return Text("Run \(bold(String(localized: "\(e.hooks.count) project hooks")))")

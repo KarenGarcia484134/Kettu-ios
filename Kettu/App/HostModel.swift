@@ -85,6 +85,8 @@ final class HostModel: Identifiable {
   /// The other clients that have a session this device watches in front, by session, as the host
   /// last said; the host's own window and other devices, never this one.
   private(set) var viewers: [String: [SessionViewer]] = [:]
+  /// Open desktop browser tabs reported to the host for watched sessions.
+  @ObservationIgnored let browserTabs = SessionBrowserTabs()
   @ObservationIgnored let screens: SessionScreens
   /// The app it belongs to, for what the other computers know, such as an account's newest limits.
   @ObservationIgnored weak var app: AppModel?
@@ -475,12 +477,19 @@ final class HostModel: Identifiable {
   /// The owner-hosted relay endpoint configured by this host, if any.
   private(set) var ownRelayEndpoint: OwnRelayEndpoint?
   /// Whether this host can also be reached over official Kettu relays.
-  private(set) var usesKettuRelay = true
+  private(set) var usesKettuRelay = false
+  /// Per-host relay route preference (`auto`, `own`, or `official`).
+  private(set) var relayRoutePreference: RelayRoutePreference = .auto
+  /// Direct LAN/VPN addresses last reported by this host.
+  private(set) var directAddresses: [DirectAddress] = []
+
+  /// Whether both an official Kettu relay and an owner-hosted relay are available for this host.
+  var isDualRelay: Bool { ownRelayEndpoint != nil && usesKettuRelay }
 
   /// Keeps which account the host belongs to, its relay id, and dual-relay endpoints from KnownHost.
   func remember(_ known: KnownHost) {
     if account != known.account {
-      // 主机切换账号时重置列表增量修订号，避免跨账号复用旧游标
+      // Reset delta sync cursor when the host switches accounts so cursors are never reused across accounts.
       if account != nil || known.account != nil {
         cache.resetSessionsRevision()
         hasLiveSessionSync = false
@@ -492,9 +501,47 @@ final class HostModel: Identifiable {
     let main = app?.account.services.relay ?? CloudServices.current.relay
     let endpoint = known.relay?.ownEndpoint(main: main)
     if ownRelayEndpoint != endpoint { ownRelayEndpoint = endpoint }
-    let official = !(known.relay?.isOwn(main: main) ?? false)
+    let official = known.relay?.usesOfficialRelay(main: main) ?? false
     if usesKettuRelay != official { usesKettuRelay = official }
+    if relayRoutePreference != known.relayRoutePreference { relayRoutePreference = known.relayRoutePreference }
+    if directAddresses != known.addresses { directAddresses = known.addresses }
     if info.ownRelay != endpoint?.url { info.ownRelay = endpoint?.url }
+  }
+
+  /// Updates this host's per-host relay route preference (`auto`, `own`, or `official`).
+  func setRelayRoutePreference(_ preference: RelayRoutePreference) {
+    guard let remote, relayRoutePreference != preference else { return }
+    relayRoutePreference = preference
+    Task { await remote.setRelayRoutePreference(preference) }
+  }
+
+  /// Localized display name for an official relay origin, never exposing raw official hostnames or IPs.
+  func officialRelayRegionName(for origin: String) -> String {
+    let main = app?.account.services.relay ?? CloudServices.current.relay
+    if let status = app?.account.regionStatus {
+      return status.name(origin, main: main)
+    }
+    if origin == main { return String(localized: "Main relay") }
+    if let region = Relay.region(of: origin, main: main) {
+      return String(localized: "Region \(region.uppercased())")
+    }
+    return String(localized: "Main relay")
+  }
+
+  /// Privacy-safe localized description of how this device currently reaches the host.
+  var reachLabel: String? {
+    let main = app?.account.services.relay ?? CloudServices.current.relay
+    switch reach {
+    case .direct(let address)?:
+      return String(localized: "Direct · \(address.host)")
+    case .relay(let origin, let region)? where RelayUse.isOwnReach(origin: origin, region: region, main: main):
+      return String(localized: "Own relay · \(OwnRelay.name(origin))")
+    case .relay(let origin, _)?:
+      let regionName = officialRelayRegionName(for: origin)
+      return String(localized: "Official relay · \(regionName)")
+    case .missed?, nil:
+      return nil
+    }
   }
 
   /// Whether the host belongs to another account than `signedIn`, so it is folded away.
@@ -570,6 +617,7 @@ final class HostModel: Identifiable {
     sessionModels.values.forEach { $0.cancelOpening() }
     daemonBackfillTask?.cancel()
     daemonBackfillTask = nil
+    browserTabs.clear()
     terminalFeed?.finish()
     deviceFeed?.finish()
     if let remote { Task { await remote.stop() } }
@@ -629,8 +677,40 @@ final class HostModel: Identifiable {
     saveLists()
   }
 
+  func project(_ path: String) -> Project? {
+    projects.first { $0.path == path }
+  }
+
+  func projectIcon(_ path: String) -> ProjectIcon? {
+    projects.first { $0.path == path }?.icon
+  }
+
   func projectName(_ path: String) -> String {
     projects.first { $0.path == path }?.name ?? (path as NSString).lastPathComponent
+  }
+
+  /// Updates a project's custom icon (or resets it to the default folder when `icon` is `nil`) on
+  /// the host and refreshes the local cache immediately.
+  @discardableResult
+  func updateProjectIcon(_ path: String, icon: ProjectIcon?) async throws -> Project {
+    let updated = try await client.updateProject(path, icon: .set(icon))
+    cache.upsert(project: updated)
+    publish()
+    saveLists()
+    return updated
+  }
+
+  /// Syncs `sessionId`'s reported desktop browser tabs once per connection if not already known.
+  func ensureBrowserTabs(for sessionId: String) async {
+    guard state.isConnected else { return }
+    await browserTabs.ensureLoaded(sessionId, using: client)
+  }
+
+  /// Fetches `sessionId`'s latest reported desktop browser tabs from the host.
+  @discardableResult
+  func refreshBrowserTabs(for sessionId: String) async -> [SessionBrowserTab] {
+    guard state.isConnected else { return [] }
+    return await browserTabs.load(sessionId, using: client)
   }
 
   /// A session's thread when this device already holds it, without reading it.
@@ -1022,6 +1102,7 @@ final class HostModel: Identifiable {
         reloadTask?.cancel()
         reloadTask = nil
         viewers = [:]
+        browserTabs.clear()
         daemonBackfillTask?.cancel()
         daemonBackfillTask = nil
       }
@@ -1039,8 +1120,19 @@ final class HostModel: Identifiable {
         removeUnusedAttachments()
         app?.pairingRequests.connected(self)
         if !resuming {
+          browserTabs.clear()
           client.invalidateArtifactLists()
           startReload()
+        } else {
+          let visible = screens.sessionIds
+          if !visible.isEmpty {
+            Task { [weak self] in
+              guard let self else { return }
+              for sessionId in visible {
+                await self.ensureBrowserTabs(for: sessionId)
+              }
+            }
+          }
         }
         maybeBackfillDaemonAccount()
         resuming = false
@@ -1074,6 +1166,7 @@ final class HostModel: Identifiable {
         hasLiveSessionSync = false
       }
       if reason.forgetsDevice {
+        browserTabs.clear()
         sessionModels.values.forEach { $0.forget(because: reason) }
         sessionModels = [:]
         cachedAt = nil
@@ -1114,6 +1207,7 @@ final class HostModel: Identifiable {
           app?.pairingRequests.receive(event, from: self)
         }
         if let (sessionId, list) = SessionViewer.event(json) { viewers[sessionId] = list.isEmpty ? nil : list }
+        browserTabs.handleEvent(json)
         if let state = GitHubStarState(event: json) { star = state }
         references.receive(json)
         load.receive(json)
@@ -1125,6 +1219,9 @@ final class HostModel: Identifiable {
         // A task's page reads its whole view from the event, of which the list keeps the summary.
         switch event {
         case .taskChanged, .taskRemoved: listeners.values.forEach { $0.yield(json) }
+        case .sessionRemoved(let sessionId, _):
+          viewers[sessionId] = nil
+          browserTabs.forget(sessionId)
         default: break
         }
       }

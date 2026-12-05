@@ -149,6 +149,16 @@ public struct HostCache: Sendable {
     }
   }
 
+  /// Inserts or replaces a single project entry in place without reordering existing items.
+  public mutating func upsert(project: Project) {
+    if let index = projects.firstIndex(where: { $0.path == project.path }) {
+      projects[index] = project
+    } else {
+      projects.append(project)
+    }
+    loaded = true
+  }
+
   /// Sessions read apart from the list, such as a task's steps, which the list leaves out.
   public mutating func add(sessions: [SessionSummary]) {
     for session in sessions { summaries[session.id] = session }

@@ -172,8 +172,10 @@ struct ComputerScope: View {
     .kettuGlass(in: Capsule(), interactive: true)
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .global)
-    } action: {
-      menu.anchor = $0
+    } action: { frame in
+      if GeometrySafety.rectChangedMeaningfully(from: menu.anchor, to: frame) {
+        menu.anchor = frame
+      }
     }
     .gesture(press)
     .onChange(of: pillGestureActive) { _, active in
@@ -234,10 +236,15 @@ struct ComputerScope: View {
 struct HostFilterChips: View {
   @Environment(AppModel.self) private var app
   @Namespace private var chips
-  @State private var chipFrames: [Int: CGRect] = [:]
+  /// Non-observed storage for chip frames read only during scrub gestures, avoiding layout feedback loops.
+  @State private var chipFrames = ChipFramesBox()
   @State private var scrubFrom: Int?
   /// Stays true a moment after a scrub so the chip under the lifted finger does not also fire.
   @State private var scrubbed = false
+
+  private final class ChipFramesBox {
+    var frames: [Int: CGRect] = [:]
+  }
 
   /// More chips than this scroll, and no longer scrub.
   private static let fitting = 4
@@ -259,11 +266,11 @@ struct HostFilterChips: View {
 
   private var row: some View {
     HStack(spacing: 4) {
-      chip(0, name: String(localized: "All"), signal: nil) {
+      chip(0, key: nil, name: String(localized: "All"), signal: nil) {
         Image(icon: .layers)
       }
       ForEach(Array(app.hosts.enumerated()), id: \.element.id) { index, host in
-        chip(index + 1, name: host.displayName, signal: host.signal) {
+        chip(index + 1, key: host.id, name: host.displayName, signal: host.signal) {
           HostIcon(host.info, size: 15, relativeTo: .subheadline)
         }
       }
@@ -272,17 +279,17 @@ struct HostFilterChips: View {
   }
 
   private func chip<Symbol: View>(
-    _ index: Int, name: String, signal: HostSignal?, @ViewBuilder symbol: () -> Symbol
+    _ index: Int, key: String?, name: String, signal: HostSignal?, @ViewBuilder symbol: () -> Symbol
   ) -> some View {
-    let key = order[index]
-    return HostChip(
+    HostChip(
       name: name, signal: signal, on: app.hostFilter == key, space: chips, lifted: scrubFrom != nil,
       action: { if !scrubbed { choose(key) } }, symbol: symbol
     )
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .named("chips"))
-    } action: {
-      chipFrames[index] = $0
+    } action: { frame in
+      guard GeometrySafety.isValidRect(frame) else { return }
+      chipFrames.frames[index] = frame
     }
   }
 
@@ -294,15 +301,17 @@ struct HostFilterChips: View {
     DragGesture(minimumDistance: 6, coordinateSpace: .named("chips"))
       .onChanged { drag in
         let order = order
+        guard !order.isEmpty else { return }
         if scrubFrom == nil {
           // Chips change width as the choice moves, so steps are counted from where the finger
           // went down, one collapsed chip's width each, instead of hit-testing the live frames.
           scrubFrom =
-            chipFrames.first { $0.value.insetBy(dx: -2, dy: -8).contains(drag.startLocation) }?.key
+            chipFrames.frames.first { $0.value.insetBy(dx: -2, dy: -8).contains(drag.startLocation) }?.key
             ?? order.firstIndex(of: app.hostFilter) ?? 0
           scrubbed = true
         }
-        let index = min(max((scrubFrom ?? 0) + Int((drag.translation.width / 42).rounded()), 0), order.count - 1)
+        let delta = drag.translation.width.isFinite ? Double(drag.translation.width) / 42.0 : 0
+        let index = GeometrySafety.safeInt(Double(scrubFrom ?? 0) + delta, in: 0...(order.count - 1))
         if order[index] != app.hostFilter { choose(order[index]) }
       }
       .onEnded { _ in

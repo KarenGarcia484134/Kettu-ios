@@ -76,8 +76,11 @@ final class BlockRenderer: NSObject, WKNavigationDelegate {
 
   /// The largest side a picture is drawn at, in points.
   private static let largest = CGFloat(BlockSnapshotSizing.largestPointSide)
+  private static let defaultViewportSide = CGFloat(BlockViewportSizing.defaultSide)
+  private static let offscreenOrigin = CGPoint(x: -largest - 100, y: 0)
   private static let loadTimeout: Duration = .seconds(10)
   private static let scriptTimeout: Duration = .seconds(15)
+  private static let viewportSyncTimeout: Duration = .seconds(3)
   private static let snapshotTimeout: Duration = .seconds(10)
 
   override init() {
@@ -214,6 +217,7 @@ final class BlockRenderer: NSObject, WKNavigationDelegate {
         }
       }
       working = false
+      shrinkWebViewToDefaultIfNeeded()
     }
   }
 
@@ -250,6 +254,7 @@ final class BlockRenderer: NSObject, WKNavigationDelegate {
     for victim in cache.trimMemory(keepingRecent: 8) {
       drawn[victim] = nil
     }
+    shrinkWebViewToDefaultIfNeeded()
   }
 
   private static func bytes(_ drawn: Drawn) -> Int {
@@ -259,7 +264,7 @@ final class BlockRenderer: NSObject, WKNavigationDelegate {
 
   private func drawWithRetry(_ key: Key) async -> DrawOutcome {
     for attempt in 0..<2 {
-      switch await drawOnce(key) {
+      switch await drawOnce(key, allowViewportFallback: attempt > 0) {
       case .rendered(let result):
         return .drawn(result)
       case .windowUnavailable:
@@ -276,11 +281,12 @@ final class BlockRenderer: NSObject, WKNavigationDelegate {
     return .drawn(.failed(message: "", start: 0))
   }
 
-  private func drawOnce(_ key: Key) async -> DrawAttempt {
+  private func drawOnce(_ key: Key, allowViewportFallback: Bool) async -> DrawAttempt {
     guard activeWindow() != nil else { return .windowUnavailable }
     guard let webView = await prepared() else {
       return activeWindow() == nil ? .windowUnavailable : .webViewFailure
     }
+    resetScrollState(of: webView)
     let script: String
     var arguments: [String: Any] = ["source": key.source]
     switch key.kind {
@@ -316,7 +322,18 @@ final class BlockRenderer: NSObject, WKNavigationDelegate {
       isMath: isMath
     )
     let size = CGSize(width: plan.pointWidth, height: plan.pointHeight)
-    webView.frame.size = CGSize(width: max(size.width, 320), height: max(size.height, 320))
+    let viewportMatched: Bool
+    do {
+      viewportMatched = try await synchronizeViewport(of: webView, for: size)
+    } catch {
+      return .webViewFailure
+    }
+    guard webView === self.webView, ready, webView.window != nil else {
+      return activeWindow() == nil ? .windowUnavailable : .webViewFailure
+    }
+    if !viewportMatched && !allowViewportFallback {
+      return .webViewFailure
+    }
     let configuration = WKSnapshotConfiguration()
     configuration.rect = CGRect(origin: .zero, size: size)
     configuration.snapshotWidth = NSNumber(value: plan.snapshotWidth)
@@ -331,6 +348,96 @@ final class BlockRenderer: NSObject, WKNavigationDelegate {
     }
     let baseline = response.baseline.map { CGFloat($0) } ?? size.height
     return .rendered(.image(image, size: size, baseline: baseline, title: response.title))
+  }
+
+  /// Resizes the off-screen WebView without implicit animations, flushes UIKit layout to WebKit,
+  /// and waits until WebContent reports the updated viewport bounds and completes paint frames.
+  private func synchronizeViewport(of webView: WKWebView, for contentSize: CGSize) async throws -> Bool {
+    let viewportPlan = BlockViewportSizing.plan(
+      currentWidth: Double(webView.frame.width),
+      currentHeight: Double(webView.frame.height),
+      contentWidth: Double(contentSize.width),
+      contentHeight: Double(contentSize.height)
+    )
+    let targetFrame = CGRect(
+      origin: Self.offscreenOrigin,
+      size: CGSize(width: viewportPlan.width, height: viewportPlan.height)
+    )
+    let originChanged =
+      abs(webView.frame.origin.x - targetFrame.origin.x) > 0.5
+      || abs(webView.frame.origin.y - targetFrame.origin.y) > 0.5
+    if viewportPlan.needsResize || originChanged {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      webView.frame = targetFrame
+      resetScrollState(of: webView)
+      webView.setNeedsLayout()
+      webView.layoutIfNeeded()
+      webView.scrollView.setNeedsLayout()
+      webView.scrollView.layoutIfNeeded()
+      CATransaction.commit()
+      CATransaction.flush()
+    } else {
+      resetScrollState(of: webView)
+    }
+    let minWidth = Double(ceil(contentSize.width))
+    let minHeight = Double(ceil(contentSize.height))
+    let matched = try await withTimeout(Self.viewportSyncTimeout) {
+      let answer = try await webView.callAsyncJavaScript(
+        "return await kettuWaitForPaint(minWidth, minHeight)",
+        arguments: ["minWidth": minWidth, "minHeight": minHeight],
+        contentWorld: .page
+      )
+      return (answer as? [String: Any])?["matched"] as? Bool ?? false
+    }
+    resetScrollState(of: webView)
+    return matched
+  }
+
+  private func resetScrollState(of webView: WKWebView) {
+    if abs(webView.pageZoom - 1) > 0.001 {
+      webView.pageZoom = 1
+    }
+    let scrollView = webView.scrollView
+    if scrollView.contentInset != .zero {
+      scrollView.contentInset = .zero
+    }
+    if scrollView.contentOffset != .zero {
+      scrollView.contentOffset = .zero
+    }
+    if scrollView.maximumZoomScale < 1 {
+      scrollView.maximumZoomScale = 1
+    }
+    if scrollView.minimumZoomScale > 1 {
+      scrollView.minimumZoomScale = 1
+    }
+    if abs(scrollView.zoomScale - 1) > 0.001 {
+      scrollView.zoomScale = 1
+    }
+    if abs(scrollView.minimumZoomScale - 1) > 0.001 {
+      scrollView.minimumZoomScale = 1
+    }
+    if abs(scrollView.maximumZoomScale - 1) > 0.001 {
+      scrollView.maximumZoomScale = 1
+    }
+  }
+
+  private func shrinkWebViewToDefaultIfNeeded() {
+    guard !working, inFlightKey == nil, let webView, ready else { return }
+    guard
+      webView.frame.width > Self.defaultViewportSide + 0.5
+        || webView.frame.height > Self.defaultViewportSide + 0.5
+    else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    webView.frame = CGRect(
+      origin: Self.offscreenOrigin,
+      size: CGSize(width: Self.defaultViewportSide, height: Self.defaultViewportSide)
+    )
+    resetScrollState(of: webView)
+    webView.setNeedsLayout()
+    webView.layoutIfNeeded()
+    CATransaction.commit()
   }
 
   private static func parseResponse(_ answer: Any?) -> ScriptResponse {
@@ -404,14 +511,22 @@ final class BlockRenderer: NSObject, WKNavigationDelegate {
     configuration.websiteDataStore = .nonPersistent()
     configuration.suppressesIncrementalRendering = true
     let view = WKWebView(
-      frame: CGRect(x: -Self.largest - 100, y: 0, width: 800, height: 800),
+      frame: CGRect(
+        origin: Self.offscreenOrigin,
+        size: CGSize(width: Self.defaultViewportSide, height: Self.defaultViewportSide)
+      ),
       configuration: configuration
     )
     view.isOpaque = false
     view.backgroundColor = .clear
+    view.pageZoom = 1
     view.scrollView.backgroundColor = .clear
     // In the window the page would start under the safe area's inset, out of the snapshot's rect.
     view.scrollView.contentInsetAdjustmentBehavior = .never
+    view.scrollView.isScrollEnabled = false
+    view.scrollView.bounces = false
+    view.scrollView.bouncesZoom = false
+    resetScrollState(of: view)
     view.isUserInteractionEnabled = false
     view.accessibilityElementsHidden = true
     view.navigationDelegate = self
@@ -423,7 +538,8 @@ final class BlockRenderer: NSObject, WKNavigationDelegate {
       return nil
     }
     // Kept off the screen whatever the frame's size.
-    view.frame.origin = CGPoint(x: -Self.largest - 100, y: 0)
+    view.frame.origin = Self.offscreenOrigin
+    resetScrollState(of: view)
     return view
   }
 

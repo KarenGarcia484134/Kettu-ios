@@ -185,6 +185,52 @@ private func session(origin: String, task: JSONValue? = nil) -> JSONValue {
     ]).decode()
     #expect(entry.source == .agent && entry.approval == .pending && !entry.usable)
     #expect(entry.origin == .agent(sessionId: "s-1", agentId: "claude-code"))
+    #expect(entry.approvedAt == nil && entry.changedAt == nil)
+  }
+
+  @Test func readsChangedWorkflowApprovalSnapshotAndTimestamps() throws {
+    let entryJson: JSONValue = [
+      "id": "release", "source": "github", "workflow": workflow, "name": "Release", "problems": [],
+      "approval": "changed", "hash": "new-hash",
+      "origin": ["kind": "github", "url": "https://github.com/acme/workflows/blob/main/release.yaml"],
+      "file": "/Users/me/.kettu/workflows/release.yaml", "addedAt": 10, "approvedAt": 100, "changedAt": 250,
+      "pins": [:],
+    ]
+    let full: WorkflowFile = try JSONValue.object([
+      "entry": entryJson,
+      "text": "format: 1\nname: Release v2\n",
+      "approved": [
+        "hash": "old-hash",
+        "text": "format: 1\nname: Release\n",
+        "workflow": workflow,
+        "approvedAt": 100,
+        "changedAt": 250,
+      ],
+    ]).decode()
+    #expect(full.entry.approval == .changed && full.entry.approvedAt == 100 && full.entry.changedAt == 250)
+    #expect(full.text == "format: 1\nname: Release v2\n")
+    #expect(full.approved?.hash == "old-hash")
+    #expect(full.approved?.text == "format: 1\nname: Release\n")
+    #expect(full.approved?.workflow?.name == "Feature development")
+    #expect(full.approved?.approvedAt == 100 && full.approved?.changedAt == 250)
+
+    // A legacy approval record has no saved copy or approval time, and an older host omits `approved` altogether.
+    let legacy: WorkflowFile = try JSONValue.object([
+      "entry": entryJson,
+      "text": "format: 1\n",
+      "approved": [
+        "hash": "old-hash",
+        "text": nil,
+        "workflow": nil,
+        "approvedAt": nil,
+        "changedAt": 250,
+      ],
+    ]).decode()
+    #expect(legacy.approved?.hash == "old-hash" && legacy.approved?.text == nil && legacy.approved?.workflow == nil)
+    #expect(legacy.approved?.approvedAt == nil && legacy.approved?.changedAt == 250)
+
+    let olderHost: WorkflowFile = try JSONValue.object(["entry": entryJson, "text": "format: 1\n"]).decode()
+    #expect(olderHost.approved == nil && olderHost.text == "format: 1\n")
   }
 
   @Test func readsTheChecksOfAReportCard() throws {
@@ -276,5 +322,31 @@ private func session(origin: String, task: JSONValue? = nil) -> JSONValue {
     let channel = RecordingChannel(["tasks.review": taskView()])
     _ = try await HostClient(channel: channel).reviewRound(taskId: "t-1", roundId: "r1", approve: true, note: nil)
     #expect(channel.requests[0].params == ["taskId": "t-1", "roundId": "r1", "approve": true])
+  }
+
+  @Test func readsAWorkflowWithItsApprovedSnapshot() async throws {
+    let channel = RecordingChannel([
+      "workflows.read": [
+        "entry": [
+          "id": "release", "source": "user", "workflow": workflow, "name": "Release", "problems": [],
+          "approval": "changed", "hash": "new-hash", "origin": nil,
+          "file": "/Users/me/.kettu/workflows/release.yaml", "addedAt": 10, "approvedAt": 100, "changedAt": 200,
+          "pins": [:],
+        ],
+        "text": "format: 1\nname: Release v2\n",
+        "approved": [
+          "hash": "old-hash",
+          "text": "format: 1\nname: Release\n",
+          "workflow": nil,
+          "approvedAt": 100,
+          "changedAt": 200,
+        ],
+      ]
+    ])
+    let file = try await HostClient(channel: channel).workflow("release")
+    #expect(channel.requests.first?.method == "workflows.read")
+    #expect(channel.requests.first?.params == ["workflowId": "release"])
+    #expect(file.entry.approvedAt == 100 && file.entry.changedAt == 200)
+    #expect(file.approved?.hash == "old-hash" && file.approved?.text == "format: 1\nname: Release\n")
   }
 }

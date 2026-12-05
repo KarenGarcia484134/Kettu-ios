@@ -69,10 +69,25 @@ struct OverviewStateHeader: View {
 struct OverviewProjectHeader: View {
   let name: String
   let rows: [OverviewRow]
+  var icon: ProjectIcon? = nil
+  var scratch = false
 
   var body: some View {
     HStack(spacing: 10) {
-      Image(icon: .folder).font(Typography.icon(13)).foregroundStyle(.tertiary)
+      if scratch {
+        Image(icon: .dashed).font(Typography.icon(13)).foregroundStyle(.tertiary)
+      } else if let icon {
+        ProjectIconMark(
+          icon: icon,
+          size: 13,
+          fallback: .line(Palette.ink3),
+          defaultIconTint: Palette.ink3,
+          relativeTo: .footnote
+        )
+        .fixedSize()
+      } else {
+        Image(icon: .folder).font(Typography.icon(13)).foregroundStyle(.tertiary)
+      }
       Text(verbatim: name).foregroundStyle(.secondary).lineLimit(1)
         .accessibilityAddTraits(.isHeader)
       Spacer(minLength: 0)

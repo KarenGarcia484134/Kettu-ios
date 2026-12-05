@@ -1,19 +1,48 @@
 import KettuKit
 import SwiftUI
 
-/// Computers: those online and those not, each with its system and version, how it is reached and
-/// what runs there, then adding one and how many devices the account uses.
+/// Computers: paired computers with clean route badges, followed directly by same-account
+/// discovery with 1-click connect, pending approval banner when collapsed, and manual pairing.
 struct HostsView: View {
   @Environment(AppModel.self) private var app
   @State private var showFleetUpdates = false
+  /// Other computers on the signed-in account; nil until loaded.
+  @State private var accountComputers: [AccountComputer]?
+  @State private var discoveryRelay: AccountHosts?
+  @State private var discoveryLoading = false
+  @State private var discoveryFailed = false
+  @State private var pairingHost: AccountHost?
+  @State private var groupPairing: GroupPairingModel?
+  @State private var pairingAlert: AccountPairingAlert?
 
   /// Reached or on its way; one that cannot be reached is listed with the offline ones.
   private var online: [HostModel] { app.hosts.filter { $0.signal != .offline && $0.signal != .failed } }
   private var others: [HostModel] { app.hosts.filter { $0.signal == .offline || $0.signal == .failed } }
 
+  /// Same-account computers not already paired on this device.
+  private var otherAccountComputers: [AccountComputer] {
+    (accountComputers ?? []).filter {
+      if case .added = $0.state { return false }
+      return true
+    }
+  }
+
+  private var connectableOtherComputers: [AccountHost] {
+    otherAccountComputers.compactMap(\.host)
+  }
+
+  private var discoveryRefreshKey: String {
+    "\(app.account.isSignedIn):\(app.account.relayOn):\(app.hosts.count)"
+  }
+
   var body: some View {
     let fleetSummary = app.fleetUpdates.summary(for: app.hosts)
     Form {
+      if !app.pairingRequests.dismissedCards.isEmpty {
+        Section {
+          PendingPairingBanner().formBareRow()
+        }
+      }
       if !app.hosts.isEmpty && (fleetSummary.overallPhase != .idle || !fleetSummary.primaryHosts.isEmpty) {
         Section {
           FleetUpdateBanner(
@@ -39,6 +68,9 @@ struct HostsView: View {
         } header: {
           CountedHeader(title: Text("Offline"), count: others.count)
         }
+      }
+      if app.account.isSignedIn {
+        accountDiscoverySection
       }
       let folded = app.otherAccountHosts
       if !folded.isEmpty {
@@ -75,6 +107,9 @@ struct HostsView: View {
       }
     }
     .formPage(Text("Computers"), density: .compact)
+    .refreshable {
+      await readAccountComputers()
+    }
     .toolbar {
       if !online.isEmpty {
         ToolbarItem(placement: .topBarTrailing) {
@@ -100,9 +135,123 @@ struct HostsView: View {
     .sheet(isPresented: $showFleetUpdates) {
       FleetUpdateSheet()
     }
+    .sheet(item: $pairingHost, onDismiss: { Task { await readAccountComputers() } }) { host in
+      AccountPairSheet(host: host) { failure in
+        if let failure { pairingAlert = AccountPairingAlert(name: host.name, failure: failure) }
+      }
+      .presentationDetents([.height(420)])
+      .presentationDragIndicator(.visible)
+      .presentationBackground(Palette.card)
+    }
+    .sheet(item: $groupPairing, onDismiss: { Task { await readAccountComputers() } }) { model in
+      GroupPairSheet(model: model)
+    }
+    .accountPairingAlert($pairingAlert) { alert in
+      Task {
+        await readAccountComputers()
+        pairingHost = connectableOtherComputers.first { $0.name == alert.name }
+      }
+    }
     .task {
       app.fleetUpdates.bind(hosts: app.hosts)
     }
+    .task(id: discoveryRefreshKey) {
+      await readAccountComputers()
+    }
+  }
+
+  @ViewBuilder private var accountDiscoverySection: some View {
+    Section {
+      if accountComputers != nil {
+        ForEach(otherAccountComputers) { computer in
+          AccountComputerRow(
+            computer: computer,
+            waiting: false,
+            connect: { pairingHost = computer.host },
+            answer: {}
+          )
+        }
+        if otherAccountComputers.isEmpty {
+          discoveryEmpty.foregroundStyle(Palette.ink3)
+        }
+        if connectableOtherComputers.count >= 2 {
+          Button {
+            groupPairing = GroupPairingModel(hosts: connectableOtherComputers, app: app)
+          } label: {
+            Label("Connect all \(connectableOtherComputers.count) with one code", image: .link)
+          }
+          .labelStyle(TintedLabelStyle())
+          .fontWeight(.medium)
+        }
+      } else if discoveryFailed {
+        HStack {
+          Text("Couldn't load your computers.").foregroundStyle(Palette.ink3)
+          Spacer()
+          Button("Try again") { Task { await readAccountComputers() } }.buttonStyle(.secondary(.small))
+        }
+      } else {
+        HStack(spacing: 10) {
+          DotMatrix(phase: .fetch, size: 14, tint: Palette.ink3)
+          Text("Looking for your computers…").foregroundStyle(Palette.ink3)
+        }
+        .font(Typography.scaled(14.5, relativeTo: .subheadline))
+      }
+    } header: {
+      HStack {
+        CountedHeader(title: Text("Other computers on your account"), count: otherAccountComputers.count)
+        Spacer()
+        Button {
+          Task { await readAccountComputers() }
+        } label: {
+          HStack(spacing: 5) {
+            if discoveryLoading {
+              DotMatrix(phase: .fetch, size: 12, tint: Palette.ink3)
+            } else {
+              Image(icon: .refresh).font(Typography.icon(14))
+            }
+            Text("Refresh")
+          }
+          .font(Typography.facts)
+          .foregroundStyle(Palette.ink3)
+        }
+        .buttonStyle(.plain)
+        .disabled(discoveryLoading)
+        .accessibilityLabel("Refresh")
+      }
+    } footer: {
+      FormFootnoteMark {
+        Text(
+          "Connecting shows a 6-digit code on both devices. Confirm it on that computer or on another paired device."
+        )
+      }
+    }
+  }
+
+  @ViewBuilder private var discoveryEmpty: some View {
+    if !app.account.relayOn {
+      Text("Turn on the official Kettu relay in Connection settings to find other computers on your account.")
+    } else if discoveryRelay == .unavailable {
+      Text("Your other computers show up here once the relay answers.")
+    } else {
+      Text("No other computers on your account yet.")
+    }
+  }
+
+  private func readAccountComputers() async {
+    guard app.account.isSignedIn else {
+      accountComputers = nil
+      discoveryRelay = nil
+      return
+    }
+    discoveryLoading = true
+    discoveryFailed = false
+    defer { discoveryLoading = false }
+    guard let read = await app.accountComputers() else {
+      if accountComputers == nil { discoveryFailed = true }
+      return
+    }
+    accountComputers = read.rows
+    discoveryRelay = read.relay
   }
 
   private func row(_ host: HostModel) -> some View {
@@ -114,10 +263,11 @@ struct HostsView: View {
   }
 }
 
-/// One computer in the list: its system's tile, its name with an update waiting, its system and
-/// Kettu, how it is reached, what runs there, and its CPU and memory.
+/// One computer in the list: its system's tile, its name with route and update badges, its system
+/// and Kettu version, how it is reached, what runs there, and its CPU and memory.
 private struct ComputerRow: View {
   let host: HostModel
+  @Environment(AppModel.self) private var app
 
   var body: some View {
     let signal = host.signal
@@ -126,14 +276,18 @@ private struct ComputerRow: View {
       MarkTile(size: .regular) { HostIcon(host.info, size: 20) }
         .opacity(away ? 0.45 : 1)
       VStack(alignment: .leading, spacing: 0) {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
           Text(verbatim: host.displayName)
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             .font(Typography.scaled(16.5, .medium, relativeTo: .callout))
             .foregroundStyle(away ? Palette.faint : Palette.ink)
             .lineLimit(1)
           Spacer(minLength: 0)
-          if let badge = host.updateBadge { Pill(badge.title, tone: badge.tone) }
+          if let badge = host.updateBadge {
+            Pill(badge.title, tone: badge.tone)
+          } else if let routePill {
+            Pill(routePill.title, tone: routePill.tone)
+          }
         }
         if let about = host.systemLine {
           Text(verbatim: about).font(Typography.facts).foregroundStyle(away ? Palette.faint : Palette.ink3)
@@ -163,6 +317,30 @@ private struct ComputerRow: View {
     }
     .padding(.vertical, 4)
     .accessibilityElement(children: .combine)
+  }
+
+  /// Compact route pill shown beside the host name when connected, never leaking official hostnames.
+  private var routePill: (title: Text, tone: Tone)? {
+    guard host.signal == .online else { return nil }
+    let main = app.account.services.relay
+    let regions = app.account.regionStatus
+    switch host.reach {
+    case .direct?:
+      return (Text("Direct"), .ok)
+    case .relay(let origin, let region)? where RelayUse.isOwnReach(origin: origin, region: region, main: main):
+      if let rtt = regions.ownRoundTrip(origin) {
+        return (Text("Own · \(rtt)"), .blue)
+      }
+      return (Text("Own relay"), .blue)
+    case .relay(let origin, _)?:
+      let name = regions.name(origin, main: main)
+      if let rtt = regions.roundTrip(origin) {
+        return (Text(verbatim: "\(name) · \(rtt)"), .neutral)
+      }
+      return (Text(verbatim: name), .neutral)
+    default:
+      return nil
+    }
   }
 
   /// "2 running · 1 needs you · 6 projects", or what this device saved of an offline one.
@@ -202,15 +380,15 @@ extension HostModel {
     return Text("Offline")
   }
 
-  /// How this device reaches the host now, for a row's end.
+  /// How this device reaches the host now, for a row's end; never exposes official relay hostnames.
   var route: (icon: ImageResource, name: Text)? {
-    let main = CloudServices.current.relay
+    let main = app?.account.services.relay ?? CloudServices.current.relay
     switch reach {
-    case .direct: return (.swap, Text("LAN"))
+    case .direct: return (.swap, Text("Direct"))
     case .relay(let origin, let region) where RelayUse.isOwnReach(origin: origin, region: region, main: main):
-      return (.relay, Text(verbatim: OwnRelay.name(origin)))
-    case .relay(_, let region?): return (.relay, Text("Relay · \(region)"))
-    case .relay(_, nil): return (.relay, Text("Relay"))
+      return (.relay, Text("Own relay"))
+    case .relay(let origin, _):
+      return (.relay, Text("Official relay · \(officialRelayRegionName(for: origin))"))
     default: return nil
     }
   }
@@ -222,16 +400,24 @@ extension HostModel {
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 
-  /// The list's connection line: "LAN · 192.168.1.20", "Kettu relay · hk", "Offline ·
-  /// yesterday, 18:20", or what the connection is doing.
+  /// The list's connection line: "Direct (LAN)", "Official relay · Shanghai", "Own relay · Dual relay",
+  /// "Offline · yesterday, 18:20", or what the connection is doing.
   func listConnection(at now: Date) -> String {
     if !state.isConnected && isRestartingForUpdate {
       return String(localized: "Restarting to install update…")
     }
     switch signal {
     case .online:
-      if case .direct(let address)? = reach { return String(localized: "LAN · \(address.host)") }
-      return homeConnection
+      let base: String
+      if case .direct? = reach {
+        base = String(localized: "Direct (LAN)")
+      } else {
+        base = homeConnection
+      }
+      if isDualRelay {
+        return "\(base) · \(String(localized: "Dual relay"))"
+      }
+      return base
     case .offline:
       let since: Date? = if case .hostOffline(let date?) = state { date } else { cachedAt }
       guard let since else { return String(localized: "Offline") }
@@ -331,7 +517,11 @@ struct AddComputerPage: View {
               Button("Try again") { Task { await readComputers() } }.buttonStyle(.secondary(.small))
             }
           } else {
-            FormLoadingRow()
+            HStack(spacing: 10) {
+              DotMatrix(phase: .fetch, size: 14, tint: Palette.ink3)
+              Text("Looking for your computers…").foregroundStyle(Palette.ink3)
+            }
+            .font(Typography.scaled(14.5, relativeTo: .subheadline))
           }
         } header: {
           HStack {

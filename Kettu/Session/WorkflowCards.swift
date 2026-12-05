@@ -462,6 +462,13 @@ struct WorkflowCreatedCard: View {
             note: entry.approval == .changed
               ? Text("It changed since you approved it; approve it again to use it.")
               : Text("It can't start a task until you approve it."))
+          if entry.approval == .changed, entry.approvedAt != nil || entry.changedAt != nil {
+            WorkflowChangedTimes(approvedAt: entry.approvedAt, changedAt: entry.changedAt)
+              .threadFont(12.5, relativeTo: .caption)
+              .foregroundStyle(.secondary)
+              .padding(.leading, 29)
+              .padding(.top, -6)
+          }
           steps(workflow)
           ForEach(Array(workflow.backArrows.enumerated()), id: \.offset) { _, arrow in
             HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -479,10 +486,13 @@ struct WorkflowCreatedCard: View {
               Text(verbatim: WorkflowFiles.shortPath(file)).font(Typography.mono(12.5)).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.head)
               Spacer(minLength: 6)
-              Button("View file") { viewingFile = true }
-                .threadFont(13.5, .medium, relativeTo: .footnote)
-                .foregroundStyle(Palette.control)
-                .buttonStyle(.plain)
+              Button(entry.approval == .changed ? LocalizedStringKey("View changes") : LocalizedStringKey("View file"))
+              {
+                viewingFile = true
+              }
+              .threadFont(13.5, .medium, relativeTo: .footnote)
+              .foregroundStyle(Palette.control)
+              .buttonStyle(.plain)
             }
           }
         }

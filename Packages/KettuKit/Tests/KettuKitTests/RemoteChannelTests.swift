@@ -286,7 +286,16 @@ actor TestHost {
       "terminal": .bool(terminal), "addresses": addresses,
     ]
     if let relay {
-      welcome["relay"] = ["id": .string(relay.id), "urls": .array(relay.urls.map(JSONValue.string))]
+      var relayObject: JSONObject = [
+        "id": .string(relay.id), "urls": .array(relay.urls.map(JSONValue.string)),
+      ]
+      if let pin = relay.pin { relayObject["pin"] = .string(pin) }
+      if let own = relay.own {
+        var ownObject: JSONObject = ["url": .string(own.url)]
+        if let ownPin = own.pin { ownObject["pin"] = .string(ownPin) }
+        relayObject["own"] = .object(ownObject)
+      }
+      welcome["relay"] = .object(relayObject)
     }
     if let account { welcome["account"] = .string(account) }
     if version >= 2 { welcome["resume"] = .string(sessions[device]!.token) }

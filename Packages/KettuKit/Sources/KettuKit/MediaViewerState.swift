@@ -108,6 +108,50 @@ public enum MediaViewerOrder {
     }
   }
 
+  /// Clamps a symmetric window around `center` to valid indices in `0..<count`.
+  public static func windowRange(count: Int, center: Int, radius: Int) -> ClosedRange<Int>? {
+    guard count > 0 else { return nil }
+    let pivot = min(max(center, 0), count - 1)
+    let span = max(0, radius)
+    let lower = max(0, pivot - span)
+    let upper = min(count - 1, pivot + span)
+    return lower...upper
+  }
+
+  /// Resolves the active page identifier and index after the visible list changes, keeping `current`
+  /// anchored to its new slot whenever it remains in the list.
+  public static func reconcileSelection<Item, ID: Hashable>(
+    in items: [Item],
+    id: (Item) -> ID,
+    current: ID?,
+    initial: ID?
+  ) -> (id: ID, index: Int)? {
+    guard !items.isEmpty else { return nil }
+    if let current, let index = items.firstIndex(where: { id($0) == current }) {
+      return (current, index)
+    }
+    if let initial, let index = items.firstIndex(where: { id($0) == initial }) {
+      return (initial, index)
+    }
+    return (id(items[0]), 0)
+  }
+
+  /// Decides whether an off-screen neighbor page should be preloaded eagerly.
+  /// Unprobed session-file mentions wait until availability probing confirms them (or completes),
+  /// avoiding full-file downloads for phantom text mentions while the list is still settling.
+  public static func shouldPreloadNeighbor(
+    isSessionFile: Bool,
+    cachedAvailability: MediaAvailability?,
+    probeFinished: Bool
+  ) -> Bool {
+    guard isSessionFile else { return true }
+    switch cachedAvailability {
+    case .available: return true
+    case .gone: return false
+    case .unknown, nil: return probeFinished
+    }
+  }
+
   /// 按距离当前页由近及远（+1, -1, +2, -2, ...）排布后台探测顺序，确保相邻幽灵项在滑到前即被滤除。
   public static func probeOrder<Item>(in items: [Item], around center: Int) -> [Item] {
     guard !items.isEmpty else { return [] }

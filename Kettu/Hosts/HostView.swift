@@ -28,6 +28,7 @@ private struct HostPageContent: View {
   @State private var routines: [Routine]?
   @State private var failure: String?
   @State private var openingFolder = false
+  @State private var iconPickerProject: Project?
   /// Each project folder's repository as read once, for its row's branch.
   @State private var folders: [String: GitStatus] = [:]
 
@@ -77,6 +78,9 @@ private struct HostPageContent: View {
         }
       }
     }
+    .sheet(item: $iconPickerProject) { project in
+      ProjectIconPickerSheet(host: host, project: project)
+    }
     .alert(Text("Remove \(host.displayName) from this \(model)?"), isPresented: $confirmRemove) {
       Button("Cancel", role: .cancel) {}
       Button("Remove", role: .destructive) { remove() }
@@ -120,7 +124,7 @@ private struct HostPageContent: View {
     }
   }
 
-  /// "● Online · local network", or "○ Offline · last seen yesterday, 18:20".
+  /// "● Online · Direct (LAN)", "● Online · Official relay · Shanghai", or "○ Offline · last seen yesterday, 18:20".
   private var stateLine: Text {
     let signal = host.signal
     let main = app.account.services.relay
@@ -131,11 +135,12 @@ private struct HostPageContent: View {
       switch signal {
       case .online:
         switch host.reach {
-        case .direct?: String(localized: "Online · LAN")
+        case .direct?: String(localized: "Online · Direct (LAN)")
         case .relay(let origin, let region)? where RelayUse.isOwnReach(origin: origin, region: region, main: main):
-          String(localized: "Online · through \(OwnRelay.name(origin))")
-        case .relay(_, let region?)?: String(localized: "Online · Kettu relay, \(region)")
-        default: String(localized: "Online · Kettu relay")
+          String(localized: "Online · Own relay · \(OwnRelay.name(origin))")
+        case .relay(let origin, _)?:
+          String(localized: "Online · Official relay · \(app.account.regionStatus.name(origin, main: main))")
+        default: String(localized: "Online · Official relay")
         }
       case .offline:
         host.signalDetail().map { String(localized: "Offline · \($0)") } ?? String(localized: "Offline")
@@ -174,38 +179,99 @@ private struct HostPageContent: View {
         .formBareRow()
       }
     }
+    if online && isOwner {
+      HostDiagnosticsBanners(host: host) { failure = $0 }
+    }
     load
     agents
     projects
     manage
-    ownRelayConnection
+    relayPreferenceSection
+    connectionSection
     if host.remote != nil { thisDevice(enabled: true) }
   }
 
-  /// For a computer configured with an owner-run relay: shows the route details and account need.
-  @ViewBuilder private var ownRelayConnection: some View {
-    if let name = host.ownRelayName {
+  /// Per-host 3-way relay route preference shown for dual-relay hosts (`auto`, `own`, `official`).
+  @ViewBuilder private var relayPreferenceSection: some View {
+    if host.isDualRelay {
       Section {
-        LabeledContent {
-          EmptyView()
-        } label: {
-          VStack(alignment: .leading, spacing: 1) {
-            Text("Route")
-            if host.usesKettuRelay {
-              Text("Kettu relay and \(name)").font(Typography.facts).foregroundStyle(Palette.ink3)
-            } else {
-              Text("Its own relay, \(name)").font(Typography.facts).foregroundStyle(Palette.ink3)
+        VStack(alignment: .leading, spacing: 10) {
+          Segmented(
+            selection: Binding(
+              get: { host.relayRoutePreference },
+              set: { host.setRelayRoutePreference($0) }
+            ),
+            options: RelayRoutePreference.allCases,
+            large: true
+          ) { option in
+            switch option {
+            case .auto: Text("Auto")
+            case .own: Text("Prefer own")
+            case .official: Text("Official only")
             }
           }
+          .accessibilityLabel(Text("Relay route preference"))
+
+          relayPreferenceDescription
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        if !host.usesKettuRelay {
+        .padding(.vertical, 2)
+      } header: {
+        Text("Relay route preference")
+      }
+    }
+  }
+
+  private var relayPreferenceDescription: Text {
+    switch host.relayRoutePreference {
+    case .auto:
+      Text("Direct LAN comes first; otherwise picks the fastest path between official and own relay.")
+    case .own:
+      Text("Prefers \(host.displayName)'s own relay and falls back to the official relay if unavailable.")
+    case .official:
+      Text(
+        "Uses only the official Kettu relay, skipping the own relay and following your global official region preference."
+      )
+    }
+  }
+
+  /// Connection details for a remote host: active route (localized region only, never raw official
+  /// hostnames or IPs), available paths, direct address, and account note for own-relay-only hosts.
+  @ViewBuilder private var connectionSection: some View {
+    if host.remote != nil || host.ownRelayName != nil {
+      Section {
+        LabeledContent {
+          Text(verbatim: currentRouteDetail)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        } label: {
+          Text("Current route")
+        }
+        LabeledContent {
+          Text(verbatim: availablePathsDetail)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        } label: {
+          Text("Available paths")
+        }
+        if let directAddress = shownDirectAddress {
           LabeledContent {
-            EmptyView()
+            Text(verbatim: "\(directAddress.host):\(directAddress.port)")
+              .font(Typography.mono(13.5, relativeTo: .subheadline))
+              .foregroundStyle(Palette.ink2)
+              .lineLimit(1)
+              .textSelection(.enabled)
           } label: {
-            VStack(alignment: .leading, spacing: 1) {
-              Text("Kettu account")
-              Text("Not needed for this computer").font(Typography.facts).foregroundStyle(Palette.ink3)
-            }
+            Text("Direct address")
+          }
+        }
+        if host.ownRelayName != nil && !host.usesKettuRelay {
+          LabeledContent {
+            Text("Not needed")
+          } label: {
+            Text("Kettu account")
           }
         }
       } header: {
@@ -216,6 +282,51 @@ private struct HostPageContent: View {
         }
       }
     }
+  }
+
+  private var currentRouteDetail: String {
+    let main = app.account.services.relay
+    let regions = app.account.regionStatus
+    guard host.state.isConnected else { return host.statusLabel }
+    switch host.reach {
+    case .direct?:
+      return String(localized: "Direct (LAN)")
+    case .relay(let origin, let region)? where RelayUse.isOwnReach(origin: origin, region: region, main: main):
+      if let rtt = regions.ownRoundTrip(origin) {
+        return String(localized: "Own relay · \(rtt)")
+      }
+      return String(localized: "Own relay · \(OwnRelay.name(origin))")
+    case .relay(let origin, _)?:
+      let regionName = regions.name(origin, main: main)
+      if let rtt = regions.roundTrip(origin) {
+        return String(localized: "Official relay · \(regionName) (\(rtt))")
+      }
+      return String(localized: "Official relay · \(regionName)")
+    default:
+      return String(localized: "Online")
+    }
+  }
+
+  private var availablePathsDetail: String {
+    if host.isDualRelay {
+      return host.ownRelayEndpoint?.pin != nil
+        ? String(localized: "Official relay + Own relay (pinned)")
+        : String(localized: "Official relay + Own relay")
+    }
+    if let own = host.ownRelayName {
+      return host.ownRelayEndpoint?.pin != nil
+        ? String(localized: "Own relay · \(own) (pinned)")
+        : String(localized: "Own relay · \(own)")
+    }
+    if host.usesKettuRelay {
+      return String(localized: "Official Kettu relay")
+    }
+    return String(localized: "Direct (LAN / VPN)")
+  }
+
+  private var shownDirectAddress: DirectAddress? {
+    if case .direct(let address)? = host.reach { return address }
+    return host.directAddresses.first
   }
 
   @ViewBuilder private func thisDevice(enabled: Bool) -> some View {
@@ -303,6 +414,14 @@ private struct HostPageContent: View {
             branch: folders[project.path].map { $0.repo != nil ? $0.head.branch : nil } ?? latestBranch(project.path))
         }
         .buttonStyle(.plain)
+        .contextMenu {
+          Button {
+            iconPickerProject = project
+          } label: {
+            Label("Customize icon…", image: .paint)
+          }
+          .disabled(!online)
+        }
       }
       Button {
         openingFolder = true
@@ -498,6 +617,8 @@ private struct HostPageContent: View {
         Text("Manage")
       }
     }
+    relayPreferenceSection
+    connectionSection
     if host.remote != nil { thisDevice(enabled: false) }
   }
 
@@ -564,7 +685,13 @@ struct ProjectListRow: View {
 
   var body: some View {
     HStack(spacing: 12) {
-      Image(icon: .folder).font(Typography.icon(20)).foregroundStyle(Palette.iconInk).frame(width: 30)
+      ProjectIconMark(
+        icon: project.icon,
+        size: 20,
+        fallback: .line(Palette.iconInk),
+        defaultIconTint: Palette.iconInk
+      )
+      .frame(width: 30)
       VStack(alignment: .leading, spacing: 1) {
         Text(verbatim: project.name).font(Typography.scaled(16, .medium, relativeTo: .callout)).lineLimit(1)
         Group {
@@ -596,6 +723,7 @@ struct ProjectListRow: View {
 /// Every project on a computer, each opening its page.
 struct HostProjectsPage: View {
   let host: HostModel
+  @State private var iconPickerProject: Project?
 
   var body: some View {
     let list = host.projects.filter { !$0.missing }.sorted {
@@ -607,12 +735,23 @@ struct HostProjectsPage: View {
           NavigationLink(value: AppRoute.project(hostId: host.id, path: project.path)) {
             ProjectListRow(host: host, project: project, branch: nil)
           }
+          .contextMenu {
+            Button {
+              iconPickerProject = project
+            } label: {
+              Label("Customize icon…", image: .paint)
+            }
+            .disabled(!host.state.isConnected)
+          }
         }
       } header: {
         CountedHeader(title: Text("Projects"), count: list.count)
       }
     }
     .formPage(Text("Projects"), computer: host, density: .compact)
+    .sheet(item: $iconPickerProject) { project in
+      ProjectIconPickerSheet(host: host, project: project)
+    }
   }
 }
 
@@ -752,7 +891,7 @@ private struct HostLoadSection: View {
         if let reading {
           LoadTiles(live: reading, since: loadSince ?? Date())
         } else {
-          ProgressView().frame(maxWidth: .infinity, minHeight: 222)
+          DotMatrix(phase: .fetch, size: 18, tint: Palette.ink3).frame(maxWidth: .infinity, minHeight: 222)
         }
       }
       .formBareRow()
@@ -790,7 +929,8 @@ private struct HostLoadSection: View {
         PowerMark(power: power)
       }
       if let battery {
-        let text = compactBattery
+        let text =
+          compactBattery
           ? (LoadText.charge(battery) ?? LoadText.battery(battery))
           : LoadText.battery(battery, power: power)
         BatteryMark(battery: battery, text: text, power: power)

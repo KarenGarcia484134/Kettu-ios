@@ -10,6 +10,7 @@ struct HomeByProject: View {
   /// The one project shown, by path; nil for all.
   let project: String?
   let runs: RunLines
+  var onCustomizeProjectIcon: ((HostModel, Project) -> Void)?
   @Environment(AppModel.self) private var app
   @AppStorage("homeFoldedHosts") private var foldedHosts = ""
 
@@ -20,7 +21,16 @@ struct HomeByProject: View {
       if !folded {
         let tree = SessionSubagents.TreeIndex(summaries: host.summaries)
         ForEach(groups(host), id: \.path) { group in
-          ProjectHeading(host: host, path: group.scratch ? nil : group.path, count: group.nodes.count)
+          let projectModel = group.scratch ? nil : host.project(group.path)
+          ProjectHeading(
+            host: host,
+            path: group.scratch ? nil : group.path,
+            project: projectModel,
+            count: group.nodes.count,
+            customizeIcon: projectModel.flatMap { target in
+              onCustomizeProjectIcon.map { action in { action(host, target) } }
+            }
+          )
           ForEach(group.nodes) { node in
             let expandable = node.session.map { tree.expandableChildren(of: $0.id) } ?? []
             let defaultOpen = node.session.map { tree.shouldDefaultOpen(parentId: $0.id) } ?? false
@@ -117,24 +127,23 @@ private struct ProjectHeading: View {
   let host: HostModel
   /// Nil for No project.
   let path: String?
+  let project: Project?
   let count: Int
+  var customizeIcon: (() -> Void)?
   @Environment(AppModel.self) private var app
 
   var body: some View {
     HStack(spacing: 10) {
-      Image(icon: path == nil ? .dashed : .folder)
-        .font(Typography.icon(17))
-        .foregroundStyle(path == nil ? Palette.ink3 : Palette.control)
-      (path.map { Text(verbatim: host.projectName($0)) } ?? Text("No project"))
-        .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
-        .foregroundStyle(Palette.ink)
-        .lineLimit(1)
-        .truncationMode(.tail)
-        .layoutPriority(1)
-      if count > 0 {
-        Text(count, format: .number).font(Typography.facts).foregroundStyle(Palette.faint).monospacedDigit()
+      if let path {
+        Button {
+          app.open(.project(hostId: host.id, path: path))
+        } label: {
+          headingLabel(path: path)
+        }
+        .buttonStyle(.plain)
+      } else {
+        headingLabel(path: nil)
       }
-      Spacer(minLength: 0)
       Button {
         app.startNewSession(NewSessionTarget(hostId: host.id, projectPath: path))
       } label: {
@@ -148,6 +157,55 @@ private struct ProjectHeading: View {
     .padding(.leading, 21)
     .padding(.trailing, 13)
     .frame(height: 36)
+    .contextMenu {
+      if let path {
+        if let customizeIcon {
+          Button(action: customizeIcon) {
+            Label("Customize icon…", image: .paint)
+          }
+          .disabled(!host.state.isConnected)
+        }
+        Button {
+          app.startNewSession(NewSessionTarget(hostId: host.id, projectPath: path))
+        } label: {
+          Label("New session", image: .newSession)
+        }
+        .disabled(!host.state.isConnected)
+        Button {
+          app.open(.project(hostId: host.id, path: path))
+        } label: {
+          Label("Project details", image: .folder)
+        }
+      }
+    }
+  }
+
+  private func headingLabel(path: String?) -> some View {
+    HStack(spacing: 10) {
+      if path == nil {
+        Image(icon: .dashed)
+          .font(Typography.icon(17))
+          .foregroundStyle(Palette.ink3)
+      } else {
+        ProjectIconMark(
+          icon: project?.icon,
+          size: 17,
+          fallback: .line(Palette.control),
+          defaultIconTint: Palette.iconInk
+        )
+      }
+      (path.map { Text(verbatim: host.projectName($0)) } ?? Text("No project"))
+        .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
+        .foregroundStyle(Palette.ink)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .layoutPriority(1)
+      if count > 0 {
+        Text(count, format: .number).font(Typography.facts).foregroundStyle(Palette.faint).monospacedDigit()
+      }
+      Spacer(minLength: 0)
+    }
+    .contentShape(Rectangle())
   }
 }
 

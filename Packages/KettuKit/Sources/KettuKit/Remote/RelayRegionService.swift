@@ -13,6 +13,8 @@ import os
 public actor RelayRegionService {
   /// One request: its data and status, or a throw when nothing answered.
   public typealias Fetch = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
+  /// Endpoint-aware request supporting SPKI-pinned bare-IP regional nodes.
+  public typealias PinnedFetch = @Sendable (RelayEndpoint, URLRequest) async throws -> (Data, HTTPURLResponse)
   /// This device's round trip to a region in milliseconds: the second `GET /v1/ping` on a warm
   /// connection, through the region's pin when it has one; nil when either failed.
   public typealias Ping = @Sendable (RelayEndpoint) async -> Int?
@@ -48,6 +50,8 @@ public actor RelayRegionService {
     public var names: [String: String] = [:]
     /// Localized region display names keyed by origin for immediate language switching.
     public var localizedNames: [String: [String: String]] = [:]
+    /// Known official region origins keyed by region id, including regions forwarded by hosts.
+    public var originsById: [String: String] = [:]
     /// The serial of this device's list, nil before it has one.
     public var serial: Int?
     /// Current user-selected relay node preference.
@@ -71,6 +75,8 @@ public actor RelayRegionService {
   private let accessToken: @Sendable (_ refused: String?) async -> String?
   private let exchange: @Sendable () async throws -> RelayToken
   private let fetch: Fetch
+  private let customFetch: Bool
+  private let pinnedFetch: PinnedFetch?
   private let ping: Ping
   private let file: URL?
   private let timing: Timing
@@ -115,7 +121,8 @@ public actor RelayRegionService {
   public init(
     main: String, keys: [String: String] = RelayRegions.keys, file: URL?,
     accessToken: @escaping @Sendable (_ refused: String?) async -> String?,
-    exchange: @escaping @Sendable () async throws -> RelayToken, fetch: Fetch? = nil, ping: Ping? = nil,
+    exchange: @escaping @Sendable () async throws -> RelayToken, fetch: Fetch? = nil,
+    pinnedFetch: PinnedFetch? = nil, ping: Ping? = nil,
     timing: Timing = Timing(), now: @escaping @Sendable () -> Date = Date.init,
     preference: RelayPreference = .automatic
   ) {
@@ -124,7 +131,9 @@ public actor RelayRegionService {
     self.file = file
     self.accessToken = accessToken
     self.exchange = exchange
+    self.customFetch = fetch != nil
     self.fetch = fetch ?? Self.urlSession
+    self.pinnedFetch = pinnedFetch
     self.ping = ping ?? Self.timePing
     self.timing = timing
     self.now = now
@@ -209,12 +218,23 @@ public actor RelayRegionService {
       let origin = Relay.origin(of: endpoint.url) ?? endpoint.url
       next[origin] = OwnRelayEndpoint(url: origin, pin: endpoint.pin)
     }
-    for (hostId, entry) in hostOwn where next[entry.endpoint.url] == nil {
-      let _ = hostId
+    for (_, entry) in hostOwn where next[entry.endpoint.url] == nil {
       next[entry.endpoint.url] = entry.endpoint
     }
+    let before = ownRelays
     ownRelays = next
+    let validOrigins = Set(next.keys)
+    let beforeTimes = ownTimes.count
+    ownTimes = ownTimes.filter { validOrigins.contains($0.key) }
+    if before != next || ownTimes.count != beforeTimes { changed() }
     await measureOwn(Array(next.values))
+  }
+
+  /// Clears cached region and owner-hosted relay state for a host removed from this device.
+  public func removeHost(_ hostId: String) {
+    let removedRegions = hosts.removeValue(forKey: hostId) != nil
+    let removedOwn = hostOwn.removeValue(forKey: hostId) != nil
+    if removedRegions || removedOwn { changed() }
   }
 
   /// Forces an immediate round-trip measurement of all official regions (when active) and known
@@ -223,7 +243,7 @@ public actor RelayRegionService {
     guard foreground else { return }
     if active {
       await readFeatures()
-      if features?.contains(Relay.regionsFeature) == true { await read() }
+      if features?.contains(Relay.regionsFeature) == true || (features == nil && list != nil) { await read() }
       await measure(ownRegions, all: true)
     }
     let own = Array(ownRelays.values)
@@ -252,7 +272,7 @@ public actor RelayRegionService {
     await readFeatures()
     // Held while in front, so hosts reached directly hear of this device's regions too.
     _ = await relayTokenNow()
-    if features?.contains(Relay.regionsFeature) == true { await read() }
+    if features?.contains(Relay.regionsFeature) == true || (features == nil && list != nil) { await read() }
     await measure(ownRegions)
     if reporting { await report() }
   }
@@ -272,7 +292,8 @@ public actor RelayRegionService {
   /// The relay token, renewed once under `renew` is left of it; nil where the main relay takes
   /// none, or when none can be had.
   private func relayTokenNow() async -> String? {
-    guard active, features?.contains(Relay.relayTokensFeature) == true else { return nil }
+    let supportsRelayTokens = features?.contains(Relay.relayTokensFeature) ?? (list != nil)
+    guard active, supportsRelayTokens else { return nil }
     if let relay, relay.expiresAt.timeIntervalSince(now()) > timing.renew { return relay.token }
     return await renewRelayToken()?.token
   }
@@ -324,13 +345,15 @@ public actor RelayRegionService {
       return
     }
     if let readingFeatures { return await readingFeatures.value }
-    let (main, fetch) = (main, fetch)
+    let main = main
     let task = Task {
       guard let url = URL(string: main + Relay.infoPath) else { return }
       var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
       request.setValue("application/json", forHTTPHeaderField: "Accept")
       let read: Set<String>?
-      if let (data, response) = try? await fetch(request), response.statusCode == 200 {
+      if let (data, response) = try? await self.fetchEndpoint(RelayEndpoint(origin: main), request),
+        response.statusCode == 200
+      {
         read = RelayInfo(json: data)?.features
       } else {
         read = nil
@@ -362,13 +385,28 @@ public actor RelayRegionService {
   }
 
   private func fetchList() async {
-    guard let url = URL(string: main + Relay.regionsPath) else { return }
+    if await fetchList(from: RelayEndpoint(origin: main), useETag: true) {
+      return
+    }
+    // When main is unreachable or rejected, fall back to cached active regional mirrors using
+    // their verified SPKI pins and verify the Ed25519 signature + serial before accepting.
+    for region in activeRegionsOrdered().filter({ $0.origin != main }) {
+      if await fetchList(from: region.endpoint, useETag: false) {
+        return
+      }
+    }
+  }
+
+  /// Fetches `/v1/regions` from `endpoint`, verifying Ed25519 signature and monotonic serial.
+  /// Returns true when the endpoint answered with a valid 304 or accepted signed list.
+  private func fetchList(from endpoint: RelayEndpoint, useETag: Bool) async -> Bool {
+    guard let url = URL(string: endpoint.origin + Relay.regionsPath) else { return false }
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
     request.setValue("application/json", forHTTPHeaderField: "Accept")
-    if let etag = saved.etag, list != nil { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+    if useETag, let etag = saved.etag, list != nil { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
     do {
-      let (data, response) = try await fetch(request)
-      if response.statusCode == 304 { return }
+      let (data, response) = try await fetchEndpoint(endpoint, request)
+      if response.statusCode == 304 { return true }
       guard response.statusCode == 200 else { throw RegionsError("it answered \(response.statusCode)") }
       guard let json = try? JSONDecoder().decode(JSONValue.self, from: data), let signed = SignedRegionList(json: json),
         let verified = RelayRegions.verify(signed, main: main, keys: keys)
@@ -379,19 +417,71 @@ public actor RelayRegionService {
       let same = saved.signed == signed
       list = verified
       saved.signed = signed
-      saved.etag = response.value(forHTTPHeaderField: "ETag")
+      saved.etag = useETag ? response.value(forHTTPHeaderField: "ETag") : nil
       for region in verified.regions { known[region.origin] = region }
       save()
-      guard !same else { return }
+      guard !same else { return true }
       Logger.remote.info(
         "Relay regions \(verified.regions.map(\.id).joined(separator: ", "), privacy: .public), serial \(verified.serial)"
       )
       changed()
       Task { await measure(ownRegions, all: true) }
+      return true
     } catch {
-      // The list kept stays.
-      Logger.remote.warning("Cannot read the relay regions: \(String(describing: error))")
+      // The list kept stays; caller may continue trying remaining regional mirrors.
+      Logger.remote.warning(
+        "Cannot read the relay regions from \(endpoint.origin, privacy: .public): \(String(describing: error))"
+      )
+      return false
     }
+  }
+
+  /// Sends an HTTP request to `endpoint`, routing SPKI-pinned bare-IP nodes over `RelayPin.get`
+  /// in production while allowing custom test fetch closures to intercept all endpoints.
+  private func fetchEndpoint(_ endpoint: RelayEndpoint, _ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    if let pinnedFetch {
+      return try await pinnedFetch(endpoint, request)
+    }
+    if customFetch {
+      return try await fetch(request)
+    }
+    if let pin = endpoint.pin {
+      let path = request.url?.path.isEmpty == false ? request.url!.path : Relay.regionsPath
+      let headers = request.allHTTPHeaderFields ?? [:]
+      let timeout = request.timeoutInterval > 0 ? Duration.seconds(request.timeoutInterval) : .seconds(15)
+      let response = try await RelayPin.get(
+        origin: endpoint.origin, path: path, pin: pin, headers: headers, timeout: timeout)
+      guard let url = request.url,
+        let http = HTTPURLResponse(
+          url: url, statusCode: response.statusCode, httpVersion: "HTTP/1.1", headerFields: response.headers)
+      else {
+        throw URLError(.badServerResponse)
+      }
+      return (response.body, http)
+    }
+    return try await fetch(request)
+  }
+
+  /// Active verified regions from the current list ordered best-first (non-draining first, then
+  /// lowest measured device RTT, then the list's geo-sorted order).
+  private func activeRegionsOrdered(excluding: String? = nil) -> [ListedRegion] {
+    guard let regions = list?.regions else { return [] }
+    let at = now()
+    let isDrained = { (origin: String) in (self.drainedUntil[origin] ?? .distantPast) > at }
+    return regions.enumerated()
+      .filter { $0.element.state == .active && $0.element.origin != excluding }
+      .sorted { lhs, rhs in
+        let leftDrained = isDrained(lhs.element.origin)
+        let rightDrained = isDrained(rhs.element.origin)
+        if leftDrained != rightDrained { return !leftDrained }
+        switch (times[lhs.element.origin]?.rtt, times[rhs.element.origin]?.rtt) {
+        case (let x?, let y?) where x != y: return x < y
+        case (_?, nil): return true
+        case (nil, _?): return false
+        default: return lhs.offset < rhs.offset
+        }
+      }
+      .map(\.element)
   }
 
   /// Whether a list of `serial` may be taken, kept as the newest when it is.
@@ -457,10 +547,59 @@ public actor RelayRegionService {
     }
   }
 
-  /// Combined relay endpoints to try for `hostId` in priority order, factoring in `preference`,
-  /// total path RTT, draining regions, and own-relay availability.
+  /// Official relay endpoints to query for account discovery (`GET /v1/hosts`): active verified
+  /// regions (including SPKI-pinned bare-IP nodes when a relay token is held) plus `main`, ordered
+  /// fastest-first so `AccountPairing` dials the fastest discovered node first.
+  public func discoveryEndpoints() -> [RelayEndpoint] {
+    var endpoints: [RelayEndpoint] = []
+    let allowRegions = hasRelayToken || (features != nil && !features!.contains(Relay.relayTokensFeature))
+    if allowRegions {
+      for region in activeRegionsOrdered() {
+        // Never send an account access token to a bare-IP pinned node without a relay token.
+        if region.pin != nil && !hasRelayToken { continue }
+        if !endpoints.contains(where: { $0.origin == region.origin }) {
+          endpoints.append(region.endpoint)
+        }
+      }
+    }
+    if !endpoints.contains(where: { $0.origin == main }) {
+      endpoints.append(RelayEndpoint(origin: main))
+    }
+    return endpoints
+  }
+
+  /// Seeds a host's known active regions from account discovery so an offline host can dial
+  /// verified regional endpoints (including pinned bare-IP nodes) immediately on auto-heal wake.
+  public func seedDiscoveredHost(_ hostId: String, endpoints: [RelayEndpoint]) {
+    guard !endpoints.isEmpty else { return }
+    var existing = hosts[hostId] ?? []
+    var added = false
+    for endpoint in endpoints {
+      let origin = Relay.origin(of: endpoint.origin) ?? endpoint.origin
+      let verified = list?.region(origin: origin) ?? known[origin]
+      guard let region = verified, region.state == .active else { continue }
+      if let pin = endpoint.pin, region.pin != pin { continue }
+      if !existing.contains(where: { $0.region.origin == region.origin }) {
+        existing.append(HostLegRegion(region: region, hostRtt: nil))
+        added = true
+      }
+    }
+    if added {
+      hosts[hostId] = existing
+      changed()
+    }
+  }
+
+  /// Combined relay endpoints to try for `hostId` in priority order, factoring in per-host
+  /// `routePreference`, global `preference`, total path RTT, draining regions, own-relay
+  /// availability, and (during pairing) top 3 fastest active verified official regions.
   public func rankedEndpoints(
-    for hostId: String, hostRelay: HostRelay, includeOfficial: Bool, excluding: String? = nil
+    for hostId: String,
+    hostRelay: HostRelay,
+    includeOfficial: Bool,
+    excluding: String? = nil,
+    routePreference: RelayRoutePreference = .auto,
+    forPairing: Bool = false
   ) -> [RelayEndpoint] {
     let at = now()
     let isDrained = { (origin: String) in (self.drainedUntil[origin] ?? .distantPast) > at }
@@ -469,6 +608,17 @@ public actor RelayRegionService {
     if includeOfficial && !hostRelay.isOwn(main: main) {
       let rankedOfficial = (self.ranked(hostId) ?? []).filter { $0.origin != excluding }
       official = rankedOfficial.map(\.endpoint)
+      if forPairing {
+        let allowRegions = hasRelayToken || (features != nil && !features!.contains(Relay.relayTokensFeature))
+        if allowRegions {
+          let pairingRegions = activeRegionsOrdered(excluding: excluding)
+            .filter { $0.pin == nil || hasRelayToken }
+            .prefix(3)
+          for region in pairingRegions where !official.contains(where: { $0.origin == region.origin }) {
+            official.append(region.endpoint)
+          }
+        }
+      }
       let named = Relay.relays(for: hostRelay, main: main, last: nil).filter { $0 != excluding }
       for origin in allowed(named) where !official.contains(where: { $0.origin == origin }) {
         official.append(RelayEndpoint(origin: origin))
@@ -482,27 +632,22 @@ public actor RelayRegionService {
         return RelayEndpoint(origin: info.url, pin: info.pin, sendsToken: false)
       }
 
-    var candidates: [RelayEndpoint] = official
-    if let ownEndpoint, !candidates.contains(where: { $0.origin == ownEndpoint.origin }) {
-      candidates.append(ownEndpoint)
-    }
-    guard candidates.count > 1 else { return candidates }
-
-    // Order by full path RTT when available, then device-only RTT, with draining relays pushed last.
-    let orderedAuto: [RelayEndpoint] = {
-      func rtts(for endpoint: RelayEndpoint) -> (full: Int?, device: Int?) {
-        if !endpoint.sendsToken {
-          let device = ownTimes[endpoint.origin]?.rtt
-          let pushed = hostOwn[hostId]?.endpoint.url == endpoint.origin ? hostOwn[hostId]?.hostRtt : nil
-          let full = device.flatMap { d in pushed.map { d + $0 } }
-          return (full, device)
-        }
-        let device = times[endpoint.origin]?.rtt
-        let hostLeg = hosts[hostId]?.first(where: { $0.region.origin == endpoint.origin })?.hostRtt
-        let full = device.flatMap { d in hostLeg.map { d + $0 } }
+    func rtts(for endpoint: RelayEndpoint) -> (full: Int?, device: Int?) {
+      if !endpoint.sendsToken {
+        let device = ownTimes[endpoint.origin]?.rtt
+        let pushed = hostOwn[hostId]?.endpoint.url == endpoint.origin ? hostOwn[hostId]?.hostRtt : nil
+        let full = device.flatMap { d in pushed.map { d + $0 } }
         return (full, device)
       }
-      return candidates.enumerated().sorted { lhs, rhs in
+      let device = times[endpoint.origin]?.rtt
+      let hostLeg = hosts[hostId]?.first(where: { $0.region.origin == endpoint.origin })?.hostRtt
+      let full = device.flatMap { d in hostLeg.map { d + $0 } }
+      return (full, device)
+    }
+
+    func sortByRTT(_ list: [RelayEndpoint]) -> [RelayEndpoint] {
+      guard list.count > 1 else { return list }
+      return list.enumerated().sorted { lhs, rhs in
         let leftDrained = isDrained(lhs.element.origin)
         let rightDrained = isDrained(rhs.element.origin)
         if leftDrained != rightDrained { return !leftDrained }
@@ -521,39 +666,110 @@ public actor RelayRegionService {
         default: return lhs.offset < rhs.offset
         }
       }.map(\.element)
-    }()
-
-    switch preference {
-    case .automatic:
-      return orderedAuto
-    case .own(let targetOrigin):
-      if let idx = orderedAuto.firstIndex(where: { !$0.sendsToken && $0.origin == targetOrigin }) {
-        var prioritized = orderedAuto
-        let chosen = prioritized.remove(at: idx)
-        prioritized.insert(chosen, at: 0)
-        return prioritized
-      }
-      return orderedAuto
-    case .official(let targetId):
-      let targetOrigin = officialOrigin(forId: targetId)
-      if let targetOrigin,
-        let idx = orderedAuto.firstIndex(where: { $0.sendsToken && $0.origin == targetOrigin })
-      {
-        var prioritized = orderedAuto
-        let chosen = prioritized.remove(at: idx)
-        prioritized.insert(chosen, at: 0)
-        return prioritized
-      }
-      if let idx = orderedAuto.firstIndex(where: {
-        $0.sendsToken && Relay.region(of: $0.origin, main: main) == targetId
-      }) {
-        var prioritized = orderedAuto
-        let chosen = prioritized.remove(at: idx)
-        prioritized.insert(chosen, at: 0)
-        return prioritized
-      }
-      return orderedAuto
     }
+
+    func promote(_ targetOrigin: String, sendsToken: Bool, in list: [RelayEndpoint]) -> [RelayEndpoint] {
+      guard let idx = list.firstIndex(where: { $0.sendsToken == sendsToken && $0.origin == targetOrigin }) else {
+        return list
+      }
+      var prioritized = list
+      let chosen = prioritized.remove(at: idx)
+      prioritized.insert(chosen, at: 0)
+      return prioritized
+    }
+
+    switch routePreference {
+    case .own:
+      let sortedOfficial = sortByRTT(official)
+      if let ownEndpoint {
+        return [ownEndpoint] + sortedOfficial.filter { $0.origin != ownEndpoint.origin }
+      }
+      return sortedOfficial
+
+    case .official:
+      var sortedOfficial = sortByRTT(official)
+      if !sortedOfficial.isEmpty {
+        if case .official(let targetId) = preference,
+          let matched = matchingOfficialOrigin(targetId: targetId, in: sortedOfficial)
+        {
+          sortedOfficial = promote(matched, sendsToken: true, in: sortedOfficial)
+        }
+        // Only append own relay as fallback on initial connect, not during background comparison.
+        if excluding == nil, let ownEndpoint, !sortedOfficial.contains(where: { $0.origin == ownEndpoint.origin }) {
+          sortedOfficial.append(ownEndpoint)
+        }
+        return sortedOfficial
+      }
+      return ownEndpoint.map { [$0] } ?? []
+
+    case .auto:
+      var candidates = official
+      if let ownEndpoint, !candidates.contains(where: { $0.origin == ownEndpoint.origin }) {
+        candidates.append(ownEndpoint)
+      }
+      let orderedAuto = sortByRTT(candidates)
+      guard orderedAuto.count > 1 else { return orderedAuto }
+
+      switch preference {
+      case .automatic:
+        return orderedAuto
+      case .own(let targetOrigin):
+        return promote(targetOrigin, sendsToken: false, in: orderedAuto)
+      case .official(let targetId):
+        if let matched = matchingOfficialOrigin(targetId: targetId, in: orderedAuto) {
+          return promote(matched, sendsToken: true, in: orderedAuto)
+        }
+        return orderedAuto
+      }
+    }
+  }
+
+  /// Resolves the preferred relay origin scoped to a specific host, returning `nil` whenever the
+  /// active global or per-host preference does not match an available route on THAT host.
+  public func preferredOrigin(
+    for hostId: String,
+    hostRelay: HostRelay?,
+    includeOfficial: Bool,
+    routePreference: RelayRoutePreference = .auto
+  ) -> String? {
+    guard let hostRelay else { return nil }
+    if routePreference == .own {
+      return hostRelay.ownEndpoint(main: main)?.url
+    }
+    let endpoints = rankedEndpoints(
+      for: hostId, hostRelay: hostRelay, includeOfficial: includeOfficial, routePreference: routePreference)
+    guard !endpoints.isEmpty else { return nil }
+
+    switch routePreference {
+    case .own:
+      return hostRelay.ownEndpoint(main: main)?.url
+    case .official:
+      guard case .official(let targetId) = preference else { return nil }
+      return matchingOfficialOrigin(targetId: targetId, in: endpoints)
+    case .auto:
+      switch preference {
+      case .automatic:
+        return nil
+      case .own(let targetOrigin):
+        return endpoints.first(where: { !$0.sendsToken && $0.origin == targetOrigin })?.origin
+      case .official(let targetId):
+        return matchingOfficialOrigin(targetId: targetId, in: endpoints)
+      }
+    }
+  }
+
+  private func matchingOfficialOrigin(targetId: String, in endpoints: [RelayEndpoint]) -> String? {
+    if targetId == "main" {
+      return endpoints.first(where: { $0.sendsToken && $0.origin == main })?.origin
+    }
+    if let targetOrigin = officialOrigin(forId: targetId),
+      let matched = endpoints.first(where: { $0.sendsToken && $0.origin == targetOrigin })
+    {
+      return matched.origin
+    }
+    return endpoints.first(where: {
+      $0.sendsToken && Relay.region(of: $0.origin, main: main) == targetId
+    })?.origin
   }
 
   /// Resolves a region id (`"main"` or region id) to its official relay origin when known.
@@ -581,14 +797,21 @@ public actor RelayRegionService {
   }
 
   /// What this device tells a host, `relay.prefer`: its fastest regions (putting an explicitly
-  /// chosen official region first) and the list they are from; only with a relay token.
+  /// chosen non-main official region first) and the list they are from; only with a relay token.
   public func preferMessage() -> JSONValue? {
     guard hasRelayToken, let list, let signed = saved.signed else { return nil }
     var selected = RelayRegions.fastest(list) { times[$0.origin]?.rtt }
     if case .official(let preferredId) = preference {
-      let targetId =
-        preferredId == "main" ? list.region(origin: main)?.id : list.region(id: preferredId)?.id
-      if let targetId, list.region(id: targetId)?.state == .active {
+      if preferredId == "main" {
+        // Hosts are always connected to main, so never waste a regional slot on "main".
+        let mainId = list.region(origin: main)?.id ?? "main"
+        let nonMain = RegionList(
+          serial: list.serial,
+          regions: list.regions.filter { $0.id != mainId && $0.origin != main })
+        selected = RelayRegions.fastest(nonMain) { times[$0.origin]?.rtt }
+      } else if let targetId = list.region(id: preferredId)?.id,
+        list.region(id: targetId)?.state == .active
+      {
         selected = [targetId] + selected.filter { $0 != targetId }
         if selected.count > RelayRegions.preferred {
           selected = Array(selected.prefix(RelayRegions.preferred))
@@ -629,6 +852,7 @@ public actor RelayRegionService {
     for (origin, time) in ownTimes { if let rtt = time.rtt { snapshot.ownRoundTrips[origin] = rtt } }
     for (origin, region) in known where origin != main {
       snapshot.names[origin] = region.name
+      snapshot.originsById[region.id] = origin
       if !region.names.isEmpty { snapshot.localizedNames[origin] = region.names }
     }
     return snapshot
@@ -735,7 +959,7 @@ public actor RelayRegionService {
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.httpBody = try? JSONEncoder().encode(body)
     do {
-      let (_, response) = try await fetch(request)
+      let (_, response) = try await fetchEndpoint(RelayEndpoint(origin: main), request)
       let status = response.statusCode
       // A report the relay will never take is not sent again; it tries again tomorrow.
       if status < 500 && status != 401 && status != 429 {

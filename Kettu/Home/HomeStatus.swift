@@ -2,18 +2,19 @@ import KettuKit
 import SwiftUI
 
 extension HostModel {
-  /// How the computer is connected, as Home's menus say it: "Same network", "Kettu relay · hk",
-  /// "Offline since yesterday, 18:02".
+  /// How the computer is connected, as Home's menus say it: "Direct", "Official relay · Shanghai",
+  /// "Own relay · relay.example", or "Offline since yesterday, 18:02".
   var homeConnection: String {
     let main = app?.account.services.relay ?? CloudServices.current.relay
     switch signal {
     case .online:
       switch reach {
-      case .direct?: return String(localized: "LAN")
+      case .direct?: return String(localized: "Direct")
       case .relay(let origin, let region)? where RelayUse.isOwnReach(origin: origin, region: region, main: main):
-        return String(localized: "Through \(OwnRelay.name(origin))")
-      case .relay(_, let region?)?: return String(localized: "Kettu relay · \(region)")
-      default: return String(localized: "Kettu relay")
+        return String(localized: "Own relay · \(OwnRelay.name(origin))")
+      case .relay(let origin, _)?:
+        return String(localized: "Official relay · \(officialRelayRegionName(for: origin))")
+      default: return String(localized: "Official relay")
       }
     case .connecting: return String(localized: "Connecting…")
     case .reconnecting: return String(localized: "Reconnecting…")

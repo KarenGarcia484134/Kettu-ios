@@ -17,11 +17,41 @@ struct BlockRenderPolicyTests {
       #expect(plan.estimatedPixelsHeight <= BlockSnapshotSizing.maxPixelSide + 1)
       let pixels = plan.estimatedPixelsWidth * plan.estimatedPixelsHeight
       #expect(pixels <= BlockSnapshotSizing.maxImagePixels * 1.01)
-      // At 4 bytes/pixel, each bitmap stays around 8 MB or less instead of 40-90 MB.
-      #expect(pixels * 4 <= 8.5 * 1024 * 1024)
+      // At 4 bytes/pixel, each bitmap stays around 16 MB or less instead of 40-90 MB.
+      #expect(pixels * 4 <= 16.5 * 1024 * 1024)
       // Still crisp enough for phone display and pinch-to-zoom.
-      #expect(plan.estimatedPixelsWidth >= min(width * 1.5, BlockSnapshotSizing.maxPixelSide))
+      #expect(plan.estimatedPixelsWidth >= min(width * 2.0, BlockSnapshotSizing.maxPixelSide))
     }
+  }
+
+  @Test func wideDiagramsKeepCrispSamplingWithoutSub1xBlur() {
+    // Wide multi-subgraph flowcharts and tall diagrams on a 3x display.
+    let cases: [(Double, Double)] = [
+      (1600, 500),
+      (2200, 600),
+      (2800, 500),
+      (3200, 600),
+      (2000, 1200),
+      (600, 2600),
+    ]
+    for (width, height) in cases {
+      let plan = BlockSnapshotSizing.plan(width: width, height: height, displayScale: 3, isMath: false)
+      #expect(plan.estimatedPixelsWidth <= BlockSnapshotSizing.maxPixelSide + 1)
+      #expect(plan.estimatedPixelsHeight <= BlockSnapshotSizing.maxPixelSide + 1)
+      let pixels = plan.estimatedPixelsWidth * plan.estimatedPixelsHeight
+      #expect(pixels <= BlockSnapshotSizing.maxImagePixels * 1.01)
+      let effectiveScale = plan.estimatedPixelsWidth / width
+      #expect(effectiveScale >= 1.2)
+    }
+  }
+
+  @Test func oversizedDiagramsPreserveAspectRatioWhenClamped() {
+    let plan = BlockSnapshotSizing.plan(width: 5000, height: 1000, displayScale: 3, isMath: false)
+    #expect(abs(plan.pointWidth - 4096) < 0.01)
+    #expect(abs(plan.pointHeight - 819.2) < 0.1)
+    let inputRatio = 5000.0 / 1000.0
+    let outputRatio = plan.pointWidth / plan.pointHeight
+    #expect(abs(inputRatio - outputRatio) < 0.01)
   }
 
   @Test func inlineMathKeepsNativePointWidthAtScreenScale() {
@@ -29,6 +59,32 @@ struct BlockRenderPolicyTests {
     #expect(abs(plan.snapshotWidth - 77) < 0.01)
     #expect(abs(plan.estimatedPixelsWidth - 231) < 0.1)
     #expect(abs(plan.estimatedPixelsHeight - 93) < 0.1)
+  }
+
+  @Test func viewportSizingGrowsForWideDiagramsAndReclaimsOversizedCanvases() {
+    // Small formulas keep the 800x800 baseline without shrinking to 320 or triggering a resize.
+    let small = BlockViewportSizing.plan(currentWidth: 800, currentHeight: 800, contentWidth: 77, contentHeight: 31)
+    #expect(small == BlockViewportSizing.Plan(width: 800, height: 800, needsResize: false))
+
+    // Wide Mermaid flowcharts expand to cover the full rounded-up content width.
+    let wide = BlockViewportSizing.plan(
+      currentWidth: 800, currentHeight: 800, contentWidth: 1842.3, contentHeight: 512.4)
+    #expect(wide == BlockViewportSizing.Plan(width: 1843, height: 800, needsResize: true))
+
+    // A slightly narrower follow-up diagram that still exceeds the shrink threshold reuses the expanded viewport.
+    let reused = BlockViewportSizing.plan(
+      currentWidth: 1843, currentHeight: 800, contentWidth: 1600, contentHeight: 500)
+    #expect(reused == BlockViewportSizing.Plan(width: 1843, height: 800, needsResize: false))
+
+    // Once content drops back below the shrink threshold, the oversized canvas shrinks back to baseline.
+    let reclaimed = BlockViewportSizing.plan(
+      currentWidth: 1843, currentHeight: 800, contentWidth: 600, contentHeight: 300)
+    #expect(reclaimed == BlockViewportSizing.Plan(width: 800, height: 800, needsResize: true))
+
+    // A viewport that started smaller than the baseline (e.g. legacy 320) grows immediately.
+    let grewFromSmall = BlockViewportSizing.plan(
+      currentWidth: 320, currentHeight: 320, contentWidth: 960, contentHeight: 400)
+    #expect(grewFromSmall == BlockViewportSizing.Plan(width: 960, height: 800, needsResize: true))
   }
 
   @Test func cacheIndexNeverEvictsActiveOnScreenEntries() {

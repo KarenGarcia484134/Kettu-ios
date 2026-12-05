@@ -520,7 +520,7 @@ private struct RequestDetail: View {
       label(Text("Tokens"), end: Text("\(total.formatted()) in all"))
       GeometryReader { proxy in
         let shown = parts.indices.filter { (parts[$0].1 ?? 0) > 0 }
-        let room = proxy.size.width - CGFloat(max(0, shown.count - 1)) * 2
+        let room = max(0, GeometrySafety.nonNegativeFinite(proxy.size.width) - CGFloat(max(0, shown.count - 1)) * 2)
         HStack(spacing: 2) {
           ForEach(shown, id: \.self) { index in
             Self.series[index].frame(width: max(3, room * CGFloat(parts[index].1 ?? 0) / CGFloat(total)))

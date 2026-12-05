@@ -597,4 +597,44 @@ struct MediaAndFileLinkTests {
     #expect(summary.peak >= 2)
     #expect(Set(summary.gone) == Set([0, 3, 6, 9]))
   }
+
+  @Test func mediaViewerOrderWindowSelectionAndNeighborPreloadBoundaries() {
+    #expect(MediaViewerOrder.windowRange(count: 0, center: 0, radius: 1) == nil)
+    #expect(MediaViewerOrder.windowRange(count: 1, center: 0, radius: 1) == 0...0)
+    #expect(MediaViewerOrder.windowRange(count: 7, center: 0, radius: 1) == 0...1)
+    #expect(MediaViewerOrder.windowRange(count: 7, center: 6, radius: 1) == 5...6)
+    #expect(MediaViewerOrder.windowRange(count: 7, center: 3, radius: 3) == 0...6)
+    #expect(MediaViewerOrder.windowRange(count: 10, center: 99, radius: 2) == 7...9)
+    #expect(MediaViewerOrder.windowRange(count: 10, center: -5, radius: -2) == 0...0)
+
+    // Reconcile selection keeps current anchored when earlier phantom items are pruned.
+    let pruned = ["qa-1.jpg", "qa-2.jpg", "qa-3.jpg"]
+    let kept = MediaViewerOrder.reconcileSelection(in: pruned, id: { $0 }, current: "qa-2.jpg", initial: "qa-1.jpg")
+    #expect(kept?.id == "qa-2.jpg")
+    #expect(kept?.index == 1)
+
+    let fallbackInitial = MediaViewerOrder.reconcileSelection(
+      in: pruned, id: { $0 }, current: "gone.jpg", initial: "qa-3.jpg")
+    #expect(fallbackInitial?.id == "qa-3.jpg")
+    #expect(fallbackInitial?.index == 2)
+
+    let fallbackFirst = MediaViewerOrder.reconcileSelection(
+      in: pruned, id: { $0 }, current: "gone.jpg", initial: "also-gone.jpg")
+    #expect(fallbackFirst?.id == "qa-1.jpg")
+    #expect(fallbackFirst?.index == 0)
+    #expect(MediaViewerOrder.reconcileSelection(in: [String](), id: { $0 }, current: "a", initial: "a") == nil)
+
+    // Neighbor preloading skips unprobed session files until confirmed or probe completes.
+    #expect(MediaViewerOrder.shouldPreloadNeighbor(isSessionFile: false, cachedAvailability: nil, probeFinished: false))
+    #expect(
+      !MediaViewerOrder.shouldPreloadNeighbor(isSessionFile: true, cachedAvailability: nil, probeFinished: false))
+    #expect(
+      !MediaViewerOrder.shouldPreloadNeighbor(isSessionFile: true, cachedAvailability: .unknown, probeFinished: false))
+    #expect(
+      MediaViewerOrder.shouldPreloadNeighbor(isSessionFile: true, cachedAvailability: .available, probeFinished: false))
+    #expect(
+      !MediaViewerOrder.shouldPreloadNeighbor(isSessionFile: true, cachedAvailability: .gone, probeFinished: true))
+    #expect(
+      MediaViewerOrder.shouldPreloadNeighbor(isSessionFile: true, cachedAvailability: nil, probeFinished: true))
+  }
 }

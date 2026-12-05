@@ -143,7 +143,13 @@ struct HostMemoryPage: View {
             }
           } label: {
             HStack(spacing: 4) {
-              ProjectFolderMark(size: 14)
+              ProjectIconMark(
+                icon: host.projectIcon(project.path),
+                size: 14,
+                fallback: .folder(),
+                defaultIconTint: Palette.iconInk,
+                dynamicType: false
+              )
               Text(verbatim: project.name).lineLimit(1)
               Image(icon: .chevronDown).font(Typography.icon(11, .semibold))
             }

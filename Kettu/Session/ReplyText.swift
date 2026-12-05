@@ -554,18 +554,22 @@ final class ReplyTextView: UIView {
   /// The text's size at `width`, or its natural size for nil, kept until the text changes: each
   /// layout asks the same few widths again, and laying out the text is what costs.
   func size(for width: CGFloat?) -> CGSize {
-    let key = width ?? -1
+    let finiteWidth: CGFloat? =
+      if let width, width.isFinite { max(1, width) } else { nil }
+    let key = finiteWidth ?? -1
     if let known = sizes[key] { return known }
-    lay(width ?? 1_000_000)
+    lay(finiteWidth ?? 1_000_000)
     let used = layout.usageBoundsForTextContainer
-    let size = CGSize(width: ceil(used.width), height: ceil(used.height))
+    let safeWidth = used.width.isFinite ? ceil(max(0, used.width)) : 0
+    let safeHeight = used.height.isFinite ? ceil(max(0, used.height)) : 0
+    let size = CGSize(width: safeWidth, height: safeHeight)
     sizes[key] = size
     return size
   }
 
   /// The first and the last line's baselines from the top at `width`, as a text view reports them.
   func baselines(at width: CGFloat) -> (first: CGFloat, last: CGFloat) {
-    let width = max(width, 1)
+    let width = max(GeometrySafety.nonNegativeFinite(width, fallback: 1), 1)
     if let known = lines[width] { return known }
     lay(width)
     var first: CGFloat?
@@ -573,8 +577,10 @@ final class ReplyTextView: UIView {
     layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) {
       fragment in
       let top = fragment.layoutFragmentFrame.minY
+      guard top.isFinite else { return true }
       for line in fragment.textLineFragments {
         let baseline = top + line.typographicBounds.minY + line.glyphOrigin.y
+        guard baseline.isFinite else { continue }
         if first == nil { first = baseline }
         last = baseline
       }
@@ -586,7 +592,7 @@ final class ReplyTextView: UIView {
   }
 
   private func lay(_ width: CGFloat) {
-    guard width != laidWidth, let container = layout.textContainer else { return }
+    guard width.isFinite, width > 0, width != laidWidth, let container = layout.textContainer else { return }
     laidWidth = width
     container.size = CGSize(width: width, height: 0)
     layout.invalidateLayout(for: layout.documentRange)
@@ -597,7 +603,7 @@ final class ReplyTextView: UIView {
     super.layoutSubviews()
     overlay?.frame = bounds
     let width = bounds.width
-    guard width > 0, width != placedWidth || placedText !== text else { return }
+    guard width.isFinite, width > 0, width != placedWidth || placedText !== text else { return }
     placedWidth = width
     placedText = text
     place()
@@ -617,6 +623,11 @@ final class ReplyTextView: UIView {
     var used = 0
     layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) {
       fragment in
+      let frame = fragment.layoutFragmentFrame
+      let surface = fragment.renderingSurfaceBounds
+      guard GeometrySafety.isValidRect(frame), GeometrySafety.isValidRect(surface) else { return true }
+      let placed = surface.offsetBy(dx: frame.minX, dy: frame.minY).integral
+      guard GeometrySafety.isValidRect(placed) else { return true }
       let paragraph: ParagraphLayer
       if used < layers.count {
         paragraph = layers[used]
@@ -627,8 +638,6 @@ final class ReplyTextView: UIView {
         layers.append(paragraph)
       }
       used += 1
-      let frame = fragment.layoutFragmentFrame
-      let placed = fragment.renderingSurfaceBounds.offsetBy(dx: frame.minX, dy: frame.minY).integral
       // Where the fragment's origin falls inside its whole-point layer.
       let offset = CGPoint(x: frame.minX - placed.minX, y: frame.minY - placed.minY)
       let shown = (fragment.textElement as? NSTextParagraph)?.attributedString
@@ -649,7 +658,7 @@ final class ReplyTextView: UIView {
   }
 
   fileprivate func render(_ paragraph: ParagraphLayer, in context: CGContext) {
-    guard let start = paragraph.start, bounds.width > 0 else { return }
+    guard let start = paragraph.start, bounds.width.isFinite, bounds.width > 0 else { return }
     lay(bounds.width)
     guard let fragment = layout.textLayoutFragment(for: start) else { return }
     let offset = paragraph.offset

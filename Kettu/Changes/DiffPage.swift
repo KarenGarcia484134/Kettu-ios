@@ -121,20 +121,52 @@ private struct DiffBody: View {
   let changes: DiffSet
   let file: ChangedFile
 
+  var body: some View {
+    switch changes.diffs[file.path] {
+    case .ready(let document):
+      UnifiedDiffRows(document: document, revealed: changes.revealed[file.path] ?? []) {
+        changes.reveal($0, in: file.path)
+      }
+    case .binary:
+      message(Text("A binary file's change is not shown."))
+    case .tooLarge:
+      message(Text("One side of this change is over 1 MB, so it is only described here."))
+    case .failed(let text):
+      message(Text(verbatim: String(localized: "Couldn't show this change") + ": " + text))
+    case .loading, nil:
+      ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 60)
+    }
+  }
+
+  private func message(_ text: Text) -> some View {
+    text
+      .font(.subheadline)
+      .foregroundStyle(.secondary)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 16)
+      .padding(.vertical, 14)
+  }
+}
+
+/// One file's unified diff rows: hunk headers, dual line numbers, syntax-highlighted diff lines,
+/// and collapsible unchanged stretches.
+struct UnifiedDiffRows: View {
+  let document: DiffDocument
+  let revealed: Set<Int>
+  let reveal: (Int) -> Void
+
   private enum Row: Identifiable {
-    case message(Text)
-    case loading
+    case empty
     case hunk(Int, header: String)
-    case line(Int, DiffDocument)
+    case line(Int)
     /// Hidden unchanged lines: above a hunk, or below the last one.
     case gap(Int, count: Int)
 
     var id: String {
       switch self {
-      case .message: "m"
-      case .loading: "w"
+      case .empty: "m"
       case .hunk(let index, _): "h\(index)"
-      case .line(let index, _): "l\(index)"
+      case .line(let index): "l\(index)"
       case .gap(let index, _): "g\(index)"
       }
     }
@@ -145,23 +177,11 @@ private struct DiffBody: View {
   }
 
   private var rows: [Row] {
-    switch changes.diffs[file.path] {
-    case .ready(let document): diffRows(document)
-    case .binary: [.message(Text("A binary file's change is not shown."))]
-    case .tooLarge: [.message(Text("One side of this change is over 1 MB, so it is only described here."))]
-    case .failed(let message):
-      [.message(Text(verbatim: String(localized: "Couldn't show this change") + ": " + message))]
-    case .loading, nil: [.loading]
-    }
-  }
-
-  private func diffRows(_ document: DiffDocument) -> [Row] {
     let diff = document.diff
-    guard !diff.hunks.isEmpty else { return [.message(Text("Both sides of this file are the same now."))] }
-    let revealed = changes.revealed[file.path] ?? []
+    guard !diff.hunks.isEmpty else { return [.empty] }
     var rows: [Row] = []
     func lines(_ range: Range<Int>) {
-      for index in range { rows.append(.line(index, document)) }
+      for index in range { rows.append(.line(index)) }
     }
     for (index, hunk) in diff.hunks.enumerated() {
       let gap = diff.gap(before: index)
@@ -184,15 +204,13 @@ private struct DiffBody: View {
 
   @ViewBuilder private func view(_ row: Row) -> some View {
     switch row {
-    case .message(let text):
-      text
+    case .empty:
+      Text("Both sides of this file are the same now.")
         .font(.subheadline)
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-    case .loading:
-      ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 60)
     case .hunk(_, let header):
       Text(verbatim: header)
         .font(.system(size: 11, design: .monospaced))
@@ -201,11 +219,11 @@ private struct DiffBody: View {
         .padding(.leading, DiffLineRow.gutter)
         .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
         .background(Palette.subtle)
-    case .line(let index, let document):
+    case .line(let index):
       DiffLineRow(line: document.diff.lines[index], text: document.text(index))
     case .gap(let index, let count):
       Button {
-        changes.reveal(index, in: file.path)
+        reveal(index)
       } label: {
         HStack(spacing: 7) {
           Image(icon: .upDown).font(Typography.icon(15))

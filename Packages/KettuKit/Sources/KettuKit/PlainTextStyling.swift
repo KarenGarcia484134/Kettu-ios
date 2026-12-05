@@ -97,8 +97,57 @@ public enum PlainTextStyleUpdate: Equatable, Sendable {
 /// invalidating all layout fragments and resetting `contentOffset` upward during long-text or
 /// IME typing.
 public enum PlainTextStylePlanner {
-  /// Finds each word where it stands as a whole word in `text`: after the start or whitespace,
-  /// and before the end, whitespace, or trailing sentence punctuation.
+  /// Opening brackets allowed immediately before a whole-word token or URL without becoming part
+  /// of the token itself.
+  public static let leadingBoundaryPunctuation = "([（《【"
+  /// Sentence-ending punctuation allowed immediately after a whole-word token or URL without
+  /// becoming part of the token itself.
+  public static let trailingSentencePunctuation = ".,;:!?)，。；：！？）》】"
+
+  private static let linkBoundaryCharacters = CharacterSet.whitespacesAndNewlines.union(
+    CharacterSet(charactersIn: "，。；：！？（）《》【】")
+  )
+
+  /// Extracts web addresses from `text`, stripping surrounding brackets and unbalanced trailing
+  /// sentence punctuation so punctuation adjacent to a pasted link stays plain text outside the chip.
+  public static func links(in text: String) -> [String] {
+    text.components(separatedBy: linkBoundaryCharacters).compactMap { raw in
+      let trimmedLead = String(raw.drop(while: { leadingBoundaryPunctuation.contains($0) }))
+      let candidate = trimTrailingPunctuation(from: trimmedLead)
+      guard (candidate.hasPrefix("https://") || candidate.hasPrefix("http://")) && candidate.count > 10 else {
+        return nil
+      }
+      return candidate
+    }
+  }
+
+  /// Strips trailing sentence punctuation from a whitespace-delimited token while preserving
+  /// balanced closing brackets that belong to the URL itself (such as Wikipedia paths).
+  private static func trimTrailingPunctuation(from token: String) -> String {
+    var result = token
+    while let last = result.last, trailingSentencePunctuation.contains(last) {
+      if let opener = matchingOpener(for: last) {
+        let opens = result.reduce(0) { $0 + ($1 == opener ? 1 : 0) }
+        let closes = result.reduce(0) { $0 + ($1 == last ? 1 : 0) }
+        if closes <= opens { break }
+      }
+      result.removeLast()
+    }
+    return result
+  }
+
+  private static func matchingOpener(for closer: Character) -> Character? {
+    switch closer {
+    case ")": "("
+    case "）": "（"
+    case "》": "《"
+    case "】": "【"
+    default: nil
+    }
+  }
+
+  /// Finds each word where it stands as a whole word in `text`: after the start, whitespace, or
+  /// opening bracket, and before the end, whitespace, or trailing sentence punctuation.
   public static func wholeWordRanges(of words: [String], in text: String) -> [NSRange] {
     let string = text as NSString
     guard string.length > 0 else { return [] }
@@ -112,8 +161,10 @@ public enum PlainTextStylePlanner {
         let before =
           range.location == 0 ? " " : string.substring(with: NSRange(location: range.location - 1, length: 1))
         let after = from >= string.length ? " " : string.substring(with: NSRange(location: from, length: 1))
-        if before.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
-          && (after.rangeOfCharacter(from: .whitespacesAndNewlines) != nil || ".,;:!?)".contains(after))
+        if (before.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
+          || leadingBoundaryPunctuation.contains(before))
+          && (after.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
+            || trailingSentencePunctuation.contains(after))
         {
           found.append(range)
         }

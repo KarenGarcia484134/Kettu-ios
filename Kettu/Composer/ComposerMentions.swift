@@ -47,22 +47,29 @@ struct MentionQuery: Equatable {
 }
 
 /// The mention list over the composer while an `@` word is typed: the files the session used
-/// first, then the project's files and folders, each with the folder it is in.
+/// first, then the project's files and folders, the session's browser tabs, terminals and devices,
+/// and any plugin offers.
 struct MentionList: View {
   let rows: [MentionRow]
   let loading: Bool
-  /// The session's terminals and devices that match, under the files.
+  /// The session's open desktop browser tabs that match, under the files.
+  var browserTabs: [SessionBrowserTab] = []
+  /// The session's terminals and devices that match, under the browser tabs.
   var resources: [SessionResource] = []
   /// What the plugins' `@` sources found, a group each, under the rest.
   var plugins: [PluginMentionGroup] = []
   let pick: (MentionRow) -> Void
+  var pickBrowserTab: (SessionBrowserTab) -> Void = { _ in }
   var pickResource: (SessionResource) -> Void = { _ in }
   var pickPlugin: (PluginMentionGroup, PluginMentionItem) -> Void = { _, _ in }
 
   var body: some View {
+    let hasMatches =
+      !rows.isEmpty || !browserTabs.isEmpty || !resources.isEmpty
+      || plugins.contains { !$0.items.isEmpty }
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        if rows.isEmpty && (resources.isEmpty || loading) && plugins.allSatisfy({ $0.items.isEmpty }) {
+        if !hasMatches || (rows.isEmpty && loading) {
           Group {
             if loading {
               ProgressView().frame(maxWidth: .infinity)
@@ -103,21 +110,54 @@ struct MentionList: View {
           }
           .buttonStyle(MenuCardRowStyle())
         }
+        if !browserTabs.isEmpty { heading(Text("Browser tabs")) }
+        ForEach(browserTabs) { tab in
+          Button {
+            pickBrowserTab(tab)
+          } label: {
+            HStack(spacing: 9) {
+              Image(icon: .browser).font(Typography.icon(15.5))
+                .foregroundStyle(Palette.ink2).frame(width: Typography.iconSpace(18))
+              VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: tab.displayName).font(.system(size: 15)).foregroundStyle(Palette.ink).lineLimit(1)
+                if let subtitle = tab.subtitle {
+                  Text(verbatim: subtitle).font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(1)
+                    .truncationMode(.middle)
+                }
+              }
+              Spacer(minLength: 6)
+              if tab.active {
+                Circle().fill(Palette.online).frame(width: 6, height: 6)
+                  .accessibilityHidden(true)
+              }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, tab.subtitle == nil ? 0 : 4)
+            .frame(minHeight: 40)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(MenuCardRowStyle())
+          .accessibilityElement(children: .combine)
+          .accessibilityLabel(browserTabLabel(tab))
+        }
         if !resources.isEmpty { heading(Text("In this session")) }
         ForEach(resources) { resource in
           Button {
             pickResource(resource)
           } label: {
             HStack(spacing: 9) {
-              Image(icon: resource.kind == .terminal ? .terminal : .phone).font(Typography.icon(15.5))
+              Image(icon: resourceIcon(resource.kind)).font(Typography.icon(15.5))
                 .foregroundStyle(Palette.ink2).frame(width: Typography.iconSpace(18))
               Text(verbatim: resource.name).font(.system(size: 15)).foregroundStyle(Palette.ink).lineLimit(1)
               Spacer(minLength: 6)
               Group {
-                if resource.kind == .terminal {
+                switch resource.kind {
+                case .terminal:
                   resource.byUser ? Text("Terminal · opened by you") : Text("Terminal")
-                } else {
+                case .device:
                   Text("Device")
+                case .page:
+                  Text("Page")
                 }
               }
               .font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(1)
@@ -148,26 +188,61 @@ struct MentionList: View {
     text.font(.system(size: 12.5, weight: .medium)).foregroundStyle(.secondary)
       .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
   }
+
+  private func resourceIcon(_ kind: SessionResource.Kind) -> ImageResource {
+    switch kind {
+    case .terminal: .terminal
+    case .device: .phone
+    case .page: .browser
+    }
+  }
+
+  private func browserTabLabel(_ tab: SessionBrowserTab) -> Text {
+    var parts = [tab.displayName]
+    if let subtitle = tab.subtitle { parts.append(subtitle) }
+    if tab.active { parts.append(String(localized: "Active")) }
+    return Text(verbatim: parts.joined(separator: ", "))
+  }
 }
 
-/// A terminal or device of the session that a message can mention, which lets the agent use it.
+/// A terminal, browser tab or device of the session that a message can mention, which lets the agent use it.
 struct SessionResource: Identifiable, Hashable {
-  enum Kind { case terminal, device }
+  enum Kind: Hashable { case terminal, device, page }
 
   let id: String
   let name: String
   let kind: Kind
-  /// A terminal the user opened, not the agent.
+  /// A terminal or browser tab the user opened, not the agent.
   var byUser = false
+
+  init(id: String, name: String, kind: Kind, byUser: Bool = false) {
+    self.id = id
+    self.name = name
+    self.kind = kind
+    self.byUser = byUser
+  }
+
+  init(browserTab tab: SessionBrowserTab) {
+    self.init(id: tab.id, name: tab.displayName, kind: .page, byUser: tab.by == .user)
+  }
 
   var ref: ContentRef {
     switch kind {
     case .terminal: .terminal(id: id, name: name)
     case .device: .device(id: id, name: name)
+    case .page: .page(tabId: id, name: name)
     }
   }
 
-  var token: String { DraftAttachments.surfaceToken(kind: kind == .terminal ? "terminal" : "device", id: id) }
+  var token: String {
+    let prefix =
+      switch kind {
+      case .terminal: "terminal"
+      case .device: "device"
+      case .page: "page"
+      }
+    return DraftAttachments.surfaceToken(kind: prefix, id: id)
+  }
 
   /// The session's terminals and devices whose name holds `query`.
   @MainActor static func of(_ model: SessionModel, matching query: String) -> [SessionResource] {

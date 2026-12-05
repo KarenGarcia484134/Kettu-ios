@@ -10,10 +10,11 @@ import UniformTypeIdentifiers
 struct ReportPage: View {
   let host: HostModel
   var draft: ReportDraft?
+  var recordedSpan: RecordedSpan?
   @Environment(AppModel.self) private var app
   @State private var text: String
   @State private var range: ReportRange
-  @State private var extras: Set<ReportExtra> = []
+  @State private var extras: Set<ReportExtra>
   @State private var building = false
   @State private var report: DeviceReport?
   @State private var file: URL?
@@ -23,11 +24,18 @@ struct ReportPage: View {
   @State private var savedLocally = false
   @State private var failure: String?
 
-  init(host: HostModel, draft: ReportDraft? = nil) {
+  init(host: HostModel, draft: ReportDraft? = nil, recordedSpan: RecordedSpan? = nil) {
     self.host = host
     self.draft = draft
+    self.recordedSpan = recordedSpan
     _text = State(initialValue: draft?.description ?? "")
-    _range = State(initialValue: draft == nil ? .today : .hour)
+    if let recordedSpan {
+      _range = State(initialValue: .span(from: recordedSpan.from, to: recordedSpan.to))
+      _extras = State(initialValue: [.verbose])
+    } else {
+      _range = State(initialValue: draft == nil ? .today : .hour)
+      _extras = State(initialValue: [])
+    }
   }
 
   private var description: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -78,8 +86,9 @@ struct ReportPage: View {
       Text("What happened")
     }
     Section {
-      Segmented(selection: $range, options: [ReportRange.hour, .today, .twoDays]) { range in
-        switch range {
+      Segmented(selection: $range, options: rangeOptions) { option in
+        switch option {
+        case .span: Text("The recording")
         case .hour: Text("Last hour")
         case .today: Text("Today")
         case .twoDays: Text("Two days")
@@ -89,6 +98,12 @@ struct ReportPage: View {
       .formBareRow()
     } header: {
       Text("Logs from")
+    } footer: {
+      if case .span(let from, let to) = range {
+        FormFootnoteMark {
+          Text(verbatim: Self.spanSummary(from: from, to: to))
+        }
+      }
     }
     Section {
       extra(.titles, String(localized: "Session titles and project paths"))
@@ -116,6 +131,19 @@ struct ReportPage: View {
       }
       .disabled(description.isEmpty || building || !host.state.isConnected)
     }
+  }
+
+  private var rangeOptions: [ReportRange] {
+    if let recordedSpan {
+      return [.span(from: recordedSpan.from, to: recordedSpan.to)] + ReportRange.namedCases
+    }
+    return ReportRange.namedCases
+  }
+
+  private static func spanSummary(from: Double, to: Double) -> String {
+    let start = Date(timeIntervalSince1970: from / 1000).formatted(date: .omitted, time: .shortened)
+    let end = Date(timeIntervalSince1970: to / 1000).formatted(date: .omitted, time: .shortened)
+    return String(localized: "Recorded \(start) – \(end)")
   }
 
   private func extra(_ extra: ReportExtra, _ title: String) -> some View {

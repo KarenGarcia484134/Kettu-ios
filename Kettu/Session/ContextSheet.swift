@@ -124,8 +124,14 @@ struct ContextSheet: View {
           if let projectName = location.projectName {
             ContextValue(label: Text("Project")) {
               HStack(spacing: 5) {
-                ProjectFolderMark(size: 13)
-                  .fixedSize()
+                ProjectIconMark(
+                  icon: location.projectPath.flatMap { session.host.projectIcon($0) },
+                  size: 13,
+                  fallback: .folder(),
+                  defaultIconTint: Palette.iconInk,
+                  dynamicType: false
+                )
+                .fixedSize()
                 Text(verbatim: projectName)
                   .fixedSize(horizontal: false, vertical: true)
                   .textSelection(.enabled)
@@ -575,6 +581,7 @@ private struct Stripes: View {
 
   var body: some View {
     Canvas { context, size in
+      guard GeometrySafety.isValidSize(size), size.width > 0, size.height > 0, width.isFinite, width > 0 else { return }
       var path = Path()
       var x = -size.height
       while x < size.width {

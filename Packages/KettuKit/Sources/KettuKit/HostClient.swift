@@ -253,6 +253,26 @@ public struct HostClient: Sendable {
     return try await call("sessions.fork", .object(params))
   }
 
+  /// Takes the session back to before `entryId`, one of the user's messages: the turns from it on
+  /// are set aside until the next send, and its content comes back for the composer. `draft` is
+  /// what the composer held, which `putBack` returns.
+  public func rewind(_ sessionId: String, entryId: String, draft: [UserContent]) async throws -> [UserContent] {
+    let result = try await channel.request(
+      "sessions.rewind",
+      [
+        "sessionId": .string(sessionId),
+        "entryId": .string(entryId),
+        "draft": try JSONValue(encoding: draft),
+      ])
+    return try (result["content"] ?? .array([])).decode()
+  }
+
+  /// Brings back the turns an edit set aside, returning the draft the composer held before it.
+  public func putBack(_ sessionId: String) async throws -> [UserContent] {
+    let result = try await channel.request("sessions.putBack", ["sessionId": .string(sessionId)])
+    return try (result["draft"] ?? .array([])).decode()
+  }
+
   /// Answers a request with one of its options; `note` goes with an option that takes one, such as
   /// keeping on planning.
   public func respondToPermission(_ sessionId: String, requestId: String, optionId: String, note: String? = nil)

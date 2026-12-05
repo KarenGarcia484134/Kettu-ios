@@ -44,6 +44,16 @@ struct AccountPairSheet: View {
           .multilineTextAlignment(.center)
           .padding(.horizontal, 24)
           .padding(.top, 4)
+        if host.info.kind == .server {
+          Text(
+            "Headless server? Approve on a paired Kettu desktop or phone, or run kettu requests and kettu requests add in its terminal."
+          )
+          .font(Typography.scaled(13, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink3)
+          .multilineTextAlignment(.center)
+          .padding(.horizontal, 24)
+          .padding(.top, 8)
+        }
         Spacer(minLength: 16)
         Button("Cancel", action: cancel)
           .buttonStyle(.secondary(.large, fill: true))
@@ -63,6 +73,16 @@ struct AccountPairSheet: View {
             .multilineTextAlignment(.center)
             .padding(.horizontal, 24)
             .padding(.top, 4)
+          if host.info.kind == .server {
+            Text(
+              "Headless server? Approve on a paired Kettu desktop or phone, or run kettu requests and kettu requests add in its terminal."
+            )
+            .font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink3)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+            .padding(.top, 8)
+          }
         } else {
           Text("A code shows here and on \(host.name) in a moment.")
             .font(Typography.scaled(14, relativeTo: .subheadline))

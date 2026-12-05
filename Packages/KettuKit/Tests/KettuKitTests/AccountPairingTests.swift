@@ -229,6 +229,47 @@ struct DiscoveryVectors: Decodable {
         throw URLError(.notConnectedToInternet)
       } == .unavailable)
   }
+
+  @Test func queriesPinnedRegionalEndpointsAndPreservesPinsAcrossMergedHosts() async {
+    let pin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
+    let shOrigin = "https://203.0.113.7:7443"
+    let mainOrigin = "https://relay.kettu.sh"
+    let secondKey = Data(repeating: 6, count: 32)
+    let secondId = Relay.hostId(publicKey: secondKey)
+
+    let queried = Mutex<[(origin: String, pin: String?, path: String)]>([])
+    let result = await Discovery.accountHosts(
+      endpoints: [
+        RelayEndpoint(origin: shOrigin, pin: pin),
+        RelayEndpoint(origin: mainOrigin),
+      ],
+      token: "relay-tok",
+      paired: []
+    ) { endpoint, url, token in
+      #expect(token == "relay-tok")
+      queried.withLock { $0.append((endpoint.origin, endpoint.pin, url.path)) }
+      if endpoint.origin == shOrigin {
+        return (
+          200,
+          Self.body([
+            Self.host(name: "Studio"),
+            Self.host(id: secondId, key: secondKey, name: "CN Box"),
+          ])
+        )
+      }
+      // Main relay is unreachable, simulating blocked main while pinned regional node succeeds.
+      throw URLError(.timedOut)
+    }
+
+    let seen = queried.withLock { $0 }
+    #expect(seen.contains { $0.origin == shOrigin && $0.pin == pin && $0.path == "/v1/hosts" })
+    #expect(seen.contains { $0.origin == mainOrigin && $0.pin == nil && $0.path == "/v1/hosts" })
+
+    guard case .listed(let hosts) = result else { return #expect(Bool(false)) }
+    #expect(hosts.map(\.name) == ["Studio", "CN Box"])
+    #expect(hosts[0].relayEndpoints == [RelayEndpoint(origin: shOrigin, pin: pin)])
+    #expect(hosts[1].relayEndpoints == [RelayEndpoint(origin: shOrigin, pin: pin)])
+  }
 }
 
 /// The host's side of a discovery connection, as `src/remote-host/server.ts` runs it: the
@@ -401,6 +442,44 @@ private final class DiscoveringHost: Sendable {
     #expect(AccountPairing.failure("rejected") == .rejected)
     #expect(AccountPairing.failure("remote_off") == .hostOffline)
     #expect(AccountPairing.failure("invalid") == .void)
+  }
+
+  @Test func dialsDiscoveredPinnedRegionalNodeWithItsSPKIPin() async throws {
+    let shOrigin = "https://203.0.113.7:7443"
+    let shPin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
+    let hostKey = NoiseKeyPair()
+    let relayId = Relay.hostId(publicKey: hostKey.publicKey)
+    let opened = Mutex<[(url: String, pin: String?)]>([])
+    let access = RemoteChannel.RelayAccess(
+      main: "https://relay.kettu.sh",
+      token: { _ in "kr1.tok" },
+      open: { url, pin in
+        opened.withLock { $0.append((url.absoluteString, pin)) }
+        throw URLError(.cannotConnectToHost)
+      })
+    let accountHost = AccountHost(
+      relayId: relayId,
+      publicKey: hostKey.publicKey,
+      name: "CN Studio",
+      platform: "darwin",
+      relays: [shOrigin],
+      relayEndpoints: [RelayEndpoint(origin: shOrigin, pin: shPin)])
+    let deviceKey = NoiseKeyPair()
+    let pairing = AccountPairing(
+      host: accountHost,
+      device: PairingDevice(name: "iPhone", model: "iPhone"),
+      client: ClientInfo(version: "1.0.0", platform: "ios"),
+      deviceKey: { deviceKey },
+      store: nil,
+      relay: access,
+      timeout: .milliseconds(300))
+
+    var last: AccountPairing.Step?
+    for await step in pairing.steps() { last = step }
+    #expect(last == .failed(.unreachable))
+    let dial = try #require(opened.withLock { $0.first })
+    #expect(dial.url == "wss://203.0.113.7:7443/v1/hosts/\(relayId)/connect")
+    #expect(dial.pin == shPin)
   }
 }
 

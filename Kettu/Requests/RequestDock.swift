@@ -95,7 +95,7 @@ struct RequestDock: View {
   /// A card that closes on its own when nobody answers, rather than denying.
   private var isSettings: Bool {
     switch request {
-    case .settings, .mcpChange, .botChange: true
+    case .settings, .mcpChange, .botChange, .routineChange: true
     default: false
     }
   }
@@ -109,6 +109,8 @@ struct RequestDock: View {
       DockScroll { McpChangeDock(entry: entry, host: answerer.host) }
     case .botChange(let entry):
       DockScroll { BotChangeDock(entry: entry, host: answerer.host) }
+    case .routineChange(let entry):
+      DockScroll { RoutineChangeDock(entry: entry, host: answerer.host) }
     default:
       EmptyView()
     }

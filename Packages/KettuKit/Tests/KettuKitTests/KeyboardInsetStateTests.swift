@@ -402,4 +402,87 @@ struct KeyboardInsetStateTests {
     #expect(settled.changed)
     #expect(settled.bottomInset == 260)
   }
+
+  @Test func validatesGuideFrameDockingAndRejectsDetachedTransitionFrames() {
+    // Compact outer display (466 x 678) with 21 pt home indicator safe area.
+    let outerContainer = KeyboardRect(x: 0, y: 0, width: 466, height: 678)
+
+    // Docked software keyboard at the bottom of the outer screen.
+    let dockedGuide = KeyboardRect(x: 0, y: 418, width: 466, height: 260)
+    #expect(
+      KeyboardInsetState.additionalBottomInset(
+        guideFrame: dockedGuide,
+        containerFrame: outerContainer,
+        windowHeight: 678,
+        windowBottomSafeArea: 21
+      ) == 239
+    )
+
+    // Transient mid-transition or floating guide hovering well above the bottom edge must not push
+    // the composer halfway up the screen.
+    let detachedGuide = KeyboardRect(x: 0, y: 260, width: 466, height: 180)
+    #expect(
+      KeyboardInsetState.additionalBottomInset(
+        guideFrame: detachedGuide,
+        containerFrame: outerContainer,
+        windowHeight: 678,
+        windowBottomSafeArea: 21
+      ) == 0
+    )
+
+    // Horizontally disjoint guide frame yields zero inset.
+    let disjointGuide = KeyboardRect(x: 480, y: 418, width: 466, height: 260)
+    #expect(
+      KeyboardInsetState.additionalBottomInset(
+        guideFrame: disjointGuide,
+        containerFrame: outerContainer,
+        windowHeight: 678,
+        windowBottomSafeArea: 21
+      ) == 0
+    )
+
+    // Partial-height sheet whose docked guide aligns to the sheet's own bottom edge still lifts.
+    let sheet = KeyboardRect(x: 150, y: 120, width: 540, height: 760)
+    let sheetDockedGuide = KeyboardRect(x: 0, y: 584, width: 540, height: 176)
+    #expect(
+      KeyboardInsetState.additionalBottomInset(
+        guideFrame: sheetDockedGuide,
+        containerFrame: sheet,
+        windowHeight: 1024,
+        windowBottomSafeArea: 20
+      ) == 176
+    )
+
+    // Interactive scroll dismissal moving the docked keyboard partway below the container edge
+    // keeps tracking the remaining overlap smoothly.
+    let dismissingGuide = KeyboardRect(x: 0, y: 518, width: 466, height: 260)
+    #expect(
+      KeyboardInsetState.additionalBottomInset(
+        guideFrame: dismissingGuide,
+        containerFrame: outerContainer,
+        windowHeight: 678,
+        windowBottomSafeArea: 21
+      ) == 139
+    )
+
+    // Fully dismissed off-screen guide and non-finite coordinates yield zero inset.
+    let offScreenGuide = KeyboardRect(x: 0, y: 678, width: 466, height: 260)
+    #expect(
+      KeyboardInsetState.additionalBottomInset(
+        guideFrame: offScreenGuide,
+        containerFrame: outerContainer,
+        windowHeight: 678,
+        windowBottomSafeArea: 21
+      ) == 0
+    )
+    let invalidGuide = KeyboardRect(x: .nan, y: 418, width: 466, height: 260)
+    #expect(
+      KeyboardInsetState.additionalBottomInset(
+        guideFrame: invalidGuide,
+        containerFrame: outerContainer,
+        windowHeight: 678,
+        windowBottomSafeArea: 21
+      ) == 0
+    )
+  }
 }

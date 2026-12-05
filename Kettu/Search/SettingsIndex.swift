@@ -110,6 +110,7 @@ struct SettingsEntry: Identifiable {
         ("artifacts", String(localized: "Artifacts"), .artifacts, settings),
         ("sharing", String(localized: "Sharing"), .share, settings),
         ("terminal", String(localized: "Terminal"), .terminal, settings),
+        ("computer-use", String(localized: "Computer use"), .cursor, settings),
         ("devices", String(localized: "Mobile devices"), .phone, settings),
         ("advanced", String(localized: "Advanced"), .wrench, settings),
       ]

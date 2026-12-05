@@ -640,11 +640,12 @@ private struct BranchPullRequest: View {
         }
       } else {
         GeometryReader { proxy in
+          let room = max(0, GeometrySafety.nonNegativeFinite(proxy.size.width) - 6)
           HStack(spacing: 3) {
             ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
-              if part.1 > 0 {
+              if part.1 > 0, checks.total > 0 {
                 Capsule().fill(part.0)
-                  .frame(width: max(6, (proxy.size.width - 6) * CGFloat(part.1) / CGFloat(checks.total)))
+                  .frame(width: max(6, room * CGFloat(part.1) / CGFloat(checks.total)))
               }
             }
           }

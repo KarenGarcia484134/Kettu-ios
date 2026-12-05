@@ -116,6 +116,7 @@
 				Theme/IconNames.swift,
 				Theme/Icons.xcassets,
 				Theme/Palette.swift,
+				Theme/ProjectIconMark.swift,
 				Theme/Shadows.swift,
 				Theme/VectorShape.swift,
 			);

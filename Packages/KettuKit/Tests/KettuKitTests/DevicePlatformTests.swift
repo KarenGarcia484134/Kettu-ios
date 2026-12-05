@@ -55,6 +55,8 @@ import Testing
     #expect(DevicePlatform.name("iPhone OS 18.5") == "iOS 18.5")
     #expect(DevicePlatform.name("android") == "Android")
     #expect(DevicePlatform.name("android 15") == "Android 15")
+    #expect(DevicePlatform.name("harmonyos") == "HarmonyOS")
+    #expect(DevicePlatform.name("harmonyos 5.0") == "HarmonyOS 5.0")
     #expect(DevicePlatform.name("darwin") == "macOS")
     #expect(DevicePlatform.name("darwin 24.0.0") == "macOS 24.0.0")
     #expect(DevicePlatform.name("macos") == "macOS")

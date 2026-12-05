@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import Synchronization
@@ -314,6 +315,34 @@ struct RegionVectors: Decodable {
     #expect(sh.localizedName(for: "en-US") == "Shanghai")
     #expect(sh.localizedName(for: "ja-JP") == "Shanghai")
   }
+
+  @Test func parsesFullHTTPHeadsAndChunkedBodiesForPinnedRequests() {
+    let chunkedHead = Data(
+      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nETag: \"v1\"\r\n\r\n".utf8)
+    let parsedChunked = parsePinnedHTTPFullHead(chunkedHead)
+    #expect(parsedChunked?.statusCode == 200)
+    #expect(parsedChunked?.isChunked == true)
+    #expect(parsedChunked?.contentLength == nil)
+    #expect(parsedChunked?.headers["etag"] == "\"v1\"")
+
+    let lengthHead = Data("HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n{\"hosts\":[]}".utf8)
+    let parsedLength = parsePinnedHTTPFullHead(lengthHead)
+    #expect(parsedLength?.statusCode == 200)
+    #expect(parsedLength?.isChunked == false)
+    #expect(parsedLength?.contentLength == 12)
+
+    let notModified = Data("HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n".utf8)
+    let parsed304 = parsePinnedHTTPFullHead(notModified)
+    #expect(parsed304?.statusCode == 304)
+    #expect(parsed304?.contentLength == 0)
+
+    let validChunked = Data("5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nX-Trailer: ok\r\n\r\n".utf8)
+    #expect(decodePinnedChunkedBody(validChunked, maxBytes: 1024) == .complete(Data("hello world".utf8)))
+    #expect(decodePinnedChunkedBody(Data("5\r\nhel".utf8), maxBytes: 1024) == .incomplete)
+    #expect(decodePinnedChunkedBody(Data("zz\r\nhello\r\n0\r\n\r\n".utf8), maxBytes: 1024) == .invalid)
+    #expect(decodePinnedChunkedBody(Data("5\r\nhelloXX0\r\n\r\n".utf8), maxBytes: 1024) == .invalid)
+    #expect(decodePinnedChunkedBody(Data("a\r\n0123456789\r\n0\r\n\r\n".utf8), maxBytes: 5) == .invalid)
+  }
 }
 
 /// A main relay and its regions in the same process, as the service reaches them.
@@ -561,6 +590,224 @@ private final class FakeRegionRelays: Sendable {
     try await waitFor { await service.snapshot.roundTrips[relays.origin("sh-1")] == 25 }
     #expect(await service.snapshot.roundTrips[relays.origin("main")] == 200)
   }
+
+  @Test func omitsMainFromPreferMessageWhenMainIsPreferred() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    // Make main faster than hk-1 so naive RelayRegions.fastest would include "main".
+    relays.state.withLock { state in
+      state.pings = [
+        relays.origin("sh-1"): 10,
+        relays.origin("main"): 20,
+        relays.origin("hk-1"): 30,
+        relays.origin("tyo-2"): 1,
+      ]
+    }
+    let service = relays.service()
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.roundTrips.count == 4 }
+
+    await service.setPreference(.official(id: "main"))
+    let prefer = try #require(await service.preferMessage())
+    guard case .array(let selected) = prefer["regions"] else {
+      Issue.record("Expected regions array")
+      return
+    }
+    let ids = selected.compactMap(\.stringValue)
+    #expect(!ids.contains("main"))
+    #expect(ids == ["sh-1", "hk-1"])
+  }
+
+  @Test func fallsBackToVerifiedPinnedRegionalMirrorsWhenMainRegionsFetchFails() async throws {
+    let signingKey = Curve25519.Signing.PrivateKey()
+    let wrongKey = Curve25519.Signing.PrivateKey()
+    let keys = ["k1": signingKey.publicKey.rawRepresentation.base64URL]
+    let main = "https://relay.kettu.test"
+    let shOrigin = "https://203.0.113.7:7443"
+    let shPin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
+    let hkOrigin = "https://hk-1.relay.kettu.test"
+    let probeOrigin = "https://tyo-2.relay.kettu.test"
+
+    func signList(serial: Int, with key: Curve25519.Signing.PrivateKey, extraRegion: Bool = false) throws -> Data {
+      var regions: [JSONValue] = [
+        ["id": "sh-1", "name": "Shanghai", "url": .string(shOrigin), "pin": .string(shPin), "state": "active"],
+        ["id": "hk-1", "name": "Hong Kong", "url": .string(hkOrigin), "state": "active"],
+        ["id": "tyo-2", "name": "Tokyo", "url": .string(probeOrigin), "state": "probe"],
+        ["id": "main", "name": "Main", "url": .string(main), "state": "active"],
+      ]
+      if extraRegion {
+        regions.append(["id": "sg-1", "name": "Singapore", "url": "https://sg-1.relay.kettu.test", "state": "active"])
+      }
+      let payloadObj: JSONValue = [
+        "v": 1,
+        "serial": .int(serial),
+        "issuedAt": 1_763_200_000,
+        "regions": .array(regions),
+      ]
+      let payload = try JSONEncoder().encode(payloadObj).base64URL
+      let sig = try key.signature(for: Data((RelayRegions.context + payload).utf8)).base64URL
+      let signed: JSONValue = ["key": "k1", "payload": .string(payload), "signature": .string(sig)]
+      return try JSONEncoder().encode(signed)
+    }
+
+    let list42 = try signList(serial: 42, with: signingKey)
+    let tampered43 = try signList(serial: 43, with: wrongKey)
+    let list44 = try signList(serial: 44, with: signingKey, extraRegion: true)
+
+    let mainDown = Mutex(false)
+    let mirrorCalls = Mutex<[(origin: String, pin: String?)]>([])
+    let fileURL = FileManager.default.temporaryDirectory.appending(path: "kettu-mirror-\(UUID()).json")
+    defer { try? FileManager.default.removeItem(at: fileURL) }
+
+    var timing = RelayRegionService.Timing()
+    timing.retryGap = 0
+
+    let makeService = {
+      RelayRegionService(
+        main: main,
+        keys: keys,
+        file: fileURL,
+        accessToken: { _ in "access" },
+        exchange: { RelayToken(token: "kr1.1", expiresAt: Date().addingTimeInterval(3600)) },
+        pinnedFetch: { endpoint, request in
+          let url = request.url!
+          if url.path == Relay.infoPath {
+            if mainDown.withLock({ $0 }) { throw URLError(.cannotConnectToHost) }
+            let info = Data(
+              #"{"relay":"kettu","protocol":1,"regions":[],"features":["hosts","regions","relay-tokens"]}"#.utf8)
+            return (info, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+          }
+          if url.path == Relay.regionsPath {
+            if endpoint.origin == main {
+              if mainDown.withLock({ $0 }) { throw URLError(.cannotConnectToHost) }
+              return (
+                list42, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["ETag": "\"42\""])!
+              )
+            }
+            mirrorCalls.withLock { $0.append((endpoint.origin, endpoint.pin)) }
+            if endpoint.origin == shOrigin {
+              // First mirror serves tampered signature; must be rejected and fallback continues.
+              return (tampered43, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if endpoint.origin == hkOrigin {
+              return (list44, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+          }
+          return (Data(), HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+        },
+        ping: { endpoint in
+          [shOrigin: 15, hkOrigin: 35, main: 200, probeOrigin: 5][endpoint.origin]
+        },
+        timing: timing)
+    }
+
+    // Seed disk cache with serial 42 while main is online.
+    let initial = makeService()
+    await initial.setActive(true)
+    await initial.setForeground(true)
+    try await waitFor { await initial.snapshot.serial == 42 }
+
+    // Cold launch while main is completely blocked: cached verified list still allows token exchange
+    // and regional mirror fallback (pinned bare-IP tried first with its SPKI pin, bad sig rejected,
+    // hk-1 accepted with serial 44, probe region tyo-2 never queried as mirror).
+    mainDown.withLock { $0 = true }
+    let cold = makeService()
+    await cold.setActive(true)
+    await cold.setForeground(true)
+    try await waitFor { await cold.snapshot.serial == 44 }
+
+    let calls = mirrorCalls.withLock { $0 }
+    #expect(calls.contains { $0.origin == shOrigin && $0.pin == shPin })
+    #expect(calls.contains { $0.origin == hkOrigin && $0.pin == nil })
+    #expect(!calls.contains { $0.origin == probeOrigin })
+    #expect(await cold.snapshot.regions.contains { $0.id == "sg-1" })
+  }
+
+  @Test func stopsProbingOwnRelayAfterHostRemoval() async throws {
+    let file = try #require(RegionVectors.file)
+    let ownOrigin = "https://removed-own.example.com"
+    let probed = Mutex<[String]>([])
+    let service = RelayRegionService(
+      main: file.regions.main,
+      keys: file.keys,
+      file: nil,
+      accessToken: { _ in nil },
+      exchange: { throw URLError(.userAuthenticationRequired) },
+      ping: { endpoint in
+        probed.withLock { $0.append(endpoint.origin) }
+        return 14
+      })
+    await service.setForeground(true)
+    let ownMsg = try #require(
+      RelayOwnMessage(
+        json: ["type": "relay.own", "own": ["url": .string(ownOrigin), "rtt": 4]], main: file.regions.main))
+    await service.hostOwnRelay("host-1", message: ownMsg)
+    await service.registerOwnRelays([OwnRelayEndpoint(url: ownOrigin)])
+    #expect(await service.snapshot.ownRoundTrips[ownOrigin] == 14)
+
+    probed.withLock { $0.removeAll() }
+    await service.removeHost("host-1")
+    await service.registerOwnRelays([])
+    await service.measureAll()
+
+    #expect(await service.snapshot.ownRoundTrips[ownOrigin] == nil)
+    #expect(probed.withLock { $0 }.isEmpty)
+  }
+
+  @Test func buildsDiscoveryEndpointsFastestFirstAndGatesPinnedNodesOnRelayToken() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = try await running(relays)
+    let endpoints = await service.discoveryEndpoints()
+    // sh-1 (10ms, pinned) < main (20ms) < hk-1 (30ms); tyo-2 is probe so excluded.
+    #expect(endpoints.map(\.origin) == [relays.origin("sh-1"), relays.origin("main"), relays.origin("hk-1")])
+    #expect(endpoints[0].pin != nil)
+    #expect(endpoints[0].pin == file.regions.list.regions.first { $0.id == "sh-1" }?.pin)
+
+    // Without a relay token (signed out / deactivated), discovery falls back to main only.
+    await service.setActive(false)
+    let mainOnly = await service.discoveryEndpoints()
+    #expect(mainOnly == [RelayEndpoint(origin: file.regions.main)])
+  }
+
+  @Test func scopesPreferredOriginPerHostAndSupportsPerHostRoutePreference() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = try await running(relays)
+    let main = file.regions.main
+    let ownA = OwnRelayEndpoint(url: "https://own-a.example.com")
+    let hostAId = Relay.hostId(publicKey: Data(repeating: 11, count: 32))
+    let hostBId = Relay.hostId(publicKey: Data(repeating: 12, count: 32))
+    await service.hostRegions(hostAId, message: file.channel.regions.valid[0])
+    await service.hostRegions(hostBId, message: file.channel.regions.valid[0])
+
+    let dualHost = HostRelay(id: hostAId, urls: [main], own: ownA)
+    let officialOnlyHost = HostRelay(id: hostBId, urls: [main])
+
+    // Global own preference applies ONLY to hostA; hostB gets nil so it stays on automatic optimization.
+    await service.setPreference(.own(origin: ownA.url))
+    #expect(await service.preferredOrigin(for: hostAId, hostRelay: dualHost, includeOfficial: true) == ownA.url)
+    #expect(await service.preferredOrigin(for: hostBId, hostRelay: officialOnlyHost, includeOfficial: true) == nil)
+
+    // Per-host routePreference `.own` prioritizes own on dualHost even under `.automatic` global preference.
+    await service.setPreference(.automatic)
+    #expect(
+      await service.preferredOrigin(
+        for: hostAId, hostRelay: dualHost, includeOfficial: true, routePreference: .own) == ownA.url)
+    let ownEndpoints = await service.rankedEndpoints(
+      for: hostAId, hostRelay: dualHost, includeOfficial: true, routePreference: .own)
+    #expect(ownEndpoints.first == RelayEndpoint(origin: ownA.url, pin: nil, sendsToken: false))
+
+    // Per-host routePreference `.official` prioritizes official ahead of own even if own has lower RTT.
+    await service.registerOwnRelays([ownA])
+    let officialEndpoints = await service.rankedEndpoints(
+      for: hostAId, hostRelay: dualHost, includeOfficial: true, excluding: nil, routePreference: .official)
+    #expect(officialEndpoints.first?.sendsToken == true)
+    let compareEndpoints = await service.rankedEndpoints(
+      for: hostAId, hostRelay: dualHost, includeOfficial: true, excluding: main, routePreference: .official)
+    #expect(compareEndpoints.allSatisfy { $0.sendsToken })
+  }
 }
 
 @Suite struct RegionChannels {
@@ -651,7 +898,8 @@ private final class FakeRegionRelays: Sendable {
     let main = file.regions.main
     let hostId = Relay.hostId(publicKey: Data(repeating: 9, count: 32))
     await service.hostRegions(hostId, message: file.channel.regions.valid[0])
-    let ownMsg = try #require(RelayOwnMessage(json: ["type": "relay.own", "own": ["url": .string(ownOrigin), "rtt": 5]], main: main))
+    let ownMsg = try #require(
+      RelayOwnMessage(json: ["type": "relay.own", "own": ["url": .string(ownOrigin), "rtt": 5]], main: main))
     await service.hostOwnRelay(hostId, message: ownMsg)
 
     let dualHost = HostRelay(id: hostId, urls: [main, relays.origin("sh-1")], own: ownEndpoint)
@@ -671,7 +919,8 @@ private final class FakeRegionRelays: Sendable {
       return
     }
     #expect(regions.first?.stringValue == "hk-1")
-    #expect(await service.matchesPreference(.relay(origin: relays.origin("hk-1"), region: "Hong Kong"), hostRelay: dualHost))
+    #expect(
+      await service.matchesPreference(.relay(origin: relays.origin("hk-1"), region: "Hong Kong"), hostRelay: dualHost))
 
     // Manual own relay prioritizes own on configured host, while unconfigured host falls back to official.
     await service.setPreference(.own(origin: ownOrigin))
@@ -679,5 +928,388 @@ private final class FakeRegionRelays: Sendable {
     #expect(ownRanked.first == RelayEndpoint(origin: ownOrigin, pin: nil, sendsToken: false))
     let fallbackRanked = await service.rankedEndpoints(for: hostId, hostRelay: officialOnlyHost, includeOfficial: true)
     #expect(fallbackRanked.first?.sendsToken == true)
+  }
+
+  @Test func disconnectsBareIPOfficialRegionWhenToggleTurnsOffAndCountsItsStats() async throws {
+    let file = try #require(RegionVectors.file)
+    let regions = FakeRegionRelays(file)
+    let shOrigin = regions.origin("sh-1")
+    let main = file.regions.main
+    regions.state.withLock { state in
+      state.pings = [main: 200, regions.origin("hk-1"): 150, shOrigin: 10]
+    }
+    var serviceTiming = RelayRegionService.Timing()
+    serviceTiming.firstReport = 0
+    let service = regions.service(timing: serviceTiming)
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.roundTrips.count == 3 }
+
+    let loopback = DirectAddress(host: "127.0.0.1", port: 47123)
+    let directUp = Mutex(false)
+    let relayOn = Mutex(true)
+    let setup = await Setup(addresses: [loopback])
+    let hostRelay = HostRelay(id: Relay.hostId(publicKey: Data(repeating: 21, count: 32)), urls: [main])
+    let relays = FakeRelays()
+    relays.online(hostRelay.id, host: setup.host)
+    relays.accept("kr1.1")
+    await setup.host.useRelay(hostRelay)
+    await setup.host.listen(at: [loopback])
+    await setup.host.speak(3)
+    await setup.host.offer(features: [RelayRegions.channelFeature])
+
+    var known = setup.known
+    known.relay = hostRelay
+    var access = RemoteChannel.RelayAccess(
+      main: main,
+      token: { await service.token(refused: $0) },
+      regions: service,
+      allowed: { relayOn.withLock { $0 } },
+      open: relays.open)
+    access.stagger = .milliseconds(50)
+
+    let channel = RemoteChannel(
+      host: known,
+      client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [setup] in setup.device },
+      store: setup.store,
+      relay: access,
+      timing: fastTiming,
+      connect: { address in
+        guard address == loopback, directUp.withLock({ $0 }) else { throw TransportError.closed }
+        return await setup.host.connect()
+      })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+
+    // Move onto bare-IP official region sh-1.
+    try await setup.host.send(file.channel.regions.valid[0])
+    try await waitFor { await service.ranked(setup.known.id)?.contains { $0.id == "sh-1" } == true }
+    relays.set(.down, for: main)
+    relays.set(.down, for: regions.origin("hk-1"))
+    await setup.host.drop()
+    try await recorder.until { $0.reaches.last == .relay(origin: shOrigin, region: "Shanghai") }
+
+    // Verify bare-IP official region connect was counted in daily stats (not skipped as own relay).
+    await service.setForeground(false)
+    regions.clock.withLock { $0 += 86_400 }
+    await service.setForeground(true)
+    try await waitFor { regions.state.withLock { !$0.reports.isEmpty } }
+    let report = try #require(regions.state.withLock { $0.reports.first?.body })
+    guard case .array(let reportedRegions)? = report["regions"] else {
+      Issue.record("Expected reported regions")
+      return
+    }
+    #expect(reportedRegions.first { $0["id"] == "sh-1" }?["connects"] == 1)
+
+    // Turning OFF official Kettu relay MUST disconnect the bare-IP official region session.
+    directUp.withLock { $0 = true }
+    relayOn.withLock { $0 = false }
+    await channel.relayChanged()
+    try await recorder.until { $0.reaches.last == .direct(loopback) && $0.states.last == .connected }
+    #expect(relays.sockets.allSatisfy { $0.isClosed })
+    await channel.stop()
+  }
+
+  @Test func doesNotFreezeUnrelatedHostOrChurnStandbyOnGlobalPreferenceChange() async throws {
+    let file = try #require(RegionVectors.file)
+    let regions = FakeRegionRelays(file)
+    let main = file.regions.main
+    let hkOrigin = regions.origin("hk-1")
+    regions.state.withLock { state in
+      state.pings = [main: 200, hkOrigin: 15, regions.origin("sh-1"): 100]
+    }
+    let service = regions.service()
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.roundTrips.count == 3 }
+
+    let loopback = DirectAddress(host: "127.0.0.1", port: 47123)
+    let directUp = Mutex(false)
+    let setup = await Setup(addresses: [loopback])
+    let hostRelay = HostRelay(id: Relay.hostId(publicKey: Data(repeating: 22, count: 32)), urls: [main])
+    let relays = FakeRelays()
+    // Give the initial main relay connection higher RTT so hk-1 is clearly faster once compared.
+    relays.latency.withLock { $0 = .milliseconds(80) }
+    relays.online(hostRelay.id, host: setup.host)
+    relays.accept("kr1.1")
+    await setup.host.useRelay(hostRelay)
+    await setup.host.listen(at: [loopback])
+    await setup.host.speak(3)
+    await setup.host.offer(features: [RelayRegions.channelFeature, standbyFeature])
+
+    var known = setup.known
+    known.relay = hostRelay
+    var access = RemoteChannel.RelayAccess(
+      main: main,
+      token: { await service.token(refused: $0) },
+      regions: service,
+      open: relays.open)
+    access.stagger = .milliseconds(30)
+
+    let channel = RemoteChannel(
+      host: known,
+      client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [setup] in setup.device },
+      store: setup.store,
+      relay: access,
+      timing: fastTiming,
+      connect: { address in
+        guard address == loopback, directUp.withLock({ $0 }) else { throw TransportError.closed }
+        return await setup.host.connect()
+      })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches.last == .relay(origin: main, region: nil))
+
+    // Feed host regions and set an unrelated global own-relay preference belonging to ANOTHER host.
+    try await setup.host.send(file.channel.regions.valid[0])
+    try await waitFor { await service.ranked(setup.known.id)?.first?.id == "hk-1" }
+    await service.setPreference(.own(origin: "https://unrelated-host-own.example.com"))
+
+    // Lower relay latency to 20ms so hk-1 is clearly faster than main (80ms) while still slower
+    // than direct LAN (~1ms); the unrelated host must NOT be frozen and must switch to hk-1.
+    relays.latency.withLock { $0 = .milliseconds(20) }
+    await channel.comparePaths()
+    try await recorder.until { $0.reaches.last == .relay(origin: hkOrigin, region: "Hong Kong") }
+
+    // Move to direct LAN so hk-1 becomes standby.
+    directUp.withLock { $0 = true }
+    await channel.comparePaths()
+    try await recorder.until { $0.reaches.last == .direct(loopback) }
+    try await waitFor { await channel.hasStandby }
+    let socketsBefore = relays.sockets.count
+
+    // Changing global preference to `.automatic` or another host's own relay must NOT churn standby.
+    await service.setPreference(.automatic)
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(relays.sockets.count == socketsBefore)
+    #expect(await channel.hasStandby)
+
+    await service.setPreference(.own(origin: "https://another-unrelated-own.example.com"))
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(relays.sockets.count == socketsBefore)
+    #expect(await channel.hasStandby)
+
+    // Changing global preference to `.official(id: "main")` (matches THIS host & differs from hk-1 standby)
+    // MUST rotate standby to main!
+    await service.setPreference(.official(id: "main"))
+    try await waitFor { relays.sockets.count > socketsBefore }
+    #expect(relays.opened.last?.host() == URL(string: main)?.host())
+    await channel.stop()
+  }
+
+  @Test func pairsV4DualRelaySignedOutViaOwnAndSignedInRacingPinnedOfficialRegions() async throws {
+    let file = try #require(RegionVectors.file)
+    let regions = FakeRegionRelays(file)
+    let main = file.regions.main
+    let shOrigin = regions.origin("sh-1")
+    let shPin = try #require(file.regions.list.regions.first { $0.id == "sh-1" }?.pin)
+    // Use an own-relay address distinct from sh-1's test vector IP (`203.0.113.7:7443`).
+    let customOwn = "https://198.51.100.9:7443"
+
+    // Part A: Signed out with v4 dual-relay pairing code -> connects via own relay with token == nil and ownPin.
+    let setupA = await Setup(addresses: [])
+    let secretA = Data(repeating: 0x31, count: 32)
+    await setupA.host.open(code: secretA)
+    let relayIdA = Relay.hostId(publicKey: setupA.host.key.publicKey)
+    let dualA = HostRelay(id: relayIdA, urls: [main], own: OwnRelayEndpoint(url: customOwn, pin: ownPin))
+    let codeA = PairingCode(hostKey: setupA.host.key.publicKey, secret: secretA, addresses: [], relay: dualA)
+    #expect(codeA.version == PairingCode.dualRelayVersion)
+
+    let relaysA = FakeRelays()
+    relaysA.own(customOwn)
+    relaysA.online(relayIdA, host: setupA.host)
+    let accessA = RemoteChannel.RelayAccess(
+      main: main,
+      token: { _ in nil },
+      allowed: { false },
+      open: relaysA.open)
+    let channelA = RemoteChannel(
+      pairing: codeA,
+      device: PairingDevice(name: "iPhone", model: "iPhone"),
+      client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [setupA] in setupA.device },
+      store: setupA.store,
+      relay: accessA,
+      timing: fastTiming)
+    let pairedA = try await channelA.pair()
+    #expect(pairedA.relay == dualA)
+    #expect(relaysA.connects.map(\.origin) == [customOwn])
+    #expect(relaysA.connects.allSatisfy { $0.token == nil })
+    #expect(relaysA.pins.values.allSatisfy { $0 == ownPin })
+    await channelA.stop()
+
+    // Part B: Signed in with cached verified region list -> races fastest active official regions
+    // (including bare-IP pinned sh-1) alongside relay.urls even when main and own are blocked/silent.
+    regions.state.withLock { state in
+      state.pings = [shOrigin: 12, regions.origin("hk-1"): 40, main: 250]
+    }
+    let service = regions.service()
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.roundTrips.count == 3 }
+
+    let setupB = await Setup(addresses: [])
+    let secretB = Data(repeating: 0x32, count: 32)
+    await setupB.host.open(code: secretB)
+    let relayIdB = Relay.hostId(publicKey: setupB.host.key.publicKey)
+    let dualB = HostRelay(id: relayIdB, urls: [main], own: OwnRelayEndpoint(url: customOwn, pin: ownPin))
+    let codeB = PairingCode(hostKey: setupB.host.key.publicKey, secret: secretB, addresses: [], relay: dualB)
+
+    let relaysB = FakeRelays()
+    relaysB.own(customOwn)
+    relaysB.online(relayIdB, host: setupB.host)
+    relaysB.accept("kr1.1")
+    relaysB.set(.silent, for: main)
+    relaysB.set(.down, for: customOwn)
+    relaysB.set(.down, for: regions.origin("hk-1"))
+
+    let accessB = RemoteChannel.RelayAccess(
+      main: main,
+      token: { await service.token(refused: $0) },
+      regions: service,
+      open: relaysB.open)
+    let channelB = RemoteChannel(
+      pairing: codeB,
+      device: PairingDevice(name: "iPhone", model: "iPhone"),
+      client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [setupB] in setupB.device },
+      store: setupB.store,
+      relay: accessB,
+      timing: fastTiming)
+    let pairedB = try await channelB.pair()
+    #expect(pairedB.lastRelay == shOrigin)
+    let shURL = try #require(relaysB.opened.first { $0.absoluteString.hasPrefix("wss://203.0.113.7:7443/") })
+    #expect(relaysB.pins[shURL] == shPin)
+    // Own relay never received the Kettu token even during mixed pairing race.
+    #expect(relaysB.connects.filter { $0.origin == customOwn }.allSatisfy { $0.token == nil })
+    await channelB.stop()
+  }
+
+  @Test func autoHealsOfflinePairedHostFromSameAccountDiscovery() async throws {
+    let file = try #require(RegionVectors.file)
+    let regions = FakeRegionRelays(file)
+    let main = file.regions.main
+    let shOrigin = regions.origin("sh-1")
+    let shPin = try #require(file.regions.list.regions.first { $0.id == "sh-1" }?.pin)
+    regions.state.withLock { state in
+      state.pings = [shOrigin: 15, main: 200]
+    }
+    let service = regions.service()
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.roundTrips.count == 2 }
+
+    // Previously paired direct-only host (relay == nil) whose LAN address is unreachable.
+    let setup = await Setup(addresses: [DirectAddress(host: "10.0.0.99", port: 47123)])
+    let relayId = Relay.hostId(publicKey: setup.host.key.publicKey)
+    let hostRelay = HostRelay(id: relayId, urls: [main])
+    await setup.host.useRelay(hostRelay)
+
+    let relays = FakeRelays()
+    relays.online(relayId, host: setup.host)
+    relays.accept("kr1.1")
+    relays.set(.down, for: main)
+
+    let access = RemoteChannel.RelayAccess(
+      main: main,
+      token: { await service.token(refused: $0) },
+      regions: service,
+      open: relays.open)
+    let channel = RemoteChannel(
+      host: setup.known,
+      client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [setup] in setup.device },
+      store: setup.store,
+      relay: access,
+      timing: fastTiming,
+      connect: { _ in throw TransportError.closed })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .unreachable }
+
+    // Mismatched publicKey must be ignored.
+    let wrongHost = AccountHost(
+      relayId: relayId,
+      publicKey: Data(repeating: 0xff, count: 32),
+      name: "Other",
+      platform: "darwin",
+      relays: [shOrigin],
+      relayEndpoints: [RelayEndpoint(origin: shOrigin, pin: shPin)])
+    #expect(await channel.healDiscoveredRelay(from: wrongHost, main: main) == false)
+
+    // Matching publicKey discovered on pinned bare-IP sh-1 heals relay metadata and connects via sh-1!
+    let discovered = AccountHost(
+      relayId: relayId,
+      publicKey: setup.host.key.publicKey,
+      name: "Studio",
+      platform: "darwin",
+      relays: [shOrigin],
+      relayEndpoints: [RelayEndpoint(origin: shOrigin, pin: shPin)])
+    #expect(await channel.healDiscoveredRelay(from: discovered, main: main) == true)
+
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches.last == .relay(origin: shOrigin, region: "Shanghai"))
+    #expect(setup.store.hosts.first?.relay?.id == relayId)
+    let shURL = try #require(relays.opened.first { $0.absoluteString.hasPrefix("wss://203.0.113.7:7443/") })
+    #expect(relays.pins[shURL] == shPin)
+
+    // Once connected, healDiscoveredRelay is a no-op and returns false.
+    #expect(await channel.healDiscoveredRelay(from: discovered, main: main) == false)
+    await channel.stop()
+  }
+
+  @Test func switchesDualRelayHostWithPerHostRoutePreference() async throws {
+    let file = try #require(RegionVectors.file)
+    let regions = FakeRegionRelays(file)
+    let main = file.regions.main
+    let customOwn = "https://198.51.100.9:7443"
+    regions.state.withLock { state in
+      state.pings = [main: 30, regions.origin("hk-1"): 60, customOwn: 40]
+    }
+    let service = regions.service()
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.roundTrips.count == 2 }
+
+    let setup = await Setup(addresses: [])
+    let relayId = Relay.hostId(publicKey: setup.host.key.publicKey)
+    let dual = HostRelay(id: relayId, urls: [main], own: OwnRelayEndpoint(url: customOwn, pin: ownPin))
+    await setup.host.useRelay(dual)
+    await setup.host.speak(3)
+
+    let relays = FakeRelays()
+    relays.own(customOwn)
+    relays.online(relayId, host: setup.host)
+    relays.accept("kr1.1")
+
+    var known = setup.known
+    known.relay = dual
+    let access = RemoteChannel.RelayAccess(
+      main: main,
+      token: { await service.token(refused: $0) },
+      regions: service,
+      open: relays.open)
+    let channel = RemoteChannel(
+      host: known,
+      client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [setup] in setup.device },
+      store: setup.store,
+      relay: access,
+      timing: fastTiming)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches.last == .relay(origin: main, region: nil))
+
+    // Switch per-host preference to `.own`: persists and moves session to customOwn.
+    await channel.setRelayRoutePreference(.own)
+    try await recorder.until { $0.reaches.last == .relay(origin: customOwn, region: nil) }
+    #expect(setup.store.hosts.first?.relayRoutePreference == .own)
+
+    // Switch per-host preference to `.official`: persists and moves session back to official relay.
+    await channel.setRelayRoutePreference(.official)
+    try await recorder.until { $0.reaches.last == .relay(origin: main, region: nil) }
+    #expect(setup.store.hosts.first?.relayRoutePreference == .official)
+    await channel.stop()
   }
 }

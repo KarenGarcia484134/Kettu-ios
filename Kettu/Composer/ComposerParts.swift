@@ -1,34 +1,6 @@
 import KettuKit
 import SwiftUI
 
-/// A project's folder in the system's two blues, as the tray and the sidebar draw it.
-struct ProjectFolderMark: View {
-  var size: CGFloat = 16
-  /// A Git repository's folder carries a white branch, as in the desktop's folder browser.
-  var repo = false
-
-  private static let tab = SVGPath.parse(
-    "M2.5 6.6A2.6 2.6 0 0 1 5.1 4h3.6c.7 0 1.4.3 1.9.8l.9.9c.2.2.5.3.8.3h6.1A2.6 2.6 0 0 1 21 8.6V12H2.5V6.6Z")
-  private static let body = SVGPath.parse(
-    "M2 11.6A2.6 2.6 0 0 1 4.6 9h14.8a2.6 2.6 0 0 1 2.6 2.6v4.8a3.6 3.6 0 0 1-3.6 3.6H5.6A3.6 3.6 0 0 1 2 16.4v-4.8Z")
-
-  var body: some View {
-    let box = CGRect(x: 0, y: 0, width: 24, height: 24)
-    ZStack {
-      VectorShape(path: Self.tab, viewBox: box).fill(Color(hex: 0x1A8CF0))
-      VectorShape(path: Self.body, viewBox: box).fill(Color(hex: 0x45B6FF))
-      if repo {
-        Image(icon: .branch)
-          .font(.system(size: size * 0.5))
-          .foregroundStyle(.white)
-          .offset(y: size * 0.12)
-      }
-    }
-    .frame(width: size, height: size)
-    .accessibilityHidden(true)
-  }
-}
-
 struct LimitGauge: View {
   let window: CardWindow
   var compactOnly = false

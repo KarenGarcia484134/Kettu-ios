@@ -86,6 +86,204 @@ struct PairingCodeFixtures: Decodable {
       #expect(PairingCode.verificationCode(handshakeHash: Data(repeating: 0x01, count: length)) == nil)
     }
   }
+
+  @Test func encodesAndDecodesV4DualRelayPairingCodesByteForByte() throws {
+    let hostKey = Data((0..<32).map { UInt8($0 + 1) })
+    let secret = Data((0..<32).map { UInt8($0 + 40) })
+    let relayIdBytes = Data((0..<16).map { UInt8($0 + 80) })
+    let relayId = Relay.base32(relayIdBytes)
+    let officialUrl = "https://relay.kettu.sh"
+    let regionUrl = "https://hk.relay.kettu.sh"
+    let ownUrl = "https://203.0.113.7:7443"
+    let ownPinBytes = Data((0..<32).map { UInt8($0 + 120) })
+    let ownPin = ownPinBytes.base64URL
+    let lan = DirectAddress(host: "192.168.1.20", port: 47123)
+
+    // Construct raw v4 wire bytes manually per specification to verify exact cross-platform layout.
+    var raw = Data([4])
+    raw.append(hostKey)
+    raw.append(secret)
+    raw.append(relayIdBytes)
+    raw.append(2)  // urlCount = 2
+    for url in [officialUrl, regionUrl] {
+      let ascii = Data(url.utf8)
+      raw.append(UInt8(ascii.count))
+      raw.append(ascii)
+    }
+    let ownAscii = Data(ownUrl.utf8)
+    raw.append(UInt8(ownAscii.count))
+    raw.append(ownAscii)
+    raw.append(1)  // hasOwnPin = 1
+    raw.append(ownPinBytes)
+    let lanAscii = Data(lan.host.utf8)
+    raw.append(UInt8(lanAscii.count))
+    raw.append(lanAscii)
+    raw.append(UInt8((lan.port >> 8) & 0xff))
+    raw.append(UInt8(lan.port & 0xff))
+
+    let fragment = raw.base64URL
+    let decoded = try #require(PairingCode(fragment: fragment))
+    #expect(decoded.version == PairingCode.dualRelayVersion)
+    #expect(decoded.hostKey == hostKey)
+    #expect(decoded.secret == secret)
+    #expect(decoded.addresses == [lan])
+    #expect(
+      decoded.relay
+        == HostRelay(
+          id: relayId,
+          urls: [officialUrl, regionUrl],
+          pin: nil,
+          own: OwnRelayEndpoint(url: ownUrl, pin: ownPin)))
+    #expect(decoded.encode() == fragment)
+    #expect(PairingCode(link: try #require(decoded.link)) == decoded)
+
+    // Dual-relay v4 without direct addresses still does not require a Kettu account because own relay is present.
+    let relayOnlyDual = PairingCode(
+      hostKey: hostKey,
+      secret: secret,
+      addresses: [],
+      relay: HostRelay(id: relayId, urls: [officialUrl], own: OwnRelayEndpoint(url: ownUrl, pin: ownPin)))
+    #expect(relayOnlyDual.version == PairingCode.dualRelayVersion)
+    #expect(relayOnlyDual.needsRelay)
+    #expect(!relayOnlyDual.needsAccount(main: officialUrl))
+    let encodedDual = try #require(relayOnlyDual.encode())
+    #expect(PairingCode(fragment: encodedDual) == relayOnlyDual)
+
+    // V4 with urlCount = 0 and unpinned http loopback own relay (hasOwnPin = 0).
+    let ownOnlyV4 = PairingCode(
+      hostKey: hostKey,
+      secret: secret,
+      addresses: [],
+      relay: HostRelay(id: relayId, urls: [], own: OwnRelayEndpoint(url: "http://127.0.0.1:7080", pin: nil)))
+    #expect(ownOnlyV4.version == PairingCode.dualRelayVersion)
+    #expect(ownOnlyV4.relay?.isOwn(main: officialUrl) == true)
+    #expect(!ownOnlyV4.needsAccount(main: officialUrl))
+    let encodedOwnOnly = try #require(ownOnlyV4.encode())
+    let decodedOwnOnly = try #require(PairingCode(fragment: encodedOwnOnly))
+    #expect(decodedOwnOnly == ownOnlyV4)
+    #expect(decodedOwnOnly.relay?.urls == [])
+    #expect(decodedOwnOnly.relay?.own == OwnRelayEndpoint(url: "http://127.0.0.1:7080", pin: nil))
+  }
+
+  @Test func refusesMalformedV4PairingCodes() {
+    let hostKey = Data(repeating: 0x11, count: 32)
+    let secret = Data(repeating: 0x22, count: 32)
+    let relayIdBytes = Data(repeating: 0x33, count: 16)
+    let pinBytes = Data(repeating: 0x44, count: 32)
+
+    func makeV4(
+      urls: [String] = ["https://relay.kettu.sh"],
+      ownUrl: String? = "https://own.example.com",
+      hasOwnPin: UInt8? = 0,
+      pin: Data? = nil,
+      trailing: Data = Data()
+    ) -> String {
+      var bytes = Data([4])
+      bytes.append(hostKey)
+      bytes.append(secret)
+      bytes.append(relayIdBytes)
+      bytes.append(UInt8(urls.count))
+      for url in urls {
+        let data = Data(url.utf8)
+        bytes.append(UInt8(data.count))
+        bytes.append(data)
+      }
+      if let ownUrl {
+        let data = Data(ownUrl.utf8)
+        bytes.append(UInt8(data.count))
+        bytes.append(data)
+      }
+      if let hasOwnPin { bytes.append(hasOwnPin) }
+      if let pin { bytes.append(pin) }
+      bytes.append(trailing)
+      return bytes.base64URL
+    }
+
+    // Missing ownUrl section.
+    #expect(PairingCode(fragment: makeV4(ownUrl: nil, hasOwnPin: nil)) == nil)
+    // Empty ownUrl (length 0).
+    #expect(PairingCode(fragment: makeV4(ownUrl: "", hasOwnPin: 0)) == nil)
+    // Non-origin ownUrl (contains path).
+    #expect(PairingCode(fragment: makeV4(ownUrl: "https://own.example.com/v1", hasOwnPin: 0)) == nil)
+    // Invalid hasOwnPin flag (neither 0 nor 1).
+    #expect(PairingCode(fragment: makeV4(hasOwnPin: 2)) == nil)
+    // Missing hasOwnPin byte.
+    #expect(PairingCode(fragment: makeV4(hasOwnPin: nil)) == nil)
+    // hasOwnPin = 1 on plain http ownUrl must be rejected.
+    #expect(PairingCode(fragment: makeV4(ownUrl: "http://127.0.0.1:7080", hasOwnPin: 1, pin: pinBytes)) == nil)
+    // hasOwnPin = 1 with truncated pin (31 bytes).
+    #expect(PairingCode(fragment: makeV4(hasOwnPin: 1, pin: Data(repeating: 0x44, count: 31))) == nil)
+    // Too many official URLs (5 > maxRelays).
+    #expect(
+      PairingCode(
+        fragment: makeV4(
+          urls: [
+            "https://relay.kettu.sh", "https://a.relay.kettu.sh", "https://b.relay.kettu.sh",
+            "https://c.relay.kettu.sh", "https://d.relay.kettu.sh",
+          ])) == nil)
+    // Version 5 is unsupported.
+    var v5 = Data([5])
+    v5.append(hostKey)
+    v5.append(secret)
+    #expect(PairingCode(fragment: v5.base64URL) == nil)
+  }
+
+  @Test func matchesDesktopCanonicalV4PairingCodeVectorsByteForByte() throws {
+    let hostKey = Data(0x01...0x20)
+    let secret = Data(0x80...0x9f)
+    let relayId = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let ownPin = "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8"
+    let lan = DirectAddress(host: "192.168.1.10", port: 43210)
+    #expect(Relay.base32(Data(count: 16)) == relayId)
+    #expect(Data(0xa0...0xbf).base64URL == ownPin)
+
+    let vectors: [(name: String, fragment: String, expected: PairingCode)] = [
+      (
+        "v4_dual_unpinned",
+        "BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8ggIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8AAAAAAAAAAAAAAAAAAAAAARZodHRwczovL3JlbGF5LmtldHR1LnNoGWh0dHBzOi8vcmVsYXkuZXhhbXBsZS5jb20ADDE5Mi4xNjguMS4xMKjK",
+        PairingCode(
+          hostKey: hostKey,
+          secret: secret,
+          addresses: [lan],
+          relay: HostRelay(
+            id: relayId,
+            urls: ["https://relay.kettu.sh"],
+            own: OwnRelayEndpoint(url: "https://relay.example.com", pin: nil)))
+      ),
+      (
+        "v4_dual_pinned",
+        "BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8ggIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8AAAAAAAAAAAAAAAAAAAAAAhZodHRwczovL3JlbGF5LmtldHR1LnNoG2h0dHBzOi8vaGstMS5yZWxheS5rZXR0dS5zaBhodHRwczovLzIwMy4wLjExMy43Ojc0NDMBoKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8MMTkyLjE2OC4xLjEwqMo",
+        PairingCode(
+          hostKey: hostKey,
+          secret: secret,
+          addresses: [lan],
+          relay: HostRelay(
+            id: relayId,
+            urls: ["https://relay.kettu.sh", "https://hk-1.relay.kettu.sh"],
+            own: OwnRelayEndpoint(url: "https://203.0.113.7:7443", pin: ownPin)))
+      ),
+      (
+        "v4_zero_official_unpinned",
+        "BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8ggIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8AAAAAAAAAAAAAAAAAAAAAABlodHRwczovL3JlbGF5LmV4YW1wbGUuY29tAA",
+        PairingCode(
+          hostKey: hostKey,
+          secret: secret,
+          addresses: [],
+          relay: HostRelay(
+            id: relayId,
+            urls: [],
+            own: OwnRelayEndpoint(url: "https://relay.example.com", pin: nil)))
+      ),
+    ]
+
+    for vector in vectors {
+      let decoded = try #require(PairingCode(fragment: vector.fragment), "\(vector.name)")
+      #expect(decoded.version == PairingCode.dualRelayVersion)
+      #expect(decoded == vector.expected)
+      #expect(decoded.encode() == vector.fragment)
+      #expect(PairingCode(link: "\(PairingCode.page)#\(vector.fragment)") == vector.expected)
+    }
+  }
 }
 
 @Suite struct DeviceNames {
@@ -415,4 +613,67 @@ private final class Flag: Sendable {
 
 extension TestHost {
   func setAddresses(_ addresses: [DirectAddress]) { self.addresses = addresses }
+}
+
+@Suite struct ShortPairingCodes {
+  @Test func normalizesValidShortCodesAndRejectsAmbiguousCharacters() {
+    #expect(ShortPairingCode.normalize("K7M9-P4X2") == "K7M9-P4X2")
+    #expect(ShortPairingCode.normalize("k7m9p4x2") == "K7M9-P4X2")
+    #expect(ShortPairingCode.normalize("  k7m9  p4x2 ") == "K7M9-P4X2")
+    #expect(ShortPairingCode.normalize("K7M9\u{2014}P4X2") == "K7M9-P4X2")
+
+    #expect(ShortPairingCode.normalize("07M9-P4X2") == nil)
+    #expect(ShortPairingCode.normalize("O7M9-P4X2") == nil)
+    #expect(ShortPairingCode.normalize("17M9-P4X2") == nil)
+    #expect(ShortPairingCode.normalize("I7M9-P4X2") == nil)
+    #expect(ShortPairingCode.normalize("L7M9-P4X2") == nil)
+    #expect(ShortPairingCode.normalize("K7M9-P4X") == nil)
+    #expect(ShortPairingCode.normalize("https://kettu.sh/pair#abc") == nil)
+  }
+
+  @Test func redeemsShortCodeAndMapsStatusErrors() async throws {
+    let expected = PairingCode(
+      hostKey: Data(repeating: 0x11, count: 32),
+      secret: Data(repeating: 0x22, count: 32),
+      addresses: [DirectAddress(host: "192.168.1.9", port: 4567)]
+    )
+    let expectedLink = try #require(expected.link)
+    let base = URL(string: "https://account.test")!
+
+    let resolved = try await ShortPairingCode.redeem("k7m9 p4x2", base: base) { request in
+      #expect(request.url?.absoluteString == "https://account.test/api/v1/pairing-codes/redeem")
+      #expect(request.httpMethod == "POST")
+      let body = try JSONDecoder().decode([String: String].self, from: try #require(request.httpBody))
+      #expect(body["code"] == "K7M9-P4X2")
+      let data = try JSONEncoder().encode(["link": expectedLink])
+      let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+      return (data, response)
+    }
+    #expect(resolved == expected)
+
+    await #expect(throws: ShortPairingCode.RedeemError.invalid) {
+      try await ShortPairingCode.redeem("BAD", base: base) { _ in
+        Issue.record("Should not send HTTP request for syntactically invalid code")
+        throw URLError(.cancelled)
+      }
+    }
+
+    await #expect(throws: ShortPairingCode.RedeemError.notFound) {
+      try await ShortPairingCode.redeem("K7M9-P4X2", base: base) { request in
+        (Data(), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+      }
+    }
+
+    await #expect(throws: ShortPairingCode.RedeemError.rateLimited) {
+      try await ShortPairingCode.redeem("K7M9-P4X2", base: base) { request in
+        (Data(), HTTPURLResponse(url: request.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!)
+      }
+    }
+
+    await #expect(throws: ShortPairingCode.RedeemError.unreachable) {
+      try await ShortPairingCode.redeem("K7M9-P4X2", base: base) { _ in
+        throw URLError(.notConnectedToInternet)
+      }
+    }
+  }
 }

@@ -237,6 +237,26 @@
         }
       }
     },
+    "%@ Allowing only lets %@ control %@, never the reverse.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 批准后仅允许 %2$@ 控制 %3$@，不会反向开放访问权限。"
+          }
+        }
+      }
+    },
+    "%@ Allowing only lets %@ control these computers, never the reverse.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 批准后仅允许 %2$@ 控制这些电脑，不会反向开放访问权限。"
+          }
+        }
+      }
+    },
     "%@ Cache %lld min left": {
       "localizations": {
         "zh-Hans": {
@@ -273,6 +293,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 点这一行会打开代码仓库。"
+          }
+        }
+      }
+    },
+    "%@ This %@ can access %@. %@ does not gain access to this %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 此 %2$@ 可以访问 %3$@；%4$@ 不会获得访问此 %5$@ 的权限。"
           }
         }
       }
@@ -2365,6 +2395,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "在 %2$@ 上%1$@"
+          }
+        }
+      }
+    },
+    "%@ on Wayland: apps can be read but not driven yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（Wayland）：目前只能读取应用，不能操作。"
+          }
+        }
+      }
+    },
+    "%@ on Wayland: screenshots ask you first, and input needs Cua’s GNOME helper.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（Wayland）：截图前会先问你，输入需要 Cua 的 GNOME 辅助程序。"
+          }
+        }
+      }
+    },
+    "%@ on Wayland: screenshots ask you first, and some input may not work.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（Wayland）：截图前会先问你，部分输入可能无效。"
+          }
+        }
+      }
+    },
+    "%@ on X11: apps can be read and driven, most actions in the foreground.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（X11）：可以读取和操作应用，多数操作在前台进行。"
           }
         }
       }
@@ -5059,6 +5129,16 @@
         }
       }
     },
+    "%lld files changed since stay as they are": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "之后改过的 %lld 个文件保持原样"
+          }
+        }
+      }
+    },
     "%lld files have conflicts": {
       "localizations": {
         "en": {
@@ -5767,6 +5847,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 项通过，没有密钥或 token"
+          }
+        }
+      }
+    },
+    "%lld pending approvals: ": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条待审批连接："
           }
         }
       }
@@ -7207,6 +7297,16 @@
         }
       }
     },
+    "1 file changed since stays as it is": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "之后改过的 1 个文件保持原样"
+          }
+        }
+      }
+    },
     "1 hour": {
       "localizations": {
         "zh-Hans": {
@@ -7223,6 +7323,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "1 分钟"
+          }
+        }
+      }
+    },
+    "1 pending approval: ": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 条待审批连接："
           }
         }
       }
@@ -8187,6 +8297,16 @@
         }
       }
     },
+    "AI": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI"
+          }
+        }
+      }
+    },
     "API key": {
       "localizations": {
         "zh-Hans": {
@@ -8381,6 +8501,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "访问密钥"
+          }
+        }
+      }
+    },
+    "Accessibility": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "辅助功能"
           }
         }
       }
@@ -9457,6 +9587,16 @@
         }
       }
     },
+    "Agents read the windows of apps on %@ and click and type in them, in the background, for turns sent from %@. Each app asks you before its first use in a session.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在从 %2$@ 发出的回合里，智能体可以读取 %1$@ 上应用的窗口，并在后台点击和输入。每个应用在一个会话里第一次使用前都会先询问。"
+          }
+        }
+      }
+    },
     "Agents receive every value. A secret is kept on %@, never on this iPhone.": {
       "localizations": {
         "zh-Hans": {
@@ -9711,6 +9851,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "允许"
+          }
+        }
+      }
+    },
+    "Allow %@ to connect to %@?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许 %1$@ 连接到 %2$@？"
           }
         }
       }
@@ -10113,6 +10263,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "有一个更新要求更多权限"
+          }
+        }
+      }
+    },
+    "Analytics": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图表"
           }
         }
       }
@@ -10585,6 +10745,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "已批准"
+          }
+        }
+      }
+    },
+    "Approved %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@批准"
+          }
+        }
+      }
+    },
+    "Apps you always allow from a session’s card show here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你在会话卡片上选了“始终允许”的应用会显示在这里。"
           }
         }
       }
@@ -11265,12 +11445,72 @@
         }
       }
     },
+    "Automatic regions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动区域"
+          }
+        }
+      }
+    },
     "Automatic updates": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "自动更新"
+          }
+        }
+      }
+    },
+    "Automatic · Current: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动择优（当前：%@）"
+          }
+        }
+      }
+    },
+    "Automatic · Current: %@ · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动择优（当前：%1$@ · %2$@）"
+          }
+        }
+      }
+    },
+    "Automatic · Picks the fastest official region": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动择优（选择最快官方区域）"
+          }
+        }
+      }
+    },
+    "Automatically connects to the main relay, the fastest regions for %@, and regions preferred by your paired devices.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动接入主节点、%@ 最快区域及已配对设备的偏好区域。"
+          }
+        }
+      }
+    },
+    "Automatically joins the main relay and fastest regions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动接入主节点及最快区域节点。"
           }
         }
       }
@@ -11291,6 +11531,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这一轮结束后可用"
+          }
+        }
+      }
+    },
+    "Available paths": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用通道"
           }
         }
       }
@@ -11595,12 +11845,52 @@
         }
       }
     },
+    "Blue": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "蓝色"
+          }
+        }
+      }
+    },
     "Board": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "看板"
+          }
+        }
+      }
+    },
+    "Bolt": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "闪电"
+          }
+        }
+      }
+    },
+    "Book": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "书本"
+          }
+        }
+      }
+    },
+    "Bookmark": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "书签"
           }
         }
       }
@@ -11741,6 +12031,16 @@
         }
       }
     },
+    "Both relays run at once; pairing codes carry both routes. Change relay switches on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双中继同时运行，生成的配对码会自动携带两条路线。请在 %@ 上更改中继开关。"
+          }
+        }
+      }
+    },
     "Both sides of this file are the same now.": {
       "localizations": {
         "zh-Hans": {
@@ -11767,6 +12067,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bot 是可选的常驻协调员，可跨电脑派发任务并连接已安装的渠道插件。在电脑端 Kettu 创建首个 Bot 后，即可在这里管理并与它对话。"
+          }
+        }
+      }
+    },
+    "Brain": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大脑"
           }
         }
       }
@@ -11827,6 +12137,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "浏览器标签页"
+          }
+        }
+      }
+    },
+    "Browser tabs, %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览器标签页，%lld 个"
+          }
+        }
+      }
+    },
+    "Bug": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调试"
           }
         }
       }
@@ -12703,6 +13033,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "在 kettu.sh 上修改"
+          }
+        }
+      }
+    },
+    "Change project icon": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改项目图标"
           }
         }
       }
@@ -13909,6 +14249,16 @@
         }
       }
     },
+    "Cloud": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端"
+          }
+        }
+      }
+    },
     "Cloud storage": {
       "localizations": {
         "zh-Hans": {
@@ -14031,6 +14381,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Codex 的会话记录"
+          }
+        }
+      }
+    },
+    "Coffee": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日常"
           }
         }
       }
@@ -14373,6 +14733,26 @@
         }
       }
     },
+    "Computer use": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Computer use"
+          }
+        }
+      }
+    },
+    "Computer use needs the desktop app": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Computer use 需要桌面应用"
+          }
+        }
+      }
+    },
     "Computer use not set up": {
       "localizations": {
         "zh-Hans": {
@@ -14403,12 +14783,32 @@
         }
       }
     },
+    "Computer use settings and permissions can only be changed on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Computer use 的设置和权限只能在 %@ 上更改。"
+          }
+        }
+      }
+    },
     "Computer use setup": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "设置 Computer use"
+          }
+        }
+      }
+    },
+    "Computer use state is not available": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法查看 Computer use 状态"
           }
         }
       }
@@ -14791,6 +15191,16 @@
         }
       }
     },
+    "Connecting shows a 6-digit code on both devices. Confirm it on that computer or on another paired device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击连接后两端会显示 6 位验证码，请在目标电脑或另一台已配对设备上确认。"
+          }
+        }
+      }
+    },
     "Connecting shows a code on both. Check that it matches, then add this %@ on that computer or on another of your devices.": {
       "localizations": {
         "zh-Hans": {
@@ -15121,6 +15531,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "已复制"
+          }
+        }
+      }
+    },
+    "Copied the link": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制链接"
           }
         }
       }
@@ -15505,6 +15925,16 @@
         }
       }
     },
+    "Could not edit from here: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能从这里重新编辑：%@"
+          }
+        }
+      }
+    },
     "Could not look for MCP servers on this computer.": {
       "localizations": {
         "zh-Hans": {
@@ -15535,12 +15965,32 @@
         }
       }
     },
+    "Could not put back: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能放回原处：%@"
+          }
+        }
+      }
+    },
     "Could not read %@’s file · %@": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "读不了 %1$@ 的文件 · %2$@"
+          }
+        }
+      }
+    },
+    "Could not read permissions from %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能读取 %@ 的权限状态。"
           }
         }
       }
@@ -15581,6 +16031,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "没能停止：%@"
+          }
+        }
+      }
+    },
+    "Could not update project icon": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法更新项目图标"
           }
         }
       }
@@ -16811,6 +17271,16 @@
         }
       }
     },
+    "Current route": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前路线"
+          }
+        }
+      }
+    },
     "Current step": {
       "localizations": {
         "zh-Hans": {
@@ -16847,6 +17317,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "自定义智能体"
+          }
+        }
+      }
+    },
+    "Customize icon": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义图标"
+          }
+        }
+      }
+    },
+    "Customize icon…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义图标…"
           }
         }
       }
@@ -16897,6 +17387,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "数据"
+          }
+        }
+      }
+    },
+    "Database": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据库"
           }
         }
       }
@@ -17401,6 +17901,16 @@
         }
       }
     },
+    "Desktop": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "桌面端"
+          }
+        }
+      }
+    },
     "Desktop app": {
       "localizations": {
         "zh-Hans": {
@@ -17783,6 +18293,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "直连"
+          }
+        }
+      }
+    },
+    "Direct (LAN / VPN)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连（局域网 / VPN）"
+          }
+        }
+      }
+    },
+    "Direct (LAN)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "局域网直连"
+          }
+        }
+      }
+    },
+    "Direct LAN comes first; otherwise picks the fastest path between official and own relay.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "局域网直连优先；无直连时自动在官方中继与自建中继间择优并热备。"
+          }
+        }
+      }
+    },
+    "Direct address": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连地址"
           }
         }
       }
@@ -18485,6 +19035,16 @@
         }
       }
     },
+    "Dual relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双中继热备"
+          }
+        }
+      }
+    },
     "Duplicate": {
       "localizations": {
         "zh-Hans": {
@@ -18781,6 +19341,42 @@
         }
       }
     },
+    "Edit from here": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从这里重新编辑"
+          }
+        }
+      }
+    },
+    "Edit from here: confirm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新编辑"
+          }
+        }
+      }
+    },
+    "Edit from here?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从这里重新编辑？"
+          }
+        }
+      }
+    },
     "Edit memory": {
       "localizations": {
         "zh-Hans": {
@@ -18937,6 +19533,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "邮箱、GitHub、Google 或 Apple 都行。免费，第一次登录就建好账号。"
+          }
+        }
+      }
+    },
+    "Emoji": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emoji"
           }
         }
       }
@@ -19123,6 +19729,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "请为这台设备输入名称。"
+          }
+        }
+      }
+    },
+    "Enter a single emoji.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入单个 Emoji。"
           }
         }
       }
@@ -19643,6 +20259,16 @@
         }
       }
     },
+    "Explore": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "探索"
+          }
+        }
+      }
+    },
     "Export as Markdown": {
       "localizations": {
         "zh-Hans": {
@@ -19843,6 +20469,16 @@
         }
       }
     },
+    "Favorite": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "星标"
+          }
+        }
+      }
+    },
     "Featured": {
       "localizations": {
         "zh-Hans": {
@@ -19973,6 +20609,16 @@
         }
       }
     },
+    "File changes since stay as they are": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "之后的文件改动保持原样"
+          }
+        }
+      }
+    },
     "File is too large": {
       "localizations": {
         "zh-Hans": {
@@ -19993,12 +20639,32 @@
         }
       }
     },
+    "File view": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件视图"
+          }
+        }
+      }
+    },
     "Files": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "文件"
+          }
+        }
+      }
+    },
+    "Files changed since go back as they were; Put back restores them": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "之后改过的文件会退回原样，放回原处可以恢复"
           }
         }
       }
@@ -20379,6 +21045,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "固定值，不显示"
+          }
+        }
+      }
+    },
+    "Fixed: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "固定区域：%@"
+          }
+        }
+      }
+    },
+    "Fixed: %@ · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "固定区域：%1$@（%2$@）"
+          }
+        }
+      }
+    },
+    "Flame": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "热门"
           }
         }
       }
@@ -21087,12 +21783,32 @@
         }
       }
     },
+    "Full file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完整文件"
+          }
+        }
+      }
+    },
     "Full reply": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "完整回复"
+          }
+        }
+      }
+    },
+    "Game": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "游戏"
           }
         }
       }
@@ -21173,6 +21889,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Git"
+          }
+        }
+      }
+    },
+    "Git branch": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分支"
           }
         }
       }
@@ -21527,6 +22253,16 @@
         }
       }
     },
+    "HarmonyOS app": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HarmonyOS 应用"
+          }
+        }
+      }
+    },
     "Harness": {
       "localizations": {
         "zh-Hans": {
@@ -21603,6 +22339,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "请求头"
+          }
+        }
+      }
+    },
+    "Headless server? Approve on a paired Kettu desktop or phone, or run kettu requests and kettu requests add in its terminal.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果是无桌面服务器，请在已连接它的 Kettu 桌面端或手机上批准；若尚未配对其他设备，请在服务器终端运行 kettu requests 和 kettu requests add。"
+          }
+        }
+      }
+    },
+    "Heart": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "喜欢"
           }
         }
       }
@@ -22159,6 +22915,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "我装好了"
+          }
+        }
+      }
+    },
+    "Icon color": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图标颜色"
+          }
+        }
+      }
+    },
+    "Icons": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图标"
+          }
+        }
+      }
+    },
+    "Idea": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "灵感"
           }
         }
       }
@@ -25677,6 +26463,16 @@
         }
       }
     },
+    "Kettu’s desktop app drives desktop apps, and %@ runs Kettu without it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作桌面应用由 Kettu 桌面应用来做，而 %@ 上运行的 Kettu 不带桌面应用。"
+          }
+        }
+      }
+    },
     "Kettu’s desktop app publishes artifacts, and %@ runs Kettu without it.": {
       "localizations": {
         "zh-Hans": {
@@ -25781,6 +26577,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "LSP 服务器"
+          }
+        }
+      }
+    },
+    "Lab": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实验"
           }
         }
       }
@@ -26035,6 +26841,16 @@
         }
       }
     },
+    "Later": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂不处理"
+          }
+        }
+      }
+    },
     "Later match": {
       "localizations": {
         "zh-Hans": {
@@ -26071,6 +26887,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "启动时间、卡顿和内存超限退出，来自 iOS"
+          }
+        }
+      }
+    },
+    "Layers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "架构"
           }
         }
       }
@@ -26155,6 +26981,16 @@
         }
       }
     },
+    "Let agents use %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许智能体使用 %@"
+          }
+        }
+      }
+    },
     "Let devices on your account find this computer": {
       "localizations": {
         "zh-Hans": {
@@ -26201,6 +27037,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "允许“%1$@”读取 %2$@ 里的文件？"
+          }
+        }
+      }
+    },
+    "Lets Kettu read apps’ windows and click and type in them.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让 Kettu 读取应用的窗口，并在里面点击和输入。"
+          }
+        }
+      }
+    },
+    "Lets Kettu take screenshots of apps’ windows.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "让 Kettu 截取应用窗口的画面。"
           }
         }
       }
@@ -26855,6 +27711,16 @@
         }
       }
     },
+    "Looking for your computers…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查找同账号下的电脑…"
+          }
+        }
+      }
+    },
     "Looks tools up when it needs them, so it carries their names only.": {
       "localizations": {
         "zh-Hans": {
@@ -27271,6 +28137,16 @@
         }
       }
     },
+    "Media": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "影像"
+          }
+        }
+      }
+    },
     "Medium": {
       "localizations": {
         "zh-Hans": {
@@ -27563,6 +28439,16 @@
         }
       }
     },
+    "Mobile": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移动端"
+          }
+        }
+      }
+    },
     "Mobile device request": {
       "localizations": {
         "zh-Hans": {
@@ -27679,6 +28565,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "允许在已授权项目内修改文件，禁止运行终端命令。"
+          }
+        }
+      }
+    },
+    "Module": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模块"
           }
         }
       }
@@ -27913,6 +28809,16 @@
         }
       }
     },
+    "Music": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音乐"
+          }
+        }
+      }
+    },
     "Mute": {
       "localizations": {
         "zh-Hans": {
@@ -28099,6 +29005,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "要填密钥"
+          }
+        }
+      }
+    },
+    "Needs no permission. Windows of apps run as administrator cannot be used, and most actions in Electron apps bring the window to the front.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不需要额外授权。以管理员身份运行的应用窗口无法使用，Electron 应用里的多数操作会把窗口切到前台。"
           }
         }
       }
@@ -28723,6 +29639,16 @@
         }
       }
     },
+    "No apps yet": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有应用"
+          }
+        }
+      }
+    },
     "No archived sessions": {
       "localizations": {
         "zh-Hans": {
@@ -29023,6 +29949,16 @@
         }
       }
     },
+    "No graphical desktop was found for Kettu.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有找到 Kettu 可用的图形桌面。"
+          }
+        }
+      }
+    },
     "No harness on %@ takes another agent. Install one in Harnesses first.": {
       "localizations": {
         "zh-Hans": {
@@ -29079,6 +30015,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "已不在目录里"
+          }
+        }
+      }
+    },
+    "No matching icons.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的图标。"
           }
         }
       }
@@ -29149,6 +30095,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台电脑上没有其他智能体能回答。"
+          }
+        }
+      }
+    },
+    "No other computers on your account yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同账号下暂无其他电脑。"
           }
         }
       }
@@ -29709,6 +30665,16 @@
         }
       }
     },
+    "Not allowed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未允许"
+          }
+        }
+      }
+    },
     "Not an email address": {
       "localizations": {
         "zh-Hans": {
@@ -30005,6 +30971,16 @@
         }
       }
     },
+    "Not needed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无需登录"
+          }
+        }
+      }
+    },
     "Not needed for this computer": {
       "localizations": {
         "zh-Hans": {
@@ -30265,6 +31241,16 @@
         }
       }
     },
+    "Notes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "笔记"
+          }
+        }
+      }
+    },
     "Nothing found": {
       "localizations": {
         "zh-Hans": {
@@ -30461,6 +31447,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有选中"
+          }
+        }
+      }
+    },
+    "Nothing to allow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无需授权"
           }
         }
       }
@@ -30761,6 +31757,16 @@
         }
       }
     },
+    "Official Kettu regions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kettu 官方中继区域"
+          }
+        }
+      }
+    },
     "Official Kettu relay": {
       "localizations": {
         "zh-Hans": {
@@ -30787,6 +31793,116 @@
           "stringUnit": {
             "state": "translated",
             "value": "官方安装脚本"
+          }
+        }
+      }
+    },
+    "Official only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅官方"
+          }
+        }
+      }
+    },
+    "Official relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继"
+          }
+        }
+      }
+    },
+    "Official relay + Own relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继 + 自建中继"
+          }
+        }
+      }
+    },
+    "Official relay + Own relay (pinned)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继 + 自建中继（证书固定）"
+          }
+        }
+      }
+    },
+    "Official relay is off. Official regional connections are disconnected, while your own relay connections for %@ remain active and unaffected.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭官方中继：仅断开所有官方区域连接，%@ 的自建中继仍保持独立在线不受影响。"
+          }
+        }
+      }
+    },
+    "Official relay is off. Official regional connections are disconnected; local network, VPN, and any owner-hosted relay connections remain unaffected.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭官方中继：仅断开所有官方区域连接，局域网直连、VPN 及自建中继连接不受影响。"
+          }
+        }
+      }
+    },
+    "Official relay off (direct only)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继已关（仅直连可达）"
+          }
+        }
+      }
+    },
+    "Official relay region": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方节点偏好"
+          }
+        }
+      }
+    },
+    "Official relay regions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继节点"
+          }
+        }
+      }
+    },
+    "Official relay · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继 · %@"
+          }
+        }
+      }
+    },
+    "Official relay · %@ (%@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继 · %1$@（%2$@）"
           }
         }
       }
@@ -31285,6 +32401,36 @@
         }
       }
     },
+    "One-way authorization:": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单向授权："
+          }
+        }
+      }
+    },
+    "One-way connection:": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单向连接："
+          }
+        }
+      }
+    },
+    "One-way connection: this %@ can access %@, not the other way around.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单向连接：此 %1$@ 可以访问 %2$@，不会反向开放访问权限。"
+          }
+        }
+      }
+    },
     "Online": {
       "localizations": {
         "zh-Hans": {
@@ -31301,6 +32447,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "在线 · %lld 个在运行"
+          }
+        }
+      }
+    },
+    "Online · Direct": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 直连"
+          }
+        }
+      }
+    },
+    "Online · Direct (LAN)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 局域网直连"
           }
         }
       }
@@ -31331,6 +32497,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "在线 · 内网"
+          }
+        }
+      }
+    },
+    "Online · Official relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 官方中继"
+          }
+        }
+      }
+    },
+    "Online · Official relay · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 官方中继 · %@"
+          }
+        }
+      }
+    },
+    "Online · Own relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 自建中继"
+          }
+        }
+      }
+    },
+    "Online · Own relay · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 自建中继 · %@"
           }
         }
       }
@@ -31491,6 +32697,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "只列文件夹。路径按 %@ 的格式。"
+          }
+        }
+      }
+    },
+    "Only localized official Kettu regions are shown here. Owner-hosted relays are configured per computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅展示本地化官方中继区域，绝不混入自建中继。自建中继偏好请在对应电脑详情页调整。"
           }
         }
       }
@@ -32621,6 +33837,16 @@
         }
       }
     },
+    "Orange": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "橙色"
+          }
+        }
+      }
+    },
     "Other comments": {
       "localizations": {
         "zh-Hans": {
@@ -32637,6 +33863,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "其余电脑的更新不受影响，继续进行中。"
+          }
+        }
+      }
+    },
+    "Other computers on your account": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同账号下的其他电脑"
           }
         }
       }
@@ -32737,6 +33973,56 @@
           "stringUnit": {
             "state": "translated",
             "value": "自建"
+          }
+        }
+      }
+    },
+    "Own relay · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建中继 · %@"
+          }
+        }
+      }
+    },
+    "Own relay · %@ (pinned)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建中继 · %@（证书固定）"
+          }
+        }
+      }
+    },
+    "Own relay · Prefer own": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建中继 · 优先自建"
+          }
+        }
+      }
+    },
+    "Own · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建 · %@"
+          }
+        }
+      }
+    },
+    "Owner-hosted relays are configured per computer. Open any computer's page to adjust its relay route preference.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全局不再混排自建中继选项。若某台电脑配置了自建中继，请点击进入该电脑详情页调整单机路线偏好。"
           }
         }
       }
@@ -32971,6 +34257,16 @@
         }
       }
     },
+    "Password managers, terminals, system settings, browsers and Kettu itself are never used. Web pages open in Kettu’s browser.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密码管理器、终端、系统设置、浏览器和 Kettu 自己永远不会被使用。网页请在 Kettu 的浏览器里打开。"
+          }
+        }
+      }
+    },
     "Past year · today outlined": {
       "localizations": {
         "zh-Hans": {
@@ -33087,6 +34383,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂停 Bot"
+          }
+        }
+      }
+    },
+    "Pause when you use the same app": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你用同一个应用时暂停"
           }
         }
       }
@@ -33431,6 +34737,16 @@
         }
       }
     },
+    "Picks the fastest official region": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动选择最快的官方区域节点"
+          }
+        }
+      }
+    },
     "Pictures and videos open in the viewer from the file list.": {
       "localizations": {
         "zh-Hans": {
@@ -33487,6 +34803,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "固定别人来做…"
+          }
+        }
+      }
+    },
+    "Pink": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粉色"
           }
         }
       }
@@ -33881,6 +35207,26 @@
         }
       }
     },
+    "Prefer own": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优先自建"
+          }
+        }
+      }
+    },
+    "Prefers %@'s own relay and falls back to the official relay if unavailable.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优先走 %@ 的自建中继；自建不可用时自动回退至官方中继。"
+          }
+        }
+      }
+    },
     "Preparing Kettu %@…": {
       "localizations": {
         "zh-Hans": {
@@ -34111,6 +35457,16 @@
         }
       }
     },
+    "Project details": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目详情"
+          }
+        }
+      }
+    },
     "Project, %@": {
       "localizations": {
         "zh-Hans": {
@@ -34171,12 +35527,32 @@
         }
       }
     },
+    "Prompt cache expired · %@ tokens sent again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示词缓存已过期 · 会重新发送 %@ 个 token"
+          }
+        }
+      }
+    },
     "Prompt cache hit dropped": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "提示词缓存命中下降"
+          }
+        }
+      }
+    },
+    "Prompt cache kept · %@ left": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示词缓存还在 · 还剩 %@"
           }
         }
       }
@@ -34739,6 +36115,16 @@
         }
       }
     },
+    "Purple": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "紫色"
+          }
+        }
+      }
+    },
     "Push": {
       "localizations": {
         "zh-Hans": {
@@ -34889,6 +36275,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "改回 Kettu 的"
+          }
+        }
+      }
+    },
+    "Put back": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放回原处"
           }
         }
       }
@@ -35209,6 +36605,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新导入…"
+          }
+        }
+      }
+    },
+    "Reach computers without your own relay and enable one-tap discovery": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨网访问未配自建中继的电脑，支持账号一键发现"
           }
         }
       }
@@ -36069,6 +37475,16 @@
         }
       }
     },
+    "Red": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "红色"
+          }
+        }
+      }
+    },
     "Reduce motion": {
       "localizations": {
         "zh-Hans": {
@@ -36205,6 +37621,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "中继节点"
+          }
+        }
+      }
+    },
+    "Relay route preference": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中继路线偏好（单机）"
           }
         }
       }
@@ -37219,6 +38645,16 @@
         }
       }
     },
+    "Requesting device": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发起设备"
+          }
+        }
+      }
+    },
     "Requests": {
       "localizations": {
         "zh-Hans": {
@@ -37913,6 +39349,26 @@
         }
       }
     },
+    "Rewound %lld turns": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已回退 %lld 轮"
+          }
+        }
+      }
+    },
+    "Rewound 1 turn": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已回退 1 轮"
+          }
+        }
+      }
+    },
     "Right": {
       "localizations": {
         "zh-Hans": {
@@ -37929,6 +39385,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "有风险"
+          }
+        }
+      }
+    },
+    "Robot": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "机器人"
+          }
+        }
+      }
+    },
+    "Rocket": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "火箭"
           }
         }
       }
@@ -38861,6 +40337,16 @@
         }
       }
     },
+    "Saving…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在保存…"
+          }
+        }
+      }
+    },
     "Saw %lld of %lld turns": {
       "localizations": {
         "zh-Hans": {
@@ -38987,6 +40473,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "作用域"
+          }
+        }
+      }
+    },
+    "Screen Recording": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "屏幕录制"
           }
         }
       }
@@ -39127,6 +40623,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "按工具搜索"
+          }
+        }
+      }
+    },
+    "Search icons…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索图标…"
           }
         }
       }
@@ -39287,6 +40793,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "保密"
+          }
+        }
+      }
+    },
+    "Security": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全"
           }
         }
       }
@@ -39927,6 +41443,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "由 %@ 提供，不用账号"
+          }
+        }
+      }
+    },
+    "Server": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器"
           }
         }
       }
@@ -41783,6 +43309,16 @@
         }
       }
     },
+    "Source code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代码"
+          }
+        }
+      }
+    },
     "Source view": {
       "localizations": {
         "zh-Hans": {
@@ -42539,6 +44075,16 @@
         }
       }
     },
+    "Stop from anywhere": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在任何地方停止"
+          }
+        }
+      }
+    },
     "Stop it and remove the worktree anyway": {
       "localizations": {
         "zh-Hans": {
@@ -42705,6 +44251,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在停止 %@ 上的服务并启动安装程序…"
+          }
+        }
+      }
+    },
+    "Stops %lld background tasks": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会停掉 %lld 个后台任务"
+          }
+        }
+      }
+    },
+    "Stops 1 background task": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会停掉 1 个后台任务"
+          }
+        }
+      }
+    },
+    "Stops the running turn": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会停掉正在跑的一轮"
+          }
+        }
+      }
+    },
+    "Stops using the computer from any app, also while Kettu is in the background, where a label shows at the top of the screen.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在任何应用里停止使用电脑，Kettu 在后台时也行，那时屏幕顶部会显示一枚标签。"
           }
         }
       }
@@ -43521,12 +45107,32 @@
         }
       }
     },
+    "Target computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标电脑"
+          }
+        }
+      }
+    },
     "Target computer & project": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "目标电脑与项目"
+          }
+        }
+      }
+    },
+    "Target computers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标电脑"
           }
         }
       }
@@ -45639,6 +47245,22 @@
         }
       }
     },
+    "They can ask to connect. Approve each one on %@ or on a paired phone.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "They can ask to connect. Approve each one on %@ or on a paired phone."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它们可以请求连接，可在 %@ 或已配对手机上批准每台设备。"
+          }
+        }
+      }
+    },
     "They can ask to connect. Approve each one on %@.": {
       "localizations": {
         "en": {
@@ -46051,6 +47673,16 @@
         }
       }
     },
+    "This build carries no Cua Driver, so agents cannot use the computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个版本没有带 Cua Driver，智能体无法使用电脑。"
+          }
+        }
+      }
+    },
     "This build of Kettu isn't updated from Settings": {
       "localizations": {
         "zh-Hans": {
@@ -46197,6 +47829,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台电脑断开了连接"
+          }
+        }
+      }
+    },
+    "This computer is offline.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此电脑已离线。"
           }
         }
       }
@@ -46547,6 +48189,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "这里的记忆已满，先删掉一些再加。"
+          }
+        }
+      }
+    },
+    "This message and everything after it leave the conversation, %lld turns in all. The message goes back to the composer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条消息和它之后的对话都会拿掉，一共 %lld 轮。消息回到输入框。"
+          }
+        }
+      }
+    },
+    "This message and everything after it leave the conversation, 1 turn in all. The message goes back to the composer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条消息和它之后的对话都会拿掉，一共 1 轮。消息回到输入框。"
           }
         }
       }
@@ -47943,6 +49605,16 @@
         }
       }
     },
+    "Turn on the official Kettu relay in Connection settings to find other computers on your account.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在「设置 › 连接」中开启 Kettu 官方中继，以发现同账号下的其他电脑。"
+          }
+        }
+      }
+    },
     "Turn them off for one agent on its page.": {
       "localizations": {
         "zh-Hans": {
@@ -48159,6 +49831,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "在设备上打字"
+          }
+        }
+      }
+    },
+    "Type or paste an emoji…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入或粘贴单个 Emoji…"
           }
         }
       }
@@ -48407,6 +50089,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "卸载…"
+          }
+        }
+      }
+    },
+    "Unknown": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未知"
+          }
+        }
+      }
+    },
+    "Unknown desktop": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未知桌面"
           }
         }
       }
@@ -48907,6 +50609,16 @@
         }
       }
     },
+    "Update Kettu on %@ to view its Computer use status, permissions and allowed apps here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新 %@ 上的 Kettu 后，就可以在这里查看它的 Computer use 状态、权限和始终允许的应用。"
+          }
+        }
+      }
+    },
     "Update Kettu on this %@ to pair with %@.": {
       "localizations": {
         "zh-Hans": {
@@ -49013,6 +50725,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "更新记忆"
+          }
+        }
+      }
+    },
+    "Update needed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要更新"
           }
         }
       }
@@ -49767,6 +51489,16 @@
         }
       }
     },
+    "Uses only the official Kettu relay, skipping the own relay and following your global official region preference.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅使用 Kettu 官方中继连接，跳过自建中继并遵循全局官方节点偏好。"
+          }
+        }
+      }
+    },
     "Uses some more than doing it here": {
       "localizations": {
         "zh-Hans": {
@@ -49963,6 +51695,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "以别人的视角看"
+          }
+        }
+      }
+    },
+    "View changes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看更改"
           }
         }
       }
@@ -50743,6 +52485,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "监控对象"
+          }
+        }
+      }
+    },
+    "Web": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页"
           }
         }
       }
@@ -52187,6 +53939,16 @@
         }
       }
     },
+    "Yellow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "黄色"
+          }
+        }
+      }
+    },
     "Yes": {
       "localizations": {
         "zh-Hans": {
@@ -52623,6 +54385,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的选择都会保留，等 iOS 允许 Kettu 通知你后生效。"
+          }
+        }
+      }
+    },
+    "Your click or key in the app an agent uses takes it over, and the agent waits; Hand back lets it go on.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你在智能体正在用的应用里点击或按键时就算接管，智能体会等着；交还后它接着做。"
           }
         }
       }
@@ -53355,6 +55127,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 位已配对拥有者"
+          }
+        }
+      }
+    },
+    "^[%lld paired device](inflect: true) (%@) is currently offline. Before turning off either relay on %@, let offline devices reconnect to sync both routes or update their pairing link.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前有 %1$lld 台已配对设备（%2$@）处于离线状态。在 %3$@ 上关闭任一中继前，请先让离线设备上线同步双中继路线或更新配对链接。"
           }
         }
       }
@@ -54501,6 +56283,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "localhost, .internal"
+          }
+        }
+      }
+    },
+    "macOS asks for these for Kettu. If screenshots still fail after allowing Screen Recording, quit and reopen Kettu.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这两项权限由 macOS 授予 Kettu。允许屏幕录制后如果截图仍然失败，请退出并重新打开 Kettu。"
           }
         }
       }
@@ -55831,6 +57623,16 @@
         }
       }
     },
+    "your computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的电脑"
+          }
+        }
+      }
+    },
     "your tab %@": {
       "localizations": {
         "zh-Hans": {
@@ -56040,6 +57842,656 @@
           "stringUnit": {
             "state": "translated",
             "value": "↓ 接收 · ↑ 发送"
+          }
+        }
+      }
+    },
+    "%@ is running in debug mode.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 正处于调试模式。"
+          }
+        }
+      }
+    },
+    "Also records the full messages with agents: prompts, code and tool output, with any keys an agent read. Turns off after 24 hours.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连同和智能体来往的完整消息一起记下：提示词、代码和工具输出，也包括智能体读过的密钥。24 小时后自动关闭。"
+          }
+        }
+      }
+    },
+    "Copy logs path": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制日志路径"
+          }
+        }
+      }
+    },
+    "Debug mode": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调试模式"
+          }
+        }
+      }
+    },
+    "Debug mode can only be turned on from %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调试模式只能在 %@ 上打开。"
+          }
+        }
+      }
+    },
+    "Delete records": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除记录"
+          }
+        }
+      }
+    },
+    "Detailed records deleted": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除详细记录"
+          }
+        }
+      }
+    },
+    "DevTools Protocol": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DevTools Protocol"
+          }
+        }
+      }
+    },
+    "Diagnostics": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "诊断"
+          }
+        }
+      }
+    },
+    "Not open; the port may be taken": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有打开，端口可能被占用"
+          }
+        }
+      }
+    },
+    "On until Kettu restarts. The ports are also listed in debug-ports.json in the logs folder.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下次重启前一直开着。这些端口也写在日志文件夹的 debug-ports.json 里。"
+          }
+        }
+      }
+    },
+    "Opens debugging ports on %@ for one run, so a developer can look into Kettu while it works.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只在一次运行里打开 %@ 上的调试端口，方便开发者查看 Kettu 运行时的情况。"
+          }
+        }
+      }
+    },
+    "Over a pipe": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "经管道"
+          }
+        }
+      }
+    },
+    "Record steps to reproduce": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录制复现步骤"
+          }
+        }
+      }
+    },
+    "Recorded %@ – %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录制时段 %1$@ – %2$@"
+          }
+        }
+      }
+    },
+    "Recording": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录制中"
+          }
+        }
+      }
+    },
+    "Recording · Debug mode": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录制中 · 调试模式"
+          }
+        }
+      }
+    },
+    "Restart Kettu on %@ to turn debug mode off.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 %@ 上重启 Kettu 以关闭调试模式。"
+          }
+        }
+      }
+    },
+    "Restart normally": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正常重启"
+          }
+        }
+      }
+    },
+    "Restarting %@ normally…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在正常重启 %@…"
+          }
+        }
+      }
+    },
+    "Start recording": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始录制"
+          }
+        }
+      }
+    },
+    "Stop and report": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结束并报告"
+          }
+        }
+      }
+    },
+    "The recording": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录下的这段"
+          }
+        }
+      }
+    },
+    "Turns on detailed records while you repeat the problem, for up to 30 minutes, then opens a report of just that time.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重现问题时打开详细记录，最长 30 分钟，结束后只报告这段时间。"
+          }
+        }
+      }
+    },
+    "View open debugging ports or restart normally.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看已打开的调试端口或正常重启。"
+          }
+        }
+      }
+    },
+    "View open debugging ports.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看已打开的调试端口。"
+          }
+        }
+      }
+    },
+    "Waiting for the port…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待端口…"
+          }
+        }
+      }
+    },
+    "^[%lld hour](inflect: true) left": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还剩 %lld 小时"
+          }
+        }
+      }
+    },
+    "%@ wants to change a routine on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 想修改 %2$@ 上的一个定时任务"
+          }
+        }
+      }
+    },
+    "%@ wants to create a routine on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 想在 %2$@ 上新建一个定时任务"
+          }
+        }
+      }
+    },
+    "%@ wants to delete a routine on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 想删除 %2$@ 上的一个定时任务"
+          }
+        }
+      }
+    },
+    "%@ wants to run a routine on %@ now": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 想立即运行 %2$@ 上的一个定时任务"
+          }
+        }
+      }
+    },
+    "Change routine": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改定时任务"
+          }
+        }
+      }
+    },
+    "Change routine %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改定时任务 %@"
+          }
+        }
+      }
+    },
+    "Changed the routine %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已修改定时任务 %@"
+          }
+        }
+      }
+    },
+    "Create routine %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建定时任务 %@"
+          }
+        }
+      }
+    },
+    "Created the routine %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已新建定时任务 %@"
+          }
+        }
+      }
+    },
+    "Delete routine": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除定时任务"
+          }
+        }
+      }
+    },
+    "Delete routine %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除定时任务 %@"
+          }
+        }
+      }
+    },
+    "Deleted the routine %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除定时任务 %@"
+          }
+        }
+      }
+    },
+    "Didn’t change the routine %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有修改定时任务 %@"
+          }
+        }
+      }
+    },
+    "Didn’t create the routine %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有新建定时任务 %@"
+          }
+        }
+      }
+    },
+    "Didn’t delete the routine %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有删除定时任务 %@"
+          }
+        }
+      }
+    },
+    "Didn’t run the routine %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有运行定时任务 %@"
+          }
+        }
+      }
+    },
+    "Follow scope above": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遵循上方权限范围"
+          }
+        }
+      }
+    },
+    "Full access": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完全访问"
+          }
+        }
+      }
+    },
+    "It takes one of the %lld slots for runs that work at once.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会占用同时运行的 %lld 个名额中的一个。"
+          }
+        }
+      }
+    },
+    "Routine change request": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时任务变更请求"
+          }
+        }
+      }
+    },
+    "Run routine %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行定时任务 %@"
+          }
+        }
+      }
+    },
+    "Run routine now": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即运行定时任务"
+          }
+        }
+      }
+    },
+    "Session permission mode": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话权限模式"
+          }
+        }
+      }
+    },
+    "Started a run of %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开始运行定时任务 %@"
+          }
+        }
+      }
+    },
+    "State": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "状态"
+          }
+        }
+      }
+    },
+    "View in Routines": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在定时任务中查看"
+          }
+        }
+      }
+    },
+    "change a routine": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改定时任务"
+          }
+        }
+      }
+    },
+    "create a routine": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建一个定时任务"
+          }
+        }
+      }
+    },
+    "delete a routine": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除定时任务"
+          }
+        }
+      }
+    },
+    "no web": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不联网"
+          }
+        }
+      }
+    },
+    "run a routine now": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即运行定时任务"
+          }
+        }
+      }
+    },
+    "uses the web": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用网络"
+          }
+        }
+      }
+    },
+    "Enter code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入配对码"
+          }
+        }
+      }
+    },
+    "Enter pairing code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入配对码"
+          }
+        }
+      }
+    },
+    "K7M9-P4X2 or https://kettu.sh/pair#…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "K7M9-P4X2 或 https://kettu.sh/pair#…"
+          }
+        }
+      }
+    },
+    "Enter the 8-character code or pairing link shown in Add a device or `kettu pair`.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入“添加设备”或 `kettu pair` 显示的 8 位配对码或配对链接。"
+          }
+        }
+      }
+    },
+    "That isn't a Kettu pairing code or link. Enter an 8-character code (such as K7M9-P4X2) or a kettu.sh/pair link.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这不是 Kettu 配对码或链接。请输入 8 位配对码（如 K7M9-P4X2）或 kettu.sh/pair 链接。"
           }
         }
       }

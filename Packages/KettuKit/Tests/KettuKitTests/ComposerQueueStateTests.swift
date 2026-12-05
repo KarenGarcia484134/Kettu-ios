@@ -764,4 +764,32 @@ private func userPrompt(_ id: String, text: String = "Follow up") -> QueuedPromp
     #expect(portraitUnfocused == ComposerQueueStackLayout.unfocusedVisibleCards)
     #expect(cramped == ComposerQueueStackLayout.minVisibleCards)
   }
+
+  @Test func placementAndIndicesStaySafeForNonFiniteOffsetsAndHeights() {
+    #expect(
+      ComposerQueueStackLayout.visibleCapacity(composerTopY: .nan, keyboardFocused: true)
+        == ComposerQueueStackLayout.focusedVisibleCards
+    )
+    #expect(
+      ComposerQueueStackLayout.visibleCapacity(composerTopY: .infinity, keyboardFocused: false)
+        == ComposerQueueStackLayout.unfocusedVisibleCards
+    )
+    #expect(ComposerQueueStackLayout.frontIndex(scrollOffset: .nan, count: 5) == 0)
+    #expect(ComposerQueueStackLayout.frontIndex(scrollOffset: .infinity, count: 5) == 4)
+    #expect(ComposerQueueStackLayout.frontIndex(scrollOffset: 2.0, count: 0) == 0)
+    #expect(
+      ComposerQueueStackLayout.rubberBandOffset(raw: 2, maxOffset: .nan) == ComposerQueueStackLayout.maxOverscroll
+    )
+    #expect(ComposerQueueStackLayout.rubberBandOffset(raw: .nan, maxOffset: 3) == 0)
+    #expect(
+      ComposerQueueStackLayout.snappedOffset(
+        current: .nan, predictedDeltaRows: .infinity, count: 6, capacity: 3
+      ) == 0
+    )
+
+    let placed = ComposerQueueStackLayout.placement(for: 1, count: 4, open: true, offset: .nan, capacity: 3)
+    #expect(placed.offsetY.isFinite)
+    #expect(placed.height.isFinite)
+    #expect(placed.horizontalInset.isFinite)
+  }
 }

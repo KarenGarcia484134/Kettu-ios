@@ -56,6 +56,8 @@ for (const [name, entry] of Object.entries(list)) {
     cx: a.cx && Number(a.cx),
     cy: a.cy && Number(a.cy),
     r: a.r && Number(a.r),
+    rx: a.rx && Number(a.rx),
+    ry: a.ry && Number(a.ry),
     cap: a.strokeLinecap ?? 'butt',
     join: a.strokeLinejoin ?? 'miter',
     transform: a.transform,

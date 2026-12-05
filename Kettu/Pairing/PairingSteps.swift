@@ -74,9 +74,13 @@ struct ConfirmOnComputerView: View {
   /// How the code reaches its computer: its addresses on this network, the relay, or either.
   private func reach(_ code: PairingCode) -> Text {
     guard let relay = code.relay else { return Text("This network") }
-    if relay.isOwn(main: CloudServices.current.relay), let origin = relay.urls.first {
-      let name = OwnRelay.name(origin)
+    let main = CloudServices.current.relay
+    if relay.isOwn(main: main), let own = relay.ownEndpoint(main: main) {
+      let name = OwnRelay.name(own.url)
       return code.addresses.isEmpty ? Text("Its own relay, \(name)") : Text("This network or \(name)")
+    }
+    if let own = relay.ownEndpoint(main: main), code.addresses.isEmpty {
+      return Text("Kettu relay and \(OwnRelay.name(own.url))")
     }
     return code.addresses.isEmpty ? Text("Kettu relay") : Text("This network or Kettu relay")
   }
@@ -204,9 +208,13 @@ struct PairingFailureView: View {
       Text("The relay connects this \(device) only while it is signed in to the same Kettu account as the computer.")
     case .deviceLimit(let devices, let maxDevices):
       if let devices, let maxDevices {
-        Text("Your plan allows up to \(maxDevices) signed-in devices (\(devices) used). Sign out an unused device or upgrade your plan to add this host.")
+        Text(
+          "Your plan allows up to \(maxDevices) signed-in devices (\(devices) used). Sign out an unused device or upgrade your plan to add this host."
+        )
       } else {
-        Text("Your Kettu account has reached its signed-in device limit. Sign out an unused device or upgrade your plan to add this host.")
+        Text(
+          "Your Kettu account has reached its signed-in device limit. Sign out an unused device or upgrade your plan to add this host."
+        )
       }
     }
   }

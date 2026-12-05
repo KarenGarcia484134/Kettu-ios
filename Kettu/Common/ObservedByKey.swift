@@ -7,6 +7,11 @@ final class ObservedByKey<Key: Hashable, Value> {
   /// when it gets one.
   private var slots: [Key: ObservedValue<Value>] = [:]
 
+  // Explicit nonisolated deinit avoids the synthesized back-deployed MainActor isolated deinit,
+  // which crashes Swift 6.3 (Xcode 26.6) EarlyPerfInliner on generic classes under -O for iOS 18
+  // targets (swiftlang/swift#87462).
+  nonisolated deinit {}
+
   subscript(key: Key) -> Value? {
     get { slot(key).value }
     set { slot(key).value = newValue }
@@ -23,4 +28,8 @@ final class ObservedByKey<Key: Hashable, Value> {
 @Observable
 final class ObservedValue<Value> {
   var value: Value?
+
+  // Explicit nonisolated deinit avoids the same Swift 6.3 EarlyPerfInliner crash on generic
+  // classes with default MainActor isolation (swiftlang/swift#87462).
+  nonisolated deinit {}
 }

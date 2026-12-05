@@ -1,3 +1,4 @@
+import KettuKit
 import SwiftUI
 
 /// 液态玻璃在 iOS 18 上的回退外观材质分类。
@@ -120,7 +121,54 @@ extension View {
       self
     }
   }
+
+  /// Reports changes to the system vertical bar edge (`toolbarVerticalEdge`) on iOS 27.1+ outer
+  /// displays at this view's position in the navigation hierarchy, while remaining
+  /// source-compatible with Xcode 26 / Swift 6.3 and Xcode 27.0 / Swift 6.4.0 toolchains.
+  func kettuOnVerticalBarEdgeChange(_ action: @escaping (SessionVerticalBarEdge?) -> Void) -> some View {
+    modifier(KettuVerticalBarEdgeObserver(action: action))
+  }
 }
+
+private struct KettuVerticalBarEdgeObserver: ViewModifier {
+  let action: (SessionVerticalBarEdge?) -> Void
+
+  #if compiler(>=6.4.1)
+    @ViewBuilder
+    func body(content: Content) -> some View {
+      if #available(iOS 27.1, *) {
+        content.modifier(IOS27VerticalBarEdgeObserver(action: action))
+      } else {
+        content
+      }
+    }
+  #else
+    func body(content: Content) -> some View {
+      content
+    }
+  #endif
+}
+
+#if compiler(>=6.4.1)
+  @available(iOS 27.1, *)
+  private struct IOS27VerticalBarEdgeObserver: ViewModifier {
+    @Environment(\.toolbarVerticalEdge) private var toolbarVerticalEdge
+    let action: (SessionVerticalBarEdge?) -> Void
+
+    func body(content: Content) -> some View {
+      let edge: SessionVerticalBarEdge? =
+        switch toolbarVerticalEdge {
+        case .leading: .leading
+        case .trailing: .trailing
+        case nil: nil
+        }
+      content
+        .onChange(of: edge, initial: true) { _, next in
+          action(next)
+        }
+    }
+  }
+#endif
 
 extension ToolbarContent {
   /// 兼容 iOS 26 隐藏工具栏共享玻璃底板；iOS 18 无共享玻璃底板，直接透传。

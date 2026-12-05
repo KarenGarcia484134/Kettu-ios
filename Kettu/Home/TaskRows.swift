@@ -73,7 +73,7 @@ struct TaskNodeRow: View {
   private var facts: some View {
     let gap: CGFloat = 8
     return HStack(spacing: 0) {
-      HomeFact(icon: .folder, text: Text(verbatim: host.projectName(task.projectPath)))
+      ProjectHomeFact(icon: host.projectIcon(task.projectPath), name: host.projectName(task.projectPath))
         .layoutPriority(1)
       if task.status == .running {
         if let at = atSteps {

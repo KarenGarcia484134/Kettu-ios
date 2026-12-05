@@ -48,10 +48,19 @@ struct WorkflowPage: View {
                 Text(verbatim: WorkflowFiles.shortPath(file)).font(Typography.mono(13)).lineLimit(1)
                   .truncationMode(.head)
               } label: {
-                Label("File", image: .doc)
+                Label(
+                  entry.approval == .changed ? LocalizedStringKey("Changes") : LocalizedStringKey("File"), image: .doc)
               }
             }
             .foregroundStyle(Palette.ink)
+          } footer: {
+            if entry.approval == .changed, entry.workflow == nil,
+              entry.approvedAt != nil || entry.changedAt != nil
+            {
+              FormFootnoteMark {
+                WorkflowChangedTimes(approvedAt: entry.approvedAt, changedAt: entry.changedAt)
+              }
+            }
           }
         }
       } else if !library.loaded {
@@ -151,9 +160,23 @@ struct WorkflowPage: View {
   private func approval(_ entry: WorkflowEntry) -> some View {
     Section {
       Banner(tone: .warn, icon: .alert) {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
           Text(verbatim: approvalText(entry))
+          if entry.approval == .changed, entry.approvedAt != nil || entry.changedAt != nil {
+            WorkflowChangedTimes(approvedAt: entry.approvedAt, changedAt: entry.changedAt)
+              .font(Typography.scaled(12.5, relativeTo: .caption))
+              .opacity(0.85)
+          }
           if let notice { Text(verbatim: notice).fontWeight(.medium) }
+          if entry.approval == .changed, entry.file != nil {
+            Button {
+              viewingFile = true
+            } label: {
+              Text("View changes")
+            }
+            .buttonStyle(.secondary(.small))
+            .padding(.top, 2)
+          }
         }
       }
       // 13 under the head card, inside the section's own spacing.
@@ -467,7 +490,9 @@ struct WorkflowPage: View {
         Button {
           viewingFile = true
         } label: {
-          Label("View file", image: .doc)
+          Label(
+            entry.approval == .changed ? LocalizedStringKey("View changes") : LocalizedStringKey("View file"),
+            image: .doc)
         }
       }
       Divider()
@@ -513,42 +538,192 @@ struct WorkflowPage: View {
   }
 }
 
-/// A workflow's file as the host reads it, in a sheet.
+/// When a changed workflow was last approved and when its file changed. Tapping switches between
+/// relative times and full dates so touch users can read exact timestamps without hover tooltips.
+struct WorkflowChangedTimes: View {
+  let approvedAt: Double?
+  let changedAt: Double?
+  @State private var exact = false
+
+  var body: some View {
+    if let text = Self.line(approvedAt: approvedAt, changedAt: changedAt, exact: exact) {
+      Button {
+        exact.toggle()
+      } label: {
+        Text(verbatim: text)
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(Text(verbatim: Self.line(approvedAt: approvedAt, changedAt: changedAt, exact: true) ?? text))
+    }
+  }
+
+  static func line(approvedAt: Double?, changedAt: Double?, exact: Bool = false) -> String? {
+    var parts: [String] = []
+    if let approvedAt {
+      parts.append(String(localized: "Approved \(format(approvedAt, exact: exact))"))
+    }
+    if let changedAt {
+      parts.append(String(localized: "Changed \(format(changedAt, exact: exact))"))
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
+  }
+
+  private static func format(_ ms: Double, exact: Bool) -> String {
+    let date = Date(timeIntervalSince1970: ms / 1000)
+    return exact
+      ? date.formatted(date: .abbreviated, time: .shortened)
+      : date.formatted(.relative(presentation: .named))
+  }
+}
+
+/// A workflow's file as the host reads it, in a sheet. For a changed workflow whose approved copy
+/// is available, opens on the unified diff against what was approved and lets the user switch to
+/// the full file.
 struct WorkflowFileSheet: View {
+  private enum Mode: Hashable { case changes, file }
+
+  private struct LoadKey: Hashable {
+    var id: String
+    var hash: String
+    var approval: WorkflowApproval
+    var attempt: Int
+  }
+
   let host: HostModel
   let entry: WorkflowEntry
-  @State private var text: String?
+  @State private var file: WorkflowFile?
+  @State private var code: CodeLines?
+  @State private var diff: DiffDocument?
+  @State private var mode: Mode = .changes
+  @State private var revealed: Set<Int> = []
   @State private var read = false
   @State private var failure: String?
+  @State private var attempt = 0
+
+  private var currentEntry: WorkflowEntry { file?.entry ?? entry }
+  private var isChanged: Bool { currentEntry.approval == .changed }
+  private var approvedAt: Double? { file?.approved?.approvedAt ?? currentEntry.approvedAt }
+  private var changedAt: Double? { file?.approved?.changedAt ?? currentEntry.changedAt }
+  private var hasTimes: Bool { isChanged && (approvedAt != nil || changedAt != nil) }
+  private var hasDiff: Bool { isChanged && file?.approved?.text != nil && file?.text != nil && diff != nil }
+  private var showingDiff: Bool { hasDiff && mode == .changes }
+
+  private var title: String {
+    currentEntry.file.map { ($0 as NSString).lastPathComponent } ?? currentEntry.shownName
+  }
 
   var body: some View {
     NavigationStack {
-      Group {
-        if let text {
-          CodeView(code: CodeLines(text, language: CodeLanguage(path: entry.file ?? "workflow.yaml")))
-        } else if let failure {
-          ContentUnavailableView(
-            "Couldn't read the file", image: .alert, description: Text(verbatim: failure))
-        } else if read {
-          ContentUnavailableView("The file is gone.", image: .file)
-        } else {
-          ProgressView()
-        }
+      VStack(spacing: 0) {
+        if read, failure == nil, hasDiff || hasTimes { header }
+        content
       }
-      .navigationTitle(Text(verbatim: entry.file.map { ($0 as NSString).lastPathComponent } ?? entry.shownName))
+      .navigationTitle(Text(verbatim: title))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { SheetCloseButton() }
       }
     }
-    .task(id: entry.hash) {
-      do {
-        text = try await host.client.workflow(entry.id).text
-        failure = nil
-      } catch {
-        failure = error.localizedDescription
-      }
-      read = true
+    .task(id: LoadKey(id: entry.id, hash: entry.hash, approval: entry.approval, attempt: attempt)) {
+      await load()
     }
+  }
+
+  private var header: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      if hasDiff {
+        Segmented(selection: $mode, options: [Mode.changes, .file], small: true) { tab in
+          switch tab {
+          case .changes: Text("Changes")
+          case .file: Text("Full file")
+          }
+        }
+        .accessibilityLabel(Text("File view"))
+      }
+      let hasCounts = showingDiff && diff.map { $0.diff.insertions > 0 || $0.diff.deletions > 0 } == true
+      if hasTimes || hasCounts {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          if hasTimes {
+            WorkflowChangedTimes(approvedAt: approvedAt, changedAt: changedAt)
+              .font(Typography.scaled(12.5, relativeTo: .caption))
+              .foregroundStyle(Palette.ink3)
+          }
+          Spacer(minLength: 0)
+          if hasCounts, let diff {
+            DiffCounts(insertions: diff.diff.insertions, deletions: diff.diff.deletions)
+          }
+        }
+      }
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 10)
+    .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 0.5) }
+  }
+
+  @ViewBuilder private var content: some View {
+    if showingDiff, let diff {
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 0) {
+          UnifiedDiffRows(document: diff, revealed: revealed) { revealed.insert($0) }
+        }
+        .padding(.bottom, 24)
+      }
+      .kettuScrollEdgeHardTop()
+    } else if let code {
+      CodeView(code: code)
+    } else if let failure {
+      ContentUnavailableView {
+        Label("Couldn't read the file", image: .alert)
+      } description: {
+        Text(verbatim: failure)
+      } actions: {
+        Button("Try again") {
+          self.failure = nil
+          read = false
+          attempt += 1
+        }
+        .buttonStyle(.secondary)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else if read {
+      ContentUnavailableView("The file is gone.", image: .file)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      ProgressView()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+
+  private func load() async {
+    mode = .changes
+    revealed = []
+    do {
+      let loaded = try await host.client.workflow(entry.id)
+      let path = loaded.entry.file ?? entry.file ?? "\(entry.id).yaml"
+      let built = await Task.detached(priority: .userInitiated) {
+        let code = loaded.text.map { CodeLines($0, language: CodeLanguage(path: path)) }
+        let diff: DiffDocument? =
+          if loaded.entry.approval == .changed, let oldText = loaded.approved?.text, let newText = loaded.text {
+            DiffDocument(path: path, oldText: oldText, newText: newText)
+          } else {
+            nil
+          }
+        return (code, diff)
+      }.value
+      guard !Task.isCancelled else { return }
+      file = loaded
+      code = built.0
+      diff = built.1
+      failure = nil
+    } catch {
+      guard !Task.isCancelled else { return }
+      file = nil
+      code = nil
+      diff = nil
+      failure = error.localizedDescription
+    }
+    read = true
   }
 }

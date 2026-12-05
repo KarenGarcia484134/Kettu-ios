@@ -166,10 +166,11 @@ window.kettuMermaid = async function (code, variables) {
     startOnLoad: false,
     securityLevel: 'strict',
     suppressErrorRendering: true,
+    htmlLabels: false,
     theme: 'base',
     themeVariables: variables,
     themeCSS: '.node rect, .node polygon { rx: 8px; ry: 8px; } .cluster rect { rx: 10px; ry: 10px; stroke-dasharray: 4 3; }',
-    flowchart: { htmlLabels: false, padding: 14 },
+    flowchart: { htmlLabels: false, padding: 14, useMaxWidth: false },
   })
   let svg
   try {
@@ -232,4 +233,80 @@ async function picture(svg) {
   }
   const title = svg.querySelector('title')
   return { ok: true, ...dims, title: title ? title.textContent.trim() : null }
+}
+
+// Waits until WebKit has committed the updated viewport bounds to the WebContent process
+// and completed layout/paint frames before taking an off-screen snapshot.
+window.kettuWaitForPaint = function (minWidth, minHeight) {
+  return new Promise((resolve) => {
+    const targetW = Math.max(1, Math.ceil(Number(minWidth) || 0))
+    const targetH = Math.max(1, Math.ceil(Number(minHeight) || 0))
+    const deadline = performance.now() + 800
+    let finished = false
+    let painting = false
+    let pollTimer = null
+
+    const cleanup = () => {
+      window.removeEventListener('resize', check)
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener('resize', check)
+      }
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer)
+        pollTimer = null
+      }
+    }
+
+    const finish = (matched) => {
+      if (finished) return
+      finished = true
+      cleanup()
+      resolve({
+        matched,
+        width: window.innerWidth || document.documentElement.clientWidth || 0,
+        height: window.innerHeight || document.documentElement.clientHeight || 0,
+        scale: window.visualViewport ? window.visualViewport.scale : 1,
+      })
+    }
+
+    const waitFrames = (matched) => {
+      if (painting || finished) return
+      painting = true
+      cleanup()
+      const element = document.getElementById('stage')
+      if (element) void element.getBoundingClientRect()
+      void document.body.offsetHeight
+      // Bound rAF waiting in case WebKit throttles frames on an off-screen WebView.
+      const fallback = setTimeout(() => finish(matched), 120)
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          clearTimeout(fallback)
+          finish(matched)
+        })
+      })
+    }
+
+    const check = () => {
+      if (finished || painting) return
+      const vw = window.innerWidth || document.documentElement.clientWidth || 0
+      const vh = window.innerHeight || document.documentElement.clientHeight || 0
+      const scale = window.visualViewport ? window.visualViewport.scale : 1
+      const sizeMatched = vw >= targetW - 1 && vh >= targetH - 1 && Math.abs(scale - 1) < 0.02
+      if (sizeMatched) {
+        waitFrames(true)
+        return
+      }
+      if (performance.now() >= deadline) {
+        waitFrames(false)
+        return
+      }
+      pollTimer = setTimeout(check, 16)
+    }
+
+    window.addEventListener('resize', check)
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', check)
+    }
+    check()
+  })
 }

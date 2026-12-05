@@ -58,7 +58,7 @@ extension HostModel {
     }
     switch signal {
     case .online:
-      return reach?.label
+      return reachLabel
     case .connecting, .reconnecting:
       return tryText(at: now)
     case .failed:
@@ -214,7 +214,7 @@ struct ConnectionCapsule: View {
 
   private func text(_ signal: HostSignal, at now: Date) -> String {
     if back {
-      guard let route = host.reach?.label else { return String(localized: "Back online") }
+      guard let route = host.reachLabel else { return String(localized: "Back online") }
       return String(localized: "Back online · \(route)")
     }
     guard signal.isBusy, let detail = host.signalDetail(at: now), !detail.isEmpty else { return host.signalSentence }

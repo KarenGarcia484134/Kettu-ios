@@ -133,15 +133,34 @@ struct ComposerArea: View {
     return prefix + inside
   }
 
-  /// The `@` word being typed, while the session's folder can be read and the draft has room.
+  /// Whether project files can be listed and attached via `@`.
+  private var canMentionFiles: Bool {
+    model.folder != nil && model.attachments.canMention
+  }
+
+  /// Whether the `@` mention picker can offer files, session browser tabs, terminals, devices, or plugins.
+  private var canOpenMention: Bool {
+    guard model.host.state.isConnected else { return false }
+    return canMentionFiles
+      || !model.host.browserTabs.tabs(for: model.id).isEmpty
+      || !SessionResource.of(model, matching: "").isEmpty
+      || !HostPlugins.of(model.host).mentionSources.isEmpty
+  }
+
+  /// The `@` word being typed, while files or session surfaces can be mentioned.
   private var mention: MentionQuery? {
-    guard focused, model.folder != nil, model.attachments.canMention else { return nil }
+    guard focused, canOpenMention else { return nil }
     return MentionQuery.at(model.draft, caret: caret)
   }
 
-  /// The folder whose files the active `@` mention lists, or nil when no `@` mention is open.
+  /// The folder whose files the active `@` mention lists, or nil when no `@` file mention is open.
   private var mentionFolder: String? {
-    mention != nil ? model.folder : nil
+    mention != nil && canMentionFiles ? model.folder : nil
+  }
+
+  /// The session id whose browser tabs should refresh when the `@` picker opens.
+  private var mentionBrowserSession: String? {
+    mention != nil ? model.id : nil
   }
 
   /// Unified prompt cache snapshot (hit rate, TTL expiry, and hit drop) for the tray and notices.
@@ -183,13 +202,22 @@ struct ComposerArea: View {
         )
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
-      } else if let mention, let folder = model.folder {
+      } else if let mention {
+        let folder = canMentionFiles ? model.folder : nil
+        let fileRows = folder.map { files.rows(mention.query, used: MentionFiles.used(in: model.entries, folder: $0)) }
         MentionList(
-          rows: files.rows(mention.query, used: MentionFiles.used(in: model.entries, folder: folder)),
-          loading: files.paths == nil, resources: SessionResource.of(model, matching: mention.query),
+          rows: fileRows ?? [],
+          loading: folder != nil && files.paths == nil,
+          browserTabs: model.host.browserTabs.matching(mention.query, for: model.id),
+          resources: SessionResource.of(model, matching: mention.query),
           plugins: pluginMentions.groups
         ) {
-          pickMention($0, at: mention, in: folder)
+          if let folder { pickMention($0, at: mention, in: folder) }
+        } pickBrowserTab: { tab in
+          let (text, at) = mention.replaced(in: model.draft, with: tab.mention)
+          model.attachments.attachSurface(tab.ref, token: tab.mentionToken)
+          model.draft = text
+          moveCaret = at
         } pickResource: { resource in
           let (text, at) = mention.replaced(in: model.draft, with: String(resource.token.dropFirst()))
           model.attachments.attachSurface(resource.ref, token: resource.token)
@@ -293,10 +321,12 @@ struct ComposerArea: View {
       } row: {
         trayRow
       }
-      .onGeometryChange(for: CGFloat.self) {
-        $0.frame(in: .global).minY
-      } action: {
-        if abs(trayTop - $0) > 0.5 { trayTop = $0 }
+      .onGeometryChange(for: CGFloat?.self) {
+        let frame = $0.frame(in: .global)
+        return GeometrySafety.isValidRect(frame) ? frame.minY : nil
+      } action: { top in
+        guard let top, GeometrySafety.valueChangedMeaningfully(from: trayTop, to: top) else { return }
+        trayTop = top
       }
       .zIndex(1)
     }
@@ -304,6 +334,7 @@ struct ComposerArea: View {
     .animation(.easeOut(duration: 0.22), value: model.switchingTo)
     .animation(.easeOut(duration: 0.22), value: historyOpen)
     .animation(.easeOut(duration: 0.22), value: session.computer)
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: session.rewound)
     .animation(.easeOut(duration: 0.22), value: activeBotWorkRequest?.id)
     .task(id: mentionFolder) {
       guard let folder = mentionFolder else {
@@ -312,10 +343,14 @@ struct ComposerArea: View {
       }
       await files.follow(model.host.client, folder: folder, updates: model.host.updates())
     }
+    .task(id: mentionBrowserSession) {
+      guard let sessionId = mentionBrowserSession else { return }
+      _ = await model.host.refreshBrowserTabs(for: sessionId)
+    }
     .onChange(of: mention?.query) { previous, query in
       if let query {
         pluginMentions.search(query, host: model.host)
-        if previous != nil, let folder = model.folder {
+        if previous != nil, let folder = mentionFolder {
           files.queryChanged(model.host.client, folder: folder)
         }
       } else {
@@ -350,11 +385,7 @@ struct ComposerArea: View {
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .global)
     } action: { frame in
-      if abs(area.origin.x - frame.origin.x) > 0.5
-        || abs(area.origin.y - frame.origin.y) > 0.5
-        || abs(area.width - frame.width) > 0.5
-        || abs(area.height - frame.height) > 0.5
-      {
+      if GeometrySafety.rectChangedMeaningfully(from: area, to: frame) {
         area = frame
       }
     }
@@ -372,6 +403,11 @@ struct ComposerArea: View {
           index: (messages.firstIndex { $0.id == history.entryId } ?? 0) + 1, count: messages.count,
           hasOlder: model.older != nil, older: { browse(older: true) }, newer: { browse(older: false) },
           close: leaveHistory)
+      } else if let rewound = session.rewound {
+        RewoundHeader(
+          turns: rewound.turns,
+          busy: model.puttingBack || model.rewinding || !connected,
+          putBack: model.putBackRewound)
       }
       if !model.comments.isEmpty {
         CommentsCard(model: model).padding(.horizontal, 6)
@@ -421,10 +457,12 @@ struct ComposerArea: View {
       }
       .padding(.horizontal, 8)
       controlRow
-        .onGeometryChange(for: CGFloat.self) {
-          $0.frame(in: .named(ComposerCard.space)).minY
-        } action: {
-          controlTop = $0
+        .onGeometryChange(for: CGFloat?.self) {
+          let frame = $0.frame(in: .named(ComposerCard.space))
+          return GeometrySafety.isValidRect(frame) ? frame.minY : nil
+        } action: { top in
+          guard let top, GeometrySafety.valueChangedMeaningfully(from: controlTop, to: top) else { return }
+          controlTop = top
         }
     }
   }
@@ -440,6 +478,7 @@ struct ComposerArea: View {
         sideChat: session.sideChat == nil ? nil : { model.sideChatOpen = true },
         quickDispatch: isBotMainComposer ? botContext?.onQuickDispatch : nil
       )
+      .layoutPriority(3)
       .offline(!connected)
       if isBotMainComposer, let onQuickDispatch = botContext?.onQuickDispatch {
         Button(action: onQuickDispatch) {
@@ -477,6 +516,7 @@ struct ComposerArea: View {
       .accessibilityLabel(ComposerOptions.modelLabel(options, fallback: agentName))
       // While the computer is reached again only Send works, and what it sends is held here.
       actionControls
+        .layoutPriority(3)
     }
   }
 
@@ -722,6 +762,7 @@ struct ComposerArea: View {
       }
     } else {
       let projectName = model.host.projectName(session.projectPath)
+      let projectIcon = model.summary?.scratch == true ? nil : model.host.projectIcon(session.projectPath)
       Button {
         model.infoOpen = true
       } label: {
@@ -742,10 +783,16 @@ struct ComposerArea: View {
           .layoutPriority(ComposerTrayPlaceLayout.hostNamePriority)
 
           HStack(spacing: 5) {
-            ProjectFolderMark(size: 15)
-              .opacity(connected || reconnecting ? 1 : 0.5)
-              .fixedSize()
-              .layoutPriority(ComposerTrayPlaceLayout.iconPriority)
+            ProjectIconMark(
+              icon: projectIcon,
+              size: 15,
+              fallback: .folder(),
+              defaultIconTint: Palette.iconInk,
+              dynamicType: false
+            )
+            .opacity(connected || reconnecting ? 1 : 0.5)
+            .fixedSize()
+            .layoutPriority(ComposerTrayPlaceLayout.iconPriority)
             Text(verbatim: projectName)
               .lineLimit(1)
               .truncationMode(.tail)
@@ -875,12 +922,26 @@ struct ComposerArea: View {
   /// The open menu over the thread, right above its button, and under it a layer that closes the
   /// menu on a tap without passing the tap on.
   private var cardLayer: some View {
-    let above = max(0, area.minY)
-    let bottom = max(0, area.height - controlTop + 7)
+    let bounds = GeometrySafety.overlayVerticalBounds(area: area, controlTop: controlTop)
+    let above = bounds.above
+    let bottom = bounds.bottom
     // What the menu may take: up to under the top bar, so the keyboard takes height from it.
     let room = FloatingMenuLayout.maxHeightAbove(
-      anchorY: above + area.height - bottom,
+      anchorY: bounds.anchorY,
       containerTop: menuSafeTop
+    )
+    let areaWidth = GeometrySafety.isValidRect(area) ? area.width : 0
+    let modelMenuMaxWidth = CGFloat(
+      SessionViewportLayout.floatingCardWidth(
+        preferred: Double(ModelMenuScrim.cardWidth),
+        containerWidth: Double(areaWidth),
+        horizontalMargin: 12
+      )
+    )
+    let modeMenuLeading = CGFloat(
+      SessionViewportLayout.modeMenuLeadingPadding(
+        containerWidth: Double(areaWidth)
+      )
     )
     return ZStack(alignment: card == .mode ? .bottomLeading : .bottomTrailing) {
       if card == .model {
@@ -903,7 +964,7 @@ struct ComposerArea: View {
           startsOnAgents: model.choosingAgent, maxHeight: room, slide: slide, set: setOption, close: closeCard
         )
         .equatable()
-        .frame(maxWidth: ModelMenuScrim.cardWidth)
+        .frame(maxWidth: modelMenuMaxWidth)
         .padding(.horizontal, 12)
         .padding(.bottom, bottom)
         .transition(cardTransition(anchor: .bottomTrailing, scale: 0.96))
@@ -912,13 +973,13 @@ struct ComposerArea: View {
           setOption(mode.id, .string(value))
           closeCard()
         }
-        .padding(.leading, 44)
+        .padding(.leading, modeMenuLeading)
         .padding(.trailing, 12)
         .padding(.bottom, bottom)
         .transition(cardTransition(anchor: .bottomLeading))
       }
     }
-    .frame(height: area.height + above, alignment: .bottom)
+    .frame(height: bounds.totalHeight, alignment: .bottom)
     .frame(maxWidth: .infinity)
   }
 
@@ -934,7 +995,7 @@ struct ComposerArea: View {
   // MARK: Mentions and history
 
   private var mentionAction: (() -> Void)? {
-    guard model.folder != nil, model.attachments.canMention else { return nil }
+    guard canOpenMention else { return nil }
     return startMention
   }
 
@@ -1069,6 +1130,43 @@ private struct ComposerModelMenu: View, Equatable {
       choose: { agent, values in model.switchTo(agent, options: values) }, close: close,
       maxHeight: maxHeight, slide: slide
     )
+  }
+}
+
+/// Header row on the composer card's upper edge after Edit from here: how many turns were set
+/// aside, and Put back, which restores them and the draft held before the edit.
+private struct RewoundHeader: View {
+  let turns: Int
+  let busy: Bool
+  let putBack: () -> Void
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Image(icon: .undo)
+        .font(Typography.icon(14))
+        .foregroundStyle(Palette.ink2)
+        .accessibilityHidden(true)
+      (turns == 1 ? Text("Rewound 1 turn") : Text("Rewound \(turns) turns"))
+        .font(.system(size: 12.5, weight: .medium))
+        .foregroundStyle(Palette.ink2)
+        .lineLimit(1)
+      Spacer(minLength: 4)
+      Button(action: putBack) {
+        Text("Put back")
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(busy ? Palette.ink3 : Palette.control)
+          .frame(minHeight: 28)
+          .padding(.horizontal, 6)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(busy)
+      .opacity(busy ? 0.55 : 1)
+    }
+    .padding(.leading, 8)
+    .padding(.trailing, 2)
+    .padding(.bottom, -6)
+    .accessibilityElement(children: .contain)
   }
 }
 

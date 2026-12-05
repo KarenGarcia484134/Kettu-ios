@@ -283,7 +283,11 @@ final class TerminalsModel {
   static func estimatedSize(width: CGFloat, height: CGFloat) -> (cols: Int, rows: Int) {
     let font = TerminalSession.font()
     let cell = ("W" as NSString).size(withAttributes: [.font: font])
-    return (max(20, Int(width / max(1, cell.width))), max(8, Int(height / max(1, font.lineHeight))))
+    let safeWidth = GeometrySafety.nonNegativeFinite(width)
+    let safeHeight = GeometrySafety.nonNegativeFinite(height)
+    let cols = GeometrySafety.safeInt(safeWidth / max(1, cell.width), rounding: .towardZero, in: 20...1000)
+    let rows = GeometrySafety.safeInt(safeHeight / max(1, font.lineHeight), rounding: .towardZero, in: 8...500)
+    return (cols, rows)
   }
 }
 

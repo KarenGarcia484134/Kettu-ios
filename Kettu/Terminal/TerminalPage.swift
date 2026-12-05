@@ -94,7 +94,13 @@ struct TerminalPage: View {
   /// A terminal opened from a project's page: its folder, and that it belongs to no session.
   private func projectLine(_ cwd: String) -> some View {
     HStack(spacing: 7) {
-      ProjectFolderMark(size: 14, repo: repo)
+      ProjectIconMark(
+        icon: host.projectIcon(cwd),
+        size: 14,
+        fallback: .folder(repo: repo),
+        defaultIconTint: Palette.iconInk,
+        dynamicType: false
+      )
       Text(verbatim: NewSessionView.shortPath(cwd))
         .font(Typography.mono(13, relativeTo: .footnote))
         .foregroundStyle(.secondary)

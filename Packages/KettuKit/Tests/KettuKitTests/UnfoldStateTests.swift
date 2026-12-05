@@ -227,4 +227,21 @@ struct UnfoldStateTests {
     let pastDelay = UnfoldState.completionDelay(for: closeRun, at: t0.addingTimeInterval(1.0))
     #expect(pastDelay == 0)
   }
+
+  @Test func ignoresNonFiniteAndNegativeHeightMeasurements() {
+    let t0 = Date(timeIntervalSinceReferenceDate: 1000)
+    var state = UnfoldState(open: false)
+    _ = state.setOpen(true, opening: 0.25, reduceMotion: false, at: t0)
+
+    #expect(state.measured(.nan, open: true, opening: 0.25, reduceMotion: false, at: t0) == nil)
+    #expect(state.measured(.infinity, open: true, opening: 0.25, reduceMotion: false, at: t0) == nil)
+    #expect(state.measured(-40, open: true, opening: 0.25, reduceMotion: false, at: t0) == nil)
+    #expect(state.natural == 0)
+    #expect(state.run == nil)
+
+    let started = state.measured(120, open: true, opening: 0.25, reduceMotion: false, at: t0)
+    #expect(started != nil)
+    let height = state.height(at: t0.addingTimeInterval(0.1))
+    #expect(height != nil && height!.isFinite && height! >= 0)
+  }
 }

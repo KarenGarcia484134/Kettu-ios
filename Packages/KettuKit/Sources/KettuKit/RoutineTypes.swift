@@ -287,6 +287,8 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
   public static let timeLimits = [15, 30, 60, 120, 240]
   /// The sessions of each routine's latest runs that the host keeps.
   public static let keptRunSessions = 100
+  /// How many runs work at once across all routines.
+  public static let workingRuns = 2
   /// Only these agents can be held to a routine's permission scope.
   public static let agents = ["claude-code", "codex"]
 
@@ -484,6 +486,183 @@ public enum RoutineChange: Hashable, Sendable {
       case .scope(let scope): ["scope": try JSONValue(encoding: scope)]
       case .timeLimitMinutes(let minutes): ["timeLimitMinutes": .int(minutes)]
       case .enabled(let enabled): ["enabled": .bool(enabled)]
+      }
+    }
+  }
+}
+
+/// An agent's creation, change, deletion, or run of a routine: a card while it waits for the user
+/// (`outcome` nil), then the settled line it leaves. Every one asks, in Full access too.
+public struct RoutineChangeEntry: Decodable, Hashable, Sendable {
+  public enum Action: String, Codable, Hashable, Sendable {
+    case create
+    case update
+    case delete
+    case run
+  }
+
+  public enum Decision: String, Hashable, Sendable {
+    case confirm
+    case decline
+  }
+
+  /// Cross-harness session permission preset optionally applied to a routine's runs.
+  public enum PermissionMode: Hashable, Sendable, Codable {
+    case ask
+    case acceptEdits
+    case auto
+    case fullAccess
+    case other(String)
+
+    public init(from decoder: any Decoder) throws {
+      let value = try decoder.singleValueContainer().decode(String.self)
+      switch value {
+      case "ask": self = .ask
+      case "accept-edits": self = .acceptEdits
+      case "auto": self = .auto
+      case "full-access": self = .fullAccess
+      default: self = .other(value)
+      }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+      var container = encoder.singleValueContainer()
+      switch self {
+      case .ask: try container.encode("ask")
+      case .acceptEdits: try container.encode("accept-edits")
+      case .auto: try container.encode("auto")
+      case .fullAccess: try container.encode("full-access")
+      case .other(let value): try container.encode(value)
+      }
+    }
+  }
+
+  /// A routine's settings as its confirmation card shows them.
+  public struct CardFields: Codable, Hashable, Sendable {
+    public var name: String
+    public var prompt: String
+    public var schedule: Schedule
+    /// Nil for the routine's own scratch folder.
+    public var projectPath: String?
+    public var agentId: String
+    /// The model's and effort's display names; nil for the agent's own default.
+    public var model: String?
+    public var effort: String?
+    public var scope: PermissionScope
+    public var permissionMode: PermissionMode?
+    public var allowSubsessions: Bool?
+    public var timeLimitMinutes: Int
+    public var enabled: Bool
+
+    public init(
+      name: String, prompt: String = "", schedule: Schedule = .standard, projectPath: String? = nil,
+      agentId: String = "claude-code", model: String? = nil, effort: String? = nil,
+      scope: PermissionScope = .standard, permissionMode: PermissionMode? = nil,
+      allowSubsessions: Bool? = nil, timeLimitMinutes: Int = 60, enabled: Bool = true
+    ) {
+      self.name = name
+      self.prompt = prompt
+      self.schedule = schedule
+      self.projectPath = projectPath
+      self.agentId = agentId
+      self.model = model
+      self.effort = effort
+      self.scope = scope
+      self.permissionMode = permissionMode
+      self.allowSubsessions = allowSubsessions
+      self.timeLimitMinutes = timeLimitMinutes
+      self.enabled = enabled
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+      prompt = try c.decodeIfPresent(String.self, forKey: .prompt) ?? ""
+      schedule = try c.decode(Schedule.self, forKey: .schedule)
+      projectPath = try c.decodeIfPresent(String.self, forKey: .projectPath)
+      agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? "claude-code"
+      model = try c.decodeIfPresent(String.self, forKey: .model)
+      effort = try c.decodeIfPresent(String.self, forKey: .effort)
+      scope = try c.decodeIfPresent(PermissionScope.self, forKey: .scope) ?? .standard
+      permissionMode = try c.decodeIfPresent(PermissionMode.self, forKey: .permissionMode)
+      allowSubsessions = try c.decodeIfPresent(Bool.self, forKey: .allowSubsessions)
+      timeLimitMinutes = try c.decodeIfPresent(Int.self, forKey: .timeLimitMinutes) ?? 60
+      enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+    }
+  }
+
+  /// What became of a routine card once answered, timed out, or ended.
+  public enum Outcome: Hashable, Sendable {
+    case done(routineId: String)
+    case declined
+    case expired
+    case ended
+    case failed(message: String)
+  }
+
+  public var id: String
+  public var action: Action
+  /// Target routine ID; nil when proposing a new routine.
+  public var routineId: String?
+  /// The routine as it is to be: created, changed, deleted, or run.
+  public var routine: CardFields
+  /// Snapshot prior to modification so update cards list only what differs; else nil.
+  public var before: CardFields?
+  /// Number of run sessions deleted with the routine (delete action only); else nil.
+  public var sessions: Int?
+  /// Expiry timestamp (ms) after which an unanswered card counts as declined.
+  public var expiresAt: Double
+  public var outcome: Outcome?
+  /// Set when a paired device answered; nil when the host's own window did.
+  public var device: FromDevice?
+  public var after: String?
+
+  enum CodingKeys: String, CodingKey {
+    case id, action, routineId, routine, before, sessions, expiresAt, outcome, device, after
+  }
+
+  public init(
+    id: String, action: Action, routineId: String? = nil, routine: CardFields, before: CardFields? = nil,
+    sessions: Int? = nil, expiresAt: Double = 0, outcome: Outcome? = nil, device: FromDevice? = nil,
+    after: String? = nil
+  ) {
+    self.id = id
+    self.action = action
+    self.routineId = routineId
+    self.routine = routine
+    self.before = before
+    self.sessions = sessions
+    self.expiresAt = expiresAt
+    self.outcome = outcome
+    self.device = device
+    self.after = after
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    action = try c.decode(Action.self, forKey: .action)
+    routineId = try c.decodeIfPresent(String.self, forKey: .routineId)
+    routine = try c.decode(CardFields.self, forKey: .routine)
+    before = try c.decodeIfPresent(CardFields.self, forKey: .before)
+    sessions = try c.decodeIfPresent(Int.self, forKey: .sessions)
+    expiresAt = try c.decodeIfPresent(Double.self, forKey: .expiresAt) ?? 0
+    device = try c.decodeIfPresent(FromDevice.self, forKey: .device)
+    after = try c.decodeIfPresent(String.self, forKey: .after)
+    if let raw = try c.decodeIfPresent(JSONValue.self, forKey: .outcome), raw != .null {
+      switch raw["kind"]?.stringValue {
+      case "done":
+        outcome = .done(routineId: raw["routineId"]?.stringValue ?? routineId ?? "")
+      case "declined":
+        outcome = .declined
+      case "expired":
+        outcome = .expired
+      case "ended":
+        outcome = .ended
+      case "failed":
+        outcome = .failed(message: raw["message"]?.stringValue ?? "")
+      default:
+        outcome = nil
       }
     }
   }

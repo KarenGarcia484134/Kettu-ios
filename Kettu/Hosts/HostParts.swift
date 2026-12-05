@@ -31,6 +31,8 @@ enum HostPage: Hashable {
   case addDevice
   case updates
   case report
+  case reportRecording(RecordedSpan)
+  case advanced
 }
 
 /// A page under Manage, which reads what the owner manages on the host first.
@@ -55,6 +57,8 @@ struct HostManagePage: View {
     case .addDevice: AddDevicePage(host: host)
     case .updates: UpdatesPage(host: host)
     case .report: ReportPage(host: host)
+    case .reportRecording(let span): ReportPage(host: host, recordedSpan: span)
+    case .advanced: AdvancedPage(host: host)
     }
   }
 }
@@ -132,7 +136,7 @@ struct LoadingRow: View {
         Image(icon: .alertCircle).foregroundStyle(Palette.dangerStrong)
         Text(error)
       } else if host.state.isConnected {
-        ProgressView().controlSize(.small)
+        DotMatrix(phase: .think, size: 14, tint: Palette.ink3)
         Text("Reading from \(host.displayName)…")
       } else {
         Image(icon: .unavailable).foregroundStyle(.tertiary)
@@ -192,5 +196,69 @@ extension HostModel {
     default:
       return state.label
     }
+  }
+}
+
+/// Persistent tappable banner shown when one or more pairing approval sheets were collapsed with
+/// "Later" and remain pending until answered or expired.
+struct PendingPairingBanner: View {
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    let cards = app.pairingRequests.dismissedCards
+    if let first = cards.first {
+      let target = targetNames(for: first)
+      Button {
+        app.pairingRequests.reopen(first)
+      } label: {
+        HStack(spacing: 10) {
+          Circle()
+            .fill(Palette.attDot)
+            .frame(width: 8, height: 8)
+            .accessibilityHidden(true)
+          Text(bannerText(count: cards.count, card: first, target: target))
+            .font(Typography.scaled(13.5, relativeTo: .footnote))
+            .foregroundStyle(Palette.att)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          HStack(spacing: 3) {
+            Text("Review")
+              .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
+            Image(icon: .chevronRight)
+              .font(Typography.icon(12, .semibold))
+          }
+          .foregroundStyle(Palette.att)
+          .fixedSize()
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 11)
+        .background(Palette.attTint, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .strokeBorder(Palette.attRing, lineWidth: 0.75)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+      }
+      .buttonStyle(.plain)
+      .accessibilityAddTraits(.isButton)
+    }
+  }
+
+  private func targetNames(for card: PairingRequests.Card) -> String {
+    let names = card.requests.compactMap { app.host($0.hostId)?.displayName }
+    if names.isEmpty { return String(localized: "your computer") }
+    return names.formatted(.list(type: .and))
+  }
+
+  private func bannerText(count: Int, card: PairingRequests.Card, target: String) -> AttributedString {
+    let prefix =
+      count == 1
+      ? String(localized: "1 pending approval: ")
+      : String(localized: "\(count) pending approvals: ")
+    let detail = "\(card.device.name) → \(target) (\(card.formattedCode))"
+    var attributed = AttributedString(prefix)
+    attributed.inlinePresentationIntent = .stronglyEmphasized
+    attributed.append(AttributedString(detail))
+    return attributed
   }
 }

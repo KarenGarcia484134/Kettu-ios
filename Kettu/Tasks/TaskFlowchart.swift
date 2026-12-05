@@ -43,12 +43,17 @@ struct TaskFlowchart<Accessory: View>: View {
     .onScrollGeometryChange(for: CGRect.self) {
       $0.visibleRect
     } action: { _, rect in
-      visibleBox.rect = rect
+      if GeometrySafety.isValidRect(rect) { visibleBox.rect = rect }
     }
     .onGeometryChange(for: CGSize.self) {
       $0.size
-    } action: {
-      viewport = $0
+    } action: { size in
+      guard GeometrySafety.isValidSize(size) else { return }
+      if GeometrySafety.valueChangedMeaningfully(from: viewport.width, to: size.width)
+        || GeometrySafety.valueChangedMeaningfully(from: viewport.height, to: size.height)
+      {
+        viewport = size
+      }
     }
     .simultaneousGesture(pinch)
     .background { TaskFlowDots().ignoresSafeArea(edges: .bottom) }
@@ -107,10 +112,20 @@ struct TaskFlowchart<Accessory: View>: View {
 
   /// The whole chart on the screen, no larger than 100%.
   private func fit(_ layout: TaskFlowLayout) {
-    let height = viewport.height - Self.bottom
-    let next = min(1, viewport.width / layout.width, height / layout.height)
+    let availableWidth = GeometrySafety.nonNegativeFinite(viewport.width)
+    let availableHeight = GeometrySafety.nonNegativeFinite(viewport.height - Self.bottom)
+    guard availableWidth > 0, availableHeight > 0, layout.width > 0, layout.height > 0 else { return }
+    let next = min(
+      1,
+      GeometrySafety.fitScale(
+        contentWidth: layout.width,
+        contentHeight: layout.height,
+        containerWidth: availableWidth,
+        containerHeight: availableHeight
+      )
+    )
     withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
-      zoom = min(max(next, Self.zooms.lowerBound), Self.zooms.upperBound)
+      zoom = GeometrySafety.clamped(next, min: Self.zooms.lowerBound, max: Self.zooms.upperBound)
       position.scrollTo(point: .zero)
     }
   }
@@ -150,7 +165,8 @@ private final class RectBox {
 private struct TaskFlowDots: View {
   var body: some View {
     Canvas { context, size in
-      // 将约 1000 个背景圆点合并至单个 Path 一次填充，大幅降低绘制调用数。
+      guard GeometrySafety.isValidSize(size), size.width > 0, size.height > 0 else { return }
+      // Batch background dots into a single Path fill to minimize draw calls.
       var path = Path()
       let step: CGFloat = 18
       var y: CGFloat = 2

@@ -12,6 +12,7 @@ struct ProjectPage: View {
   @Environment(\.dismiss) private var dismiss
   @State private var status: GitStatus?
   @State private var importing = false
+  @State private var pickingIcon = false
   @State private var confirmRemove = false
   @State private var removing = false
   @State private var failure: String?
@@ -51,7 +52,22 @@ struct ProjectPage: View {
             Typography.mono(14, relativeTo: .subheadline)),
           quiet: headLine
         ) {
-          ProjectFolderMark(size: 34, repo: repo)
+          Button {
+            pickingIcon = true
+          } label: {
+            ProjectIconMark(
+              icon: project.icon,
+              size: 34,
+              fallback: .folder(repo: repo),
+              defaultIconTint: Palette.iconInk,
+              dynamicType: false
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .disabled(!online)
+          .accessibilityLabel(Text("Change project icon"))
         }
       }
       if !recent.isEmpty {
@@ -71,21 +87,22 @@ struct ProjectPage: View {
       if !worktrees.isEmpty {
         Section {
           ForEach(worktrees.keys.sorted(), id: \.self) { path in
-            let tree = worktrees[path]![0]
-            HStack(spacing: 12) {
-              Image(icon: .gitFork).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(width: 30)
-              VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: tree.branch).font(Typography.scaled(16, .medium, relativeTo: .callout)).lineLimit(1)
-                Text(verbatim: NewSessionView.shortPath(path)).font(Typography.mono(12, relativeTo: .caption))
-                  .foregroundStyle(Palette.ink3).lineLimit(1).truncationMode(.middle)
+            if let group = worktrees[path], let tree = group.first {
+              HStack(spacing: 12) {
+                Image(icon: .gitFork).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(width: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                  Text(verbatim: tree.branch).font(Typography.scaled(16, .medium, relativeTo: .callout)).lineLimit(1)
+                  Text(verbatim: NewSessionView.shortPath(path)).font(Typography.mono(12, relativeTo: .caption))
+                    .foregroundStyle(Palette.ink3).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 6) {
+                  Image(icon: .sessions).font(Typography.icon(14)).foregroundStyle(Palette.faint)
+                  Text(group.count, format: .number)
+                }
+                .font(Typography.scaled(13.5, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink2)
               }
-              Spacer(minLength: 8)
-              HStack(spacing: 6) {
-                Image(icon: .sessions).font(Typography.icon(14)).foregroundStyle(Palette.faint)
-                Text(worktrees[path]!.count, format: .number)
-              }
-              .font(Typography.scaled(13.5, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink2)
             }
           }
         } header: {
@@ -104,6 +121,23 @@ struct ProjectPage: View {
         }
         .labelStyle(TintedLabelStyle())
         .disabled(!online || project.missing)
+        Button {
+          pickingIcon = true
+        } label: {
+          ChevronRow {
+            Label {
+              Text("Customize icon…").foregroundStyle(Palette.ink)
+            } icon: {
+              ProjectIconMark(
+                icon: project.icon,
+                size: 19,
+                fallback: .line(Palette.iconInk),
+                defaultIconTint: Palette.iconInk
+              )
+            }
+          }
+        }
+        .disabled(!online)
         Button {
           importing = true
         } label: {
@@ -158,6 +192,7 @@ struct ProjectPage: View {
       }
     }
     .sheet(isPresented: $importing) { ImportSessionsSheet(host: host, project: project) }
+    .sheet(isPresented: $pickingIcon) { ProjectIconPickerSheet(host: host, project: project) }
     .alert(Text("Remove \(project.name)?"), isPresented: $confirmRemove) {
       Button("Cancel", role: .cancel) {}
       Button("Remove", role: .destructive) { remove(project) }

@@ -166,11 +166,12 @@ struct RemoveWorktreeSheet: View {
     .padding(.horizontal, 24)
     .padding(.bottom, 8)
     .onGeometryChange(for: CGFloat.self) {
-      $0.size.height
-    } action: {
-      height = $0
+      GeometrySafety.nonNegativeFinite($0.size.height)
+    } action: { measured in
+      guard measured > 0, GeometrySafety.valueChangedMeaningfully(from: height, to: measured) else { return }
+      height = measured
     }
-    .presentationDetents([.height(max(height, 280))])
+    .presentationDetents([.height(GeometrySafety.detentHeight(height, minimum: 280, fallback: 280))])
     .presentationDragIndicator(.visible)
     .presentationBackground(Palette.card)
     .interactiveDismissDisabled(busy)

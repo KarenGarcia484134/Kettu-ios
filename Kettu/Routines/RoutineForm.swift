@@ -23,7 +23,26 @@ struct RoutineWhereRows: View {
     LabeledContent {
       Menu {
         Picker("Project", selection: Binding(get: { projectPath }, set: { setProject($0) })) {
-          ForEach(host?.projects ?? []) { Text($0.name).tag(Optional($0.path)) }
+          ForEach(host?.projects ?? []) { project in
+            switch project.icon {
+            case nil:
+              Label {
+                Text(verbatim: project.name)
+              } icon: {
+                Image(icon: .folder)
+              }
+              .tag(Optional(project.path))
+            case .icon(let builtIn, _):
+              Label {
+                Text(verbatim: project.name)
+              } icon: {
+                Image(icon: builtIn.imageResource)
+              }
+              .tag(Optional(project.path))
+            case .emoji(let emoji):
+              Text(verbatim: "\(emoji) \(project.name)").tag(Optional(project.path))
+            }
+          }
           // A project the computer no longer lists stays the routine's until another is chosen.
           if let projectPath, host?.projects.contains(where: { $0.path == projectPath }) != true {
             Text(host?.projectName(projectPath) ?? projectPath).tag(Optional(projectPath))
@@ -32,7 +51,18 @@ struct RoutineWhereRows: View {
         }
         .pickerStyle(.inline)
       } label: {
-        MenuValue(text: projectPath.map { Text(verbatim: host?.projectName($0) ?? $0) } ?? Text("No project"))
+        HStack(spacing: 5) {
+          if let projectPath, let icon = host?.projectIcon(projectPath) {
+            ProjectIconMark(
+              icon: icon,
+              size: 15,
+              fallback: .line(Palette.iconInk),
+              defaultIconTint: Palette.iconInk,
+              dynamicType: false
+            )
+          }
+          MenuValue(text: projectPath.map { Text(verbatim: host?.projectName($0) ?? $0) } ?? Text("No project"))
+        }
       }
     } label: {
       Label("Project", image: .folder)

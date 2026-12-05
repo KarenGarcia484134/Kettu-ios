@@ -97,15 +97,17 @@ struct OverviewPage: View {
       }
     case .project:
       ForEach(projects(rows), id: \.key) { project in
-        OverviewProjectHeader(name: project.name, rows: project.rows)
+        OverviewProjectHeader(name: project.name, rows: project.rows, icon: project.icon, scratch: project.scratch)
         ForEach(project.rows) { row($0) }
       }
     }
   }
 
   /// The rows by computer and project, in the order their first row comes.
-  private func projects(_ rows: [OverviewRow]) -> [(key: String, name: String, rows: [OverviewRow])] {
-    var out: [(key: String, name: String, rows: [OverviewRow])] = []
+  private func projects(_ rows: [OverviewRow]) -> [(
+    key: String, name: String, icon: ProjectIcon?, scratch: Bool, rows: [OverviewRow]
+  )] {
+    var out: [(key: String, name: String, icon: ProjectIcon?, scratch: Bool, rows: [OverviewRow])] = []
     for row in rows {
       let scratch = row.node.scratch
       let key = scratch ? "\(row.host.id)/" : "\(row.host.id)/\(row.node.projectPath)"
@@ -114,7 +116,8 @@ struct OverviewPage: View {
       } else {
         var name = scratch ? String(localized: "No project") : row.host.projectName(row.node.projectPath)
         if app.hosts.count > 1 { name += " · \(row.host.displayName)" }
-        out.append((key, name, [row]))
+        let icon = scratch ? nil : row.host.projectIcon(row.node.projectPath)
+        out.append((key, name, icon, scratch, [row]))
       }
     }
     return out

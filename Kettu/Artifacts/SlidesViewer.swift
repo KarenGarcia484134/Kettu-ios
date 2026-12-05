@@ -20,16 +20,20 @@ struct SlidesViewer: View {
 
   var body: some View {
     GeometryReader { geometry in
-      let landscape = geometry.size.width > geometry.size.height
-      let ratio = deck.size.height / max(deck.size.width, 1)
+      let containerWidth = GeometrySafety.nonNegativeFinite(geometry.size.width)
+      let containerHeight = GeometrySafety.nonNegativeFinite(geometry.size.height)
+      let landscape = containerWidth > containerHeight
+      let safeDeckWidth = max(GeometrySafety.nonNegativeFinite(CGFloat(deck.size.width), fallback: 1), 1)
+      let safeDeckHeight = GeometrySafety.nonNegativeFinite(CGFloat(deck.size.height), fallback: 1)
+      let ratio = safeDeckHeight / safeDeckWidth
       let thumbWidth: CGFloat = landscape ? 72 : 92
       let thumbHeight = thumbWidth * ratio + 4
-      let topPad = top + (landscape ? 8 : 48)
-      // 横屏时按可用高度反向约束舞台高度，避免幻灯片撑出屏幕挤掉底部圆点与缩略图条。
+      let topPad = GeometrySafety.nonNegativeFinite(top) + (landscape ? 8 : 48)
+      // Constrain stage height on landscape displays so the dots and thumbnail strip stay visible.
       let reservedBottom: CGFloat = landscape ? (thumbHeight + 28) : (thumbHeight + 48)
-      let maxStageHeight = max(120, geometry.size.height - topPad - reservedBottom)
-      let widthByScreen = geometry.size.width - 24
-      let height = min(widthByScreen * ratio, maxStageHeight)
+      let maxStageHeight = max(120, containerHeight - topPad - reservedBottom)
+      let widthByScreen = max(0, containerWidth - 24)
+      let height = max(0, min(widthByScreen * ratio, maxStageHeight))
       VStack(spacing: 0) {
         TabView(selection: $index) {
           ForEach(deck.slides.indices, id: \.self) { i in
@@ -120,14 +124,23 @@ struct SlideStage<Content: View>: View {
 
   var body: some View {
     GeometryReader { geometry in
-      let scale = min(geometry.size.width / size.width, geometry.size.height / size.height)
+      let containerWidth = GeometrySafety.nonNegativeFinite(geometry.size.width)
+      let containerHeight = GeometrySafety.nonNegativeFinite(geometry.size.height)
+      let contentWidth = max(GeometrySafety.nonNegativeFinite(CGFloat(size.width), fallback: 1), 1)
+      let contentHeight = max(GeometrySafety.nonNegativeFinite(CGFloat(size.height), fallback: 1), 1)
+      let scale = GeometrySafety.fitScale(
+        contentWidth: contentWidth,
+        contentHeight: contentHeight,
+        containerWidth: containerWidth,
+        containerHeight: containerHeight
+      )
       content()
-        .frame(width: size.width, height: size.height)
+        .frame(width: contentWidth, height: contentHeight)
         .scaleEffect(scale, anchor: .topLeading)
-        .frame(width: size.width * scale, height: size.height * scale, alignment: .topLeading)
+        .frame(width: contentWidth * scale, height: contentHeight * scale, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: framed ? 4 : 0, style: .continuous))
         .shadow(color: .black.opacity(framed ? 0.1 : 0), radius: 10, y: 4)
-        .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+        .position(x: containerWidth / 2, y: containerHeight / 2)
     }
   }
 }

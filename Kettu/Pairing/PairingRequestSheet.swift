@@ -65,8 +65,12 @@ struct PairingRequestSheet: View {
           .padding(.top, 10)
           .padding(.horizontal, 24)
 
+        oneWayNotice
+          .padding(.top, 12)
+          .padding(.horizontal, 16)
+
         detailsCard
-          .padding(.top, 14)
+          .padding(.top, 12)
           .padding(.horizontal, 16)
 
         if let inlineError {
@@ -129,11 +133,25 @@ struct PairingRequestSheet: View {
     }
   }
 
+  private var oneWayNotice: some View {
+    Banner(tone: .blue, icon: .shieldCheck) {
+      if hosts.count == 1, let host = hosts.first {
+        Text(
+          "\(Text("One-way authorization:").fontWeight(.semibold)) Allowing only lets \(card.device.name) control \(host.displayName), never the reverse."
+        )
+      } else {
+        Text(
+          "\(Text("One-way authorization:").fontWeight(.semibold)) Allowing only lets \(card.device.name) control these computers, never the reverse."
+        )
+      }
+    }
+  }
+
   private var detailsCard: some View {
     let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
     return VStack(spacing: 0) {
       HStack(spacing: 10) {
-        (hosts.count > 1 ? Text("Computers") : Text("Computer"))
+        (hosts.count > 1 ? Text("Target computers") : Text("Target computer"))
           .font(Typography.scaled(14, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink3)
           .fixedSize()
@@ -165,7 +183,7 @@ struct PairingRequestSheet: View {
         .padding(.leading, 14)
 
       HStack(spacing: 10) {
-        Text("Device name")
+        Text("Requesting device")
           .font(Typography.scaled(14, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink3)
           .fixedSize()
@@ -201,12 +219,12 @@ struct PairingRequestSheet: View {
         } label: {
           HStack(spacing: 6) {
             if submitting && !submittingAdd {
-              DotMatrix(phase: .chase, size: 14, tint: Palette.ink2)
+              DotMatrix(phase: .chase, size: 14, tint: Palette.danger)
             }
-            Text("Don't add")
+            Text("Decline")
           }
         }
-        .buttonStyle(.secondary(.large, fill: true))
+        .buttonStyle(.danger(.large, fill: true))
         .disabled(submitting)
 
         Button {
@@ -222,9 +240,17 @@ struct PairingRequestSheet: View {
           }
         }
         .buttonStyle(.primary(.large, fill: true))
-        .layoutPriority(1.2)
+        .layoutPriority(1.3)
         .disabled(!canAllow)
       }
+
+      Button {
+        app.pairingRequests.dismiss(card)
+      } label: {
+        Text("Later")
+      }
+      .buttonStyle(.quiet(.regular, fill: true))
+      .disabled(submitting)
 
       HStack(spacing: 5) {
         RequestCountdown(expiresAt: card.expiresAt, verbose: true)
@@ -292,10 +318,10 @@ struct PairingRequestSheet: View {
   private var title: Text {
     let device = card.device.name
     if hosts.count == 1, let host = hosts.first {
-      return Text("\(device) wants to connect to \(host.displayName)")
+      return Text("Allow \(device) to connect to \(host.displayName)?")
     }
     let names = hosts.map(\.displayName).formatted(.list(type: .and))
-    return Text("\(device) wants to connect to \(names)")
+    return Text("Allow \(device) to connect to \(names)?")
   }
 
   /// "iPhone 17 · iOS 26.1 · asked 9:14".
@@ -366,7 +392,7 @@ extension View {
         })
     ) { card in
       PairingRequestSheet(card: card)
-        .presentationDetents([.height(card.requests.count > 1 ? 540 : 510), .large])
+        .presentationDetents([.height(card.requests.count > 1 ? 640 : 610), .large])
         .kettuSheet()
     }
   }
