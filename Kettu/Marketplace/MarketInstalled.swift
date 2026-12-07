@@ -1,69 +1,410 @@
 import KettuKit
 import SwiftUI
 
-/// Installed: what is built in first, then the Kettu plugins, the MCP servers and Skills Kettu keeps,
-/// and what each agent keeps itself, by folder and read only. A row ends with its switch,
-/// an Update before it, or what a sign-in needs; who it goes to is in its facts.
+/// Installed 空间：顶部存在待办时显示克制的 `Needs attention` 收敛条，
+/// 下方按子筛选胶囊分流（Overview / Plugins / MCP / Skills / Workflows），统一采用安静单列平铺行。
 struct InstalledList: View {
   let model: MarketplaceModel
   @Binding var sheet: MarketSheet?
 
-  private var host: HostModel { model.host }
-
   var body: some View {
-    let servers = model.kept?.mcp ?? []
-    let skills = model.kept?.skills ?? []
-    let plugins = model.kettuPlugins.installed
-    let kettu = model.status?.servers.first(where: \.builtIn)
-    let kettuSkills = model.skills?.builtIn ?? []
-    if kettu != nil || !kettuSkills.isEmpty {
-      Section {
-        if let kettu { kettuRow(kettu) }
-        if !kettuSkills.isEmpty { kettuSkillsRow(kettuSkills) }
-      } header: {
-        MarketCountHeader(title: Text("Built in"), count: (kettu == nil ? 0 : 1) + (kettuSkills.isEmpty ? 0 : 1))
-      }
+    if model.query.trimmingCharacters(in: .whitespaces).isEmpty {
+      InstalledAttentionStrip(model: model)
     }
-    if !plugins.isEmpty {
-      Section {
-        ForEach(plugins) { pluginRow($0) }
-      } header: {
-        MarketCountHeader(title: Text("Plugins"), count: plugins.count)
-      }
-    }
-    if !servers.isEmpty {
-      Section {
-        ForEach(servers) { serverRow($0) }
-      } header: {
-        MarketCountHeader(title: Text("MCP servers"), count: servers.count)
-      }
-    }
-    if !skills.isEmpty {
-      Section {
-        ForEach(skills) { skillRow($0) }
-      } header: {
-        MarketCountHeader(title: Text("Skills"), count: skills.count)
-      }
-    }
-    agentsOwn
-    if servers.isEmpty && skills.isEmpty && plugins.isEmpty && model.kept != nil {
-      MarketNote(text: Text("Nothing is installed yet. Find servers, Skills and plugins under All."))
+    switch model.installedFilter {
+    case .overview:
+      InstalledOverviewSections(model: model, sheet: $sheet)
+    case .plugins:
+      InstalledPluginsSections(model: model, sheet: $sheet)
+    case .mcp:
+      InstalledMcpSections(model: model, sheet: $sheet)
+    case .skills:
+      InstalledSkillsSections(model: model, sheet: $sheet)
+    case .workflows:
+      InstalledWorkflowsSections(model: model, sheet: $sheet)
     }
   }
 
-  // MARK: Built in
+  /// A path with the home folder as `~`, for showing only.
+  static func homeShort(_ path: String) -> String {
+    path.replacing(/^(\/Users\/[^\/]+|\/home\/[^\/]+|\/root|[A-Za-z]:\\Users\\[^\\]+)(?=[\\\/]|$)/, with: "~")
+  }
+}
 
-  private func kettuRow(_ kettu: McpStatus.Server) -> some View {
+// MARK: 顶栏克制待办收敛条
+
+/// 仅在 Installed 存在待办时渲染的克制收敛条，点击直接切换至对应子分类处理。
+private struct InstalledAttentionStrip: View {
+  let model: MarketplaceModel
+
+  var body: some View {
+    let items = model.installedAttention
+    if !items.isEmpty {
+      Section {
+        VStack(alignment: .leading, spacing: 8) {
+          HStack(spacing: 7) {
+            Circle().fill(Palette.warning).frame(width: 7, height: 7)
+            Text("Needs attention")
+              .font(Typography.scaled(14, .semibold, relativeTo: .subheadline))
+              .foregroundStyle(Palette.ink)
+            Spacer(minLength: 4)
+            Text(verbatim: "\(model.installedAttentionCount)")
+              .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+              .monospacedDigit()
+              .foregroundStyle(Palette.warning)
+          }
+          VStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+              if index > 0 {
+                Rectangle().fill(Palette.lineSubtle).frame(height: 0.5)
+              }
+              Button {
+                withAnimation(.snappy) { model.installedFilter = item.filter }
+              } label: {
+                HStack(spacing: 8) {
+                  Text(verbatim: item.label)
+                    .font(Typography.scaled(13.5, relativeTo: .footnote))
+                    .foregroundStyle(Palette.ink2)
+                    .lineLimit(1)
+                  Spacer(minLength: 6)
+                  Text(item.filter.name)
+                    .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+                    .foregroundStyle(Palette.primaryInk)
+                  Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.faint)
+                }
+                .padding(.vertical, 7)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+        .formRowInsets(EdgeInsets(top: 12, leading: 14, bottom: 8, trailing: 14))
+      }
+    }
+  }
+}
+
+// MARK: Overview 总览
+
+/// Installed › Overview：按顺序概览 Plugins、MCP（Kettu 内置置顶）、Skills、Workflows。
+private struct InstalledOverviewSections: View {
+  let model: MarketplaceModel
+  @Binding var sheet: MarketSheet?
+
+  private var needle: String { model.query.trimmingCharacters(in: .whitespaces).lowercased() }
+
+  var body: some View {
+    let plugins = filteredPlugins
+    let servers = filteredServers
+    let skills = filteredSkills
+    let workflows = filteredWorkflows
+    let kettu = model.status?.servers.first(where: \.builtIn)
+
+    if !plugins.isEmpty {
+      Section {
+        ForEach(plugins) { InstalledPluginRow(model: model, plugin: $0) }
+      } header: {
+        sectionHeader(title: Text("Plugins"), count: plugins.count, target: .plugins)
+      }
+    }
+
+    if kettu != nil || !servers.isEmpty {
+      Section {
+        if let kettu, needle.isEmpty || kettu.title.lowercased().contains(needle) {
+          KettuBuiltInMcpRow(model: model, kettu: kettu)
+        }
+        ForEach(servers) { server in
+          McpLibraryRow(model: model, server: server, sheet: $sheet)
+        }
+      } header: {
+        sectionHeader(title: Text("MCP"), count: servers.count + (kettu == nil ? 0 : 1), target: .mcp)
+      }
+    }
+
+    if !skills.isEmpty || !(model.skills?.builtIn ?? []).isEmpty {
+      Section {
+        if needle.isEmpty, let builtIn = model.skills?.builtIn, !builtIn.isEmpty {
+          Button {
+            withAnimation(.snappy) { model.installedFilter = .skills }
+          } label: {
+            KettuBuiltInSkillsSummaryRow(model: model, skills: builtIn, trailingIcon: .chevronRight)
+          }
+          .buttonStyle(.plain)
+          .marketRowInsets(tight: true)
+        }
+        ForEach(skills) { InstalledSkillRow(model: model, skill: $0) }
+      } header: {
+        sectionHeader(title: Text("Skills"), count: skills.count, target: .skills)
+      }
+    }
+
+    if !workflows.isEmpty {
+      Section {
+        ForEach(workflows) { entry in
+          NavigationLink(value: AppRoute.workflow(hostId: model.host.id, workflowId: entry.id)) {
+            WorkflowRow(entry: entry, host: model.host)
+          }
+          .marketRowInsets()
+        }
+      } header: {
+        sectionHeader(title: Text("Workflows"), count: workflows.count, target: .workflows)
+      }
+    }
+
+    if plugins.isEmpty && servers.isEmpty && skills.isEmpty && workflows.isEmpty && model.kept != nil {
+      Section {
+        MarketNote(
+          text: needle.isEmpty
+            ? Text("Nothing is installed yet. Find plugins, Skills, MCP servers and Workflows under Discover.")
+            : Text("Nothing installed matches “\(model.query)”."))
+      }
+    }
+  }
+
+  private func sectionHeader(title: Text, count: Int, target: InstalledFilter) -> some View {
+    MarketCountHeader(
+      title: title, count: count,
+      trailing: AnyView(
+        Button {
+          withAnimation(.snappy) { model.installedFilter = target }
+        } label: {
+          HStack(spacing: 2) {
+            Text("Manage")
+            Image(icon: .chevronRight).font(Typography.icon(13))
+          }
+          .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+          .foregroundStyle(Palette.primaryInk)
+        }
+        .buttonStyle(.plain)
+      ))
+  }
+
+  private var filteredPlugins: [InstalledKettuPlugin] {
+    model.kettuPlugins.installed.filter {
+      needle.isEmpty
+        || [model.pluginName($0), $0.contents.name, $0.contents.description].joined(separator: " ")
+          .lowercased().contains(needle)
+    }
+  }
+
+  private var filteredServers: [MarketServer] {
+    (model.kept?.mcp ?? []).filter {
+      needle.isEmpty || [$0.title, $0.name, $0.spec.runs].joined(separator: " ").lowercased().contains(needle)
+    }
+  }
+
+  private var filteredSkills: [MarketSkill] {
+    (model.kept?.skills ?? []).filter {
+      needle.isEmpty || [$0.name, $0.description, $0.origin].joined(separator: " ").lowercased().contains(needle)
+    }
+  }
+
+  private var filteredWorkflows: [WorkflowEntry] {
+    WorkflowLibrary.of(model.host).entries.filter {
+      needle.isEmpty
+        || [$0.shownName, $0.name, $0.shownDescription ?? ""].joined(separator: " ").lowercased().contains(needle)
+    }
+  }
+}
+
+// MARK: Installed › Plugins
+
+/// Installed › Plugins：状态点 + 单列平铺行，点进 PluginPage 单一家园；底部附只读的 Agent 自带插件。
+private struct InstalledPluginsSections: View {
+  let model: MarketplaceModel
+  @Binding var sheet: MarketSheet?
+
+  private var needle: String { model.query.trimmingCharacters(in: .whitespaces).lowercased() }
+
+  var body: some View {
+    let all = model.kettuPlugins.installed.filter {
+      needle.isEmpty
+        || [model.pluginName($0), $0.contents.name, $0.contents.description].joined(separator: " ")
+          .lowercased().contains(needle)
+    }
+    let native = all.filter { isNativeTier($0) }
+    let standard = all.filter { !isNativeTier($0) }
+    let ownPlugins = (model.kettuPlugins.own?.plugins ?? []).filter {
+      needle.isEmpty || $0.name.lowercased().contains(needle)
+    }
+
+    if !standard.isEmpty {
+      Section {
+        ForEach(standard) { InstalledPluginRow(model: model, plugin: $0) }
+      } header: {
+        MarketCountHeader(title: Text("Plugins"), count: standard.count)
+      }
+    }
+
+    if !native.isEmpty {
+      Section {
+        ForEach(native) { InstalledPluginRow(model: model, plugin: $0) }
+      } header: {
+        MarketCountHeader(title: Text("Native plugins"), count: native.count)
+      } footer: {
+        FormFootnoteMark {
+          Text("Native plugins run full local services or channel bridges on \(model.host.displayName).")
+        }
+      }
+    }
+
+    if all.isEmpty && model.kettuPlugins.loaded {
+      Section {
+        MarketNote(
+          text: needle.isEmpty
+            ? Text("No Kettu plugins installed yet. Find plugins under Discover or add one from GitHub with +.")
+            : Text("No installed plugin matches “\(model.query)”."))
+      }
+    }
+
+    if !ownPlugins.isEmpty {
+      Section {
+        ForEach(ownPlugins, id: \.self) { plugin in
+          MarketRow(
+            tile: MarketTile(art: .glyph(.puzzle), size: .list), title: MarketText.title(plugin.name), tight: true
+          ) {
+            InstalledFacts {
+              Text(verbatim: model.host.agentName(plugin.agentId))
+              InstalledSep()
+              Text(verbatim: plugin.version ?? String(localized: "Plugin"))
+              InstalledSep()
+              Text("managed by the agent")
+            }
+          } trailing: {
+            EmptyView()
+          }
+          .opacity(plugin.enabled ? 1 : 0.5)
+          .marketRowInsets(tight: true)
+        }
+      } header: {
+        MarketCountHeader(title: Text("Managed by agents"), count: ownPlugins.count)
+      } footer: {
+        FormFootnoteMark {
+          Text("Kettu only lists these. Change them where the agent keeps them.")
+        }
+      }
+    }
+  }
+
+  private func isNativeTier(_ plugin: InstalledKettuPlugin) -> Bool {
+    guard let tier = plugin.resolvedRuntimeTier?.lowercased() else { return false }
+    return tier == "native" || tier == "tier3"
+  }
+}
+
+/// 单个已安装插件行：对齐高保真单列平铺规范（状态点、需配置时展示 `Set up`、启停开关、点进 PluginPage 单一家园）。
+private struct InstalledPluginRow: View {
+  let model: MarketplaceModel
+  let plugin: InstalledKettuPlugin
+
+  var body: some View {
+    let contents = plugin.contents
+    let title = model.pluginName(plugin)
+    let update = pluginUpdate
+    return NavigationLink {
+      PluginDestination(model: model, plugin: plugin)
+    } label: {
+      MarketRow(
+        tile: MarketTile(art: .kettuPlugin(name: contents.name, title: title, icon: contents.icon), size: .list),
+        title: title, tight: true,
+        tags: plugin.development ? [MarketKind(text: String(localized: "Dev"))] : []
+      ) {
+        InstalledFacts {
+          pluginDot
+          if let held = plugin.held {
+            (held.version.map { Text("\($0) asks for more") } ?? Text("Update asks for more"))
+              .foregroundStyle(Palette.warning)
+          } else if plugin.state == .needsSetup {
+            Text("Needs setup").foregroundStyle(Palette.warning)
+          } else if plugin.state == .error {
+            Text("Stopped").foregroundStyle(Palette.danger)
+          } else if !plugin.enabled {
+            Text("Off")
+          } else if let update {
+            Text("\(update) available").foregroundStyle(Palette.primaryInk)
+          } else if let status = plugin.status, !status.isEmpty {
+            Text(verbatim: status)
+          } else {
+            Text(verbatim: plugin.publisher(model: model))
+            if contents.itemCount > 0 {
+              InstalledSep()
+              Text("^[\(contents.itemCount) item](inflect: true)")
+            }
+          }
+        }
+        .opacity(plugin.enabled ? 1 : 0.65)
+      } trailing: {
+        HStack(spacing: 10) {
+          if plugin.state == .needsSetup {
+            Text("Set up")
+              .font(Typography.buttonSmall)
+              .foregroundStyle(Palette.primaryInk)
+              .padding(.horizontal, 10)
+              .frame(minHeight: 28)
+              .background(Palette.primaryBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+          } else if plugin.held == nil, update != nil {
+            if model.busy.contains(MarketplaceModel.pluginBusy(plugin.id)) {
+              DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
+            } else {
+              Button("Update") { Task { await model.checkPluginUpdate(plugin) } }.marketAction()
+            }
+          }
+          Toggle(
+            "\(title) on",
+            isOn: Binding(get: { plugin.enabled }, set: { on in Task { await model.setPluginOn(plugin, on) } })
+          )
+          .labelsHidden()
+        }
+      }
+    }
+    .navigationLinkIndicatorVisibility(.hidden)
+    .marketRowInsets(tight: true)
+  }
+
+  @ViewBuilder private var pluginDot: some View {
+    switch plugin.state {
+    case .ready: Circle().fill(Palette.success).frame(width: 7, height: 7)
+    case .needsSetup: Circle().fill(Palette.warning).frame(width: 7, height: 7)
+    case .error: Circle().fill(Palette.danger).frame(width: 7, height: 7)
+    case .off: Circle().strokeBorder(Palette.faint, lineWidth: 1.4).frame(width: 7, height: 7)
+    }
+  }
+
+  private var pluginUpdate: String? {
+    guard case .kettu(let id) = plugin.source else { return nil }
+    return model.communityInstalled?.standings[id]?.update(from: plugin.contents.version)
+  }
+}
+
+// MARK: Installed › MCP
+
+/// Installed › MCP：严格将 Kettu 内置 MCP 置顶第一行，随后为全宽单列服务器库、Found elsewhere 与 Terminal and apps。
+private struct InstalledMcpSections: View {
+  let model: MarketplaceModel
+  @Binding var sheet: MarketSheet?
+
+  var body: some View {
+    McpTabSections(model: model, sheet: $sheet)
+  }
+}
+
+/// Kettu 内置 MCP 服务器行（始终置于 Installed › MCP 第一行），行尾提供 Agent 分配下拉菜单。
+struct KettuBuiltInMcpRow: View {
+  let model: MarketplaceModel
+  let kettu: McpStatus.Server
+
+  var body: some View {
     MarketRow(
       tile: MarketTile(art: .kettu, size: .list), title: kettu.title, tight: true,
       tags: [MarketKind(text: String(localized: "MCP"), icon: .mcp), MarketKind(text: String(localized: "Built in"))]
     ) {
       InstalledFacts {
         if kettu.running {
-          Circle().fill(Palette.success).frame(width: 8, height: 8)
+          Circle().fill(Palette.success).frame(width: 7, height: 7)
           Text("Running · \(kettu.tools.count) tools")
         } else {
-          Circle().fill(Palette.danger).frame(width: 8, height: 8)
+          Circle().fill(Palette.danger).frame(width: 7, height: 7)
           Text(verbatim: kettu.error ?? String(localized: "Not running")).foregroundStyle(Palette.danger)
         }
       }
@@ -72,124 +413,129 @@ struct InstalledList: View {
     }
     .marketRowInsets(tight: true)
   }
+}
 
-  private func kettuSkillsRow(_ skills: [BuiltInSkill]) -> some View {
+// MARK: Installed › Skills
+
+/// Installed › Skills：严格对齐 `Your skills`（含 Kettu 内置 `kettu-*` 展开开关 + 托管 Skills）与 `Found elsewhere`（外部发现 + 导入）。
+private struct InstalledSkillsSections: View {
+  let model: MarketplaceModel
+  @Binding var sheet: MarketSheet?
+  @State private var builtInExpanded = false
+
+  private var needle: String { model.query.trimmingCharacters(in: .whitespaces).lowercased() }
+
+  var body: some View {
+    let builtIn = (model.skills?.builtIn ?? []).filter {
+      needle.isEmpty || [$0.name, $0.description].joined(separator: " ").lowercased().contains(needle)
+    }
+    let keptSkills = (model.kept?.skills ?? []).filter {
+      needle.isEmpty || [$0.name, $0.description, $0.origin].joined(separator: " ").lowercased().contains(needle)
+    }
+    let own = (model.skills?.own ?? []).filter { skill in
+      guard skill.plugin == nil else { return false }
+      return needle.isEmpty
+        || [skill.name, skill.description, skill.path].joined(separator: " ").lowercased().contains(needle)
+    }
+
+    // Your skills：Kettu 内置 Skills（支持展开与单条启停开关）+ Kettu 托管 Skills
+    Section {
+      if !builtIn.isEmpty {
+        Button {
+          withAnimation(.snappy) { builtInExpanded.toggle() }
+        } label: {
+          KettuBuiltInSkillsSummaryRow(
+            model: model, skills: builtIn, trailingIcon: builtInExpanded ? .chevronUp : .chevronDown)
+        }
+        .buttonStyle(.plain)
+        .marketRowInsets(tight: true)
+
+        if builtInExpanded || !needle.isEmpty {
+          ForEach(builtIn) { skill in
+            BuiltInSkillRow(model: model, skill: skill)
+          }
+        }
+      }
+      ForEach(keptSkills) { skill in
+        InstalledSkillRow(model: model, skill: skill)
+      }
+      if builtIn.isEmpty && keptSkills.isEmpty && model.kept != nil {
+        MarketNote(
+          text: needle.isEmpty
+            ? Text("No Skills installed yet. Browse Discover or add a SKILL.md folder with +.")
+            : Text("No installed Skill matches “\(model.query)”."))
+      }
+    } header: {
+      MarketCountHeader(title: Text("Your skills"), count: keptSkills.count + builtIn.count)
+    }
+
+    // Found elsewhere：外部 Agent 目录中发现的 Skills（按文件夹分组、按路径去重，支持一键导入 Kettu 统一库）
+    if !own.isEmpty {
+      InstalledFoundSkillsSection(model: model, own: own)
+    }
+  }
+}
+
+/// Kettu 内置 `kettu-*` Skills 摘要行。
+private struct KettuBuiltInSkillsSummaryRow: View {
+  let model: MarketplaceModel
+  let skills: [BuiltInSkill]
+  var trailingIcon: ImageResource?
+
+  var body: some View {
+    let enabledCount = skills.count { model.isBuiltInSkillOn($0) }
     MarketRow(
-      tile: MarketTile(art: .kettu, size: .list), title: String(localized: "Kettu skills"), tight: true,
-      tags: [
-        MarketKind(text: String(localized: "Skill"), icon: .sparkles), MarketKind(text: String(localized: "Built in")),
-      ]
+      tile: MarketTile(art: .kettu, size: .list), title: String(localized: "Kettu built-in skills"), tight: true,
+      tags: [MarketKind(text: String(localized: "Built in"))]
     ) {
       InstalledFacts {
         Text(verbatim: "kettu-*").font(Typography.mono(12, relativeTo: .caption))
         InstalledSep()
-        Text("\(skills.count) skills, handed with the server")
+        Text("\(enabledCount) of \(skills.count) on")
       }
     } trailing: {
-      EmptyView()
-    }
-    .marketRowInsets(tight: true)
-  }
-
-  // MARK: MCP servers
-
-  private func serverRow(_ server: MarketServer) -> some View {
-    let update = model.update(forKept: server.id, version: server.version)
-    return NavigationLink {
-      if let listing = CommunityIds.listing(of: server.id) {
-        CommunityItemPage(model: model, listingId: listing, name: server.title)
-      } else {
-        McpServerPage(model: model, serverId: server.id)
-      }
-    } label: {
-      MarketRow(tile: MarketTile(art: art(server), size: .list), title: server.title, tight: true) {
-        InstalledFacts {
-          if let plugin = model.kettuPlugins.plugin(ofItem: server.id) {
-            InstalledFrom(name: model.pluginName(plugin))
-            InstalledSep()
-          }
-          if let update {
-            Text("\(update) available").foregroundStyle(Palette.primaryInk)
-          } else {
-            serverState(server)
-          }
-          InstalledAgents(ids: server.agents.ids(in: model))
-        }
-        .opacity(server.on ? 1 : 0.6)
-      } trailing: {
-        HStack(spacing: 10) {
-          if update != nil { updateButton(server.id) { await updateServer(server) } }
-          serverEnd(server)
-        }
+      if let trailingIcon {
+        Image(icon: trailingIcon).font(Typography.icon(14)).foregroundStyle(Palette.faint)
       }
     }
-    .navigationLinkIndicatorVisibility(.hidden)
-    .marketRowInsets(tight: true)
   }
+}
 
-  /// "Connected as sam", what a sign-in needs, where it runs or what it connects to.
-  @ViewBuilder private func serverState(_ server: MarketServer) -> some View {
-    if !server.on {
-      Text("Off")
-    } else if server.spec.oauthFlow != nil {
-      switch model.connections[server.id] {
-      case .connected(let account?)?: Text("Connected as \(account)").foregroundStyle(Palette.success)
-      case .connected?: Text("Connected").foregroundStyle(Palette.success)
-      case .needsReconnect?: Text("Needs reconnecting").foregroundStyle(Palette.att)
-      case .error(let message)?: Text(verbatim: message).foregroundStyle(Palette.danger)
-      default:
-        if model.finishingOnComputer.contains(server.id) {
-          Text("Finish signing in on \(host.displayName)").foregroundStyle(Palette.att)
-        } else {
-          Text("Not connected").foregroundStyle(Palette.att)
-        }
+/// 单个 Kettu 内置 `kettu-*` Skill 行：支持单独开关控制。
+private struct BuiltInSkillRow: View {
+  let model: MarketplaceModel
+  let skill: BuiltInSkill
+
+  var body: some View {
+    let on = model.isBuiltInSkillOn(skill)
+    MarketRow(
+      tile: MarketTile(art: .tinted(.sparkles, .fox), size: .row),
+      title: skill.name, tight: true
+    ) {
+      InstalledFacts {
+        Text(verbatim: skill.description.isEmpty ? String(localized: "Built-in Kettu skill") : skill.description)
       }
-    } else if let url = server.spec.url {
-      Text("Connects to \(URL(string: url)?.host() ?? url)")
-    } else {
-      Text(
-        "Runs with \(((server.spec.json["command"]?.stringValue ?? server.spec.runs) as NSString).lastPathComponent)")
-    }
-  }
-
-  /// The switch, or what a sign-in needs before there is anything to switch.
-  @ViewBuilder private func serverEnd(_ server: MarketServer) -> some View {
-    switch server.spec.oauthFlow == nil ? nil : model.connections[server.id] {
-    case .needsReconnect?, .error?:
-      Button("Reconnect") { sheet = .connect(nil, server) }.marketAction()
-    case nil where server.spec.oauthFlow == "device":
-      Button("Connect") { sheet = .connect(nil, server) }.marketAction()
-    default:
+      .opacity(on ? 1 : 0.6)
+    } trailing: {
       Toggle(
-        "\(server.title) on",
-        isOn: Binding(get: { server.on }, set: { on in Task { await model.changeServer(server.id) { $0.on = on } } })
+        "\(skill.name) on",
+        isOn: Binding(get: { on }, set: { next in Task { await model.setBuiltInSkill(skill, on: next) } })
       )
       .labelsHidden()
     }
+    .marketRowInsets(tight: true)
   }
+}
 
-  private func updateServer(_ server: MarketServer) async {
-    switch await model.updateCommunityServer(server) {
-    case .done: break
-    case .ask(let plan): sheet = .bundle(plan, kept: server)
-    case .blocked(let plan):
-      model.show(String(localized: "Can't install \(plan.name) here: \(plan.blocked ?? "")"), ok: false)
-    }
-  }
+/// 单个 Kettu 托管 Skill 行。
+private struct InstalledSkillRow: View {
+  let model: MarketplaceModel
+  let skill: MarketSkill
 
-  private func art(_ server: MarketServer) -> MarketTileArt {
-    if let entry = model.catalog?.sections.flatMap(\.items).first(where: { $0.id == server.id }) {
-      return model.art(.server(entry))
-    }
-    return model.art(.kept(server))
-  }
-
-  // MARK: Skills
-
-  private func skillRow(_ skill: MarketSkill) -> some View {
+  var body: some View {
     let update = model.update(forKept: skill.id, version: skill.version)
     let title = MarketText.title(skill.name)
-    return NavigationLink {
+    NavigationLink {
       if let listing = CommunityIds.listing(of: skill.id) {
         CommunityItemPage(model: model, listingId: listing, name: title)
       } else {
@@ -201,19 +547,21 @@ struct InstalledList: View {
           if let plugin = model.kettuPlugins.plugin(ofItem: skill.id) {
             InstalledFrom(name: model.pluginName(plugin))
           } else {
-            Text(verbatim: by(skill))
+            Text(verbatim: publisherName)
           }
           InstalledSep()
           if let update {
             Text("\(update) available").foregroundStyle(Palette.primaryInk)
           } else {
-            Text(verbatim: agentsWords(skill.agents, skills: true))
+            Text(verbatim: agentsWords)
           }
         }
         .opacity(skill.on ? 1 : 0.6)
       } trailing: {
         HStack(spacing: 10) {
-          if update != nil { updateButton(skill.id) { await model.updateCommunitySkill(skill) } }
+          if update != nil {
+            InstalledUpdateButton(model: model, id: skill.id) { await model.updateCommunitySkill(skill) }
+          }
           Toggle(
             "\(title) on",
             isOn: Binding(get: { skill.on }, set: { on in Task { await model.changeSkill(skill.id) { $0.on = on } } })
@@ -226,179 +574,167 @@ struct InstalledList: View {
     .marketRowInsets(tight: true)
   }
 
-  /// Who publishes a kept skill: the catalog's publisher, else where it came from.
-  private func by(_ skill: MarketSkill) -> String {
+  private var publisherName: String {
     if let listed = model.skills?.catalog.first(where: { $0.id == skill.id }) { return listed.publisher }
     if skill.source == "local" { return String(localized: "Your folder") }
     return skill.origin
   }
 
-  // MARK: Plugins
-
-  private func pluginRow(_ plugin: InstalledKettuPlugin) -> some View {
-    let contents = plugin.contents
-    let update = pluginUpdate(plugin)
-    return NavigationLink {
-      PluginDestination(model: model, plugin: plugin)
-    } label: {
-      MarketRow(
-        tile: MarketTile(art: .kettuPlugin(name: contents.name, icon: contents.icon), size: .list),
-        title: model.pluginName(plugin), tight: true,
-        tags: plugin.development ? [MarketKind(text: String(localized: "Dev"))] : [], holds: contents.tags
-      ) {
-        InstalledFacts {
-          Text(verbatim: plugin.publisher(model: model))
-          InstalledSep()
-          if let held = plugin.held {
-            (held.version.map { Text("\($0) asks for more") } ?? Text("An update asks for more"))
-              .foregroundStyle(Palette.warning)
-          } else if let update {
-            Text("\(update) available").foregroundStyle(Palette.primaryInk)
-          } else {
-            Text("^[\(contents.itemCount) item](inflect: true)")
-            InstalledSep()
-            Text("Every agent")
-          }
-        }
-        .opacity(plugin.enabled ? 1 : 0.6)
-      } trailing: {
-        HStack(spacing: 10) {
-          if plugin.held == nil, update != nil {
-            if model.busy.contains(MarketplaceModel.pluginBusy(plugin.id)) {
-              ProgressView()
-            } else {
-              Button("Update") { Task { await model.checkPluginUpdate(plugin) } }.marketAction()
-            }
-          }
-          Toggle(
-            "\(model.pluginName(plugin)) on",
-            isOn: Binding(get: { plugin.enabled }, set: { on in Task { await model.setPluginOn(plugin, on) } })
-          )
-          .labelsHidden()
-        }
-      }
-    }
-    .navigationLinkIndicatorVisibility(.hidden)
-    .marketRowInsets(tight: true)
-  }
-
-  /// The version a plugin from the Kettu Marketplace can update to.
-  private func pluginUpdate(_ plugin: InstalledKettuPlugin) -> String? {
-    guard case .kettu(let id) = plugin.source else { return nil }
-    return model.communityInstalled?.standings[id]?.update(from: plugin.contents.version)
-  }
-
-  // MARK: The agents' own
-
-  /// The skills each agent keeps itself, once per folder however many agents read it, and the
-  /// file where an agent keeps MCP servers of its own. Kettu only reads them.
-  @ViewBuilder private var agentsOwn: some View {
-    let own = (model.skills?.own ?? []).filter { $0.plugin == nil }
-    let folders = Dictionary(grouping: own) { ($0.path as NSString).deletingLastPathComponent }
-    let places = (model.status?.places ?? []).filter(\.exists)
-    let names = Set(own.map { "\(($0.path as NSString).deletingLastPathComponent)/\($0.name)" })
-    let ownPlugins = model.kettuPlugins.own?.plugins ?? []
-    if !own.isEmpty || !places.isEmpty || !ownPlugins.isEmpty {
-      Section {
-        ForEach(ownPlugins, id: \.self) { plugin in
-          MarketRow(
-            tile: MarketTile(art: .glyph(.puzzle), size: .list), title: MarketText.title(plugin.name), tight: true
-          ) {
-            InstalledFacts {
-              Text(verbatim: host.agentName(plugin.agentId))
-              InstalledSep()
-              Text(verbatim: plugin.version ?? String(localized: "Plugin"))
-              InstalledSep()
-              Text("managed by the agent")
-            }
-          } trailing: {
-            EmptyView()
-          }
-          .opacity(plugin.enabled ? 1 : 0.5)
-          .marketRowInsets(tight: true)
-        }
-        let keys = folders.keys.sorted()
-        ForEach(keys, id: \.self) { folder in
-          let skills = folders[folder] ?? []
-          // The line over the next folder's head runs the card's width.
-          let more = folder != keys.last || !places.isEmpty
-          let unique = Dictionary(grouping: skills, by: \.name).values.compactMap(\.first).sorted { $0.name < $1.name }
-          InstalledFolderHead(
-            icon: .folder, path: Self.homeShort(folder), agents: Array(Set(skills.map(\.agentId))).sorted())
-          ForEach(Array(unique.enumerated()), id: \.element.path) { index, skill in
-            MarketRow(tile: MarketTile(art: .glyph(.sparkles), size: .list), title: skill.name, tight: true) {
-              InstalledFacts {
-                Text(verbatim: skill.description.isEmpty ? String(localized: "No description") : skill.description)
-              }
-            } trailing: {
-              EmptyView()
-            }
-            .opacity(skill.enabled ? 1 : 0.5)
-            .alignmentGuide(.listRowSeparatorLeading) { more && index == unique.count - 1 ? $0[.leading] : 52 }
-            .marketRowInsets(tight: true)
-            .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
-          }
-        }
-        ForEach(places, id: \.path) { place in
-          InstalledFolderHead(icon: .doc, path: Self.homeShort(place.path), agents: [place.agentId])
-          MarketRow(
-            tile: MarketTile(art: .glyph(.mcp), size: .list), title: String(localized: "MCP servers it configured"),
-            tight: true
-          ) {
-            InstalledFacts {
-              if let command = place.listCommand {
-                Text("\(command) in \(host.agentName(place.agentId)) lists them")
-              } else {
-                Text("Kept by \(host.agentName(place.agentId))")
-              }
-              InstalledSep()
-              Text("read-only")
-            }
-          } trailing: {
-            EmptyView()
-          }
-          .alignmentGuide(.listRowSeparatorLeading) { place.path == places.last?.path ? 52 : $0[.leading] }
-          .marketRowInsets(tight: true)
-          .listRowSeparator(.hidden, edges: .top)
-        }
-      } header: {
-        MarketCountHeader(title: Text("Agents’ own"), count: names.count + places.count + ownPlugins.count)
-      } footer: {
-        FormFootnoteMark {
-          Text("Kettu only reads these. Change them where the agent keeps them.")
-        }
-      }
-    }
-  }
-
-  // MARK: Parts
-
-  /// Update before a row's switch, turning while it runs.
-  @ViewBuilder private func updateButton(_ id: String, run: @escaping () async -> Void) -> some View {
-    let key = id.hasPrefix("community:") ? id : CommunityIds.listing(of: id).map { "community:\($0)" } ?? id
-    if model.busy.contains(key) {
-      ProgressView()
-    } else {
-      Button("Update") { Task { await run() } }.marketAction()
-    }
-  }
-
-  /// "Every agent", "Every agent but Pi" for Skills, or the agents named.
-  private func agentsWords(_ agents: MarketAgents, skills: Bool) -> String {
-    switch agents {
+  private var agentsWords: String {
+    switch skill.agents {
     case .all:
-      let left = skills ? model.agents.filter { !MarketplaceModel.takesSkills($0.id) } : []
+      let left = model.agents.filter { !MarketplaceModel.takesSkills($0.id) }
       return left.isEmpty
         ? String(localized: "Every agent")
         : String(localized: "Every agent but \(left.map(\.name).formatted(.list(type: .and)))")
     case .some(let ids):
-      return ids.isEmpty ? String(localized: "No agent") : ids.map(host.agentName).formatted(.list(type: .and))
+      return ids.isEmpty ? String(localized: "No agent") : ids.map(model.host.agentName).formatted(.list(type: .and))
+    }
+  }
+}
+
+/// 外部 Agent 目录中发现的 Skills（`Found elsewhere`）：按文件夹展示并支持一键导入到 Kettu 统一库。
+private struct InstalledFoundSkillsSection: View {
+  let model: MarketplaceModel
+  let own: [AgentOwnSkill]
+
+  var body: some View {
+    let folders = Dictionary(grouping: own) { ($0.path as NSString).deletingLastPathComponent }
+    let keys = folders.keys.sorted()
+    let uniqueCount = Set(own.map { "\(($0.path as NSString).deletingLastPathComponent)/\($0.name)" }).count
+    Section {
+      ForEach(keys, id: \.self) { folder in
+        let skills = folders[folder] ?? []
+        let unique = Dictionary(grouping: skills, by: \.name).values.compactMap(\.first).sorted { $0.name < $1.name }
+        InstalledFolderHead(
+          icon: .folder, path: InstalledList.homeShort(folder), agents: Array(Set(skills.map(\.agentId))).sorted())
+        ForEach(Array(unique.enumerated()), id: \.element.path) { index, skill in
+          let busyKey = "own-skill:\(skill.path)"
+          let alreadyKept = (model.kept?.skills ?? []).contains {
+            $0.name.caseInsensitiveCompare(skill.name) == .orderedSame
+          }
+          MarketRow(tile: MarketTile(art: .glyph(.sparkles), size: .list), title: skill.name, tight: true) {
+            InstalledFacts {
+              Text(verbatim: skill.description.isEmpty ? String(localized: "No description") : skill.description)
+            }
+          } trailing: {
+            if model.busy.contains(busyKey) {
+              DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
+            } else if alreadyKept {
+              MarketDone()
+            } else {
+              Button("Import") { Task { await model.importOwnSkill(skill) } }.marketAction()
+            }
+          }
+          .opacity(skill.enabled ? 1 : 0.6)
+          .alignmentGuide(.listRowSeparatorLeading) { folder != keys.last && index == unique.count - 1 ? $0[.leading] : 52 }
+          .marketRowInsets(tight: true)
+          .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
+        }
+      }
+    } header: {
+      MarketCountHeader(title: Text("Found elsewhere"), count: uniqueCount)
+    } footer: {
+      FormFootnoteMark {
+        Text("Discovered in agents’ own skill folders. Importing copies the skill into Kettu without removing the original.")
+      }
+    }
+  }
+}
+
+// MARK: Installed › Workflows
+
+/// Installed › Workflows：管理本机 Workflow 库与待审批条目，与 Discover › Workflows 彻底分流。
+private struct InstalledWorkflowsSections: View {
+  let model: MarketplaceModel
+  @Binding var sheet: MarketSheet?
+
+  var body: some View {
+    let library = WorkflowLibrary.of(model.host)
+    let needle = model.query.trimmingCharacters(in: .whitespaces).lowercased()
+    let shown = library.entries.filter { entry in
+      needle.isEmpty
+        || [entry.shownName, entry.name, entry.shownDescription ?? "", entry.workflow?.stepChain ?? ""]
+          .joined(separator: " ").lowercased().contains(needle)
+    }
+    if !library.loaded {
+      Section {
+        FormLoadingRow()
+      }
+    } else if let error = library.error, library.entries.isEmpty {
+      Section {
+        MarketNote(text: Text("Couldn't read the workflows: \(error)"))
+      }
+    } else {
+      ForEach([WorkflowGroup.added, .yours, .official], id: \.self) { kind in
+        let rows = shown.filter { $0.group == kind }
+        if !rows.isEmpty {
+          Section {
+            ForEach(rows) { entry in
+              NavigationLink(value: AppRoute.workflow(hostId: library.host.id, workflowId: entry.id)) {
+                WorkflowRow(entry: entry, host: library.host)
+              }
+              .marketRowInsets()
+            }
+          } header: {
+            MarketCountHeader(title: Text(groupTitle(kind, rows: rows)), count: rows.count)
+          }
+        }
+      }
+      if shown.isEmpty {
+        Section {
+          MarketNote(
+            text: needle.isEmpty
+              ? Text("No Workflows installed yet. Browse Discover or add a shared workflow.")
+              : Text("No installed Workflow matches “\(model.query)”."))
+        }
+      }
+    }
+    if needle.isEmpty {
+      Section {
+        Button {
+          sheet = .addWorkflow
+        } label: {
+          MarketRow(
+            tile: MarketTile(art: .glyph(.link), size: .list), title: String(localized: "Add a workflow someone shared"),
+            tight: true
+          ) {
+            Text("Paste a GitHub file URL or choose a .yaml file")
+              .font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3)
+              .fixedSize(horizontal: false, vertical: true)
+          } trailing: {
+            EmptyView()
+          }
+        }
+        .buttonStyle(.plain)
+        .marketRowInsets(tight: true)
+      }
     }
   }
 
-  /// A path with the home folder as `~`, for showing only.
-  static func homeShort(_ path: String) -> String {
-    path.replacing(/^(\/Users\/[^\/]+|\/home\/[^\/]+|\/root|[A-Za-z]:\\Users\\[^\\]+)(?=[\\\/]|$)/, with: "~")
+  private func groupTitle(_ kind: WorkflowGroup, rows: [WorkflowEntry]) -> LocalizedStringKey {
+    if kind == .added {
+      return rows.contains(where: { $0.source == .file }) ? "Added from GitHub or a file" : "Added from GitHub"
+    }
+    return kind.title
+  }
+}
+
+// MARK: 通用小部件
+
+/// 更新按钮，执行中使用 Kettu 原生 3×3 九点阵 DotMatrix。
+private struct InstalledUpdateButton: View {
+  let model: MarketplaceModel
+  let id: String
+  let run: () async -> Void
+
+  var body: some View {
+    let key = id.hasPrefix("community:") ? id : CommunityIds.listing(of: id).map { "community:\($0)" } ?? id
+    if model.busy.contains(key) {
+      DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
+    } else {
+      Button("Update") { Task { await run() } }.marketAction()
+    }
   }
 }
 
@@ -429,19 +765,6 @@ private struct InstalledFrom: View {
 
 private struct InstalledSep: View {
   var body: some View { Text(verbatim: "·").foregroundStyle(Palette.faint) }
-}
-
-/// The agents a server goes to, as their marks after a dot.
-private struct InstalledAgents: View {
-  let ids: [String]
-
-  var body: some View {
-    if !ids.isEmpty {
-      InstalledSep()
-      ForEach(ids.prefix(4), id: \.self) { AgentMark($0, size: 13) }
-      if ids.count > 4 { Text(verbatim: "+\(ids.count - 4)") }
-    }
-  }
 }
 
 /// A folder or file the agents keep things in (`.fhead`), with the agents that read it.
@@ -488,7 +811,6 @@ private struct KettuAgentsMenu: View {
           Text(verbatim: agent.name)
         }
       }
-      // The app's own switch is for rows; a menu ticks its items.
       .toggleStyle(.automatic)
     } label: {
       HStack(spacing: 3) {

@@ -86,12 +86,10 @@ public enum SessionViewportLayout {
     return nil
   }
 
-  /// Maximum width available for `SessionScreen`'s `.principal` navigation title item.
+  /// 计算 `SessionScreen` 顶部 `.principal` 标题区域的最大可用宽度。
   ///
-  /// When a side vertical bar hosts the back and trailing panel controls, the horizontal top bar
-  /// does not reserve flanking button space on both sides; on standard horizontal bars it reserves
-  /// room for the back button, optional waiting-count badge, and trailing panel button while
-  /// clamping tightly within the measured safe width.
+  /// 外部待处理计数角标现已附着于 44pt 正圆返回按钮右上角（方案 C），不再额外占用水平或竖向栏位宽度，
+  /// 因此 `hasWaitingBadge` 仅保留参数签名兼容，不再扣减标题空间。
   public static func titleWidth(
     containerWidth: Double,
     hasBackButton: Bool,
@@ -102,12 +100,7 @@ public enum SessionViewportLayout {
       return fallbackTitleWidth
     }
     let maxSafe = max(0, containerWidth - 24)
-    let reserved: Double
-    if verticalBarEdge != nil {
-      reserved = 40 + (hasBackButton && hasWaitingBadge ? 44 : 0)
-    } else {
-      reserved = 150 + (hasBackButton && hasWaitingBadge ? 60 : 0)
-    }
+    let reserved: Double = verticalBarEdge != nil ? 40 : 150
     let minComfortable = min(120, maxSafe)
     return min(maxSafe, max(minComfortable, containerWidth - reserved))
   }

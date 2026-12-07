@@ -3,21 +3,27 @@ import Foundation
 // Kettu's memory as a host keeps it (`src/shared/memory.ts`): what agents learned about the user
 // and each project, in two layers, kept per host. Field names match the host's JSON.
 
-/// Where an entry lives: global memory, used in every session on the host, or a project's, by
-/// the project's folder path as the host writes it.
+/// 记忆条目所在的层级：全局（所有会话共享）、单个项目路径或单个 Bot 专属记忆。
 public enum MemoryScope: Hashable, Sendable {
   case global
   case project(String)
+  case bot(String)
 
-  /// The project's path; nil for global memory.
+  /// 项目路径；全局或 Bot 记忆时为 nil。
   public var project: String? {
     if case .project(let path) = self { path } else { nil }
+  }
+
+  /// Bot ID；仅 Bot 专属记忆层有效。
+  public var botId: String? {
+    if case .bot(let id) = self { id } else { nil }
   }
 
   var json: JSONValue {
     switch self {
     case .global: ["layer": "global"]
     case .project(let path): ["layer": "project", "project": .string(path)]
+    case .bot(let botId): ["layer": "bot", "botId": .string(botId)]
     }
   }
 }

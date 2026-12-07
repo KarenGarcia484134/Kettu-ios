@@ -1,5 +1,6 @@
 import KettuKit
 import SwiftUI
+import UIKit
 
 /// A memory entry, read as a short document: its layer, title, summary, who wrote it and when, the
 /// session that wrote it while the host still has it, and its text as the thread renders a reply.
@@ -8,6 +9,7 @@ struct MemoryEntryPage: View {
   let host: HostModel
   /// The session the page was opened from, which its link goes back to instead of opening again.
   var fromSession: String?
+  private let startedEditing: Bool
   @State private var scope: MemoryScope
   /// Nil while adding.
   @State private var id: String?
@@ -15,14 +17,22 @@ struct MemoryEntryPage: View {
   @State private var removing = false
   @State private var failure: String?
   @State private var openSession: SessionRef?
+  @Environment(AppModel.self) private var app: AppModel?
   @Environment(\.dismiss) private var dismiss
 
-  init(host: HostModel, scope: MemoryScope, id: String?, fromSession: String? = nil) {
+  init(
+    host: HostModel,
+    scope: MemoryScope,
+    id: String?,
+    fromSession: String? = nil,
+    startEditing: Bool = false
+  ) {
     self.host = host
     self.fromSession = fromSession
+    self.startedEditing = startEditing
     _scope = State(initialValue: scope)
     _id = State(initialValue: id)
-    _editing = State(initialValue: id == nil)
+    _editing = State(initialValue: id == nil || startEditing)
   }
 
   private var memory: HostMemory { HostMemory.of(host) }
@@ -34,12 +44,12 @@ struct MemoryEntryPage: View {
 
   var body: some View {
     Group {
-      if editing {
+      if editing, id == nil || entry != nil {
         MemoryEditor(host: host, scope: scope, id: id, entry: entry) { saved in
           id = saved.id
           editing = false
         } cancel: {
-          if id == nil { dismiss() } else { editing = false }
+          if id == nil || startedEditing { dismiss() } else { editing = false }
         }
       } else if let entry {
         document(entry)
@@ -89,35 +99,48 @@ struct MemoryEntryPage: View {
       }
       ToolbarItem(placement: .topBarTrailing) {
         Menu {
+          Section {
+            Button("Copy Markdown", image: .copy) { copyMarkdown(entry) }
+          }
           // Moving is the user's own consent, which a global write needs.
           if let project = scope.project {
             Section {
               Button("Move to global", image: .globe) { move(entry, from: project) }
+                .disabled(!connected)
             }
           }
           Section {
             Button("Delete\u{2026}", image: .trash, role: .destructive) { removing = true }
               .destructiveMenuIcon()
+              .disabled(!connected)
           }
         } label: {
           Label("More", image: .more)
         }
-        .disabled(!connected)
       }
     }
     .alert("Delete \u{201C}\(entry.title)\u{201D}?", isPresented: $removing) {
       Button("Delete", role: .destructive) { remove(entry) }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text("It is removed from Kettu\u{2019}s memory, and agents are not handed it again.")
+      if let botId = scope.botId, let botName = host.bot(botId)?.name {
+        Text("It is removed from \(botName)\u{2019}s memory, and won\u{2019}t be used in future chats.")
+      } else {
+        Text("It is removed from Kettu\u{2019}s memory, and agents are not handed it again.")
+      }
     }
   }
 
-  /// Which layer the entry is in: its project's name, or Global.
+  /// Which layer the entry is in: its project's name, Bot's name, or Global.
   private var layerTag: some View {
-    KindTag(
-      scope.project.map { Text(verbatim: host.projectName($0)) } ?? Text("Global"),
-      icon: scope.project == nil ? .globe : .folder)
+    switch scope {
+    case .global:
+      KindTag(Text("Global"), icon: .globe)
+    case .project(let path):
+      KindTag(Text(verbatim: host.projectName(path)), icon: .folder)
+    case .bot(let botId):
+      KindTag(Text(verbatim: host.bot(botId)?.name ?? String(localized: "Bot")), icon: .bot)
+    }
   }
 
   /// Who wrote it last and when: "Claude Code · Written 30 minutes ago".
@@ -138,34 +161,78 @@ struct MemoryEntryPage: View {
     .accessibilityElement(children: .combine)
   }
 
-  /// The session that wrote the entry, while the host still has it.
+  /// The session or Bot chat that wrote the entry, while the host still has it.
   @ViewBuilder private func sessionLink(_ entry: MemoryEntry) -> some View {
-    if let sessionId = entry.source.sessionId, let summary = host.summaries[sessionId] {
-      let title = summary.title ?? String(localized: "New session")
-      Button {
-        if sessionId == fromSession {
-          dismiss()
-        } else {
-          openSession = SessionRef(hostId: host.id, sessionId: sessionId)
+    if let sessionId = entry.source.sessionId {
+      if let botId = scope.botId,
+        let bot = host.bot(botId),
+        let chat = bot.chat(forSessionId: sessionId),
+        !chat.archived
+      {
+        let title = botChatTitle(chat)
+        Button {
+          if sessionId == fromSession {
+            dismiss()
+          } else if let app {
+            app.open(.botChat(BotChatRoute(hostId: host.id, botId: botId, chatId: chat.id)))
+          } else {
+            openSession = SessionRef(hostId: host.id, sessionId: sessionId)
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Image(icon: .chat)
+            Text(verbatim: title).lineLimit(1)
+            Image(icon: .chevronRight).font(Typography.icon(13))
+          }
+          .font(Typography.facts)
         }
-      } label: {
-        HStack(spacing: 4) {
-          Image(icon: .sessions)
-          Text(verbatim: title).lineLimit(1)
-          Image(icon: .chevronRight).font(Typography.icon(13))
+        .buttonStyle(.plain)
+        .foregroundStyle(Palette.primaryInk)
+        .accessibilityLabel(Text("Go to the session that wrote it: \(title)"))
+      } else if let summary = host.summaries[sessionId] {
+        let title = summary.title ?? String(localized: "New session")
+        Button {
+          if sessionId == fromSession {
+            dismiss()
+          } else {
+            openSession = SessionRef(hostId: host.id, sessionId: sessionId)
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Image(icon: .sessions)
+            Text(verbatim: title).lineLimit(1)
+            Image(icon: .chevronRight).font(Typography.icon(13))
+          }
+          .font(Typography.facts)
         }
-        .font(Typography.facts)
+        .buttonStyle(.plain)
+        .foregroundStyle(Palette.primaryInk)
+        .accessibilityLabel(Text("Go to the session that wrote it: \(title)"))
       }
-      .buttonStyle(.plain)
-      .foregroundStyle(Palette.primaryInk)
-      .accessibilityLabel(Text("Go to the session that wrote it: \(title)"))
     }
+  }
+
+  private func botChatTitle(_ chat: BotChat) -> String {
+    if let channelTitle = chat.channel?.chatTitle, !channelTitle.isEmpty { return channelTitle }
+    if !chat.title.isEmpty { return chat.title }
+    if let sid = chat.sessionId, let summaryTitle = host.summary(sid)?.title, !summaryTitle.isEmpty {
+      return summaryTitle
+    }
+    return String(localized: "New chat")
   }
 
   private func text(_ entry: MemoryEntry) -> some View {
     Group {
       if entry.body.isEmpty {
-        Text("Only the title and summary.").foregroundStyle(.secondary)
+        HStack(spacing: 12) {
+          Text("Only the title and summary.")
+            .foregroundStyle(.secondary)
+          Spacer(minLength: 0)
+          if connected {
+            Button("Add details") { editing = true }
+              .buttonStyle(.quiet(.small))
+          }
+        }
       } else {
         MarkdownText(markdown: entry.body, projectPath: scope.project)
       }
@@ -188,7 +255,8 @@ struct MemoryEntryPage: View {
       }
     } else if memory.entries(scope) == nil {
       if connected {
-        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         ContentUnavailableView("Opens once \(host.displayName) is online.", image: .unavailable)
       }
@@ -198,6 +266,16 @@ struct MemoryEntryPage: View {
   }
 
   // MARK: Changes
+
+  private func copyMarkdown(_ entry: MemoryEntry) {
+    UIPasteboard.general.string = MemoryText.markdown(for: entry)
+    UINotificationFeedbackGenerator().notificationOccurred(.success)
+    app?.toast = Toast(
+      message: String(localized: "Copied memory"),
+      action: String(localized: "OK"),
+      seconds: 2.5
+    ) {}
+  }
 
   private func move(_ entry: MemoryEntry, from project: String) {
     Task {
@@ -294,7 +372,7 @@ private struct MemoryEditor: View {
       }
       ToolbarItem(placement: .confirmationAction) {
         if busy {
-          ProgressView()
+          DotMatrix(phase: .chase, size: 14, tint: Palette.ink2)
         } else {
           Button("Save", image: .check, action: save)
             .disabled(!ready)

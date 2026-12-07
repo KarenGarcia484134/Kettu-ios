@@ -83,7 +83,6 @@ struct StepCheckCard: View {
   let kind: StepCheck
   let model: SessionModel
   @State private var open = true
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var host: HostModel { model.host }
 
@@ -96,11 +95,10 @@ struct StepCheckCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       row
-      Unfold(open: open) {
+      if open {
         card.padding(.top, 2).padding(.bottom, 4)
       }
     }
-    .animation(reduceMotion ? nil : .easeOutQuint(0.36), value: open)
     .padding(.vertical, -4)
   }
 

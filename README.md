@@ -60,16 +60,16 @@ Kettu for iOS & iPadOS is free and open source. Everything on your own local net
 
 ### Every Computer, One Inbox — Built for Quick Decisions
 
-- **Needs-you first**: Sessions across all your computers and dev servers land in one list, with permission approvals, structured agent questions, and active runs surfaced at the top.
+- **Needs-you first**: Sessions across all your computers and dev servers land in one place, and every permission approval or agent question waits in a bar above the tab bar on every tab, answered in a sheet without leaving the page.
 - **Live streaming & inline approvals**: Watch replies, tool steps, syntax-highlighted code diffs, and interactive in-session GenUI cards stream in real time. Approve or deny commands, answer multi-step questions, or approve plans with one tap.
 - **Desktop-grade composer**: Pick models, reasoning effort, and permission modes, track remaining context, attach photos and files, queue follow-ups, steer a running turn, or fork from any reply.
 
 ### Bots, Workflows & Full Session Workbench
 
-- **Bots workbench**: Dedicated **Bots** tab (and iPad sidebar) to coordinate autonomous bots, inspect dispatched work sessions, and configure external channels such as Telegram, Feishu / Lark, and GitHub.
+- **Bots workbench**: Reach every Bot from its row on Home to coordinate autonomous bots, inspect dispatched work sessions, and configure external channels such as Telegram, Feishu / Lark, and GitHub.
 - **Visual workflows**: Follow multi-stage agent pipelines on a timeline or interactive flowchart canvas and step in at human review gates.
 - **Panels beside the thread**: Browse project files, inspect Git diffs, open an interactive VT100 terminal (`SwiftTerm`), preview remote device screens, and check sub-sessions without leaving the conversation.
-- **Artifacts, Routines & Usage**: Open sandboxed interactive artifacts, manage scheduled **Routines**, and check token spend, daily cost, and live subscription rate-limit rings on the **Usage** tab.
+- **Artifacts, Routines & Usage**: Open sandboxed interactive artifacts, manage scheduled runs on the **Routines** tab, and check token spend, daily cost, and live subscription rate-limit rings on the **Usage** tab.
 
 ### Native Apple Platform Integration
 

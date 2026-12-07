@@ -14,6 +14,7 @@
       ("arrow-down", .arrowDown),
       ("arrow-left", .arrowLeft),
       ("arrow-right", .arrowRight),
+      ("arrow-right-to-line", .arrowRightToLine),
       ("arrow-up", .arrowUp),
       ("artifacts", .artifacts),
       ("at", .at),

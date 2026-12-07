@@ -69,6 +69,13 @@ struct TreeKidsRow: View {
   let views: TaskViews
   let runs: RunLines
 
+  private var dustKey: String {
+    switch node.kind {
+    case .session(let summary): DustKey.session(hostId: node.host.id, sessionId: summary.id)
+    case .task(let task): DustKey.task(hostId: node.host.id, taskId: task.id)
+    }
+  }
+
   var body: some View {
     let children = node.children
     let view = node.task.flatMap { views.view(node.host, $0.id) }
@@ -81,6 +88,7 @@ struct TreeKidsRow: View {
       }
     }
     .padding(.bottom, 6)
+    .dustAnchor(key: dustKey, part: .children, background: Palette.app)
   }
 }
 

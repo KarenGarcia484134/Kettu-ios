@@ -343,7 +343,7 @@ struct MemoryStatusRow: View {
           .buttonStyle(.secondary(.small))
           .fixedSize()
       } else {
-        ProgressView().controlSize(.small)
+        DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
         Text("Reading from \(host.displayName)\u{2026}")
       }
     }

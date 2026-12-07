@@ -113,15 +113,14 @@ struct WorkflowChoice {
 extension AppModel {
   /// Opens the task New session started, in place of New session itself.
   func openStarted(_ task: TaskRef) {
-    computerMenu.close()
     if regular {
       newSession = nil
       open(task)
     } else {
       // On iPhone the stack in front is the section's.
-      var path = paths[section] ?? NavigationPath()
+      var path = paths[section] ?? []
       if !path.isEmpty { path.removeLast() }
-      path.append(AppRoute.task(task))
+      path.append(.task(task))
       paths[section] = path
     }
   }

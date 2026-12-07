@@ -223,7 +223,7 @@ struct MarketBarAction: View {
     Button(action: action) {
       ZStack {
         if busy {
-          ProgressView()
+          DotMatrix(phase: .chase, size: 16, tint: prominent ? Palette.primaryInk : Palette.ink3)
         } else {
           HStack(spacing: 6) {
             if let icon { Image(icon: icon).font(Typography.icon(18)) }

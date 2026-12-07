@@ -216,9 +216,9 @@ struct McpChangeLine: View {
     case (.agent(let id), true): return Text("Turned on \(name) for \(agent(id))")
     case (.agent(let id), false): return Text("Turned off \(name) for \(agent(id))")
     case (.project(let path), true):
-      return Text("Turned on \(name) in \(URL(fileURLWithPath: path).lastPathComponent)")
+      return Text("Turned on \(name) in \(SessionLocationInfo.lastPathComponent(path))")
     case (.project(let path), false):
-      return Text("Turned off \(name) in \(URL(fileURLWithPath: path).lastPathComponent)")
+      return Text("Turned off \(name) in \(SessionLocationInfo.lastPathComponent(path))")
     case (.tool(let tool), true): return Text("Turned on the tool \(tool) of \(name)")
     case (.tool(let tool), false): return Text("Turned off the tool \(tool) of \(name)")
     }

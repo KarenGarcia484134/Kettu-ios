@@ -179,6 +179,7 @@ struct CommentsSheet: View {
   @State private var showResolved = false
   @State private var target: String?
   @State private var sending = false
+  @State private var detent: PresentationDetent = .height(520)
   @FocusState private var field: Field?
 
   private enum Field: Hashable { case reply, new }
@@ -219,8 +220,12 @@ struct CommentsSheet: View {
       .scrollDismissesKeyboard(.interactively)
       if !pending.isEmpty, let session = targetSession { footer(session) }
     }
-    .presentationDetents([.height(520), .large])
+    .presentationDetents([.height(520), .large], selection: $detent)
     .presentationBackgroundInteraction(.enabled(upThrough: .height(520)))
+    // 评论或回复输入框聚焦时自动展开到大屏，避免键盘遮挡输入行。
+    .onChange(of: field) { _, active in
+      if active != nil { detent = .large }
+    }
     .kettuSheet()
   }
 

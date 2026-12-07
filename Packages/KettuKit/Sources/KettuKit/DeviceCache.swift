@@ -16,11 +16,13 @@ public struct CachedLists: Codable, Hashable, Sendable {
   public var bots: [BotView]?
   public var botRequests: [BotRequest]?
   public var botChannels: [BotChannelView]?
+  /// Nil in what a version from before it saved, and for a host that does not keep one.
+  public var noProject: NoProject?
 
   public init(
     savedAt: Date, sessions: [SessionSummary], projects: [Project], agents: [AgentStatus],
     agentOptions: [AgentOptions], tasks: [TaskSummary] = [], bots: [BotView] = [],
-    botRequests: [BotRequest] = [], botChannels: [BotChannelView] = []
+    botRequests: [BotRequest] = [], botChannels: [BotChannelView] = [], noProject: NoProject? = nil
   ) {
     self.savedAt = savedAt
     self.sessions = sessions
@@ -31,6 +33,7 @@ public struct CachedLists: Codable, Hashable, Sendable {
     self.bots = bots
     self.botRequests = botRequests
     self.botChannels = botChannels
+    self.noProject = noProject
   }
 }
 
@@ -55,7 +58,7 @@ extension HostCache {
     CachedLists(
       savedAt: date, sessions: Array(summaries.values), projects: projects, agents: agents,
       agentOptions: agentOptions, tasks: Array(tasks.values), bots: Array(bots.values),
-      botRequests: Array(botRequests.values), botChannels: botChannels)
+      botRequests: Array(botRequests.values), botChannels: botChannels, noProject: noProject)
   }
 
   /// Starts from the lists this device saved, before the host sends its own.
@@ -65,6 +68,7 @@ extension HostCache {
     load(
       bots: BotList(
         bots: cached.bots ?? [], requests: cached.botRequests ?? [], channels: cached.botChannels ?? []))
+    load(noProject: cached.noProject)
     // Disk cache does not persist the host's live revision, so the first live sync fetches a full baseline (since=0).
     resetSessionsRevision()
   }

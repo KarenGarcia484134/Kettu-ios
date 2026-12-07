@@ -336,7 +336,7 @@ struct WorkflowPage: View {
         if step.by == .you {
           StepPickLabel(who: .you, host: host, chevron: false)
         } else if pinning.contains(step.id) {
-          ProgressView()
+          DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
         } else if canPin {
           Button {
             picking = StepChoice(step: step, index: index)
@@ -691,7 +691,7 @@ struct WorkflowFileSheet: View {
       ContentUnavailableView("The file is gone.", image: .file)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
-      ProgressView()
+      DotMatrix(phase: .chase, size: 22, tint: Palette.ink3)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
   }

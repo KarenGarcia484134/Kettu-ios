@@ -27,14 +27,21 @@ struct ContextSheet: View {
   private var cacheSnapshot: PromptCacheSnapshot {
     PromptCacheSnapshot.resolve(session: view, summary: session.summary, account: account)
   }
+  private var isScratchSession: Bool {
+    session.summary?.scratch == true
+  }
+
   private var location: SessionLocationInfo {
     let rawProjectPath = view?.projectPath ?? session.summary?.projectPath ?? session.projectPath
-    let resolvedName = rawProjectPath.map { session.host.projectName($0) }
+    let resolvedName =
+      isScratchSession
+      ? String(localized: "No project")
+      : rawProjectPath.map { session.host.projectName($0) }
     return SessionLocationInfo.resolve(
       hostName: session.host.displayName,
       projectName: resolvedName,
-      projectPath: rawProjectPath,
-      folderPath: session.folder,
+      projectPath: isScratchSession ? nil : rawProjectPath,
+      folderPath: isScratchSession ? nil : session.folder,
       branch: session.summary?.branch
     )
   }
@@ -124,14 +131,19 @@ struct ContextSheet: View {
           if let projectName = location.projectName {
             ContextValue(label: Text("Project")) {
               HStack(spacing: 5) {
-                ProjectIconMark(
-                  icon: location.projectPath.flatMap { session.host.projectIcon($0) },
-                  size: 13,
-                  fallback: .folder(),
-                  defaultIconTint: Palette.iconInk,
-                  dynamicType: false
-                )
-                .fixedSize()
+                if isScratchSession {
+                  DashedFolder(size: 13)
+                    .fixedSize()
+                } else {
+                  ProjectIconMark(
+                    icon: location.projectPath.flatMap { session.host.projectIcon($0) },
+                    size: 13,
+                    fallback: .folder(),
+                    defaultIconTint: Palette.iconInk,
+                    dynamicType: false
+                  )
+                  .fixedSize()
+                }
                 Text(verbatim: projectName)
                   .fixedSize(horizontal: false, vertical: true)
                   .textSelection(.enabled)

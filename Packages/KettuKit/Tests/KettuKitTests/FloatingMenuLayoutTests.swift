@@ -77,7 +77,7 @@ struct FloatingMenuLayoutTests {
   }
 
   @Test func boundsTopAnchoredMenusAboveBottomSafeArea() {
-    // Full-screen ComputerMenuLayer ignoring safe area: 852 pt tall, pill ends at 112, bottom safe = 34.
+    // A full-screen overlay ignoring safe area: 852 pt tall, pill ends at 112, bottom safe = 34.
     let portraitRoom = FloatingMenuLayout.maxHeightBelow(
       containerHeight: 852,
       topOffset: 118,

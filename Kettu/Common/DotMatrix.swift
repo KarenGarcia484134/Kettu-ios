@@ -12,11 +12,13 @@ struct DotMatrix: View {
   var size: CGFloat = 16
   /// Dot tint; defaults to Kettu's fox orange, or secondary ink for calm background/waiting work.
   var tint: Color = Palette.fox
+  /// 是否处于在线实时运行态；离线缓存态为 `false`，以静态淡灰九点阵展示并停用帧循环。
+  var live: Bool = true
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     Group {
-      if reduceMotion {
+      if !live || reduceMotion {
         canvas(at: 0)
       } else {
         // 以 20fps 驱动点阵呼吸，视觉节奏与高刷一致但大幅降低 ProMotion 120Hz 下的主线程/GPU 负载。
@@ -33,13 +35,15 @@ struct DotMatrix: View {
   private func canvas(at t: TimeInterval) -> some View {
     Canvas { context, canvasSize in
       let scale = canvasSize.width / 12
+      let color = live ? tint : Palette.faint
       for index in 0..<9 {
         let x = index % 3
         let y = index / 3
         let rect = CGRect(
           x: (2 + Double(x) * 4 - 1.4) * scale, y: (2 + Double(y) * 4 - 1.4) * scale, width: 2.8 * scale,
           height: 2.8 * scale)
-        context.fill(Path(ellipseIn: rect), with: .color(tint.opacity(Self.opacity(phase, x: x, y: y, at: t))))
+        let alpha = live ? Self.opacity(phase, x: x, y: y, at: t) : 0.45
+        context.fill(Path(ellipseIn: rect), with: .color(color.opacity(alpha)))
       }
     }
   }

@@ -105,6 +105,31 @@ struct MediaAndFileLinkTests {
       ])
   }
 
+  @Test func extractsHiddenFolderFileURILinksInNestedLists() {
+    let markdown = """
+      - **高清静态并排对比图**：
+        - 英文首屏（浅色）：[compare-en-light-hero.png](file:///Users/alice/DevProjects/KettuAI/.kettu-review/readme-compare/compare-en-light-hero.png)
+        - 英文首屏（深色）：[compare-en-dark-hero.png](file:///Users/alice/DevProjects/KettuAI/.kettu-review/readme-compare/compare-en-dark-hero.png)
+        - 下载表与正文（英文 / 中文）：[compare-en-body.png](file:///Users/alice/DevProjects/KettuAI/.kettu-review/readme-compare/compare-en-body.png) · [compare-zh-body.png](file:///Users/alice/DevProjects/KettuAI/.kettu-review/readme-compare/compare-zh-body.png)
+      """
+    let refs = MediaReferences.references(inMarkdown: markdown)
+    #expect(
+      refs == [
+        MediaReference(
+          path: "file:///Users/alice/DevProjects/KettuAI/.kettu-review/readme-compare/compare-en-light-hero.png",
+          origin: .text),
+        MediaReference(
+          path: "file:///Users/alice/DevProjects/KettuAI/.kettu-review/readme-compare/compare-en-dark-hero.png",
+          origin: .text),
+        MediaReference(
+          path: "file:///Users/alice/DevProjects/KettuAI/.kettu-review/readme-compare/compare-en-body.png",
+          origin: .text),
+        MediaReference(
+          path: "file:///Users/alice/DevProjects/KettuAI/.kettu-review/readme-compare/compare-zh-body.png",
+          origin: .text),
+      ])
+  }
+
   @Test func explicitImageOriginWinsOverTextMention() {
     let markdown = """
       Generated `spu1/qa-1.jpg`.

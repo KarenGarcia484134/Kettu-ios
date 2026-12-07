@@ -65,7 +65,6 @@ final class PairingRequests {
 
   /// Shows the request that waits on the computer first, fetching from the host if connected.
   func bringForward(_ hostId: String) {
-    app?.computerMenu.close()
     forward = hostId
     let prefix = "\(hostId):"
     dismissed = dismissed.filter { !$0.hasPrefix(prefix) }
@@ -76,7 +75,6 @@ final class PairingRequests {
 
   /// Reopens a previously dismissed pending approval card without altering the pending request.
   func reopen(_ card: Card) {
-    app?.computerMenu.close()
     for request in card.requests {
       dismissed.remove(Self.key(request))
     }

@@ -337,7 +337,7 @@ struct OverviewCard: View {
   }
 }
 
-/// What the range's tokens are made of, always in tokens: a bar in five grays and each part.
+/// 当前统计范围内的 Token 构成条与图例，固定按 Token 数量统计并按五类配色展示。
 private struct TokenComposition: View {
   let facts: UsageFigures
 

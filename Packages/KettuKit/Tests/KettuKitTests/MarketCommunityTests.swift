@@ -287,6 +287,77 @@ private func j(_ value: JSONValue) -> JSONValue { value }
     #expect(origin == .community(listingId: "wwwwwwwwww", version: "1.0.0", handle: "lena", slug: "triage"))
     #expect(try j("community").decode(as: WorkflowSource.self) == .community)
   }
+
+  @Test func readsV2DirectoryMetadataIconsAndLocalesWithBackwardCompatibility() throws {
+    var enriched = item.objectValue ?? [:]
+    enriched["icon"] = "https://cdn.kettu.sh/icons/standup.png"
+    enriched["category"] = "productivity"
+    enriched["tags"] = ["standup", "git"]
+    enriched["locales"] = [
+      "zh-CN": ["name": "站会摘要", "description": "把昨天的提交整理成简报"]
+    ]
+    enriched["runtimeTier"] = "tier1"
+    let decodedItem: CommunityItem = try JSONValue.object(enriched).decode()
+    #expect(decodedItem.icon == "https://cdn.kettu.sh/icons/standup.png")
+    #expect(decodedItem.category == "productivity" && decodedItem.tags == ["standup", "git"])
+    #expect(decodedItem.runtimeTier == "tier1")
+    #expect(decodedItem.shownName(locale: "zh-CN") == "站会摘要")
+    #expect(decodedItem.shownDescription(locale: "zh-Hans-CN") == "把昨天的提交整理成简报")
+    #expect(decodedItem.shownName(locale: "en-US") == "Standup digest")
+
+    // 旧宿主仅返回字符串数组格式的 locales 与数字格式的 runtimeTier。
+    var legacyList = item.objectValue ?? [:]
+    legacyList["locales"] = ["en", "zh-CN"]
+    legacyList["runtimeTier"] = 2
+    let decodedLegacy: CommunityItem = try JSONValue.object(legacyList).decode()
+    #expect(decodedLegacy.locales?.codes == ["en", "zh-CN"])
+    #expect(decodedLegacy.runtimeTier == "tier2")
+    #expect(decodedLegacy.shownName(locale: "zh-CN") == "Standup digest")
+
+    // CommunityListing 顶层 icon 自动并入 listing.iconDataURL。
+    var enrichedListing = listing.objectValue ?? [:]
+    enrichedListing["icon"] = ["url": "https://cdn.kettu.sh/icons/obsidian.png", "type": "image/png", "sha256": "abc"]
+    enrichedListing["category"] = "notes"
+    enrichedListing["tags"] = ["obsidian"]
+    enrichedListing["runtimeTier"] = "tier2"
+    let detailed: CommunityListing = try j([
+      "state": "listed",
+      "listing": .object(enrichedListing),
+      "icon": "data:image/png;base64,iVBORw0KGgo=",
+      "server": nil,
+      "bundle": nil,
+    ]).decode()
+    guard case .listed(let read, _, _) = detailed else {
+      Issue.record("expected listed")
+      return
+    }
+    #expect(read.icon?.url == "https://cdn.kettu.sh/icons/obsidian.png")
+    #expect(read.iconDataURL == "data:image/png;base64,iVBORw0KGgo=")
+    #expect(read.resolvedIcon == "data:image/png;base64,iVBORw0KGgo=")
+    #expect(read.category == "notes" && read.tags == ["obsidian"] && read.runtimeTier == "tier2")
+
+    // MarketPublished 支持 icons 映射表以及 MineListing.icon / installable。
+    var mineWithMeta = mine.objectValue ?? [:]
+    mineWithMeta["icon"] = "https://cdn.kettu.sh/icons/release.png"
+    mineWithMeta["installable"] = true
+    mineWithMeta["category"] = "dev"
+    let published: MarketPublished = try j([
+      "account": ["name": "Amigoer", "email": "a@example.com"],
+      "mine": [
+        "publisher": ["handle": "amigo", "since": "2026-10-01T00:00:00.000Z"],
+        "listings": [.object(mineWithMeta)],
+        "storage": ["bytes": 1, "limit": 2],
+      ],
+      "error": nil,
+      "drafts": [],
+      "origins": [:],
+      "icons": ["rrrrrrrrr2": "data:image/png;base64,AAAA"],
+    ]).decode()
+    #expect(published.icons?["rrrrrrrrr2"] == "data:image/png;base64,AAAA")
+    #expect(published.mine?.listings.first?.icon?.url == "https://cdn.kettu.sh/icons/release.png")
+    #expect(published.mine?.listings.first?.installable == true)
+    #expect(published.mine?.listings.first?.category == "dev")
+  }
 }
 
 @Suite struct MarketCommunityRequests {
@@ -341,5 +412,28 @@ private func j(_ value: JSONValue) -> JSONValue { value }
     #expect(
       asked[8].params == ["path": "/Users/a/skills/release-notes", "visibility": "private", "handle": "amigo"])
     #expect(asked[9].params == ["id": "abcdefgh23", "message": "It doesn't work"])
+  }
+
+  @Test func forwardsDirectoryFiltersSortAndWorkflowApproval() async throws {
+    let channel = RecordingChannel([
+      "market.community": ["signedIn": false, "items": [item], "next": nil, "yours": [], "error": nil],
+      "market.addCommunityWorkflow": [
+        "id": "wf_1", "source": "community", "name": "Triage", "problems": [], "approval": "approved",
+        "hash": "abc", "file": "/tmp/triage.yaml", "pins": [:],
+      ],
+    ])
+    let client = HostClient(channel: channel)
+    let page = try await client.marketCommunity(
+      query: "standup", kind: "skill", category: "productivity", publisher: "kettu-labs", sort: .official)
+    #expect(!page.signedIn && page.items.count == 1)
+    _ = try await client.addCommunityWorkflow("wwwwwwwwww", approve: true)
+    _ = try await client.addCommunityWorkflow("wwwwwwwwww")
+    let asked = channel.requests
+    #expect(
+      asked[0].params == [
+        "q": "standup", "kind": "skill", "category": "productivity", "publisher": "kettu-labs", "sort": "official",
+      ])
+    #expect(asked[1].params == ["id": "wwwwwwwwww", "approve": true])
+    #expect(asked[2].params == ["id": "wwwwwwwwww"])
   }
 }

@@ -10,6 +10,7 @@ struct SideChatSheet: View {
   var shownAgents: [SideChatAgent]?
   @State private var text = ""
   @State private var focused = false
+  @State private var detent: PresentationDetent = .medium
   @State private var agents: [SideChatAgent] = []
   @State private var picked: String?
   /// For a session whose agent can't answer: the user has chosen who does.
@@ -48,7 +49,11 @@ struct SideChatSheet: View {
         input
       }
     }
-    .presentationDetents([.medium, .large])
+    .presentationDetents([.medium, .large], selection: $detent)
+    // 输入框聚焦时自动展开到大屏，避免半屏状态下键盘挡住对话与输入区。
+    .onChange(of: focused) { _, isFocused in
+      if isFocused { detent = .large }
+    }
     .kettuSheet()
     .task { await readAgents() }
     .alert("Something went wrong", isPresented: Binding(get: { error != nil }, set: { _ in error = nil })) {

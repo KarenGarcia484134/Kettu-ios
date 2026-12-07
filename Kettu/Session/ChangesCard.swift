@@ -34,12 +34,11 @@ struct ChangesCard: View {
             }
             if !file.digested.isEmpty { digested(file) }
           }
-          .transition(.opacity)
         }
       }
       if ranked.count > 3 {
         Button {
-          withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { all.toggle() }
+          all.toggle()
         } label: {
           HStack(spacing: 4) {
             if all { Text("Show less") } else { Text("Show ^[\(ranked.count - 3) more file](inflect: true)") }
@@ -89,12 +88,10 @@ struct ChangesCard: View {
   private func fileRow(_ file: FileChange) -> some View {
     let open = opened.contains(file.path)
     let path = ToolEntry.relative(file.path, to: model.folder)
-    let name = (path as NSString).lastPathComponent
+    let name = SessionLocationInfo.lastPathComponent(path)
     let folder = String(path.dropLast(name.count))
     return Button {
-      withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-        if open { opened.remove(file.path) } else { opened.insert(file.path) }
-      }
+      if open { opened.remove(file.path) } else { opened.insert(file.path) }
     } label: {
       HStack(spacing: 8) {
         Image(icon: .file).font(Typography.icon(15)).foregroundStyle(Palette.iconInk).accessibilityHidden(true)
@@ -145,8 +142,42 @@ struct CompactDiff: View {
   var inset: CGFloat = 14
   @State private var width: CGFloat = 0
 
+  private final class DiffBox {
+    let diff: LineDiff
+    init(_ diff: LineDiff) { self.diff = diff }
+  }
+
+  private static let cache: NSCache<NSString, DiffBox> = {
+    let cache = NSCache<NSString, DiffBox>()
+    cache.countLimit = 64
+    cache.totalCostLimit = 2 * 1024 * 1024
+    return cache
+  }()
+
+  private static let maxCachedUnits = 256 * 1024
+
+  static func trimMemory() {
+    cache.removeAllObjects()
+  }
+
+  private static func diff(old: String?, new: String) -> LineDiff {
+    let cost = (old?.utf16.count ?? 0) + new.utf16.count
+    let key: NSString? =
+      cost <= maxCachedUnits
+      ? ("\(old.map { "1:\($0.utf16.count):\($0)" } ?? "0")|\(new)" as NSString)
+      : nil
+    if let key, let cached = cache.object(forKey: key) {
+      return cached.diff
+    }
+    let built = LineDiff(old: old, new: new, context: 1)
+    if let key {
+      cache.setObject(DiffBox(built), forKey: key, cost: cost)
+    }
+    return built
+  }
+
   var body: some View {
-    let diff = LineDiff(old: oldText, new: newText, context: 1)
+    let diff = Self.diff(old: oldText, new: newText)
     ScrollView(.horizontal, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
         ForEach(Array(diff.hunks.enumerated()), id: \.offset) { index, hunk in
@@ -161,8 +192,8 @@ struct CompactDiff: View {
     }
     .onGeometryChange(for: CGFloat.self) {
       $0.size.width
-    } action: {
-      width = $0
+    } action: { next in
+      if abs(next - width) > 0.5 { width = next }
     }
     .padding(.bottom, 4)
   }

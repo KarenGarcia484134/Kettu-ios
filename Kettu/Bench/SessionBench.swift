@@ -376,13 +376,15 @@
         firstFrameMs: Self.firstFrameMs.map(Self.rounded))
     }
 
-    /// Home with the home bench's sessions: 10 s left still, then its list scrolled to the end and
-    /// back at a fixed step a frame, while the sessions at work send their summaries in turn, one
-    /// every 100 ms throughout.
+    /// Home with the home bench's sessions in their six projects: 10 s left still, then its list
+    /// scrolled to the end and back at a fixed step a frame, while the sessions at work send their
+    /// summaries in turn, one every 100 ms throughout.
     private func home(_ app: AppModel, _ host: HostModel) async {
       var found: UIScrollView?
       for _ in 0..<120 {
-        if host.homeTree.count > 200, let list = Self.threadList(), list.contentSize.height > list.bounds.height * 3 {
+        if host.homeTree.count > 200, host.projects.count >= BenchThread.homeProjectNames.count,
+          let list = Self.threadList(), list.contentSize.height > 0
+        {
           found = list
           break
         }

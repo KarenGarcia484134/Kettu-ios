@@ -26,7 +26,7 @@ struct HomeSessionRow<Label: View>: View {
           host: host, summary: summary, hasKids: hasKids, rename: { renaming = true },
           archive: archiveAll, delete: { deleting = true })
       }
-      .deleteSessionAlert(isPresented: $deleting, host: host, summary: summary)
+      .deleteSessionAlert(isPresented: $deleting, host: host, summary: summary, dust: true)
       .renameSessionAlert(isPresented: $renaming, host: host, summary: summary)
       .sheet(item: $archiving) { ask in ArchiveSheet(ask: ask) }
       .swipeActions(edge: .trailing) {
@@ -115,6 +115,8 @@ struct SessionFacts: View {
   /// Narrow sidebar row layout: uses tighter spacing and omits the git branch when the host pill
   /// is also shown so the project name always keeps readable width without crowding or overlap.
   var compact = false
+  /// On its project's page, which names the project and the computer already.
+  var inProject = false
   @Environment(AppModel.self) private var app
 
   private var showsHost: Bool { app.hosts.count > 1 && app.hostFilter == nil }
@@ -124,40 +126,44 @@ struct SessionFacts: View {
     // Keep facts in a single flat HStack with explicit priorities: project name and short badges
     // take priority over the trailing host pill and git branch, and Spacer has the lowest priority.
     HStack(spacing: 0) {
-      if summary.scratch {
-        HomeFact(icon: .chat, text: Text("No project"))
-          .layoutPriority(1)
-      } else {
-        ProjectHomeFact(icon: host.projectIcon(summary.projectPath), name: host.projectName(summary.projectPath))
-          .layoutPriority(1)
+      if !inProject {
+        if summary.scratch {
+          HomeFact(icon: .chat, text: Text("No project"))
+            .layoutPriority(1)
+        } else {
+          ProjectHomeFact(icon: host.projectIcon(summary.projectPath), name: host.projectName(summary.projectPath))
+            .layoutPriority(1)
+        }
       }
       if let pr = summary.pr {
         HomeFact(pr: pr)
-          .padding(.leading, gap)
+          .padding(.leading, inProject ? 0 : gap)
           .layoutPriority(1)
       }
       if let folded {
         HomeFact.below(folded)
-          .padding(.leading, gap)
+          .padding(.leading, inProject && summary.pr == nil ? 0 : gap)
           .layoutPriority(1)
       }
       if let ending {
         ending
           .lineLimit(1)
           .truncationMode(.tail)
-          .padding(.leading, gap)
+          .padding(.leading, inProject && summary.pr == nil && folded == nil ? 0 : gap)
           .layoutPriority(0)
       } else if !(compact && showsHost), folded == nil, summary.pr == nil, let branch = summary.branch,
         !branch.isEmpty
       {
         HomeFact(icon: .branch, text: Text(verbatim: branch))
-          .padding(.leading, gap)
+          .padding(.leading, inProject ? 0 : gap)
           .layoutPriority(-1)
       }
       Spacer(minLength: 0)
         .layoutPriority(-2)
-      HomeHostFact(host: host, compact: compact, leadingSpacing: gap)
-        .layoutPriority(0)
+      if !inProject {
+        HomeHostFact(host: host, compact: compact, leadingSpacing: gap)
+          .layoutPriority(0)
+      }
     }
     .font(.footnote)
     .padding(.top, 1)
@@ -299,7 +305,7 @@ struct HomeHostFact: View {
         .clipped()
       }
       .padding(.leading, leadingSpacing)
-      .layoutPriority(0)
+      .layoutPriority(1)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(
         host.state.isConnected
@@ -419,13 +425,18 @@ struct SessionNodeRow: View, Equatable {
   let line: RunLine?
   /// Whether what hangs under it is open.
   let open: Bool
+  /// On its project's page: the facts leave out the project and the computer, and while something
+  /// here waits, the second line says what in place of them.
+  var inProject = false
+  /// What waits here, once read.
+  var request: OpenRequest?
   /// Only folds or unfolds the node, which the values compared already name.
   let toggle: () -> Void
 
   /// One session's change draws its own row again, not every row on Home.
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.node == rhs.node && lhs.summary == rhs.summary && lhs.group == rhs.group && lhs.line == rhs.line
-      && lhs.open == rhs.open
+      && lhs.open == rhs.open && lhs.inProject == rhs.inProject && lhs.request == rhs.request
   }
 
   private var host: HostModel { node.host }
@@ -448,14 +459,20 @@ struct SessionNodeRow: View, Equatable {
         mark
       } extra: {
         VStack(alignment: .leading, spacing: 0) {
-          SessionFacts(
-            host: host, summary: summary, folded: parent && !open ? node.children.count : nil, ending: ending?.line)
+          if inProject && node.needsYou {
+            waiting
+          } else {
+            SessionFacts(
+              host: host, summary: summary, folded: parent && !open ? node.children.count : nil, ending: ending?.line,
+              inProject: inProject)
+          }
         }
       }
     }
     .foldChevron(open: parent ? open : nil, toggle: toggle)
     .treeStub(parent && open)
     .opacity(host.isOffline ? 0.45 : 1)
+    .dustAnchor(key: DustKey.session(hostId: host.id, sessionId: summary.id), background: Palette.app)
   }
 
   private var mark: some View {
@@ -474,6 +491,22 @@ struct SessionNodeRow: View, Equatable {
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(runs ? Text("Running") : Text(verbatim: host.agentName(summary.agentId)))
+  }
+
+  /// "Waiting · Run pnpm test", in place of the facts.
+  private var waiting: some View {
+    Group {
+      if let request {
+        Text("Waiting · \(request.headline(computer: host.displayName, folder: summary.projectPath, mono: 13))")
+      } else {
+        Text("Waiting")
+      }
+    }
+    .font(.footnote)
+    .foregroundStyle(Palette.att)
+    .lineLimit(1)
+    .truncationMode(.tail)
+    .padding(.top, 1)
   }
 
   /// How long the turn has run while it runs; how long ago in Needs you; else the time.

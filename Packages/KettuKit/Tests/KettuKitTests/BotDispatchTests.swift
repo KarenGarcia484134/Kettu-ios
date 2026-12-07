@@ -225,6 +225,53 @@ import Testing
     #expect(pausedCmdCap.canonicalCompactLabel == "Edit & cmds")
   }
 
+  @Test func handlesUnlimitedLimitsWithoutBlockingDispatches() {
+    // 默认无限制状态下，无论今日已派发多少次都不会触发每日限额拦截
+    let unlimitedCap = BotPermissionCapInfo(
+      scope: PermissionScope(level: .commands, web: true),
+      limits: .standard,
+      todayCount: 120,
+      activeCount: 8,
+      paused: false
+    )
+    #expect(unlimitedCap.maxConcurrent == nil)
+    #expect(unlimitedCap.maxDaily == nil)
+    #expect(unlimitedCap.timeLimitMinutes == nil)
+    #expect(unlimitedCap.remainingDailyDispatches == nil)
+    #expect(!unlimitedCap.isDailyLimitReached)
+    #expect(unlimitedCap.dispatchBlocker == nil)
+    #expect(unlimitedCap.canDispatch)
+
+    // 暂停状态在无限制模式下仍正常阻止派发
+    let pausedUnlimitedCap = BotPermissionCapInfo(
+      scope: PermissionScope(level: .edit, web: false),
+      limits: .standard,
+      todayCount: 50,
+      activeCount: 0,
+      paused: true
+    )
+    #expect(pausedUnlimitedCap.remainingDailyDispatches == nil)
+    #expect(!pausedUnlimitedCap.isDailyLimitReached)
+    #expect(pausedUnlimitedCap.dispatchBlocker == .paused)
+    #expect(!pausedUnlimitedCap.canDispatch)
+
+    // 仅设置并发上限、未设置每日上限时，同样不触发每日上限拦截
+    let concurrentOnlyCap = BotPermissionCapInfo(
+      scope: PermissionScope(level: .read, web: false),
+      limits: BotLimits(maxConcurrent: 2, maxDaily: nil, timeLimitMinutes: 30, maxUnattendedRounds: nil),
+      todayCount: 99,
+      activeCount: 2,
+      paused: false
+    )
+    #expect(concurrentOnlyCap.maxConcurrent == 2)
+    #expect(concurrentOnlyCap.maxDaily == nil)
+    #expect(concurrentOnlyCap.timeLimitMinutes == 30)
+    #expect(concurrentOnlyCap.remainingDailyDispatches == nil)
+    #expect(!concurrentOnlyCap.isDailyLimitReached)
+    #expect(concurrentOnlyCap.dispatchBlocker == nil)
+    #expect(concurrentOnlyCap.canDispatch)
+  }
+
   // MARK: - Detach to regular session eligibility
 
   @Test func evaluatesDetachToRegularSessionEligibilityMatchingDesktop() throws {

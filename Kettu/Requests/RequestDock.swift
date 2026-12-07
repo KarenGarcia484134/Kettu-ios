@@ -36,6 +36,16 @@ struct RequestDock: View {
       case .plan(let tool):
         PlanDock(
           tool: tool, drafts: drafts, answerer: answerer, agentName: agentName, pager: { pager }, answered: $answered)
+      case .sshAccess(let entry):
+        SshAccessDock(
+          entry: entry, drafts: drafts, answerer: answerer, agentName: agentName, computer: computer,
+          trail: { trail }, answered: $answered)
+      case .sshExec(let entry):
+        SshExecDock(
+          entry: entry, drafts: drafts, answerer: answerer, trail: { trail }, answered: $answered)
+      case .sshRollout(let entry):
+        SshRolloutDock(
+          entry: entry, answerer: answerer, trail: { trail }, answered: $answered)
       case .mcpAsk, .publish, .report, .suggestion, .genui:
         own?(request) ?? AnyView(EmptyView())
       default:
@@ -95,7 +105,7 @@ struct RequestDock: View {
   /// A card that closes on its own when nobody answers, rather than denying.
   private var isSettings: Bool {
     switch request {
-    case .settings, .mcpChange, .botChange, .routineChange: true
+    case .settings, .mcpChange, .botChange, .botTargetAccess, .botSshAccess, .routineChange: true
     default: false
     }
   }
@@ -109,8 +119,64 @@ struct RequestDock: View {
       DockScroll { McpChangeDock(entry: entry, host: answerer.host) }
     case .botChange(let entry):
       DockScroll { BotChangeDock(entry: entry, host: answerer.host) }
+    case .botTargetAccess(let entry):
+      DockScroll {
+        VStack(alignment: .leading, spacing: 6) {
+          HStack {
+            Text(verbatim: entry.requestedProjectName ?? entry.hostName)
+              .font(Typography.scaled(14, .semibold, relativeTo: .callout))
+            Spacer()
+            BotGrantLevelPill(level: entry.requestedLevel, compact: true)
+          }
+          if !entry.reason.isEmpty {
+            Text(verbatim: entry.reason)
+              .font(Typography.scaled(13, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink2)
+          }
+        }
+        .padding(.vertical, 4)
+      }
+    case .botSshAccess(let entry):
+      DockScroll {
+        VStack(alignment: .leading, spacing: 6) {
+          HStack {
+            Text(verbatim: entry.alias.isEmpty ? entry.endpoint : entry.alias)
+              .font(Typography.scaled(14, .semibold, relativeTo: .callout))
+            if entry.production {
+              Text("Production")
+                .font(Typography.scaled(10.5, .bold, relativeTo: .caption2))
+                .foregroundStyle(Palette.danger)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Palette.dangerTint, in: Capsule())
+            }
+            Spacer()
+            BotSshLevelPill(level: entry.level)
+          }
+          Text(verbatim: entry.endpoint)
+            .font(Typography.mono(12, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+          if !entry.reason.isEmpty {
+            Text(verbatim: entry.reason)
+              .font(Typography.scaled(13, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink2)
+          }
+        }
+        .padding(.vertical, 4)
+      }
     case .routineChange(let entry):
       DockScroll { RoutineChangeDock(entry: entry, host: answerer.host) }
+    case .memory(let entry) where entry.layer == .global:
+      HStack {
+        Text("Global memory always asks")
+          .font(Typography.scaled(11, .medium, relativeTo: .caption2))
+          .foregroundStyle(Palette.ink3)
+          .padding(.horizontal, 7)
+          .padding(.vertical, 2.5)
+          .background(Palette.subtle, in: Capsule())
+        Spacer(minLength: 0)
+      }
+      .padding(.top, 2)
     default:
       EmptyView()
     }

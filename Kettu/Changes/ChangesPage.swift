@@ -305,7 +305,7 @@ struct ChangesPage: View {
       if status.pushesToDefault(.push) { pushingToDefault = true } else { model.move(.push) }
     case .publishBranch: publishing = true
     case .publishRepo:
-      repoName = (status.repo?.root as NSString?)?.lastPathComponent ?? ""
+      repoName = status.repo.map { SessionLocationInfo.lastPathComponent($0.root) } ?? ""
       publishingRepo = true
     case .createPr: creatingPullRequest = true
     case .openCompare: if let url = status.compareURL { openURL(url) }
@@ -843,7 +843,8 @@ private struct BranchTree: View {
   @ViewBuilder private func mark(_ dot: Dot) -> some View {
     switch dot {
     case .local:
-      Circle().fill(Palette.app).overlay(Circle().strokeBorder(Palette.control, lineWidth: 2)).frame(width: 13, height: 13)
+      Circle().fill(Palette.app).overlay(Circle().strokeBorder(Palette.control, lineWidth: 2)).frame(
+        width: 13, height: 13)
     case .pushed: Circle().fill(Palette.ink3).frame(width: 13, height: 13)
     case .gap: Circle().fill(Palette.faint).frame(width: 5, height: 5)
     case .base:

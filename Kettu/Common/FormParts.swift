@@ -413,7 +413,9 @@ struct TwoLineLabel: View {
 /// A row that stands in while its section reads from a computer or the account.
 struct FormLoadingRow: View {
   var body: some View {
-    ProgressView().frame(maxWidth: .infinity)
+    DotMatrix(phase: .chase, size: 18, tint: Palette.ink3)
+      .frame(maxWidth: .infinity)
+      .accessibilityLabel(Text("Loading"))
   }
 }
 

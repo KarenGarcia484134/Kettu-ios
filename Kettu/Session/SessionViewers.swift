@@ -321,6 +321,8 @@ struct OutlineScrubber: View {
   var pinned = false
   /// Extra trailing clearance to keep the scrubber separate from a trailing vertical bar.
   var trailingClearance: CGFloat = 0
+  /// 顶部悬浮条（如页内搜索栏）避让高度，避免右侧大纲条刻度及手势热区覆盖关闭按钮。
+  var topClearance: CGFloat = 0
   let time: (String) -> Double?
   @Binding var held: Bool
   /// Shows a message as the thumb passes it.
@@ -350,7 +352,11 @@ struct OutlineScrubber: View {
     GeometryReader { geometry in
       let width = GeometrySafety.nonNegativeFinite(geometry.size.width)
       let height = GeometrySafety.nonNegativeFinite(geometry.size.height)
-      let bar = ThreadOutlineBarLayout(height: Double(height), count: rows.count)
+      let bar = ThreadOutlineBarLayout(
+        height: Double(height),
+        count: rows.count,
+        topClearance: Double(topClearance)
+      )
       // Read only while shown, so a scroll redraws nothing while the bar is away.
       let resolved = visible ? track.position() : nil
       let fallbackY = bar.y(forIndex: max(0, rows.count - 1))

@@ -1,10 +1,21 @@
 import SwiftUI
 import UIKit
 
-/// The app's icon: the fox-orange Kettu, or one of the brand's five plain versions. The bots' colors
-/// are not offered; they belong to the bots.
+/// The app's icon: the default fox-orange Kettu, five plain versions, and nine origami variants.
 enum AppIconChoice: String, CaseIterable, Identifiable {
   case kettu, ink, paper, orangeFlat, inkSheets, paperSheets
+  case origamiKettu, origamiWarm, origamiOrange, origamiInk, origamiPaper, origamiNight
+  case origamiSage, origamiIndigo, origamiRose
+
+  static let classicCases: [AppIconChoice] = [
+    .kettu, .ink, .paper, .orangeFlat, .inkSheets, .paperSheets,
+  ]
+
+  static let origamiCases: [AppIconChoice] = [
+    .origamiKettu, .origamiWarm, .origamiOrange,
+    .origamiInk, .origamiPaper, .origamiNight,
+    .origamiSage, .origamiIndigo, .origamiRose,
+  ]
 
   var id: String { rawValue }
 
@@ -22,17 +33,35 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     case .orangeFlat: "AppIcon-OrangeFlat"
     case .inkSheets: "AppIcon-InkSheets"
     case .paperSheets: "AppIcon-PaperSheets"
+    case .origamiKettu: "AppIcon-OrigamiKettu"
+    case .origamiWarm: "AppIcon-OrigamiWarm"
+    case .origamiOrange: "AppIcon-OrigamiOrange"
+    case .origamiInk: "AppIcon-OrigamiInk"
+    case .origamiPaper: "AppIcon-OrigamiPaper"
+    case .origamiNight: "AppIcon-OrigamiNight"
+    case .origamiSage: "AppIcon-OrigamiSage"
+    case .origamiIndigo: "AppIcon-OrigamiIndigo"
+    case .origamiRose: "AppIcon-OrigamiRose"
     }
   }
 
   var name: String {
     switch self {
     case .kettu: "Kettu"
-    case .ink: "Ink"
-    case .paper: "Paper"
-    case .orangeFlat: "Orange Flat"
-    case .inkSheets: "Ink Sheets"
-    case .paperSheets: "Paper Sheets"
+    case .ink: String(localized: "Ink")
+    case .paper: String(localized: "Paper")
+    case .orangeFlat: String(localized: "Orange Flat")
+    case .inkSheets: String(localized: "Ink Sheets")
+    case .paperSheets: String(localized: "Paper Sheets")
+    case .origamiKettu: String(localized: "Origami Kettu")
+    case .origamiWarm: String(localized: "Origami Warm")
+    case .origamiOrange: String(localized: "Origami Orange")
+    case .origamiInk: String(localized: "Origami Ink")
+    case .origamiPaper: String(localized: "Origami Paper")
+    case .origamiNight: String(localized: "Origami Night")
+    case .origamiSage: String(localized: "Origami Sage")
+    case .origamiIndigo: String(localized: "Origami Indigo")
+    case .origamiRose: String(localized: "Origami Rose")
     }
   }
 
@@ -45,12 +74,21 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     case .orangeFlat: Image(.appIconPreviewOrangeFlat)
     case .inkSheets: Image(.appIconPreviewInkSheets)
     case .paperSheets: Image(.appIconPreviewPaperSheets)
+    case .origamiKettu: Image(.appIconPreviewOrigamiKettu)
+    case .origamiWarm: Image(.appIconPreviewOrigamiWarm)
+    case .origamiOrange: Image(.appIconPreviewOrigamiOrange)
+    case .origamiInk: Image(.appIconPreviewOrigamiInk)
+    case .origamiPaper: Image(.appIconPreviewOrigamiPaper)
+    case .origamiNight: Image(.appIconPreviewOrigamiNight)
+    case .origamiSage: Image(.appIconPreviewOrigamiSage)
+    case .origamiIndigo: Image(.appIconPreviewOrigamiIndigo)
+    case .origamiRose: Image(.appIconPreviewOrigamiRose)
     }
   }
 }
 
-/// Picks the app's icon from the six as tiles, the chosen one ringed and checked. iOS confirms each
-/// change with a notice of its own.
+/// Picks the app's icon across the Classic and Origami sets, the chosen one ringed and checked.
+/// iOS confirms each change with a notice of its own.
 struct AppIconView: View {
   @State private var choice = AppIconChoice.current
   @State private var failure: String?
@@ -58,13 +96,17 @@ struct AppIconView: View {
   var body: some View {
     Form {
       Section {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 20) {
-          ForEach(AppIconChoice.allCases) { cell($0) }
-        }
-        .formRowInsets(EdgeInsets(top: 22, leading: 12, bottom: 18, trailing: 12))
+        grid(AppIconChoice.classicCases)
+      } header: {
+        Text("Classic")
+      }
+      Section {
+        grid(AppIconChoice.origamiCases)
+      } header: {
+        Text("Origami")
       } footer: {
         FormFootnoteMark {
-          Text("Kettu follows the Home Screen's dark and tinted icon styles. The five plain ones stay as they are.")
+          Text("Kettu follows the Home Screen's dark and tinted icon styles. The plain and origami ones stay as they are.")
           Text(
             "It changes on the Home Screen, in the App Switcher and on notifications at once. iOS shows a short notice."
           )
@@ -80,6 +122,13 @@ struct AppIconView: View {
     } message: {
       Text(failure ?? "")
     }
+  }
+
+  private func grid(_ items: [AppIconChoice]) -> some View {
+    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 20) {
+      ForEach(items) { cell($0) }
+    }
+    .formRowInsets(EdgeInsets(top: 22, leading: 12, bottom: 18, trailing: 12))
   }
 
   private func cell(_ item: AppIconChoice) -> some View {

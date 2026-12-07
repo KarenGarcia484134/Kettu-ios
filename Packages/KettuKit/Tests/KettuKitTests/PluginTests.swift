@@ -229,6 +229,75 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
       id: "issue", patterns: ["not a pattern", "https://linear.app/{team}/issue/{key}"], icon: nil)
     #expect(decl.matches(URL(string: "https://linear.app/eng/issue/ENG-1")!))
   }
+
+  @Test func readsBotChannelsNoticeChannelsToolAgentsAndPluginStates() throws {
+    var v2Contents = contents.objectValue ?? [:]
+    v2Contents["category"] = "connectors"
+    v2Contents["tags"] = ["im", "bots"]
+    v2Contents["runtimeTier"] = "tier2"
+    v2Contents["actions"] = [
+      ["id": "search-issues", "title": ["en": "Search issues", "zh-CN": "搜索任务"], "icon": "search"]
+    ]
+    v2Contents["channels"] = [
+      ["id": "feishu-dm", "title": ["en": "Feishu DM", "zh-CN": "飞书私信"], "icon": "message"]
+    ]
+    v2Contents["botChannels"] = [
+      [
+        "id": "feishu",
+        "title": ["en": "Feishu", "zh-CN": "飞书"],
+        "shortLabel": "FS",
+        "description": ["en": "Connect Feishu bots", "zh-CN": "接入飞书机器人"],
+        "capabilities": ["direct": true, "group": true, "pairing": true],
+      ]
+    ]
+    v2Contents["settings"] = [
+      ["key": "appId", "type": "string", "title": "App ID", "required": true],
+      ["key": "appSecret", "type": "secret", "title": "App Secret", "required": true],
+    ]
+    let needsSetup: InstalledKettuPlugin = try installed(extra: [
+      "contents": .object(v2Contents),
+      "values": ["appId": "cli_123"],
+      "secretsSet": [],
+      "channelKinds": ["feishu-dm": ["turnEnded", "permission"]],
+      "toolAgents": ["claude-code"],
+      "skipped": [["name": "changelog", "from": "kettu"]],
+      "status": "Connecting",
+    ]).decode()
+    #expect(needsSetup.resolvedCategory == "connectors" && needsSetup.resolvedRuntimeTier == "tier2")
+    #expect(needsSetup.declaredBotChannels.count == 1)
+    #expect(needsSetup.declaredBotChannels.first?.shownTitle(locale: "zh-CN") == "飞书")
+    #expect(needsSetup.declaredBotChannels.first?.shortLabel == "FS")
+    #expect(needsSetup.declaredBotChannels.first?.capabilities?.direct == true)
+    #expect(needsSetup.contents.channels.first?.shownTitle(locale: "zh-CN") == "飞书私信")
+    #expect(needsSetup.contents.actions.first?.shownTitle(locale: "zh-CN") == "搜索任务")
+    #expect(needsSetup.channelKinds?["feishu-dm"] == ["turnEnded", "permission"])
+    #expect(needsSetup.toolAgents == .some(["claude-code"]))
+    #expect(needsSetup.skipped?.first?.name == "changelog")
+    #expect(needsSetup.missingRequiredSettings.map(\.key) == ["appSecret"])
+    #expect(needsSetup.state == .needsSetup)
+
+    let ready: InstalledKettuPlugin = try installed(extra: [
+      "contents": .object(v2Contents),
+      "values": ["appId": "cli_123"],
+      "secretsSet": ["appSecret"],
+    ]).decode()
+    #expect(ready.state == .ready)
+
+    let failed: InstalledKettuPlugin = try installed(extra: [
+      "contents": .object(v2Contents),
+      "values": ["appId": "cli_123"],
+      "secretsSet": ["appSecret"],
+      "scriptState": "crashed",
+    ]).decode()
+    #expect(failed.state == .error)
+
+    let off: InstalledKettuPlugin = try installed(extra: ["enabled": false]).decode()
+    #expect(off.state == .off)
+
+    #expect(PluginPermission("bots.bridge").kind == .botsBridge && PluginPermission("bots.bridge").risk == .high)
+    #expect(PluginPermission("network.custom").kind == .networkCustom && PluginPermission("network.custom").risk == .high)
+    #expect(PluginPermission("kettu.connector").kind == .kettuConnector && PluginPermission("kettu.connector").risk == .high)
+  }
 }
 
 @Suite struct PluginThreadShapes {
@@ -390,6 +459,26 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(asked[8].params == ["pluginId": "p0123456789ab", "key": "token", "value": nil])
     #expect(asked[9].params == [:] && asked[10].params == ["pluginId": "p0123456789ab"])
     #expect(asked[12].params == ["pluginId": "p0123456789ab", "source": "issues", "query": "login"])
+  }
+
+  @Test func sendsChannelKindsToolAgentsAndReloadRequests() async throws {
+    let channel = PluginChannel([
+      "plugins.setChannelKinds": installed(extra: ["channelKinds": ["feishu-dm": ["turnEnded"]]]),
+      "plugins.setToolAgents": installed(extra: ["toolAgents": ["claude-code"]]),
+      "plugins.reload": installed(),
+    ])
+    let client = HostClient(channel: channel)
+    let updatedChannel = try await client.setPluginChannelKinds(
+      id: "p0123456789ab", channel: "feishu-dm", kinds: [PluginNoticeKind.turnEnded.rawValue])
+    #expect(updatedChannel.channelKinds?["feishu-dm"] == ["turnEnded"])
+    let updatedAgents = try await client.setPluginToolAgents(id: "p0123456789ab", agents: .some(["claude-code"]))
+    #expect(updatedAgents.toolAgents == .some(["claude-code"]))
+    _ = try await client.reloadPlugin(id: "p0123456789ab")
+    let asked = channel.requests
+    #expect(asked.map(\.method) == ["plugins.setChannelKinds", "plugins.setToolAgents", "plugins.reload"])
+    #expect(asked[0].params == ["pluginId": "p0123456789ab", "channel": "feishu-dm", "kinds": ["turnEnded"]])
+    #expect(asked[1].params == ["pluginId": "p0123456789ab", "agents": ["claude-code"]])
+    #expect(asked[2].params == ["pluginId": "p0123456789ab"])
   }
 
   @Test func saysSoWhenTheHostIsBeforePlugins() async throws {

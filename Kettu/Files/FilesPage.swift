@@ -100,6 +100,8 @@ struct FilesPage: View {
       Toggle(isOn: $model.showHidden) {
         Label("Show hidden files", image: .eye)
       }
+      // 恢复系统菜单原生的勾选样式，避免继承根视图 `.toggleStyle(.soft)` 导致拆分与禁用。
+      .toggleStyle(.automatic)
       Button {
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { model.collapseAll() }
       } label: {

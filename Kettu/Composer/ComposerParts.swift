@@ -4,36 +4,54 @@ import SwiftUI
 struct LimitGauge: View {
   let window: CardWindow
   var compactOnly = false
+  /// 可选显式指定展示模式；默认跟随全局 `PlanLimitDisplayMode` 设置。
+  var displayMode: PlanLimitDisplayMode?
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var storedDisplayMode = PlanLimitDisplayMode.used
+
+  private var resolvedDisplayMode: PlanLimitDisplayMode {
+    displayMode ?? storedDisplayMode
+  }
 
   var body: some View {
     let full = window.limit.barName
     let short = window.limit.lengthName
+    let presentation = ComposerLimitGaugePresentation(window: window, mode: resolvedDisplayMode)
     HStack(spacing: 5) {
-      LimitRing(window: window, size: 15, width: 2.3)
+      LimitRing(window: window, size: 15, width: 2.3, showRemaining: presentation.showRemaining)
       if compactOnly {
-        percentText.fixedSize()
+        percentText(presentation.formattedPercent).fixedSize()
       } else {
         ViewThatFits(in: .horizontal) {
-          label(short)
-          percentText.fixedSize()
-          percentText
+          label(short, percent: presentation.formattedPercent)
+          percentText(presentation.formattedPercent).fixedSize()
+          percentText(presentation.formattedPercent)
         }
       }
     }
     .frame(minHeight: 34)
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text("\(full) limit, \(window.percent)% used"))
+    .accessibilityLabel(accessibilityLabel(full: full, presentation: presentation))
   }
 
-  private func label(_ name: String) -> some View {
-    Text("\(Text(verbatim: name).foregroundStyle(.tertiary)) \(Text(verbatim: "\(window.percent)%"))")
+  private func label(_ name: String, percent: String) -> some View {
+    Text("\(Text(verbatim: name).foregroundStyle(.tertiary)) \(Text(verbatim: percent))")
       .monospacedDigit()
       .fixedSize()
   }
 
-  private var percentText: some View {
-    Text(verbatim: "\(window.percent)%").monospacedDigit().lineLimit(1)
+  private func percentText(_ percent: String) -> some View {
+    Text(verbatim: percent).monospacedDigit().lineLimit(1)
+  }
+
+  /// 生成与当前已用/剩余模式一致的旁白无障碍文案。
+  private func accessibilityLabel(full: String, presentation: ComposerLimitGaugePresentation) -> Text {
+    switch presentation.mode {
+    case .used:
+      Text("\(full) limit, \(presentation.shownPercent)% used")
+    case .left:
+      Text("\(full) limit, \(presentation.shownPercent)% left")
+    }
   }
 }
 
@@ -96,20 +114,22 @@ struct OnlineMark: View {
   }
 }
 
-/// A line that sits on the composer's upper edge like a tab: a queued message, who takes over next.
+/// 悬浮在输入框托盘上方的提示条卡片（如等待回答、限额切换提示、离线待发消息），
+/// 采用四周连续圆角并与下方输入托盘保持 8pt 间距，避免与托盘 30pt 液态玻璃圆角冲突。
 struct ComposerTab<Content: View>: View {
   @ViewBuilder var content: Content
-  private let shape = UnevenRoundedRectangle(topLeadingRadius: 15, topTrailingRadius: 15, style: .continuous)
+  private let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
 
   var body: some View {
     HStack(spacing: 7) { content }
       .font(.system(size: 13))
       .padding(.leading, 12)
-      .padding(.trailing, 6)
-      .frame(minHeight: 36)
-      .background(Palette.card, in: shape)
-      .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
+      .padding(.trailing, 8)
+      .padding(.vertical, 4)
+      .frame(minHeight: 38)
+      .raised(.card, in: shape)
       .padding(.horizontal, 12)
+      .padding(.bottom, 8)
   }
 }
 

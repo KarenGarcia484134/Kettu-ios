@@ -680,9 +680,16 @@ struct BotQuickDispatchSheet: View {
 
         BotChipFlow(spacing: 6) {
           BotMiniTag(capInfo.webAllowed ? "Web access on" : "Web access off")
-          BotMiniTag(verbatim: String(localized: "Max \(capInfo.maxConcurrent) concurrent"))
-          BotMiniTag(verbatim: String(localized: "\(capInfo.todayCount)/\(capInfo.maxDaily) today"))
-          BotMiniTag(verbatim: String(localized: "\(capInfo.timeLimitMinutes)m limit"))
+          // 仅当用户主动设置了可选防跑飞限额时才展示对应标签
+          if let maxConcurrent = capInfo.maxConcurrent {
+            BotMiniTag(verbatim: String(localized: "Max \(maxConcurrent) concurrent"))
+          }
+          if let maxDaily = capInfo.maxDaily {
+            BotMiniTag(verbatim: String(localized: "\(capInfo.todayCount)/\(maxDaily) today"))
+          }
+          if let timeLimitMinutes = capInfo.timeLimitMinutes {
+            BotMiniTag(verbatim: String(localized: "\(timeLimitMinutes)m limit"))
+          }
         }
 
         Text("Approvals always stay inside Kettu.")

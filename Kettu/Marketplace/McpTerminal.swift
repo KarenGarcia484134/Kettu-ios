@@ -270,7 +270,7 @@ struct McpSheetFoot: View {
         Button(action: onConfirm) {
           ZStack {
             confirm.opacity(busy ? 0 : 1)
-            if busy { ProgressView() }
+            if busy { DotMatrix(phase: .chase, size: 16, tint: Palette.primaryInk) }
           }
           .frame(maxWidth: .infinity)
         }
@@ -325,7 +325,7 @@ struct McpTerminalOnSheet: View {
       ScrollView {
         VStack(spacing: 0) {
           if let error { SheetError(text: error) }
-          if plan == nil && error == nil { ProgressView().padding(.vertical, 40) }
+          if plan == nil && error == nil { DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).padding(.vertical, 40) }
           if let plan { content(plan) }
         }
         .padding(.bottom, 24)
@@ -563,7 +563,7 @@ struct McpTerminalOffSheet: View {
       ScrollView {
         VStack(spacing: 0) {
           if let error { SheetError(text: error) }
-          if plan == nil && error == nil { ProgressView().padding(.vertical, 40) }
+          if plan == nil && error == nil { DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).padding(.vertical, 40) }
           if let plan {
             if !plan.back.isEmpty {
               SheetGroupTitle(title: Text("\(name)’s own entries come back"), count: plan.back.count)
@@ -662,7 +662,7 @@ struct McpTerminalDriftSheet: View {
       ScrollView {
         VStack(spacing: 10) {
           if let error { SheetError(text: error) }
-          if drifts == nil && error == nil { ProgressView().padding(.vertical, 40) }
+          if drifts == nil && error == nil { DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).padding(.vertical, 40) }
           ForEach(drifts ?? []) { drift in entry(drift) }
         }
         .padding(.bottom, 24)
@@ -775,7 +775,9 @@ struct McpTerminalRestoreSheet: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
           if let error { SheetError(text: error) }
-          if backups == nil && error == nil { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40) }
+          if backups == nil && error == nil {
+            DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).frame(maxWidth: .infinity).padding(.vertical, 40)
+          }
           if let backups {
             McpSheetGroup {
               ForEach(backups) { backup in
@@ -795,7 +797,11 @@ struct McpTerminalRestoreSheet: View {
                   Button {
                     Task { await restore(backup) }
                   } label: {
-                    if working == backup.id { ProgressView() } else { Text("Restore") }
+                    if working == backup.id {
+                      DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
+                    } else {
+                      Text("Restore")
+                    }
                   }
                   .buttonStyle(.secondary(.small))
                   .disabled(working != nil)

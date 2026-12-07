@@ -109,7 +109,8 @@
           "effort": .null,
           "targets": params["targets"] ?? [],
           "scope": params["scope"] ?? ["level": "edit", "web": true],
-          "limits": ["maxConcurrent": 3, "maxDaily": 40, "timeLimitMinutes": 60, "maxUnattendedRounds": 10],
+          "limits": params["limits"]
+            ?? ["maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null, "maxUnattendedRounds": .null],
           "paused": false,
           "mainSessionId": .null,
           "createdAt": .double(now),
@@ -465,7 +466,7 @@
             ["hostId": .null, "projectPath": "/Users/me/Dev/habits-plugins", "projectName": "habits-plugins"],
           ],
           "scope": ["level": "run", "web": true],
-          "limits": ["maxConcurrent": 3, "maxDaily": 40, "timeLimitMinutes": 60, "maxUnattendedRounds": 10],
+          "limits": ["maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null, "maxUnattendedRounds": .null],
           "channels": [
             "plugin:telegram-bot:telegram": ["enabled": true, "replyMode": "summary"],
             "plugin:feishu-bot:feishu": ["enabled": true, "replyMode": "full"],
@@ -487,7 +488,7 @@
             ["hostId": .null, "projectPath": "/Users/me/Dev/habits-ios", "projectName": "habits-ios"],
           ],
           "scope": ["level": "read", "web": false],
-          "limits": ["maxConcurrent": 2, "maxDaily": 30, "timeLimitMinutes": 30, "maxUnattendedRounds": 6],
+          "limits": ["maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null, "maxUnattendedRounds": .null],
           "channels": [
             "plugin:github-bot:github": [
               "enabled": true, "replyMode": "review_first", "scope": ["acme/habit-tracker", "acme/habits-ios"],
@@ -509,7 +510,7 @@
             ["hostId": "host-build-linux", "projectPath": "/srv/dev/relay-node", "projectName": "relay-node"],
           ],
           "scope": ["level": "edit", "web": true],
-          "limits": ["maxConcurrent": 2, "maxDaily": 20, "timeLimitMinutes": 45, "maxUnattendedRounds": 8],
+          "limits": ["maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null, "maxUnattendedRounds": .null],
           "paused": false, "mainSessionId": .null,
           "createdAt": .double(now - 50_000_000), "updatedAt": .double(now - 10_800_000),
           "roleMarkdown": "# CI On-Call\n\nTriage nightly test flakes and propose minimal fixes.",

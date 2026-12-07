@@ -71,6 +71,8 @@ public struct SessionView: Codable, Hashable, Sendable {
   /// The commands and monitors the agent left running and those that ended since, oldest first;
   /// nil for an agent that reports none.
   public var background: [BackgroundTask]?
+  /// 临时态：主回复已收尾，会话仅在空闲等待后台任务、子代理或定时器（旧主机为 nil）。
+  public var waitingBackground: Bool?
   /// Set while the session holds the computer, with the app it last used.
   public var computer: ComputerUse?
   /// How fast the model writes, for an agent whose stream times its requests; hosts before 0.1.3
@@ -90,12 +92,30 @@ public struct SessionView: Codable, Hashable, Sendable {
   public var mcpChanged: [String]?
   /// Ephemeral prompt cache hit drop observed after the latest completed turn; nil when none occurred.
   public var cacheDrop: PromptCacheDrop?
+  /// Ephemeral next-message guess from the agent after a completed turn; nil once the next turn
+  /// starts or from hosts that do not send suggestions.
+  public var suggestion: String?
   /// Set while an edit from a message holds set-aside turns until the next send or Put back;
   /// nil otherwise and from older hosts.
   public var rewound: RewoundView?
   /// True when the agent reported this conversation cannot be cut (for example legacy Codex
   /// threads); nil otherwise and from older hosts.
   public var noRewind: Bool?
+
+  /// 会话当前处于后台任务空闲等待态（底层 prompt 未关，但主回复已暂停）。
+  public var isWaitingBackground: Bool { status == .running && waitingBackground == true }
+
+  /// 主回合正在活跃执行或等待审批（排除空闲等待后台任务的 `waitingBackground` 态，与桌面端一致）。
+  public var isActivelyRunning: Bool {
+    (status == .running && waitingBackground != true) || status == .awaitingPermission
+  }
+
+  /// 供回合渲染使用的运行状态，用于控制中途 `turn_end` 是否允许提前展示收尾块。
+  public var turnRunState: TurnRunState {
+    if isActivelyRunning { return .running }
+    if isWaitingBackground { return .waitingBackground }
+    return .idle
+  }
 }
 
 /// A command or monitor an agent runs beside its turn.
@@ -572,16 +592,35 @@ extension [ConfigOption] {
 
   /// The options with what was picked and the agent has not answered yet. While a model is picked,
   /// the level is the one that model offered when last seen, since levels differ by model.
-  public func showing(picks: [String: ConfigValue], levels: [String: ConfigOption]) -> [ConfigOption] {
+  public func showing(
+    picks: [String: ConfigValue], levels: [String: ConfigOption], noLevels: [String] = []
+  ) -> [ConfigOption] {
     let model = first { $0.category == .model && !$0.isBoolean }
     var picked: String?
     if let model, case .string(let value)? = picks[model.id], model.takes(.string(value)) { picked = value }
-    return map { option in
+    let activeModel = picked ?? model?.stringValue
+    let hidesLevel = activeModel.map { noLevels.contains($0) } == true
+    let hasLevel = contains { $0.category == .thoughtLevel }
+    let addedLevel = !hasLevel && !hidesLevel ? activeModel.flatMap { levels[$0] } : nil
+
+    var resolved: [ConfigOption] = compactMap { option in
       var option = option
-      if option.category == .thoughtLevel, let picked, let level = levels[picked] { option = level }
+      if option.category == .thoughtLevel {
+        // 目标模型已知不提供思考等级时隐藏该选项，避免回退显示默认模型的思考等级。
+        if hidesLevel { return nil }
+        if let activeModel, let level = levels[activeModel] { option = level }
+      }
       if let pick = picks[option.id], option.takes(pick) { option.value = pick }
       return option
     }
+
+    if var extra = addedLevel {
+      // 默认模型无思考等级但切换到的目标模型已知支持时，补回对应思考等级选项。
+      if let pick = picks[extra.id], extra.takes(pick) { extra.value = pick }
+      let insertAt = (resolved.firstIndex { $0.category == .model }).map { $0 + 1 } ?? resolved.endIndex
+      resolved.insert(extra, at: insertAt)
+    }
+    return resolved
   }
 
   /// What `sessions.create` starts a session with: each option New session shows, at the value

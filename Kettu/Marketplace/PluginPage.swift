@@ -17,13 +17,14 @@ extension InstalledKettuPlugin {
     }
   }
 
-  /// What its script is doing, in words.
+  /// What its script or plugin state is doing, in words.
   @MainActor var stateText: Text {
     if !enabled { return Text("Off") }
-    if contents.script == nil { return Text("Every agent") }
+    if !missingRequiredSettings.isEmpty { return Text("Needs setup") }
+    if contents.script == nil { return Text("Ready · Every agent") }
     switch scriptState {
     case "active": return Text("Script running")
-    case "disabled": return Text("Script stopped after crashing")
+    case "disabled", "crashed", "error": return Text("Script stopped after crashing")
     default: return Text("Script idle")
     }
   }
@@ -214,6 +215,27 @@ struct PluginOriginSection: View {
 
 // MARK: An installed plugin's own page
 
+/// 从外部入口（如路由深链）直达某台电脑上单个插件的单一家园页面。
+struct PluginRouteView: View {
+  let host: HostModel
+  let pluginId: String
+  @State private var model: MarketplaceModel
+
+  init(host: HostModel, pluginId: String) {
+    self.host = host
+    self.pluginId = pluginId
+    _model = State(initialValue: MarketplaceModel(host: host))
+  }
+
+  var body: some View {
+    KettuPluginPage(model: model, pluginId: pluginId)
+      .task(id: host.state.isConnected) {
+        guard host.state.isConnected else { return }
+        await model.open()
+      }
+  }
+}
+
 struct KettuPluginPage: View {
   let model: MarketplaceModel
   let pluginId: String
@@ -274,7 +296,8 @@ struct KettuPluginPage: View {
     let locale = WorkflowLocale.code
     Section {
       MarketHeadCard(
-        art: .kettuPlugin(name: contents.name, icon: contents.icon), title: model.pluginName(plugin),
+        art: .kettuPlugin(name: contents.name, title: model.pluginName(plugin), icon: contents.icon),
+        title: model.pluginName(plugin),
         kind: MarketKind(text: String(localized: "Plugin"), icon: .puzzle),
         line: contents.shownDescription(locale: locale)
       ) {
@@ -285,20 +308,7 @@ struct KettuPluginPage: View {
         MarketFactGrid(facts: PluginFacts.of(plugin))
       }
     }
-    PluginHeldBanner(plugin: plugin, sheet: $sheet)
-    if plugin.development, case .local(let path) = plugin.source {
-      Section {
-        MarketNote(
-          text: Text("Added from \(InstalledList.homeShort(path)). Changes show after it reloads on the computer."))
-      }
-    }
-    PluginItemsSection(rows: PluginItemRow.rows(of: contents))
-    PluginRunsSection(contents: contents)
-    if !contents.warnings.isEmpty {
-      Section {
-        MarketNote(text: Text("Left out: \(contents.warnings.prefix(3).joined(separator: "; "))"))
-      }
-    }
+    PluginHomeSections(model: model, plugin: plugin, sheet: $sheet, uninstalling: $uninstalling)
     PluginSide(plugin: plugin, publisher: plugin.publisher(model: model))
   }
 }

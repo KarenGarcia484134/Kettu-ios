@@ -1,10 +1,13 @@
 import KettuKit
 import SwiftUI
 
-/// Which page of the Kettu Marketplace's directory: of one kind, matching a query, or all of it.
+/// 云端发现目录的分页查询作用域，支持按品类、关键词、场景分类、发布者与排序筛选。
 struct CommunityScope: Hashable {
   var kind: String?
   var query: String?
+  var category: String?
+  var publisher: String?
+  var sort: MarketDirectorySort = .popular
 }
 
 /// The directory's pages read so far for one scope.
@@ -53,10 +56,26 @@ enum BundleStep {
 /// directory paged by kind, installing and updating what it lists, the bundles of MCP servers,
 /// and what the account published.
 extension MarketplaceModel {
-  /// The scope a tab shows: its kind, and the search when one is typed.
+  /// 根据当前 Discover 筛选胶囊、搜索词、分类、发布者与排序组装云端目录请求作用域。
+  func communityScope() -> CommunityScope {
+    let text = query.trimmingCharacters(in: .whitespaces)
+    return CommunityScope(
+      kind: discoverFilter.communityKind,
+      query: text.isEmpty ? nil : String(text.prefix(100)),
+      category: discoverCategory,
+      publisher: discoverPublisher,
+      sort: discoverSort)
+  }
+
+  /// 兼容旧签名的目录作用域构造方法。
   func communityScope(_ tab: MarketTab) -> CommunityScope {
-    let query = self.query.trimmingCharacters(in: .whitespaces)
-    return CommunityScope(kind: tab.communityKind, query: query.isEmpty ? nil : String(query.prefix(100)))
+    let text = query.trimmingCharacters(in: .whitespaces)
+    return CommunityScope(
+      kind: tab.communityKind,
+      query: text.isEmpty ? nil : String(text.prefix(100)),
+      category: discoverCategory,
+      publisher: discoverPublisher,
+      sort: discoverSort)
   }
 
   /// Reads the first page of a scope once.
@@ -64,7 +83,9 @@ extension MarketplaceModel {
     if !refresh, let pages = communityPages[scope], pages.read || pages.loading { return }
     communityPages[scope, default: CommunityPages()].loading = true
     do {
-      let page = try await host.client.marketCommunity(query: scope.query, kind: scope.kind, refresh: refresh)
+      let page = try await host.client.marketCommunity(
+        query: scope.query, kind: scope.kind, category: scope.category, publisher: scope.publisher,
+        sort: scope.sort, refresh: refresh)
       communityPages[scope] = CommunityPages(
         signedIn: page.signedIn, items: page.items, yours: page.yours, next: page.next, read: true, error: page.error)
     } catch {
@@ -79,7 +100,9 @@ extension MarketplaceModel {
     pages.moreError = nil
     communityPages[scope] = pages
     do {
-      let page = try await host.client.marketCommunity(query: scope.query, kind: scope.kind, cursor: cursor)
+      let page = try await host.client.marketCommunity(
+        query: scope.query, kind: scope.kind, category: scope.category, publisher: scope.publisher,
+        sort: scope.sort, cursor: cursor)
       let seen = Set(pages.items.map(\.id))
       pages.items += page.items.filter { !seen.contains($0.id) }
       pages.next = page.next
@@ -127,7 +150,15 @@ extension MarketplaceModel {
   // MARK: What this computer has of a listing
 
   func keptCommunitySkill(_ listingId: String) -> MarketSkill? { keptSkill(CommunityIds.kept(listingId)) }
-  func keptCommunityServer(_ listingId: String) -> MarketServer? { keptServer(CommunityIds.kept(listingId)) }
+
+  /// 查找社区 MCP 条目对应的已装服务器（优先按 `kettu:<id>` 精确匹配，其次按已读取的 spec 同源指纹匹配）。
+  func keptCommunityServer(_ listingId: String) -> MarketServer? {
+    if let exact = keptServer(CommunityIds.kept(listingId)) { return exact }
+    if case .read(.listed(_, let server?, _))? = listings[listingId] {
+      return keptServer(matching: server)
+    }
+    return nil
+  }
 
   /// The workflow the library has of a listing.
   func listingWorkflow(_ listingId: String) -> WorkflowEntry? {
@@ -200,18 +231,25 @@ extension MarketplaceModel {
     }
   }
 
-  /// Writes a workflow listing into the library, where its approval waits.
+  /// 将社区 Workflow 安装到宿主库，支持一步安装并批准（兼容旧宿主回退）。
   @discardableResult
-  func addCommunityWorkflow(_ listingId: String, name: String, update: Bool = false) async -> WorkflowEntry? {
+  func addCommunityWorkflow(
+    _ listingId: String, name: String, update: Bool = false, approve: Bool = false
+  ) async -> WorkflowEntry? {
     let key = "community:\(listingId)"
     guard !busy.contains(key) else { return nil }
     busy.insert(key)
     defer { busy.remove(key) }
     do {
-      let entry = try await host.client.addCommunityWorkflow(listingId)
+      let entry = try await host.client.addCommunityWorkflow(listingId, approve: approve ? true : nil)
       WorkflowLibrary.of(host).keep(entry)
       await loadCommunityInstalled(refresh: true)
-      if update, case .community(_, let version, _, _)? = entry.origin {
+      if entry.usable {
+        show(
+          update
+            ? String(localized: "\(entry.shownName) updated and ready to use.")
+            : String(localized: "Added \(entry.shownName). Ready to start tasks."))
+      } else if update, case .community(_, let version, _, _)? = entry.origin {
         show(String(localized: "\(entry.shownName) updated to \(version). Approve the new version to use it."))
       } else {
         show(String(localized: "Added \(entry.shownName). Approve it to start tasks with it."))
@@ -340,12 +378,12 @@ extension MarketplaceModel {
 
   // MARK: Published
 
-  /// The computer's account, then what it published; the Published tab goes with the account.
+  /// 读取宿主 Kettu 账号及已发布列表；未登录时始终保留 Published 空间入口并展示登录引导卡。
   func loadAccount() async {
+    defer { accountLoaded = true }
     guard let read = try? await host.client.marketAccount() else {
       account = nil
       published = nil
-      if tab == .published { tab = .all }
       return
     }
     account = read

@@ -1811,6 +1811,49 @@
           }
         }
       }
+    },
+    "Allows": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许项"
+          }
+        }
+      }
+    },
+    "Answer permission": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "处理权限请求"
+          }
+        }
+      }
+    },
+    "Answer question": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回答提问"
+          }
+        }
+      }
+    },
+    "Option": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选项"
+          }
+        }
+      }
+    },
+    "%lld": {
+      "shouldTranslate": false
     }
   },
   "version": "1.0"

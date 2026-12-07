@@ -793,3 +793,31 @@ private func userPrompt(_ id: String, text: String = "Follow up") -> QueuedPromp
     #expect(placed.horizontalInset.isFinite)
   }
 }
+
+@Suite struct ComposerWaitingBackgroundControlsTests {
+  @Test func presentsIdleSendControlsWhileWaitingOnBackgroundWork() {
+    let emptyWaiting = ComposerControlsState.resolve(
+      ComposerControlsInput(
+        status: .running,
+        waitingBackground: true,
+        hasDraftContent: false,
+        canSendDraft: false
+      )
+    )
+    #expect(emptyWaiting.primary == .sendDraft(enabled: false))
+    #expect(!emptyWaiting.primaryEnabled)
+    #expect(!emptyWaiting.showsSeparateStop)
+
+    let draftWaiting = ComposerControlsState.resolve(
+      ComposerControlsInput(
+        status: .running,
+        waitingBackground: true,
+        hasDraftContent: true,
+        canSendDraft: true
+      )
+    )
+    #expect(draftWaiting.primary == .sendDraft(enabled: true))
+    #expect(draftWaiting.primaryEnabled)
+    #expect(!draftWaiting.showsSeparateStop)
+  }
+}

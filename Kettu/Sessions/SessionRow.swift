@@ -236,18 +236,24 @@ struct SessionLinkRow: View {
     HomeSessionRow(host: host, summary: summary) {
       SessionRow(host: host, summary: summary, subagents: host.subagents(of: summary.id))
     }
+    .dustAnchor(key: DustKey.session(hostId: host.id, sessionId: summary.id), background: Palette.app)
   }
 }
 
 extension View {
   /// Asks before deleting a session, which goes from the host for good.
   func deleteSessionAlert(
-    isPresented: Binding<Bool>, host: HostModel, summary: SessionSummary, deleted: (() -> Void)? = nil
+    isPresented: Binding<Bool>, host: HostModel, summary: SessionSummary, dust: Bool = false,
+    deleted: (() -> Void)? = nil
   ) -> some View {
     alert("Delete this session?", isPresented: isPresented) {
       Button("Delete", role: .destructive) {
-        host.delete(summary.id)
-        deleted?()
+        if dust {
+          DustCoordinator.shared.deleteSession(host: host, sessionId: summary.id, onFinished: deleted)
+        } else {
+          host.delete(summary.id)
+          deleted?()
+        }
       }
       Button("Cancel", role: .cancel) {}
     } message: {

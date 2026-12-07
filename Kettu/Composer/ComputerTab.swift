@@ -1,9 +1,9 @@
 import KettuKit
 import SwiftUI
 
-/// The tab on the composer's upper edge while the session's agent uses an app on the computer:
-/// fox orange with Stop, or ink with Hand back once the user took the app over at the computer.
-/// The phone shows no live view of it, so it offers no Take over.
+/// 代理在电脑上操控应用时，悬浮在输入框上方的独立胶囊状态条：
+/// 代理操作中为狐狸橙 + Stop，用户在电脑端接管后切换为墨色 + Hand back。
+/// 手机端不展示实时画面，因此不提供 Take over。
 struct ComputerTab: View {
   let model: SessionModel
   let agentId: String
@@ -57,19 +57,22 @@ struct ComputerTab: View {
     }
     .foregroundStyle(held ? Palette.onFill : .white)
     .padding(.leading, 12)
-    .padding(.trailing, 6)
+    .padding(.trailing, 7)
     .frame(height: 44)
-    .padding(.bottom, 4)
     .background {
-      let shape = UnevenRoundedRectangle(topLeadingRadius: 18, topTrailingRadius: 18, style: .continuous)
-      if held {
-        shape.fill(Palette.inkFill)
-      } else {
-        shape.fill(LinearGradient(colors: [Self.foxTop, Palette.fox], startPoint: .top, endPoint: .bottom))
+      // 使用独立悬浮胶囊，与下方 30pt 液态玻璃输入托盘保持 8pt 间距，避免底角与大圆角错位露缝
+      let shape = Capsule()
+      Group {
+        if held {
+          shape.fill(Palette.inkFill)
+        } else {
+          shape.fill(LinearGradient(colors: [Self.foxTop, Palette.fox], startPoint: .top, endPoint: .bottom))
+        }
       }
+      .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
     }
-    .padding(.horizontal, 18)
-    .padding(.bottom, -4)
+    .padding(.horizontal, 12)
+    .padding(.bottom, 8)
     .accessibilityElement(children: .contain)
   }
 

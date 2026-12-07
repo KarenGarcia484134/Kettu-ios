@@ -147,6 +147,52 @@ private func j(_ value: JSONValue) -> JSONValue { value }
     #expect(MarketServer.name(for: "io.github.modelcontextprotocol/server-postgres", kept: []) == "server-postgres")
     #expect(MarketServer.name(for: "a/Kettu", kept: []) == "kettu-2")
   }
+
+  @Test func computesMatchingFingerprintsForRemoteAndStdioSpecs() throws {
+    let remoteA: McpSpec = try j(["type": "http", "url": "https://MCP.Notion.com/mcp/"]).decode()
+    let remoteB: McpSpec = try j(["type": "sse", "url": "  https://mcp.notion.com:443/mcp#section  "]).decode()
+    #expect(remoteA.fingerprint != nil && remoteA.fingerprint == remoteB.fingerprint)
+
+    let npxA: McpSpec = try j([
+      "type": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-postgres@0.6.2", "--ro"],
+    ]).decode()
+    let npxB: McpSpec = try j([
+      "type": "stdio", "command": "npx", "args": ["--yes", "@modelcontextprotocol/server-postgres", "--ro"],
+    ]).decode()
+    #expect(npxA.fingerprint == #"["npx","@modelcontextprotocol/server-postgres","--ro"]"#)
+    #expect(npxA.fingerprint == npxB.fingerprint)
+
+    let stdio: McpSpec = try j(["type": "stdio", "command": "uvx", "args": ["mcp-server-git"]]).decode()
+    #expect(stdio.fingerprint == #"["stdio","uvx","mcp-server-git"]"#)
+  }
+
+  @Test func readsCatalogV2MetadataAndBuiltInSkillState() throws {
+    var serverJSON = notion.objectValue ?? [:]
+    serverJSON["category"] = "productivity"
+    serverJSON["tags"] = ["docs", "wiki"]
+    serverJSON["runtimeTier"] = "tier1"
+    serverJSON["locales"] = ["zh-CN": ["name": "Notion 知识库", "description": "搜索工作区文档"]]
+    let server: CatalogServer = try JSONValue.object(serverJSON).decode()
+    #expect(server.category == "productivity" && server.tags == ["docs", "wiki"] && server.runtimeTier == "tier1")
+    #expect(server.shownTitle(locale: "zh-CN") == "Notion 知识库")
+
+    let skills: MarketSkills = try j([
+      "catalog": [
+        [
+          "id": "anthropics/skills:pdf", "name": "pdf", "description": "PDF files", "publisher": "Anthropic",
+          "official": false, "trust": "official", "license": "MIT", "allowedTools": ["Bash"], "category": "docs",
+          "tags": ["pdf"], "repository": "https://github.com/anthropics/skills", "path": "skills/pdf", "version": "1.0",
+        ]
+      ],
+      "own": [],
+      "error": nil,
+      "stale": true,
+      "builtIn": [["name": "kettu-sessions", "description": "Hand work", "enabled": false]],
+    ]).decode()
+    #expect(skills.stale == true)
+    #expect(skills.catalog.first?.isOfficial == true && skills.catalog.first?.license == "MIT")
+    #expect(skills.builtIn?.first?.isEnabled == false)
+  }
 }
 
 @Suite struct MarketplaceRequests {
@@ -201,5 +247,17 @@ private func j(_ value: JSONValue) -> JSONValue { value }
     #expect(asked[5].params == ["source": ["kind": "catalog", "id": "anthropics/skills:pdf"]])
     #expect(
       asked[6].params == ["patch": ["serverId": "s", "values": ["DATABASE_URL": "postgres://", "OLD": nil]]])
+  }
+
+  @Test func writesDisabledBuiltinSkillsListThroughSettingsPatch() async throws {
+    let settings: JSONValue = [
+      "marketplace": ["mcp": [], "skills": [], "disabledBuiltinSkills": ["kettu-browser"]]
+    ]
+    let channel = RecordingChannel(["settings.update": settings])
+    let client = HostClient(channel: channel)
+    let updated = try await client.setDisabledBuiltinSkills(["kettu-browser"])
+    #expect(updated.disabledBuiltinSkills == ["kettu-browser"])
+    #expect(channel.requests.last?.method == "settings.update")
+    #expect(channel.requests.last?.params == ["patch": ["marketplace": ["disabledBuiltinSkills": ["kettu-browser"]]]])
   }
 }

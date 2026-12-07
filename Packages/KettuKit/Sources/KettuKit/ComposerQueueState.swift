@@ -398,6 +398,8 @@ public struct ComposerControlsInput: Equatable, Sendable {
   public var queue: [QueuedPrompt]
   /// 消息队列是否处于暂停状态（如停止、失败或重启后等待恢复）。
   public var queuePaused: Bool
+  /// 当前会话是否处于后台任务空闲等待态（底层 prompt 未关但主回复已暂停）。
+  public var waitingBackground: Bool
   /// 输入框是否包含草稿内容（非空白文本、附件或批注评论，包含仍在上传中的附件）。
   public var hasDraftContent: Bool
   /// 当前草稿是否满足发送条件（包含附件上传完成与连接/暂存条件）。
@@ -419,6 +421,7 @@ public struct ComposerControlsInput: Equatable, Sendable {
 
   public init(
     status: SessionStatus,
+    waitingBackground: Bool = false,
     queue: [QueuedPrompt] = [],
     queuePaused: Bool = false,
     hasDraftContent: Bool = false,
@@ -432,6 +435,7 @@ public struct ComposerControlsInput: Equatable, Sendable {
     supportsSteering: Bool = false
   ) {
     self.status = status
+    self.waitingBackground = waitingBackground
     self.queue = queue
     self.queuePaused = queuePaused
     self.hasDraftContent = hasDraftContent
@@ -487,7 +491,8 @@ public struct ComposerControlsState: Equatable, Sendable {
 
   /// 根据当前会话与输入框状态，解析主按钮与独立停止按钮的展示与可用状态。
   public static func resolve(_ input: ComposerControlsInput) -> ComposerControlsState {
-    let running = input.status.isRunning
+    let waitingBackground = input.status == .running && input.waitingBackground
+    let running = (input.status == .running && !waitingBackground) || input.status == .awaitingPermission
 
     // 1. 存在待审批权限请求且草稿可发送：主按钮用于“拒绝并发送”，运行中保留独立停止按钮。
     if input.hasWaitingPermission, input.canSendDraft {
@@ -514,6 +519,7 @@ public struct ComposerControlsState: Equatable, Sendable {
     // 3. 活跃运行中、输入框为空、队列未暂停且存在可发送队首消息：
     // 主按钮显示发送并复用“立即发送”发送队首；在途期间禁用防连点，独立停止按钮始终可达。
     if input.status == .running,
+      !waitingBackground,
       !input.hasWaitingPermission,
       !input.hasDraftContent,
       !input.queuePaused,

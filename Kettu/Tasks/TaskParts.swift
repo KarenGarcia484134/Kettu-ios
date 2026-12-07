@@ -49,13 +49,6 @@ extension AgentOptions {
   var modelOption: ConfigOption? {
     config.first { $0.category == .model && !$0.isBoolean && $0.choices?.isEmpty == false }
   }
-
-  /// The efforts the agent offers on `model`, else on the model it starts with.
-  func effortOption(for model: String?) -> ConfigOption? {
-    let own = model.flatMap { levels?[$0] }
-    let option = own ?? config.first { $0.category == .thoughtLevel && !$0.isBoolean }
-    return option?.choices?.isEmpty == false ? option : nil
-  }
 }
 
 extension HostModel {

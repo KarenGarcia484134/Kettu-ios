@@ -2,9 +2,28 @@ import KettuKit
 import SwiftUI
 
 /// The iPhone's tabs and the iPad sidebar's sections. You is pushed from the account's picture,
-/// with the computers under it.
+/// with the computers under it; Bots are reached from Home's row.
 enum AppSection: Hashable, CaseIterable {
-  case sessions, bots, artifacts, usage
+  case sessions, artifacts, routines, usage
+
+  /// 与 KettuKit 纯逻辑导航规划器对应的 Tab 枚举。
+  var externalTab: ExternalNavTab {
+    switch self {
+    case .sessions: .sessions
+    case .artifacts: .artifacts
+    case .routines: .routines
+    case .usage: .usage
+    }
+  }
+
+  init(_ externalTab: ExternalNavTab) {
+    switch externalTab {
+    case .sessions: self = .sessions
+    case .artifacts: self = .artifacts
+    case .routines: self = .routines
+    case .usage: self = .usage
+    }
+  }
 }
 
 /// A page any section's stack can push.
@@ -14,8 +33,16 @@ enum AppRoute: Hashable {
   case sessionPanel(SessionRef, SessionPanel)
   /// A workflow task's page.
   case task(TaskRef)
-  /// A Bot's main coordinator conversation.
+  /// A Bot's home page (Plan C: metric strip + multi-chat list).
   case bot(BotRef)
+  /// A specific chat (main, parallel, or channel) of a Bot.
+  case botChat(BotChatRoute)
+  /// A Bot's three-tab work panel (Tasks / Memory / Space).
+  case botPanel(BotPanelRoute)
+  /// A Bot's five-tab settings page.
+  case botSettings(BotSettingsRoute)
+  /// Push-style full-page New Bot flow (with optional proposal prefill).
+  case newBot(NewBotRoute)
   /// All Bots across connected computers (pushed from `You → Bots` or a host page).
   case bots(hostId: String?)
   /// The document a task's round handed in, to read and review over the task's page.
@@ -50,7 +77,11 @@ enum AppRoute: Hashable {
   case hostLoad(String)
   /// A project on a host, with what the desktop's project menu does.
   case project(hostId: String, path: String)
+  /// A computer's sessions outside any project.
+  case noProject(hostId: String)
   case routines(hostId: String?)
+  /// A routine's run, its session under the run's banner.
+  case routineRun(RoutineRunRef)
   /// A single routine's page pushed directly from a session entry.
   case routine(hostId: String, routineId: String)
   case usage(hostId: String?)
@@ -58,6 +89,8 @@ enum AppRoute: Hashable {
   case planLimits(hostId: String, card: String)
   /// A host's Marketplace, open on a tab.
   case marketplace(hostId: String, tab: MarketTab)
+  /// A plugin's single home page in a host's Marketplace.
+  case plugin(hostId: String, pluginId: String)
   /// A library MCP server's page in a host's Marketplace.
   case mcpServer(hostId: String, serverId: String)
   /// A workflow's page in a host's Marketplace.
@@ -69,6 +102,20 @@ enum AppRoute: Hashable {
   /// A page under You.
   case you(YouPage)
   case language
+
+  /// 转换为供 KettuKit 导航规划器检查的抽象路由节点。
+  var externalRoute: ExternalNavRoute {
+    switch self {
+    case .project(let hostId, let path): .project(hostId: hostId, path: path)
+    case .noProject(let hostId): .noProject(hostId: hostId)
+    case .session(let ref): .session(hostId: ref.hostId, sessionId: ref.sessionId)
+    case .task(let ref): .task(hostId: ref.hostId, taskId: ref.taskId)
+    case .bot(let ref): .bot(hostId: ref.hostId, botId: ref.botId)
+    case .routine(let hostId, let routineId): .routine(hostId: hostId, routineId: routineId)
+    case .routineRun(let ref): .routineRun(hostId: ref.hostId, sessionId: ref.sessionId)
+    default: .other
+    }
+  }
 }
 
 /// The tabs on iPhone, each with its own stack; on iPad the sections and the session list in a
@@ -79,6 +126,7 @@ struct MainView: View {
 
   var body: some View {
     @Bindable var app = app
+    @Bindable var requests = app.requests
     Group {
       if sizeClass == .regular {
         SplitMain().environment(\.inSplitLayout, true)
@@ -93,6 +141,7 @@ struct MainView: View {
         CrashNotice()
           .padding(.horizontal, 16)
           .padding(.bottom, sizeClass == .regular ? 24 : 64)
+          .aboveRequestBar()
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
@@ -101,17 +150,17 @@ struct MainView: View {
       if let toast = app.toast {
         ToastView(toast: toast) { app.toast = nil }
           .padding(.bottom, 96)
+          .aboveRequestBar()
           .transition(.move(edge: .bottom).combined(with: .opacity))
           .id(toast.id)
       }
     }
     .animation(.snappy, value: app.toast?.id)
-    .allowsHitTesting(!app.computerMenu.blocksBackground)
-    .overlay { ComputerMenuLayer() }
-    .onChange(of: computerMenuDismissKey) { app.computerMenu.close() }
     .sheet(item: $app.newSession) { target in
       NewSessionView(target: target)
     }
+    .sheet(isPresented: $requests.sheet) { RequestSheet() }
+    .modifier(RequestReads())
     .pairingRequestSheet(app.pairingRequests)
     .fullScreenCover(item: $app.pairing) { request in
       PairingView(app: app, link: request.link) { app.pairing = nil }
@@ -137,30 +186,6 @@ struct MainView: View {
 }
 
 extension MainView {
-  /// Tracks every root navigation or presentation change that must dismiss the computer switcher
-  /// overlay so it can never remain stranded above a pushed screen, split detail, or modal cover.
-  private struct ComputerMenuDismissKey: Equatable {
-    let section: AppSection
-    let selection: SessionRef?
-    let paths: [AppSection: NavigationPath]
-    let hasNewSession: Bool
-    let hasPairing: Bool
-    let regular: Bool
-    let locked: Bool
-  }
-
-  private var computerMenuDismissKey: ComputerMenuDismissKey {
-    ComputerMenuDismissKey(
-      section: app.section,
-      selection: app.selection,
-      paths: app.paths,
-      hasNewSession: app.newSession != nil,
-      hasPairing: app.pairing != nil,
-      regular: sizeClass == .regular,
-      locked: app.lock.locked
-    )
-  }
-
   /// Changes with each share the inbox hands over.
   private var sharedKey: String? {
     switch app.shared {
@@ -184,9 +209,7 @@ extension MainView {
     app.shared = nil
     switch shared {
     case .session(let ref):
-      app.section = .sessions
-      app.paths[.sessions] = NavigationPath()
-      app.open(ref, regular: sizeClass == .regular)
+      app.openExternalSession(hostId: ref.hostId, sessionId: ref.sessionId, regular: sizeClass == .regular)
     case .newSession(let share):
       app.startNewSession(
         NewSessionTarget(
@@ -232,8 +255,9 @@ private struct CrashNotice: View {
   }
 }
 
-/// The iPhone's tabs: Sessions, Bots, Artifacts and Usage as line icons, each with its own
-/// stack, and New session as the separate round button.
+/// The iPhone's tabs: Sessions, Artifacts, Routines and Usage as line icons, each with its own
+/// stack, and New session as the separate round button. No tab carries a count: the request bar
+/// over the tab bar says what waits, on every tab's root.
 private struct TabsMain: View {
   private enum Choice: Hashable {
     case section(AppSection)
@@ -245,26 +269,25 @@ private struct TabsMain: View {
   @State private var startingNewSession = false
 
   var body: some View {
+    let inset = !RequestBarPlace.inTabBar
     TabView(selection: $tab) {
       Tab(value: Choice.section(.sessions)) {
-        SectionStack(section: .sessions) { HomeView() }
+        SectionStack(section: .sessions) { HomeView().requestBarInset(inset) }
       } label: {
         Self.icon(.sessions, "Sessions")
       }
-      .badge(app.needsYouCount)
-      Tab(value: Choice.section(.bots)) {
-        SectionStack(section: .bots) { BotsListView(root: true) }
-      } label: {
-        Self.icon(.bot, "Bots")
-      }
-      .badge(app.botNeedsYouCount)
       Tab(value: Choice.section(.artifacts)) {
-        SectionStack(section: .artifacts) { ArtifactsView() }
+        SectionStack(section: .artifacts) { ArtifactsView().requestBarInset(inset) }
       } label: {
         Self.icon(.artifacts, "Artifacts")
       }
+      Tab(value: Choice.section(.routines)) {
+        SectionStack(section: .routines) { RoutinesView(root: true).requestBarInset(inset) }
+      } label: {
+        Self.icon(.routines, "Routines")
+      }
       Tab(value: Choice.section(.usage)) {
-        SectionStack(section: .usage) { UsageView() }
+        SectionStack(section: .usage) { UsageView().requestBarInset(inset) }
       } label: {
         Self.icon(.usage, "Usage")
       }
@@ -278,6 +301,7 @@ private struct TabsMain: View {
     // The chosen tab is ink on the selected gray, as in the frames; the pages keep the blue tint.
     .tint(Palette.ink)
     .kettuTabBarMinimizeOnScrollDown()
+    .requestBarAccessory()
     .onChange(of: tab) { old, new in
       switch new {
       case .section(let section):
@@ -339,7 +363,7 @@ struct SectionStack<Root: View>: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    NavigationStack(path: Binding(get: { app.paths[section] ?? NavigationPath() }, set: { app.paths[section] = $0 })) {
+    NavigationStack(path: Binding(get: { app.paths[section] ?? [] }, set: { app.paths[section] = $0 })) {
       root().navigationDestination(for: AppRoute.self) { route in
         RouteView(route: route).toolbarVisibility(.hidden, for: .tabBar)
       }
@@ -362,7 +386,21 @@ struct RouteView: View {
     case .task(let ref):
       if let host = app.host(ref.hostId) { TaskScreen(host: host, taskId: ref.taskId) }
     case .bot(let ref):
-      if let host = app.host(ref.hostId) { BotChatView(host: host, botId: ref.botId) }
+      if let host = app.host(ref.hostId) { BotPage(host: host, botId: ref.botId) }
+    case .botChat(let route):
+      if let host = app.host(route.hostId) {
+        BotChatView(host: host, botId: route.botId, chatId: route.chatId, draftQuote: route.draftQuote)
+      }
+    case .botPanel(let route):
+      if let host = app.host(route.hostId) {
+        BotPanelView(host: host, botId: route.botId, initialTab: route.tab)
+      }
+    case .botSettings(let route):
+      if let host = app.host(route.hostId) {
+        BotSettingsView(host: host, botId: route.botId, initialTab: route.tab)
+      }
+    case .newBot(let route):
+      NewBotPage(hostId: route.hostId, prefill: route.prefill)
     case .bots(let hostId):
       BotsListView(hostId: hostId)
     case .taskDocument(let ref, let roundId):
@@ -396,13 +434,19 @@ struct RouteView: View {
       if let host = app.host(id) { HostLoadPage(host: host) }
     case .project(let hostId, let path):
       if let host = app.host(hostId) { ProjectPage(host: host, path: path) }
+    case .noProject(let hostId):
+      if let host = app.host(hostId) { NoProjectPage(host: host) }
     case .routines(let hostId): RoutinesView(hostId: hostId)
+    case .routineRun(let ref):
+      if let host = app.host(ref.hostId) { RoutineRunScreen(ref: ref, host: host) }
     case .routine(let hostId, let routineId):
       if let host = app.host(hostId) { RoutineRouteView(host: host, routineId: routineId) }
     case .usage(let hostId): UsageView(hostId: hostId, pushed: true)
     case .planLimits(let hostId, let card):
       if let host = app.host(hostId) { UsageAccountPage(host: host, cardId: card) }
     case .marketplace(let hostId, let tab): MarketplaceView(hostId: hostId, tab: tab)
+    case .plugin(let hostId, let pluginId):
+      if let host = app.host(hostId) { PluginRouteView(host: host, pluginId: pluginId) }
     case .mcpServer(let hostId, let serverId):
       if let host = app.host(hostId) { McpServerRoute(host: host, serverId: serverId) }
     case .workflow(let hostId, let workflowId):
@@ -449,10 +493,10 @@ private struct SplitMain: View {
       let current = app.selection.map(SidebarItem.session) ?? .section(app.section)
       let hasPushedDetail = !(app.paths[.sessions]?.isEmpty ?? true)
       if item == current {
-        if hasPushedDetail { app.paths[.sessions] = NavigationPath() }
+        if hasPushedDetail { app.paths[.sessions] = [] }
         return
       }
-      if hasPushedDetail { app.paths[.sessions] = NavigationPath() }
+      if hasPushedDetail { app.paths[.sessions] = [] }
       switch item {
       case .session(let ref):
         if app.section != .sessions { app.section = .sessions }
@@ -500,12 +544,15 @@ private struct SplitMain: View {
     if let ref = app.selection, let host = app.host(ref.hostId) {
       SessionScreen(model: host.session(ref.sessionId))
     } else {
-      switch app.section {
-      case .sessions: HomeView()
-      case .bots: BotsListView(root: true)
-      case .artifacts: ArtifactsView()
-      case .usage: UsageView()
+      Group {
+        switch app.section {
+        case .sessions: HomeView()
+        case .artifacts: ArtifactsView()
+        case .routines: RoutinesView(root: true)
+        case .usage: UsageView()
+        }
       }
+      .requestBarInset()
     }
   }
 }

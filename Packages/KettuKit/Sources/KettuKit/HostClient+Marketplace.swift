@@ -55,6 +55,11 @@ extension HostClient {
     try await updateMarketplace(["skills": try JSONValue(encoding: skills)])
   }
 
+  /// 更新被关闭的 Kettu 内置 Skills 列表（对应桌面端 `marketplace.disabledBuiltinSkills`）。
+  public func setDisabledBuiltinSkills(_ names: [String]) async throws -> MarketSettings {
+    try await updateMarketplace(["disabledBuiltinSkills": .array(names.map(JSONValue.string))])
+  }
+
   private func updateMarketplace(_ section: JSONObject) async throws -> MarketSettings {
     let answer = try await channel.request("settings.update", ["patch": ["marketplace": .object(section)]])
     return try (answer["marketplace"] ?? .null).decode()
@@ -102,15 +107,18 @@ extension HostClient {
 
   // MARK: The Kettu Marketplace
 
-  /// A page of the directory, of one kind and matching `query` when given; read with the host's
-  /// own Kettu account.
-  public func marketCommunity(query: String? = nil, kind: String? = nil, cursor: String? = nil, refresh: Bool = false)
-    async throws -> CommunityDirectory
-  {
+  /// 拉取一页 Kettu Marketplace 目录；支持按品类、分类、发布者、排序与关键词筛选。
+  public func marketCommunity(
+    query: String? = nil, kind: String? = nil, category: String? = nil, publisher: String? = nil,
+    sort: MarketDirectorySort? = nil, cursor: String? = nil, refresh: Bool = false
+  ) async throws -> CommunityDirectory {
     var params: JSONObject = [:]
     if let query, !query.isEmpty { params["q"] = .string(query) }
-    if let kind { params["kind"] = .string(kind) }
-    if let cursor { params["cursor"] = .string(cursor) }
+    if let kind, !kind.isEmpty { params["kind"] = .string(kind) }
+    if let category, !category.isEmpty { params["category"] = .string(category) }
+    if let publisher, !publisher.isEmpty { params["publisher"] = .string(publisher) }
+    if let sort { params["sort"] = .string(sort.rawValue) }
+    if let cursor, !cursor.isEmpty { params["cursor"] = .string(cursor) }
     if refresh { params["refresh"] = true }
     return try await call("market.community", .object(params))
   }
@@ -131,9 +139,11 @@ extension HostClient {
     try await call("market.communityInstalled", refresh ? ["refresh": true] : [:])
   }
 
-  /// Writes a workflow listing's current version into the library, waiting for approval.
-  public func addCommunityWorkflow(_ id: String) async throws -> WorkflowEntry {
-    try await call("market.addCommunityWorkflow", ["id": .string(id)])
+  /// 将社区 Workflow 条目的当前版本写入本机 Workflow 库；传 `approve: true` 时一步安装并批准。
+  public func addCommunityWorkflow(_ id: String, approve: Bool? = nil) async throws -> WorkflowEntry {
+    var params: JSONObject = ["id": .string(id)]
+    if let approve { params["approve"] = .bool(approve) }
+    return try await call("market.addCommunityWorkflow", .object(params))
   }
 
   /// Sends the user's words on a listing, with the host's account.

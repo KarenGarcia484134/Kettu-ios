@@ -1,245 +1,616 @@
 import KettuKit
 import SwiftUI
+import UIKit
 
-/// A project on a computer, pushed from the computer's Projects: what the desktop's project menu
-/// does, as rows. New session, Import sessions, a terminal in the project while the owner lets
-/// devices use one, Worktree settings for a Git repository, its archived sessions, and removing
-/// it from Kettu, which leaves the folder on the computer.
+/// 项目会话页（含无项目会话页）：按桌面侧栏排序展示该项目的全部置顶与分组会话；
+/// 顶栏采用居中项目标志与下拉切换菜单（方案 D），可原地切换同电脑其他项目或自定义项目图标。
 struct ProjectPage: View {
   let host: HostModel
-  let path: String
+  /// 初始路由传入的项目路径；无项目页为 nil。
+  let path: String?
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.colorScheme) private var colorScheme
+  /// 当前展示的项目路径，支持通过顶栏菜单原地切换同电脑的其他项目而不堆叠导航栈。
+  @State private var activePath: String?
+  @State private var runs = RunLines()
+  @State private var views = TaskViews()
+  @State private var asks = PendingAsks()
+  @State private var query = ""
+  /// The reads stop while another page covers this one, so they do not hold up the session
+  /// opened from it.
+  @State private var onScreen = false
+  /// What showed when another page covered it, drawn until it is back, so a session streaming in
+  /// front does not draw this page again behind it.
+  @State private var covered: [HomeNode]?
   @State private var status: GitStatus?
   @State private var importing = false
   @State private var pickingIcon = false
-  @State private var confirmRemove = false
+  @State private var askingRemove = false
   @State private var removing = false
   @State private var failure: String?
-  /// What removing stops, read as the user asks.
-  @State private var stopping: [RunningWork] = []
+  @State private var pushed: Pushed?
+  @State private var showingActiveBots = false
 
-  private var project: Project? { host.projects.first { $0.path == path } }
-  private var online: Bool { host.state.isConnected }
-  /// Its sessions in Kettu: every top-level one, archived or not.
-  private var sessions: [SessionSummary] {
-    host.summaries.values.filter { $0.projectPath == path && $0.parentId == nil && !$0.scratch }
+  init(host: HostModel, path: String?) {
+    self.host = host
+    self.path = path
+    _activePath = State(initialValue: path)
   }
-  private var archived: Int { host.archivedSessions.count { $0.projectPath == path } }
-  private var repo: Bool { status?.repo != nil }
+
+  private enum Pushed: Hashable { case terminal, worktreeSettings, worktrees, archived }
+
+  private var project: Project? { activePath.flatMap { path in host.projects.first { $0.path == path } } }
+  private var online: Bool { host.state.isConnected }
+  private var repo: Bool { status?.repo != nil || project?.isRepository == true }
+  private var name: Text { project.map { Text(verbatim: $0.name) } ?? Text("No project") }
+
+  /// 当前项目之外（含其他项目与其余电脑）仍在等待审批的会话数。
+  private var waitingElsewhere: Int {
+    let total = app.hosts.reduce(0) { $0 + $1.cachedPermissionCount }
+    let local = host.cachedPermissionCount(inProject: activePath)
+    return ExternalNavigationPlanner.waitingPermissionCountElsewhere(totalCount: total, excludedCount: local)
+  }
+
+  /// 外部仍有其他会话等待审批时，用带狐狸橙角标的液态玻璃返回按钮透传全局提醒。
+  private var showsBadgedBackButton: Bool { waitingElsewhere > 0 }
+
+  /// 当前项目在 Home 列表对应的聚合项。
+  private var item: HomeProject {
+    HomeProject.rows([host]).first { $0.project?.path == activePath }
+      ?? HomeProject(host: host, project: project, nodes: [])
+  }
+
+  /// 顶栏快捷切换菜单列出的同电脑项目列表，保持与 Home / 桌面侧栏一致的顺序。
+  private var switcherChoices: [HomeProject] {
+    var rows = HomeProject.rows([host])
+    if !rows.contains(where: { $0.project?.path == activePath }) {
+      rows.insert(item, at: 0)
+    }
+    return rows
+  }
+
+  /// 存在可切换项目或当前为真实项目（支持自定义图标）时展示标题切换菜单。
+  private var hasTitleMenu: Bool { switcherChoices.count > 1 || project != nil }
 
   var body: some View {
     Group {
-      if let project {
-        page(project)
-      } else {
+      if activePath != nil && project == nil {
         ContentUnavailableView("This project is gone", image: .folderSearch)
+      } else {
+        page(covered ?? item.nodes)
       }
     }
-    .heroPage(density: .compact, wideIcons: true)
+    .onChange(of: path) { _, next in
+      switchProject(to: next)
+    }
     .failureAlert($failure, title: "Couldn't remove the project")
-    .task(id: online) { await readStatus() }
   }
 
-  private func page(_ project: Project) -> some View {
-    let recent = sessions.filter { !host.isArchived($0.id) }.sorted { $0.updatedAt > $1.updatedAt }
-    let worktrees = Dictionary(grouping: recent.compactMap(\.worktree), by: \.path)
-    return Form {
-      Section {
-        PageHero(
-          title: Text(verbatim: project.name),
-          line: Text(verbatim: NewSessionView.shortPath(project.path)).font(
-            Typography.mono(14, relativeTo: .subheadline)),
-          quiet: headLine
-        ) {
-          Button {
-            pickingIcon = true
-          } label: {
-            ProjectIconMark(
-              icon: project.icon,
-              size: 34,
-              fallback: .folder(repo: repo),
-              defaultIconTint: Palette.iconInk,
-              dynamicType: false
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
+  private func page(_ nodes: [HomeNode]) -> some View {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let shown = trimmed.isEmpty ? nodes : nodes.filter { $0.matches(trimmed) }
+    let groups = groups(shown)
+    let archived = archivedCount
+    return List {
+      Group {
+        ForEach(groups) { group in
+          if let title = title(group.kind, pinnedShown: groups.first?.kind == .pinned) {
+            SectionTitle(text: title, count: group.nodes.count) { EmptyView() }
           }
-          .buttonStyle(.plain)
-          .disabled(!online)
-          .accessibilityLabel(Text("Change project icon"))
+          ForEach(group.nodes) { node in rows(node) }
+        }
+        if archived > 0 && trimmed.isEmpty {
+          archivedRow(archived)
         }
       }
-      if !recent.isEmpty {
-        Section {
-          ForEach(recent.prefix(Self.sessionsShown), id: \.id) { summary in
-            Button {
-              app.open(.session(SessionRef(hostId: host.id, sessionId: summary.id)))
-            } label: {
-              ProjectSessionRow(summary: summary)
+      .plainRow()
+    }
+    .environment(\.defaultMinListRowHeight, 0)
+    .plainList()
+    .contentMargins(.bottom, 24, for: .scrollContent)
+    .overlay {
+      if shown.isEmpty {
+        if !trimmed.isEmpty {
+          ContentUnavailableView.search(text: trimmed)
+        } else {
+          ContentUnavailableView("No sessions yet", image: .sessions, description: emptyNote)
+        }
+      }
+    }
+    .searchable(
+      text: $query, placement: .navigationBarDrawer(displayMode: .always),
+      prompt: Text("Search ^[\(nodes.count) session](inflect: true)")
+    )
+    .navigationTitle(name)
+    .navigationBarTitleDisplayMode(.inline)
+    .navigationBarBackButtonHidden(showsBadgedBackButton)
+    .background {
+      InteractivePopEnabler(enabled: showsBadgedBackButton, allowPop: true)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
+    }
+    .toolbar { toolbar(sessionCount: nodes.count) }
+    .kettuSafeAreaBar(edge: .bottom) { newSessionBar }
+    .navigationDestination(item: $pushed) { page in destination(page) }
+    .sheet(isPresented: $importing) {
+      if let project { ImportSessionsSheet(host: host, project: project) }
+    }
+    .sheet(isPresented: $pickingIcon) {
+      if let project { ProjectIconPickerSheet(host: host, project: project) }
+    }
+    .sheet(isPresented: $showingActiveBots) {
+      ProjectBotsAtWorkSheet(host: host, projectName: project?.name ?? String(localized: "Project"), items: botsAtWork)
+    }
+    .removeProjectConfirmation($askingRemove, host: host, project: project, remove: remove)
+    .onAppear {
+      onScreen = true
+      covered = nil
+    }
+    .onDisappear {
+      onScreen = false
+      covered = nodes
+    }
+    .task(id: onScreen ? runs.key(followed(nodes)) : nil) {
+      if onScreen { await runs.follow(followed(nodes)) }
+    }
+    .task(id: onScreen ? views.key(opened(nodes)) : nil) {
+      if onScreen { await views.refresh(opened(nodes)) }
+    }
+    .task(id: onScreen ? asks.key(askSources(nodes)) : nil) {
+      if onScreen { await asks.refresh(askSources(nodes)) }
+    }
+    .task(id: onScreen ? missingSteps(nodes) : nil) {
+      if onScreen { await loadSteps(nodes) }
+    }
+    .task(id: "\(online):\(activePath ?? "")") { await readStatus() }
+  }
+
+  /// 原地切换到同电脑的另一个项目（或无项目页），清空临时搜索词并触发新项目 Git 状态刷新。
+  private func switchProject(to nextPath: String?) {
+    guard nextPath != activePath else { return }
+    activePath = nextPath
+    query = ""
+    status = nil
+    covered = nil
+  }
+
+  private var emptyNote: Text {
+    project == nil
+      ? Text("No sessions outside a project on \(host.displayName).")
+      : Text("Sessions started in \(project?.name ?? "") show here.")
+  }
+
+  // MARK: Rows
+
+  private func groups(_ nodes: [HomeNode]) -> [ProjectSessionGroup] {
+    let sort = (project == nil ? host.noProject?.sessionSort : project?.sessionSort) ?? .activity
+    let order = project == nil ? host.noProject?.sessionOrder : project?.sessionOrder
+    return ProjectSessionOrder.groups(
+      nodes, sort: sort, order: order, pinnedSort: host.noProject?.pinnedSessionSort ?? .pin,
+      pinnedOrder: host.noProject?.pinnedSessionOrder)
+  }
+
+  /// A group's title; the rest ordered by name or by hand take one only under Pinned.
+  private func title(_ kind: ProjectSessionGroup.Kind, pinnedShown: Bool) -> Text? {
+    switch kind {
+    case .pinned: Text("Pinned")
+    case .today: Text("Today")
+    case .yesterday: Text("Yesterday")
+    case .thisWeek: Text("Earlier this week")
+    case .month(let date):
+      Calendar.current.isDate(date, equalTo: .now, toGranularity: .year)
+        ? Text(date, format: .dateTime.month(.wide)) : Text(date, format: .dateTime.month(.wide).year())
+    case .all: pinnedShown ? Text("Sessions") : nil
+    }
+  }
+
+  /// A parent's row, and what hangs under it as the row below.
+  @ViewBuilder private func rows(_ node: HomeNode) -> some View {
+    let open = app.folds.isOpen(node)
+    let group = HomeGroup(node)
+    switch node.kind {
+    case .session(let summary):
+      SessionNodeRow(
+        node: node, summary: summary, group: group, line: runs.line(host, summary), open: open, inProject: true,
+        request: asker(node).flatMap { request($0) }
+      ) {
+        app.folds.set(node, open: !open)
+      }
+      .equatable()
+    case .task(let task):
+      TaskNodeRow(node: node, task: task, group: group, open: open, view: views.view(host, task.id), inProject: true) {
+        app.folds.set(node, open: !open)
+      }
+    }
+    if open, !node.children.isEmpty {
+      TreeKidsRow(node: node, views: views, runs: runs)
+    }
+  }
+
+  private var archivedCount: Int {
+    host.archivedSessions.count { summary in
+      if let activePath { return !summary.scratch && summary.projectPath == activePath }
+      return summary.scratch
+    }
+  }
+
+  private func archivedRow(_ count: Int) -> some View {
+    Button {
+      pushed = .archived
+    } label: {
+      HStack(spacing: 12) {
+        Image(icon: .archive).font(Typography.icon(18)).foregroundStyle(Palette.iconInk).frame(width: 30)
+        Text("Archived sessions").font(Typography.body).foregroundStyle(Palette.ink)
+        Spacer(minLength: 8)
+        Text(count, format: .number).font(Typography.facts).foregroundStyle(Palette.ink3).monospacedDigit()
+        Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(.tertiary)
+      }
+      .padding(.horizontal, 20)
+      .padding(.vertical, 13)
+      .overlay(alignment: .top) {
+        Rectangle().fill(Palette.line).frame(height: 0.5).padding(.horizontal, 20)
+      }
+      .padding(.top, 14)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(RowPressStyle())
+  }
+
+  // MARK: Bars
+
+  @ToolbarContentBuilder private func toolbar(sessionCount: Int) -> some ToolbarContent {
+    if showsBadgedBackButton {
+      ToolbarItem(placement: .topBarLeading) {
+        SessionBackButton(count: waitingElsewhere) { dismiss() }
+      }
+      .kettuSharedBackgroundHidden()
+    }
+    ToolbarItem(placement: .principal) {
+      titleControl(sessionCount: sessionCount)
+    }
+    let activeBots = botsAtWork
+    if let first = activeBots.first {
+      ToolbarItem(placement: .topBarTrailing) {
+        Button {
+          showingActiveBots = true
+        } label: {
+          BotAvatarView(
+            avatar: first.bot.avatar,
+            size: 28,
+            isPrivate: first.bot.isPrivate,
+            host: first.home,
+            botId: first.bot.id,
+            fallbackName: first.bot.name
+          )
+          .overlay(alignment: .bottomTrailing) {
+            if activeBots.count > 1 {
+              Text("\(activeBots.count)")
+                .font(Typography.scaled(9.5, .bold, relativeTo: .caption2))
+                .foregroundStyle(.white)
+                .frame(minWidth: 15, minHeight: 15)
+                .background(Palette.primaryInk, in: Circle())
+                .offset(x: 6, y: 4)
+            } else {
+              TypingBadge(live: first.home.state.isConnected).scaleEffect(0.8).offset(x: 6, y: 4)
             }
-            .buttonStyle(.plain)
           }
-        } header: {
-          CountedHeader(title: Text("Sessions"), count: recent.count)
         }
+        .accessibilityLabel(Text("\(first.bot.name) is working here"))
       }
-      if !worktrees.isEmpty {
-        Section {
-          ForEach(worktrees.keys.sorted(), id: \.self) { path in
-            if let group = worktrees[path], let tree = group.first {
-              HStack(spacing: 12) {
-                Image(icon: .gitFork).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(width: 30)
-                VStack(alignment: .leading, spacing: 1) {
-                  Text(verbatim: tree.branch).font(Typography.scaled(16, .medium, relativeTo: .callout)).lineLimit(1)
-                  Text(verbatim: NewSessionView.shortPath(path)).font(Typography.mono(12, relativeTo: .caption))
-                    .foregroundStyle(Palette.ink3).lineLimit(1).truncationMode(.middle)
-                }
-                Spacer(minLength: 8)
-                HStack(spacing: 6) {
-                  Image(icon: .sessions).font(Typography.icon(14)).foregroundStyle(Palette.faint)
-                  Text(group.count, format: .number)
-                }
-                .font(Typography.scaled(13.5, relativeTo: .footnote))
-                .foregroundStyle(Palette.ink2)
+      KettuToolbarSpacer()
+    }
+    if let project {
+      ToolbarItem(placement: .topBarTrailing) {
+        menu(project)
+      }
+    }
+  }
+
+  /// 方案 D 顶栏中部控件：居中项目标志 + 名称 + 下拉箭，点击弹出原生系统项目切换与自定义图标菜单。
+  @ViewBuilder private func titleControl(sessionCount: Int) -> some View {
+    let maxWidth: CGFloat = botsAtWork.isEmpty ? 238 : 184
+    if hasTitleMenu {
+      let choices = switcherChoices
+      let duplicateNames = Set(
+        Dictionary(grouping: choices.compactMap(\.project), by: \.name)
+          .filter { $0.value.count > 1 }
+          .keys
+      )
+      let menuInk = UIColor(Palette.ink).resolvedColor(
+        with: UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
+      )
+      let selection = Binding<String?>(
+        get: { activePath },
+        set: { switchProject(to: $0) }
+      )
+      Menu {
+        Picker("Projects on \(host.displayName)", selection: selection) {
+          ForEach(choices) { choice in
+            let sessionLine = Text("^[\(choice.nodes.count) session](inflect: true)")
+            let subtitleText: Text =
+              if let itemProject = choice.project, duplicateNames.contains(itemProject.name) {
+                Text("\(Text(verbatim: NewSessionView.shortPath(itemProject.path))) · \(sessionLine)")
+              } else {
+                sessionLine
               }
-            }
-          }
-        } header: {
-          CountedHeader(title: Text("Worktrees"), count: worktrees.count)
-        } footer: {
-          FormFootnoteMark {
-            Text("Made by Kettu for its sessions.")
-          }
-        }
-      }
-      Section {
-        Button {
-          app.startNewSession(NewSessionTarget(hostId: host.id, projectPath: project.path))
-        } label: {
-          Label("New session", image: .newSession).fontWeight(.medium)
-        }
-        .labelStyle(TintedLabelStyle())
-        .disabled(!online || project.missing)
-        Button {
-          pickingIcon = true
-        } label: {
-          ChevronRow {
             Label {
-              Text("Customize icon…").foregroundStyle(Palette.ink)
+              choice.name
+              subtitleText
             } icon: {
-              ProjectIconMark(
-                icon: project.icon,
-                size: 19,
-                fallback: .line(Palette.iconInk),
-                defaultIconTint: Palette.iconInk
+              Image(
+                projectIcon: choice.project?.icon,
+                repo: choice.project?.isRepository == true,
+                dashed: choice.project == nil,
+                colorScheme: colorScheme
               )
             }
+            .tag(choice.project?.path as String?)
           }
         }
-        .disabled(!online)
+        .pickerStyle(.inline)
+        if project != nil {
+          Section {
+            Button {
+              pickingIcon = true
+            } label: {
+              Label {
+                Text("Customize icon…")
+              } icon: {
+                Image(icon: .paint, tint: menuInk)
+              }
+            }
+            .disabled(!online)
+          }
+        }
+      } label: {
+        titleLabel(sessionCount: sessionCount, showsCaret: true)
+          .frame(maxWidth: maxWidth)
+          .contentShape(Rectangle())
+      }
+      .menuOrder(.fixed)
+      .menuIndicator(.hidden)
+      .buttonStyle(.plain)
+      .tint(Palette.ink)
+      .accessibilityHint(Text("Switch project"))
+    } else {
+      titleLabel(sessionCount: sessionCount, showsCaret: false)
+        .frame(maxWidth: maxWidth)
+    }
+  }
+
+  /// 居中双行项目标题视图：主行项目图标 + 项目名 + 可选下拉箭，副行恢复宿主机 OS 图标 + 会话数。
+  private func titleLabel(sessionCount: Int, showsCaret: Bool) -> some View {
+    VStack(spacing: 1) {
+      HStack(spacing: 6) {
+        if let project {
+          ProjectIconMark(
+            icon: project.icon,
+            size: 17,
+            fallback: .folder(repo: repo),
+            dynamicType: false
+          )
+          .fixedSize()
+        } else {
+          DashedFolder(size: 17)
+            .fixedSize()
+        }
+        name
+          .font(.headline)
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+          .truncationMode(.tail)
+        if showsCaret {
+          Image(icon: .chevronDown)
+            .font(Typography.icon(13))
+            .foregroundStyle(.secondary)
+            .frame(width: Typography.iconSpace(17), height: Typography.iconSpace(17))
+            .background(Palette.selected, in: Circle())
+            .fixedSize()
+        }
+      }
+      HStack(spacing: 4) {
+        HostIcon(host.info, size: 11, relativeTo: .caption)
+        Text("\(Text(verbatim: host.displayName)) · \(Text("^[\(sessionCount) session](inflect: true)"))")
+          .lineLimit(1)
+          .truncationMode(.middle)
+      }
+      .font(.caption)
+      .foregroundStyle(.secondary)
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  /// The project's panels, opened on its latest session in its own folder, and what the desktop's
+  /// project menu does.
+  private func menu(_ project: Project) -> some View {
+    Menu {
+      if let session = item.panelSession {
+        Section {
+          ForEach([SessionPanel.files, .changes, .artifacts]) { panel in
+            Button {
+              app.open(.sessionPanel(SessionRef(hostId: host.id, sessionId: session.id), panel))
+            } label: {
+              Label(panel.title, image: panel.icon)
+            }
+          }
+        }
+      }
+      Section {
         Button {
           importing = true
         } label: {
-          ChevronRow {
-            Label {
-              Text("Import sessions…").foregroundStyle(Palette.ink)
-            } icon: {
-              Image(icon: .download)
-            }
-          }
+          Label("Import sessions…", image: .download)
         }
         .disabled(!online || project.missing)
         if host.terminalAllowed {
-          NavigationLink {
-            TerminalPage(host: host, cwd: project.path, repo: repo)
+          Button {
+            pushed = .terminal
           } label: {
-            TwoLineLabel(title: Text("Open in terminal"), note: Text("Yours, not part of a session"), icon: .terminal)
+            Label("Open in terminal", image: .terminal)
           }
           .disabled(!online || project.missing)
         }
         if repo {
-          NavigationLink {
-            WorktreeSettingsPage(host: host, project: project)
+          Button {
+            pushed = .worktreeSettings
           } label: {
             Label("Worktree settings…", image: .gitFork)
           }
           .disabled(!online || project.missing)
         }
-        NavigationLink {
-          ArchivedSessionsView(host: host, project: project.path, repo: repo)
-        } label: {
-          LabeledContent {
-            Text(archived, format: .number)
+        if !worktrees.isEmpty {
+          Button {
+            pushed = .worktrees
           } label: {
-            Label("Archived sessions", image: .archive)
+            Label("Worktrees", image: .branch)
           }
         }
+        Button {
+          pickingIcon = true
+        } label: {
+          Label("Customize icon…", image: .paint)
+        }
+        .disabled(!online)
       }
       Section {
-        Button(role: .destructive, action: askRemove) {
-          HStack(spacing: 8) {
-            Label("Remove project…", image: .folderRemove)
-              .labelStyle(DangerLabelStyle())
-            if removing { Spacer(); ProgressView() }
-          }
-        }
-        .disabled(!online || removing)
-      } footer: {
-        FormFootnoteMark {
-          Text("The folder and its files stay on \(host.displayName).")
+        Button("Remove project…", image: .folderRemove, role: .destructive) { askingRemove = true }
+          .destructiveMenuIcon()
+          .disabled(!online || removing)
+      }
+    } label: {
+      Image(icon: .more)
+    }
+    .menuOrder(.fixed)
+    .accessibilityLabel("Project options")
+  }
+
+  @ViewBuilder private func destination(_ page: Pushed) -> some View {
+    switch page {
+    case .terminal:
+      if let activePath { TerminalPage(host: host, cwd: activePath, repo: repo) }
+    case .worktreeSettings:
+      if let project { WorktreeSettingsPage(host: host, project: project) }
+    case .worktrees:
+      ProjectWorktreesPage(host: host, worktrees: worktrees)
+    case .archived:
+      ArchivedSessionsView(host: host, project: activePath, repo: repo, noProject: activePath == nil)
+    }
+  }
+
+  /// 当前项目下正在运行或待审批的 Bot 工作会话清单（按最近更新时间倒序），供右上角只读活跃任务浮层展示。
+  private var botsAtWork: [ProjectBotWorkItem] {
+    guard let activePath else { return [] }
+    let activeSummaries = host.summaries.values
+      .filter {
+        $0.origin == .botWork && $0.archivedAt == nil && ($0.working || $0.waits) && !$0.scratch
+          && $0.projectPath == activePath
+      }
+      .sorted { $0.updatedAt > $1.updatedAt }
+    return activeSummaries.compactMap { summary -> ProjectBotWorkItem? in
+      guard let ref = summary.bot else { return nil }
+      let homes = ([ref.homeHostId.flatMap(app.host)].compactMap { $0 }) + [host] + app.hosts
+      for home in homes {
+        if let bot = home.bot(ref.botId) {
+          return ProjectBotWorkItem(bot: bot, home: home, summary: summary)
         }
       }
-    }
-    .sheet(isPresented: $importing) { ImportSessionsSheet(host: host, project: project) }
-    .sheet(isPresented: $pickingIcon) { ProjectIconPickerSheet(host: host, project: project) }
-    .alert(Text("Remove \(project.name)?"), isPresented: $confirmRemove) {
-      Button("Cancel", role: .cancel) {}
-      Button("Remove", role: .destructive) { remove(project) }
-    } message: {
-      Text(verbatim: removeMessage)
+      return nil
     }
   }
 
-  private static let sessionsShown = 5
-
-  /// Names what stops before asking, when the host can say.
-  private func askRemove() {
-    Task {
-      let running = sessions.filter { $0.status.isRunning }.map(\.id)
-      stopping = running.isEmpty ? [] : ((try? await host.client.runningWork(running)) ?? [])
-      confirmRemove = true
+  private var newSessionBar: some View {
+    ProjectNewSessionBar(
+      title: project.map { Text("New session in \($0.name)") } ?? Text("New session"),
+      agent: startAgent,
+      enabled: online && project?.missing != true
+    ) {
+      app.startNewSession(NewSessionTarget(hostId: host.id, projectPath: activePath, noProject: activePath == nil))
     }
   }
 
-  /// "MacBook Pro · main", with the branch once the repository was read.
-  private var headLine: Text {
-    let name = Text("\(Image(host: host.info, size: 13)) \(host.displayName)")
-    guard let branch = status?.head.branch else { return name }
-    return Text("\(name) · \(Text(Image(icon: .branch))) \(Text(verbatim: branch))")
+  /// The agent New session starts with here and its model: the last session's on this computer,
+  /// else the first in its menu, as New session picks it.
+  private var startAgent: (id: String, model: String)? {
+    let agents = host.agents.menuAgents
+    let last = app.lastSessionPlace
+    let wanted = last?.host === host ? last?.agentId ?? "claude-code" : "claude-code"
+    guard let id = agents.contains(where: { $0.id == wanted }) ? wanted : agents.first?.id else { return nil }
+    let options = host.agentOptions.first { $0.agentId == id }?.startConfig(picks: [:]) ?? []
+    let model = options.first { $0.category == .model && !$0.isBoolean }?.valueName
+    return (id, model ?? host.agentName(id))
   }
 
-  /// What removing costs: the sessions that leave Kettu, the running ones that stop, and that the
-  /// folder stays.
-  private var removeMessage: String {
-    let count = sessions.count
-    let running = sessions.filter { $0.status.isRunning }
-    var parts: [String] = []
-    if count > 0 { parts.append(String(localized: "Its \(count) sessions leave Kettu.")) }
-    let named = stopping.compactMap { work in work.title ?? host.summaries[work.sessionId]?.title }
-    if !named.isEmpty {
-      let list = named.prefix(3).formatted(.list(type: .and))
-      parts.append(
-        named.count == 1
-          ? String(localized: "\(list) is running and stops.") : String(localized: "\(list) are running and stop."))
-    } else if !running.isEmpty {
-      parts.append(String(localized: "\(running.count) running sessions stop."))
+  // MARK: What the rows read
+
+  /// The session whose request a parent's row names: its own, its sub-agent's, else a child's.
+  private func asker(_ node: HomeNode) -> SessionSummary? {
+    guard let session = node.session else { return nil }
+    if session.waits { return session }
+    return node.askingSubagent ?? node.askingChild?.asking
+  }
+
+  /// What the session asks, as this page read it, else as the request bar last did.
+  private func request(_ summary: SessionSummary) -> OpenRequest? {
+    asks.ask(host, summary.id) ?? app.requests.asks.ask(host, summary.id)
+  }
+
+  private func askSources(_ nodes: [HomeNode]) -> [AskSource] {
+    nodes.compactMap { node in
+      guard node.needsYou, let summary = asker(node) else { return nil }
+      return AskSource(host: host, sessionId: summary.id, changedAt: summary.updatedAt)
     }
-    let stay = String(localized: "The folder and its files stay on \(host.displayName).")
-    return parts.isEmpty ? stay : parts.joined(separator: " ") + "\n\n" + stay
   }
 
-  private func remove(_ project: Project) {
+  /// The running sessions a row shows: the parents' own, and the children of open ones.
+  private func followed(_ nodes: [HomeNode]) -> [HomeSession] {
+    nodes.flatMap { node -> [HomeSession] in
+      var rows: [HomeSession] = []
+      if let summary = node.session, summary.status.isRunning { rows.append((host, summary)) }
+      guard app.folds.isOpen(node) else { return rows }
+      for child in node.children {
+        if case .session(let summary) = child.kind, summary.status.isRunning { rows.append((host, summary)) }
+      }
+      return rows
+    }
+  }
+
+  /// The tasks whose steps hang open, whose rounds the rows show.
+  private func opened(_ nodes: [HomeNode]) -> [HomeNode] {
+    nodes.filter { $0.isTask && app.folds.isOpen($0) }
+  }
+
+  /// The step sessions of the tasks shown that the list does not have yet.
+  private func missingSteps(_ nodes: [HomeNode]) -> String {
+    guard online else { return "" }
+    return nodes.compactMap { node -> String? in
+      guard let task = node.task else { return nil }
+      let missing = task.steps.compactMap(\.sessionId).filter { host.summaries[$0] == nil }
+      return missing.isEmpty ? nil : "\(task.id):\(missing.joined(separator: ","))"
+    }
+    .joined(separator: ";")
+  }
+
+  private func loadSteps(_ nodes: [HomeNode]) async {
+    for node in nodes {
+      guard let task = node.task, online,
+        task.steps.contains(where: { $0.sessionId.map { host.summaries[$0] == nil } ?? false })
+      else { continue }
+      await host.loadTaskSessions(task.id)
+    }
+  }
+
+  // MARK: The project
+
+  /// The worktrees Kettu made for its sessions here, by folder.
+  private var worktrees: [String: [SessionWorktree]] {
+    guard let activePath else { return [:] }
+    let live = ProjectRemoval.sessions(host, activePath).filter { !host.isArchived($0.id) }
+    return Dictionary(grouping: live.compactMap(\.worktree), by: \.path)
+  }
+
+  private func remove() {
+    guard let project else { return }
     removing = true
     Task {
       defer { removing = false }
@@ -252,53 +623,206 @@ struct ProjectPage: View {
     }
   }
 
-  /// Whether the folder is a Git repository and its branch, and the branch template shown on
-  /// Worktree settings.
+  /// 读取当前项目是否为 Git 仓库以及 Worktree 分支模板；切换项目时忽略已取消或过期的回调。
   private func readStatus() async {
-    guard online else { return }
-    let watch = GitWatch(client: host.client, projectPath: path)
+    guard online, let targetPath = activePath else { return }
+    let watch = GitWatch(client: host.client, projectPath: targetPath)
     defer { Task { try? await watch.stop() } }
-    status = try? await watch.status()
-    if repo { await WorktreeChoice.shared.readTemplate(host.client, host: host.id, project: path) }
+    let nextStatus = try? await watch.status()
+    guard !Task.isCancelled, activePath == targetPath else { return }
+    status = nextStatus
+    if repo { await WorktreeChoice.shared.readTemplate(host.client, host: host.id, project: targetPath) }
   }
 }
 
-/// A session on a project's page (`.erow`): its agent's mark, with a dot while it waits for the
-/// user, the title, what it waits for or its branch, and the time at the end.
-private struct ProjectSessionRow: View {
-  let summary: SessionSummary
-
-  private var waiting: Bool { summary.attention == .permission }
+/// The glass bar at the foot of a project's page that starts a session in it, naming the agent and
+/// model New session starts with.
+private struct ProjectNewSessionBar: View {
+  let title: Text
+  let agent: (id: String, model: String)?
+  let enabled: Bool
+  let action: () -> Void
 
   var body: some View {
-    HStack(spacing: 12) {
-      Bubble(size: 30) { summary.mark }
-        .overlay(alignment: .topTrailing) {
-          if waiting { Circle().fill(Palette.attDot).frame(width: 9, height: 9).offset(x: 2, y: -2) }
-        }
-      VStack(alignment: .leading, spacing: 1) {
-        Text(summary.shownTitle)
-          .font(Typography.scaled(16, .medium, relativeTo: .callout))
-          .foregroundStyle(Palette.ink)
+    Button(action: action) {
+      HStack(spacing: 10) {
+        Image(icon: .newSession).font(Typography.icon(19)).foregroundStyle(Palette.ink2)
+        title
+          .font(Typography.scaled(16, relativeTo: .callout))
+          .foregroundStyle(Palette.ink3)
           .lineLimit(1)
-        second.font(Typography.scaled(13, relativeTo: .footnote)).lineLimit(1)
+          .truncationMode(.middle)
+        Spacer(minLength: 8)
+        if let agent {
+          HStack(spacing: 6) {
+            AgentMark(agent.id, size: 15)
+            Text(verbatim: agent.model)
+              .font(Typography.scaled(14.5, .medium, relativeTo: .subheadline))
+              .foregroundStyle(Palette.ink)
+              .lineLimit(1)
+          }
+          .padding(.horizontal, 12)
+          .frame(height: 38)
+          .background(Palette.subtle, in: Capsule())
+        }
       }
-      Spacer(minLength: 8)
-      Text(verbatim: RelativeTime.clock(summary.updatedAt))
-        .font(Typography.scaled(13.5, relativeTo: .footnote))
-        .foregroundStyle(Palette.ink2)
-        .monospacedDigit()
+      .padding(.leading, 18)
+      .padding(.trailing, 8)
+      .frame(height: 54)
+      .contentShape(Capsule())
+      .kettuGlass(in: Capsule(), interactive: true, fallback: .tray)
     }
-    .padding(.vertical, 4)
-    .contentShape(Rectangle())
-    .accessibilityElement(children: .combine)
+    .buttonStyle(.plain)
+    .disabled(!enabled)
+    .opacity(enabled ? 1 : 0.5)
+    .padding(.horizontal, 12)
+    .padding(.bottom, 4)
   }
+}
 
-  @ViewBuilder private var second: some View {
-    if waiting {
-      Text("Waiting for you").foregroundStyle(Palette.att)
-    } else if let branch = summary.branch {
-      Text("\(Text(Image(icon: .branch))) \(Text(verbatim: branch))").foregroundStyle(Palette.ink3)
+/// The worktrees Kettu made for a project's sessions: each branch with its folder and how many
+/// sessions work there.
+private struct ProjectWorktreesPage: View {
+  let host: HostModel
+  let worktrees: [String: [SessionWorktree]]
+
+  var body: some View {
+    Form {
+      Section {
+        ForEach(worktrees.keys.sorted(), id: \.self) { path in
+          if let group = worktrees[path], let tree = group.first {
+            HStack(spacing: 12) {
+              Image(icon: .gitFork).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(width: 30)
+              VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: tree.branch).font(Typography.scaled(16, .medium, relativeTo: .callout)).lineLimit(1)
+                Text(verbatim: NewSessionView.shortPath(path)).font(Typography.mono(12, relativeTo: .caption))
+                  .foregroundStyle(Palette.ink3).lineLimit(1).truncationMode(.middle)
+              }
+              Spacer(minLength: 8)
+              HStack(spacing: 6) {
+                Image(icon: .sessions).font(Typography.icon(14)).foregroundStyle(Palette.faint)
+                Text(group.count, format: .number)
+              }
+              .font(Typography.scaled(13.5, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink2)
+            }
+          }
+        }
+      } footer: {
+        FormFootnoteMark {
+          Text("Made by Kettu for its sessions.")
+        }
+      }
     }
+    .formPage(Text("Worktrees"))
+  }
+}
+
+/// 项目内活跃 Bot 工作会话条目。
+private struct ProjectBotWorkItem: Identifiable {
+  let bot: BotView
+  let home: HostModel
+  let summary: SessionSummary
+
+  var id: String { summary.id }
+}
+
+/// 项目右上角活跃 Bot 头像点开的只读活跃任务浮层：列出正在此项目干活的 Bot，
+/// 可进入只读工作会话查看进展，或一键打开对应 Bot 主页。
+private struct ProjectBotsAtWorkSheet: View {
+  let host: HostModel
+  let projectName: String
+  let items: [ProjectBotWorkItem]
+
+  @Environment(AppModel.self) private var app
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.inSplitLayout) private var inSplitLayout
+
+  var body: some View {
+    NavigationStack {
+      List {
+        if items.isEmpty {
+          ContentUnavailableView(
+            "No Bots working here",
+            image: .taskDaily,
+            description: Text("Active Bot tasks in \(projectName) appear here.")
+          )
+          .listRowBackground(Color.clear)
+        } else {
+          Section {
+            ForEach(items) { item in
+              VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 11) {
+                  BotAvatarView(
+                    avatar: item.bot.avatar,
+                    size: 40,
+                    status: item.summary.waits ? .needsYou : .running,
+                    isPrivate: item.bot.isPrivate,
+                    host: item.home,
+                    botId: item.bot.id,
+                    fallbackName: item.bot.name,
+                    ground: Palette.card
+                  )
+                  VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                      Text(verbatim: item.bot.name)
+                        .font(Typography.scaled(15, .semibold, relativeTo: .callout))
+                        .foregroundStyle(Palette.ink)
+                        .lineLimit(1)
+                      if item.summary.waits {
+                        Text("Needs you")
+                          .font(Typography.scaled(10.5, .semibold, relativeTo: .caption2))
+                          .foregroundStyle(Palette.att)
+                          .padding(.horizontal, 6)
+                          .padding(.vertical, 2)
+                          .background(Palette.attTint, in: Capsule())
+                      } else {
+                        DotMatrix(phase: .chase, size: 12)
+                      }
+                    }
+                    Text(verbatim: item.summary.shownTitle)
+                      .font(Typography.scaled(13.5, relativeTo: .footnote))
+                      .foregroundStyle(Palette.ink2)
+                      .lineLimit(2)
+                  }
+                  Spacer(minLength: 4)
+                }
+
+                HStack(spacing: 8) {
+                  Button {
+                    dismiss()
+                    app.open(SessionRef(hostId: host.id, sessionId: item.summary.id), regular: inSplitLayout)
+                  } label: {
+                    Label("View work session", image: .external)
+                  }
+                  .buttonStyle(.secondary(.small))
+
+                  Button {
+                    dismiss()
+                    app.open(BotRef(hostId: item.home.id, botId: item.bot.id))
+                  } label: {
+                    Text("Open \(item.bot.name)")
+                  }
+                  .buttonStyle(.quiet(.small))
+                }
+              }
+              .padding(.vertical, 4)
+            }
+          } header: {
+            Text("Bots active in \(projectName)")
+          } footer: {
+            Text("Bot work sessions are read-only. Tell the Bot from its page or the session footer to steer.")
+          }
+        }
+      }
+      .navigationTitle("Active Bots")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Done") { dismiss() }
+        }
+      }
+    }
+    .presentationDetents([.medium, .large])
   }
 }

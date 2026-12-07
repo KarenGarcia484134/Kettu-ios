@@ -13,6 +13,8 @@ struct RequestAnswer: Identifiable {
   let role: Role
   /// The icon's color on an answer that is not the main one.
   var tint: Color?
+  /// 是否以警示红色样式渲染（如高危 SSH 命令确认或试跑失败后强制继续）。
+  var destructive: Bool = false
   let action: () -> Void
 }
 
@@ -98,6 +100,97 @@ extension OpenRequest {
         main("confirm", act) { answerer.botChange(e.id, decision: .confirm, keepSessions: e.bot.keepSessions) },
         decline("decline", Text("Don’t")) { answerer.botChange(e.id, decision: .decline) },
       ]
+    case .botTargetAccess(let e):
+      let mode: BotHostProjectMode = e.requestedProjectPath == nil ? .allProjects : .selectedProjects
+      let paths: [String]? = e.requestedProjectPath.map { [$0] }
+      return [
+        main("once", Text("Just this once")) {
+          answerer.botTargetAccess(
+            e.id, decision: .allowOnce, projectMode: mode, projectPaths: paths, level: e.requestedLevel)
+        },
+        decline("decline", Text("Deny")) { answerer.botTargetAccess(e.id, decision: .decline) },
+        alwaysAnswer("perm", Text("Add to grants")) {
+          answerer.botTargetAccess(
+            e.id, decision: .allowPermanent, projectMode: mode, projectPaths: paths, level: e.requestedLevel)
+        },
+      ]
+    case .botSshAccess(let e):
+      return [
+        main("once", Text("Just this once")) {
+          answerer.botSshAccess(e.id, decision: .allowOnce, level: e.level)
+        },
+        decline("decline", Text("Deny")) { answerer.botSshAccess(e.id, decision: .decline) },
+        alwaysAnswer("perm", Text("Add to grants")) {
+          answerer.botSshAccess(e.id, decision: .allowPermanent, level: e.level)
+        },
+      ]
+    case .sshAccess(let e):
+      var items: [RequestAnswer] = [
+        main("allow", Text("Allow access")) {
+          answerer.sshAccess(e.id, decision: .allow, durationMinutes: e.defaultDurationMinutes)
+        },
+        decline("deny", Text("Deny")) {
+          answerer.sshAccess(e.id, decision: .deny)
+        },
+      ]
+      if e.requestedLevel == .exec {
+        items.append(
+          RequestAnswer(
+            id: "allow_readonly", title: Text("Allow read-only"), icon: .shieldCheck, role: .more,
+            tint: Palette.ok
+          ) {
+            answerer.sshAccess(e.id, decision: .allowReadOnly, durationMinutes: e.defaultDurationMinutes)
+          })
+      }
+      return items
+    case .sshExec(let e):
+      let useCanary = e.supportsCanary && e.defaultCanary
+      let alias = e.resolvedCanaryAlias
+      let runTitle: Text =
+        if e.targets.count <= 1 {
+          Text("Run command")
+        } else if useCanary {
+          Text("Run canary on \(alias)")
+        } else {
+          Text("Run on all \(e.targets.count) servers")
+        }
+      return [
+        RequestAnswer(
+          id: "run", title: runTitle, icon: e.isHighRisk ? .alert : .check, role: .main,
+          destructive: e.isHighRisk
+        ) {
+          answerer.sshExec(
+            e.id, decision: .run, canary: e.supportsCanary ? useCanary : nil,
+            canaryAlias: e.supportsCanary && useCanary ? alias : nil)
+        },
+        decline("deny", Text("Cancel")) {
+          answerer.sshExec(e.id, decision: .deny)
+        },
+      ]
+    case .sshRollout(let e):
+      let remaining = e.remainingAfterCanary
+      if e.canaryFailed {
+        // 试跑失败时安全反转：默认主操作为「中止全量执行」，强行继续降为警示次按钮。
+        return [
+          main("stop", Text("Abort rollout"), icon: .close) {
+            answerer.sshRollout(e.id, decision: .stop)
+          },
+          RequestAnswer(
+            id: "continue", title: Text("Continue anyway (\(remaining))"), icon: .alert,
+            role: .decline, tint: Palette.dangerStrong, destructive: true
+          ) {
+            answerer.sshRollout(e.id, decision: .continue)
+          },
+        ]
+      }
+      return [
+        main("continue", Text("Continue on remaining \(remaining)"), icon: .check) {
+          answerer.sshRollout(e.id, decision: .continue)
+        },
+        decline("stop", Text("Abort (\(remaining) skipped)")) {
+          answerer.sshRollout(e.id, decision: .stop)
+        },
+      ]
     case .routineChange(let e):
       let confirm: (title: Text, icon: ImageResource) =
         switch e.action {
@@ -165,6 +258,11 @@ extension OpenRequest {
     case .projectMcp(let e): e.whole ? .folder : .mcp
     case .mcpChange: .mcp
     case .botChange: .bot
+    case .botTargetAccess(let e): e.requestedProjectPath == nil ? .computer : .folder
+    case .botSshAccess: .server
+    case .sshAccess: .server
+    case .sshExec: .terminal
+    case .sshRollout(let e): e.canaryFailed ? .alert : .checkCircle
     case .routineChange: .routines
     case .projectHooks: .terminal
     case .memory: .brain
@@ -238,6 +336,25 @@ extension OpenRequest {
       case .delete: return Text("Delete Bot \(bold(e.bot.name))")
       case .roleEdit: return Text("Update role for \(bold(e.bot.name))")
       }
+    case .botTargetAccess(let e):
+      let target = e.requestedProjectName ?? e.hostName
+      return Text("Allow \(bold(e.botName)) access to \(bold(target))")
+    case .botSshAccess(let e):
+      let name = e.alias.isEmpty ? e.endpoint : e.alias
+      return Text("Allow \(bold(e.botName)) SSH access to \(bold(name))")
+    case .sshAccess(let e):
+      if e.targets.count == 1, let only = e.targets.first {
+        let name = only.alias.isEmpty ? only.endpoint : only.alias
+        return Text("SSH access to \(bold(name))")
+      }
+      return Text("SSH access to \(bold(String(localized: "\(e.targets.count) servers")))")
+    case .sshExec(let e):
+      return Text("Run \(mono(e.command))")
+    case .sshRollout(let e):
+      let alias = e.canaryResult?.alias ?? e.resolvedCanaryAlias
+      return e.canaryFailed
+        ? Text("Canary failed on \(bold(alias))")
+        : Text("Canary succeeded on \(bold(alias))")
     case .routineChange(let e):
       switch e.action {
       case .create: return Text("Create routine \(bold(e.routine.name))")
@@ -249,6 +366,13 @@ extension OpenRequest {
       return Text("Run \(bold(String(localized: "\(e.hooks.count) project hooks")))")
     case .memory(let e):
       let title = e.draft?.title ?? e.title
+      if e.layer == .bot {
+        switch e.action {
+        case .remember: return Text("Remember \(bold("\u{201C}\(title)\u{201D}")) in Bot memory")
+        case .update: return Text("Change \(bold("\u{201C}\(title)\u{201D}")) in Bot memory")
+        case .forget: return Text("Forget \(bold("\u{201C}\(title)\u{201D}")) from Bot memory")
+        }
+      }
       switch e.action {
       case .remember: return Text("Remember \(bold("\u{201C}\(title)\u{201D}")) everywhere")
       case .update: return Text("Change \(bold("\u{201C}\(title)\u{201D}")) everywhere")

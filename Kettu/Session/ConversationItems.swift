@@ -34,8 +34,20 @@ enum ConversationItem: Identifiable, Equatable {
   case botDispatch(BotDispatchEntry)
   case botHandoff(BotHandoffEntry)
   case botChange(BotChangeEntry)
+  case botTargetAccess(BotTargetAccessEntry)
+  case botSshAccess(BotSshAccessEntry)
+  case botWorkRequest(BotWorkRequestEntry)
+  case botChannelReply(BotChannelReplyEntry)
+  case botReceipt(BotReceiptEntry)
+  case botNotice(BotNoticeEntry)
+  case botEvent(BotEventEntry)
+  case botDelivery(BotDeliveryEntry)
   /// An agent's card that creates, updates, deletes, or runs a routine, then its line.
   case routineChange(RoutineChangeEntry)
+  /// 普通会话的托管 SSH 访问申请、命令执行审批与主机指纹阻断卡片。
+  case sshAccess(SshAccessEntry)
+  case sshExec(SshExecEntry)
+  case sshAlert(SshAlertEntry)
   case genui(GenUiEntry)
   case takeover(TakeoverEntry)
   case hostRequest(HostRequestEntry)
@@ -90,7 +102,18 @@ enum ConversationItem: Identifiable, Equatable {
     case .botDispatch(let e): e.id
     case .botHandoff(let e): e.id
     case .botChange(let e): e.id
+    case .botTargetAccess(let e): e.id
+    case .botSshAccess(let e): e.id
+    case .botWorkRequest(let e): e.id
+    case .botChannelReply(let e): e.id
+    case .botReceipt(let e): e.id
+    case .botNotice(let e): e.id
+    case .botEvent(let e): e.id
+    case .botDelivery(let e): e.id
     case .routineChange(let e): e.id
+    case .sshAccess(let e): e.id
+    case .sshExec(let e): e.id
+    case .sshAlert(let e): e.id
     case .genui(let e): e.id
     case .takeover(let e): e.id
     case .hostRequest(let e): e.id
@@ -114,7 +137,8 @@ enum ConversationItem: Identifiable, Equatable {
 
   /// The rows of entries in order. A turn's rows come from its entries alone, so the rows of a
   /// thread are those of its turns, each from a message of the user's to the next, one after another.
-  static func build(_ entries: ArraySlice<ThreadEntry>) -> [ConversationItem] {
+  static func build(_ entries: ArraySlice<ThreadEntry>, runState: TurnRunState = .idle) -> [ConversationItem] {
+    let allowsClosing = TurnSettlement.allowsClosingItems(in: entries, runState: runState)
     var items: [ConversationItem] = []
     var work: [WorkStep] = []
     func flush() {
@@ -146,7 +170,7 @@ enum ConversationItem: Identifiable, Equatable {
       case .thought(let thought):
         work.append(.thought(thought))
         continue
-      case .memory(let memory) where memory.layer == .project:
+      case .memory(let memory) where memory.status == .written || memory.status == .undone:
         work.append(.memory(memory))
         continue
       case .plan:
@@ -161,7 +185,14 @@ enum ConversationItem: Identifiable, Equatable {
       case .agent(let e): items.append(contentsOf: reply(e))
       case .subagent(let e): items.append(.subagent(e))
       case .notice(let e): items.append(.notice(e))
-      case .turnEnd(let e): endTurn(e, &items)
+      case .turnEnd(let e):
+        if allowsClosing {
+          endTurn(e, &items)
+        } else if e.stopReason != .endTurn {
+          // 异常停止（如取消、触达上限）仍保留事件行，但整轮任务结束前不提前展示文件改动卡片。
+          let afterUser = if case .user = items.last { true } else { false }
+          items.append(.turnEnd(e, afterUser: afterUser))
+        }
       case .git(let e):
         if GitLine.draws(e) { items.append(.git(e)) }
       case .artifact(let e): items.append(.artifact(e))
@@ -190,7 +221,18 @@ enum ConversationItem: Identifiable, Equatable {
       case .botDispatch(let e): items.append(.botDispatch(e))
       case .botHandoff(let e): items.append(.botHandoff(e))
       case .botChange(let e): items.append(.botChange(e))
+      case .botTargetAccess(let e): items.append(.botTargetAccess(e))
+      case .botSshAccess(let e): items.append(.botSshAccess(e))
+      case .botWorkRequest(let e): items.append(.botWorkRequest(e))
+      case .botChannelReply(let e): items.append(.botChannelReply(e))
+      case .botReceipt(let e): items.append(.botReceipt(e))
+      case .botNotice(let e): items.append(.botNotice(e))
+      case .botEvent(let e): items.append(.botEvent(e))
+      case .botDelivery(let e): items.append(.botDelivery(e))
       case .routineChange(let e): items.append(.routineChange(e))
+      case .sshAccess(let e): items.append(.sshAccess(e))
+      case .sshExec(let e): items.append(.sshExec(e))
+      case .sshAlert(let e): items.append(.sshAlert(e))
       case .genui(let e): items.append(.genui(e))
       case .unsupported(let id, let kind): items.append(.unsupported(id: id, kind: kind))
       case .tool, .thought, .plan: break
@@ -224,7 +266,7 @@ enum ConversationItem: Identifiable, Equatable {
       var at = items.count
       if let lastStep = items[start...].lastIndex(where: \.isStep) {
         let after = lastStep + 1
-        if let reply = items[after...].firstIndex(where: \.isReply) { at = reply + 1 }
+        if let reply = items[after...].lastIndex(where: \.isReply) { at = reply + 1 }
         if let git = items[after..<at].firstIndex(where: \.isGit) { at = git }
       }
       items.insert(.changes(id: "changes:" + end.id, files: files), at: at)
@@ -308,6 +350,8 @@ enum ConversationItem: Identifiable, Equatable {
   static func trimMemory() {
     split.removeAllObjects()
     FileChange.trimMemory()
+    ToolCallDetails.trimMemory()
+    CompactDiff.trimMemory()
   }
 
   private static func parts(of entry: AgentEntry, after earlier: [ConversationItem]) -> [ConversationItem] {

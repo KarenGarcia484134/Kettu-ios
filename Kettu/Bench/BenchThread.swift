@@ -136,8 +136,22 @@
     static let homeWaiting = (0..<4).map { homeId($0 * 60 + 7) }
     static func homeId(_ index: Int) -> String { "bench-home-\(index)" }
 
+    static let homeProjectNames = ["habit-tracker", "notes-api", "sync-worker", "web-app", "cli", "infra"]
+
+    /// The six projects the home bench's sessions are in, in the computer's order.
+    static func homeProjects() -> JSONValue {
+      .array(
+        homeProjectNames.enumerated().map { index, name in
+          [
+            "path": .string("/Users/me/Dev/\(name)"), "name": .string(name), "missing": false,
+            "lastOpenedAt": .double(1_795_351_000_000 - Double(index) * 60_000), "pinnedAt": nil, "archivedAt": nil,
+            "order": .int(index),
+          ]
+        })
+    }
+
     static func homeSessions(_ now: Double) -> JSONValue {
-      let projects = ["habit-tracker", "notes-api", "sync-worker", "web-app", "cli", "infra"]
+      let projects = homeProjectNames
       let titles = [
         "Add a --json flag to the report", "Paginate GET /notes", "Retry sync on a 503", "Speed up the batch writer",
         "Fix the streak at midnight", "Shell completions for zsh", "Weekly habit grid", "Move CI to the new runners",

@@ -184,6 +184,9 @@ nonisolated struct DocumentTable: Equatable, Sendable {
 /// numeric columns, sideways scroll when wide, and a quiet copy action outside the bottom rule.
 struct DocumentTableView: View {
   let table: DocumentTable
+  @Environment(\.colorScheme) private var colorScheme
+  @ScaledMetric(relativeTo: .footnote) private var headerMathSize: CGFloat = 13
+  @ScaledMetric(relativeTo: .subheadline) private var bodyMathSize: CGFloat = 15
   @State private var copied = false
 
   private var numericColumns: Set<Int> {
@@ -194,8 +197,14 @@ struct DocumentTableView: View {
       var sawValue = false
       var allNumeric = true
       for row in table.rows {
-        let raw = col < row.count ? String(row[col].characters).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        guard col < row.count else { continue }
+        let raw = String(row[col].characters).trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.isEmpty || raw == "-" || raw == "—" || raw == "N/A" { continue }
+        // 包含行内公式的单元格保持左对齐，避免与同表数学符号列错位。
+        if raw.contains(MathMarkup.inlineMark) {
+          allNumeric = false
+          break
+        }
         sawValue = true
         if !Self.isNumericCell(raw) {
           allNumeric = false
@@ -207,15 +216,35 @@ struct DocumentTableView: View {
     return numeric
   }
 
+  /// 收集表格表头与表体中的所有行内公式渲染键，确保单元格可见期间持续保活。
+  private var inlineMathKeys: [BlockRenderer.Key] {
+    let dark = colorScheme == .dark
+    var keys: [BlockRenderer.Key] = []
+    for cell in table.header {
+      for tex in Self.cellFormulas(cell) {
+        keys.append(InlineMath.key(tex, size: headerMathSize, dark: dark))
+      }
+    }
+    for row in table.rows {
+      for cell in row {
+        for tex in Self.cellFormulas(cell) {
+          keys.append(InlineMath.key(tex, size: bodyMathSize, dark: dark))
+        }
+      }
+    }
+    return keys
+  }
+
   var body: some View {
     let numeric = numericColumns
+    let mathKeys = inlineMathKeys
     VStack(alignment: .trailing, spacing: 2) {
       ScrollView(.horizontal, showsIndicators: false) {
         Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
           GridRow {
             ForEach(Array(table.header.enumerated()), id: \.offset) { col, cell in
               let isNum = numeric.contains(col)
-              Text(Self.linked(cell))
+              cellText(cell, size: headerMathSize)
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(Palette.ink3)
                 .multilineTextAlignment(isNum ? .trailing : .leading)
@@ -237,7 +266,7 @@ struct DocumentTableView: View {
             GridRow {
               ForEach(Array(row.enumerated()), id: \.offset) { col, cell in
                 let isNum = numeric.contains(col)
-                Text(Self.linked(cell))
+                cellText(cell, size: bodyMathSize)
                   .foregroundStyle(Palette.prose)
                   .monospacedDigit()
                   .multilineTextAlignment(isNum ? .trailing : .leading)
@@ -263,6 +292,37 @@ struct DocumentTableView: View {
       .accessibilityLabel(copied ? "Copied" : "Copy table")
       .sensoryFeedback(.selection, trigger: copied)
     }
+    .task(id: mathKeys) {
+      guard !mathKeys.isEmpty else { return }
+      await BlockRenderer.shared.keepAlive(mathKeys)
+    }
+  }
+
+  /// 渲染表格单元格内容：普通文本与链接保持原样式，标记为行内公式的代码段使用离线 KaTeX 渲染。
+  private func cellText(_ cell: AttributedString, size: CGFloat) -> Text {
+    let linkedCell = Self.linked(cell)
+    let dark = colorScheme == .dark
+    var parts: [Text] = []
+    for run in linkedCell.runs {
+      let piece = AttributedString(linkedCell[run.range])
+      if run.inlinePresentationIntent?.contains(.code) == true,
+        let tex = MathMarkup.tex(String(piece.characters))
+      {
+        parts.append(InlineMath.text(tex, size: size, dark: dark))
+      } else {
+        parts.append(Text(piece))
+      }
+    }
+    guard let head = parts.first else { return Text(verbatim: "") }
+    return parts.dropFirst().reduce(head) { Text("\($0)\($1)") }
+  }
+
+  /// 提取单元格内所有行内公式的 LaTeX 源码。
+  private static func cellFormulas(_ cell: AttributedString) -> [String] {
+    cell.runs.compactMap { run in
+      run.inlinePresentationIntent?.contains(.code) == true
+        ? MathMarkup.tex(String(cell[run.range].characters)) : nil
+    }
   }
 
   private static let numericRegex = try? NSRegularExpression(
@@ -277,7 +337,17 @@ struct DocumentTableView: View {
 
   private static func markdown(_ table: DocumentTable) -> String {
     func escape(_ cell: AttributedString) -> String {
-      String(cell.characters).replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ")
+      // 复制表格时将行内公式还原为 `$...$`，避免私用区哨兵字符写入剪贴板。
+      var raw = ""
+      for run in cell.runs {
+        let text = String(cell[run.range].characters)
+        if run.inlinePresentationIntent?.contains(.code) == true, let tex = MathMarkup.tex(text) {
+          raw += "$\(tex)$"
+        } else {
+          raw += MathMarkup.stripSentinel(text)
+        }
+      }
+      return raw.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ")
     }
     let header = "| " + table.header.map(escape).joined(separator: " | ") + " |"
     let sep = "| " + table.header.map { _ in "---" }.joined(separator: " | ") + " |"

@@ -91,14 +91,24 @@ struct SessionViewportLayoutTests {
       ) == 243
     )
 
-    // With a waiting-count badge beside Back on a horizontal bar, reserves an extra 60 pt.
+    // 方案 C：待处理角标附着在 44pt 返回圆钮右上角，不再额外扣减横向标题宽度。
     #expect(
       SessionViewportLayout.titleWidth(
         containerWidth: 393,
         hasBackButton: true,
         hasWaitingBadge: true,
         verticalBarEdge: nil
-      ) == 183
+      ) == 243
+    )
+
+    // 侧边竖向栏模式下同理，待处理角标不占用水平标题空间。
+    #expect(
+      SessionViewportLayout.titleWidth(
+        containerWidth: 382,
+        hasBackButton: true,
+        hasWaitingBadge: true,
+        verticalBarEdge: .trailing
+      ) == 342
     )
 
     // On an outer display with a trailing vertical bar (382 pt safe width), Back and panel controls

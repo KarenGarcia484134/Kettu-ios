@@ -251,6 +251,25 @@ struct ThreadOutlineTrackerTests {
     #expect(hitSlot != nil)
   }
 
+  @Test func barLayoutTopClearanceKeepsTicksAndTouchStripBelowFloatingFindBar() {
+    let layout = ThreadOutlineBarLayout(height: 300, count: 50, topClearance: 56)
+    // 顶部刻度与触控条均须严格位于 FindBar 避让区域下方，不遮挡或抢占右侧关闭按钮。
+    #expect(layout.top >= 56 + ThreadOutlineBarLayout.defaultRoomTop - 0.001)
+    #expect(layout.bottom <= 300 - ThreadOutlineBarLayout.defaultRoomTop + 0.001)
+    #expect(layout.hitFrameTop >= 56 - 0.001)
+    #expect(layout.hitFrameTop + layout.hitFrameHeight <= 300 + 0.001)
+
+    // 非法或超界 topClearance 自动收口到安全区间，不产生负高度或 NaN。
+    let clamped = ThreadOutlineBarLayout(height: 200, count: 10, topClearance: 500)
+    #expect(clamped.topClearance == 200)
+    #expect(clamped.hitFrameHeight == 0)
+    #expect(clamped.hitFrameTop == 200)
+
+    let nanClearance = ThreadOutlineBarLayout(height: 300, count: 10, topClearance: .nan)
+    #expect(nanClearance.topClearance == 0)
+    #expect(nanClearance.top.isFinite)
+  }
+
   @Test func rejectsNonFiniteGeometryAndDuplicateRowIdsWithoutTrapping() {
     let scroll = ThreadOutlineScroll.quantized(
       contentOffsetY: .nan,

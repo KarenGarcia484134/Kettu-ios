@@ -46,8 +46,17 @@ final class HostModel: Identifiable {
   private(set) var bots: [BotView] = []
   private(set) var botRequests: [BotRequest] = []
   private(set) var botChannels: [BotChannelView] = []
+  /// 按 Bot ID 索引的外部会话待确认记忆提议缓存。
+  private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// 跨机目标主机与托管项目快照缓存（来自 `bots.listTargets`）。
   private(set) var botTargets: [BotHostTarget] = []
+  /// 宿主机上托管的 SSH 服务器列表缓存（来自 `sshVault.get`）。
+  private(set) var sshServers: [ManagedSshServer] = []
+  /// 宿主机当前活跃的托管 SSH 会话租约列表与 ID 集合（来自 `ssh.leases` 事件与 `ssh.listLeases` 按需拉取）。
+  private(set) var sshLeases: [SshAccessLease] = []
+  private(set) var activeSshLeaseIds: Set<String> = []
+  @ObservationIgnored private var hasLoadedHostSshLeases = false
+  @ObservationIgnored private var loadedSshLeaseSessions: Set<String> = []
   @ObservationIgnored private var botAvatarImages: [String: UIImage] = [:]
   /// Home's tree, built whole when a session moves in it or the tasks change, and otherwise only
   /// the parents whose sessions changed are built again.
@@ -58,16 +67,17 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var homeTotals = HomeTotals()
   /// The cache's revision of the summaries last published.
   @ObservationIgnored private var summaryRevision = 0
-  /// 供 Tab 角标与后台整理订阅的细粒度计数标量，数值未变时不触发根视图重建。
+  /// The requests Home's parents hold, as a scalar the notifications' tidying follows without
+  /// reading every summary.
   private(set) var cachedNeedsYouCount = 0
-  private(set) var cachedWaitingCount = 0
-  /// Pending Bot approvals owned by this host (plus orphaned local waiting Bot work sessions),
-  /// kept as a scalar so the Bots tab badge updates without subscribing to full dictionaries.
-  private(set) var cachedBotNeedsYouCount = 0
   /// 等待权限审批的可见会话数，供会话返回键徽标读取而不订阅整个 summaries 字典。
   private(set) var cachedPermissionCount = 0
+  /// 按项目维度统计的等待权限审批可见会话数（nil 表示无项目），供项目页返回键角标扣减本页计数。
+  private(set) var cachedPermissionCountByProject: [String?: Int] = [:]
   private(set) var cachedOverviewBadge = 0
   private(set) var projects: [Project] = []
+  /// The No project group's orders; nil until a host that keeps them has said.
+  private(set) var noProject: NoProject?
   private(set) var agents: [AgentStatus] = []
   private(set) var agentOptions: [AgentOptions] = []
   /// This connection's prepared session, which New session shows the options of.
@@ -88,6 +98,8 @@ final class HostModel: Identifiable {
   /// Open desktop browser tabs reported to the host for watched sessions.
   @ObservationIgnored let browserTabs = SessionBrowserTabs()
   @ObservationIgnored let screens: SessionScreens
+  /// 按页面 token 管理前台 Bot 可见性声明与 `bots.show` 串行上报。
+  @ObservationIgnored let botScreens: BotScreens
   /// The app it belongs to, for what the other computers know, such as an account's newest limits.
   @ObservationIgnored weak var app: AppModel?
   /// 已创建的管理模型缓存，用于在不触发懒初始化的前提下同步连接状态变更。
@@ -203,13 +215,14 @@ final class HostModel: Identifiable {
     let nextBotRequests = cache.botRequests.values.sorted { $0.updatedAt > $1.updatedAt }
     if botRequests != nextBotRequests { botRequests = nextBotRequests }
     if botChannels != cache.botChannels { botChannels = cache.botChannels }
+    if botMemoryProposals != cache.botMemoryProposals { botMemoryProposals = cache.botMemoryProposals }
     if moved {
       buildHomeTreeWhole()
     } else if !touched.isEmpty {
       buildHomeParents(of: touched)
     }
-    refreshBotWaitingTotals()
     if projects != cache.projects { projects = cache.projects }
+    if noProject != cache.noProject { noProject = cache.noProject }
     if agents != cache.agents { agents = cache.agents }
     if agentOptions != cache.agentOptions { agentOptions = cache.agentOptions }
     if prepared != cache.prepared { prepared = cache.prepared }
@@ -220,15 +233,38 @@ final class HostModel: Identifiable {
   /// else only the sessions that changed are counted again, which keep their place.
   private func countPermissions(_ ids: Set<String>, before: [String: SessionSummary], whole: Bool) {
     var count = cachedPermissionCount
+    var byProject = cachedPermissionCountByProject
     if whole {
-      count = visibleSessions.count { $0.attention == .permission }
+      count = 0
+      byProject = [:]
+      for summary in visibleSessions where summary.attention == .permission {
+        count += 1
+        let key: String? = summary.scratch ? nil : summary.projectPath
+        byProject[key, default: 0] += 1
+      }
     } else {
       for id in ids {
-        guard let old = before[id], let new = summaries[id], Self.isVisible(new) else { continue }
-        count += (new.attention == .permission ? 1 : 0) - (old.attention == .permission ? 1 : 0)
+        if let old = before[id], Self.isVisible(old), old.attention == .permission {
+          count -= 1
+          let key: String? = old.scratch ? nil : old.projectPath
+          let next = (byProject[key] ?? 0) - 1
+          if next > 0 { byProject[key] = next } else { byProject.removeValue(forKey: key) }
+        }
+        if let new = summaries[id], Self.isVisible(new), new.attention == .permission {
+          count += 1
+          let key: String? = new.scratch ? nil : new.projectPath
+          byProject[key, default: 0] += 1
+        }
       }
+      count = max(0, count)
     }
     if cachedPermissionCount != count { cachedPermissionCount = count }
+    if cachedPermissionCountByProject != byProject { cachedPermissionCountByProject = byProject }
+  }
+
+  /// 指定项目（nil 表示无项目）中当前等待权限审批的可见会话数。
+  func cachedPermissionCount(inProject path: String?) -> Int {
+    cachedPermissionCountByProject[path] ?? 0
   }
 
   private static func isVisible(_ summary: SessionSummary) -> Bool {
@@ -269,39 +305,14 @@ final class HostModel: Identifiable {
 
   private func setHomeTotals(_ totals: HomeTotals) {
     homeTotals = totals
-    refreshBotWaitingTotals()
+    refreshHomeTotals()
   }
 
-  /// Updates fine-grained scalar badge totals for the Sessions tab (normal sessions & tasks) and
-  /// the Bots tab (pending Bot approvals) without double-counting across tabs or hosts.
-  private func refreshBotWaitingTotals() {
+  /// Publishes the totals only when they change, so what follows them is not drawn again for
+  /// nothing.
+  private func refreshHomeTotals() {
     if cachedNeedsYouCount != homeTotals.needsYou { cachedNeedsYouCount = homeTotals.needsYou }
-    if cachedWaitingCount != homeTotals.waiting { cachedWaitingCount = homeTotals.waiting }
     if cachedOverviewBadge != homeTotals.overview { cachedOverviewBadge = homeTotals.overview }
-    recomputeBotNeedsYouCount()
-    // When this host holds waiting `bot_work` sessions dispatched by a Bot living on another paired
-    // host, refresh that owning host's scalar count as well so the Bots tab badge stays accurate.
-    if let hosts = app?.hosts {
-      let foreignBotIds = Set(waitingBotWorkSessions.compactMap { $0.bot?.botId })
-      for other in hosts where other !== self && foreignBotIds.contains(where: { other.bot($0) != nil }) {
-        other.recomputeBotNeedsYouCount()
-      }
-    }
-  }
-
-  /// Recomputes `cachedBotNeedsYouCount` for Bots owned by this host plus any local waiting
-  /// `bot_work` sessions whose owning Bot is not present on any visible host.
-  func recomputeBotNeedsYouCount() {
-    let ownedWaiting = bots.reduce(0) { total, bot in
-      total + max(bot.needsYouCount, waitingBotWorkCount(for: bot.id))
-    }
-    let knownHosts = app?.hosts ?? [self]
-    let orphanWaiting = waitingBotWorkSessions.count { summary in
-      guard let botId = summary.bot?.botId else { return true }
-      return !knownHosts.contains { $0.bot(botId) != nil }
-    }
-    let total = ownedWaiting + orphanWaiting
-    if cachedBotNeedsYouCount != total { cachedBotNeedsYouCount = total }
   }
 
   /// The prepared session as the host answered with it, should its event not have come yet, for
@@ -362,6 +373,7 @@ final class HostModel: Identifiable {
     let artifactCache = ArtifactCache(diskFolder: deviceCache != nil ? ArtifactCache.diskFolder(for: info.id) : nil)
     client = HostClient(channel: channel, artifactCache: artifactCache)
     screens = SessionScreens(client: client)
+    botScreens = BotScreens(client: client)
     remote = channel as? RemoteChannel
     self.deviceName = deviceName
     self.deviceCache = deviceCache
@@ -678,15 +690,38 @@ final class HostModel: Identifiable {
   }
 
   func project(_ path: String) -> Project? {
-    projects.first { $0.path == path }
+    if let exact = projects.first(where: { $0.path == path }) {
+      return exact
+    }
+    let normalized = SessionLocationInfo.normalizePath(path)
+    guard !normalized.isEmpty else { return nil }
+    return projects.first { SessionLocationInfo.normalizePath($0.path) == normalized }
   }
 
   func projectIcon(_ path: String) -> ProjectIcon? {
-    projects.first { $0.path == path }?.icon
+    project(path)?.icon
   }
 
   func projectName(_ path: String) -> String {
-    projects.first { $0.path == path }?.name ?? (path as NSString).lastPathComponent
+    if let named = project(path)?.name, !named.isEmpty {
+      return named
+    }
+    return SessionLocationInfo.lastPathComponent(path)
+  }
+
+  /// Puts a project just before `before`, or last with nil, at once here and then on the host,
+  /// which lists them again in that order; a refusal puts back the host's order.
+  func moveProject(_ path: String, before: String?) {
+    guard cache.moveProject(path, before: before) else { return }
+    Task {
+      do {
+        try await client.moveProject(path, before: before)
+      } catch {
+        actionError = words(for: error)
+        if let projects = try? await client.projects() { cache.load(projects: projects) }
+      }
+      saveLists()
+    }
   }
 
   /// Updates a project's custom icon (or resets it to the default folder when `icon` is `nil`) on
@@ -779,11 +814,58 @@ final class HostModel: Identifiable {
     }
   }
   func unarchive(_ id: String) { run { try await self.client.unarchive(id) } }
+  /// 立即乐观删除会话及其后代会话（详情页等非列表场景使用）；若主机删除失败则自动恢复。
   func delete(_ id: String) {
-    run {
-      try await self.client.delete(id)
-      self.drafts?.remove(id, on: self.id)
+    let at = Date.now.timeIntervalSince1970 * 1000
+    let removed = cache.deleteNow(id, at: at)
+    Task {
+      do {
+        try await self.client.delete(id)
+        self.settleDeleteSession(id, at: at, deleted: true, removedIds: removed)
+      } catch {
+        self.settleDeleteSession(id, at: at, deleted: false, removedIds: removed)
+        self.actionError = self.words(for: error)
+      }
     }
+  }
+
+  // MARK: - 粒子消散三阶段删除事务（供 DustCoordinator 编排）
+
+  func holdDeleteSession(_ id: String, at token: Double) -> Set<String> {
+    cache.holdDelete(id, at: token)
+  }
+
+  func commitDeleteSession(_ id: String, at token: Double) -> Set<String> {
+    cache.commitDelete(id, at: token)
+  }
+
+  func deleteSessionNow(_ id: String, at token: Double) -> Set<String> {
+    cache.deleteNow(id, at: token)
+  }
+
+  func settleDeleteSession(_ id: String, at token: Double, deleted: Bool, removedIds: Set<String>) {
+    cache.deleteSettled(id, at: token, deleted: deleted)
+    if deleted {
+      for sessionId in removedIds.union([id]) {
+        drafts?.remove(sessionId, on: self.id)
+      }
+    }
+  }
+
+  func holdDeleteTask(_ id: String, at token: Double) -> Set<String> {
+    cache.holdDeleteTask(id, at: token)
+  }
+
+  func commitDeleteTask(_ id: String, at token: Double) -> Set<String> {
+    cache.commitDeleteTask(id, at: token)
+  }
+
+  func deleteTaskNow(_ id: String, at token: Double) -> Set<String> {
+    cache.deleteTaskNow(id, at: token)
+  }
+
+  func settleDeleteTask(_ id: String, at token: Double, deleted: Bool) {
+    cache.deleteTaskSettled(id, at: token, deleted: deleted)
   }
 
   /// Archived itself or below a parent that is, as the host decides: a sub-session leaves with its tree.
@@ -816,6 +898,14 @@ final class HostModel: Identifiable {
     .sorted { $0.updatedAt > $1.updatedAt }
   }
 
+  /// 当前宿主机上处于等待用户审批的 Bot 对话会话（`bot_main`，含已上报的 `bot_work_request` 与授权请求）。
+  var waitingBotMainSessions: [SessionSummary] {
+    summaries.values.filter {
+      $0.archivedAt == nil && $0.origin == .botMain && $0.waits
+    }
+    .sorted { $0.updatedAt > $1.updatedAt }
+  }
+
   func bot(_ id: String) -> BotView? {
     cache.bots[id]
   }
@@ -840,15 +930,19 @@ final class HostModel: Identifiable {
     return matched?.source.badgeLabel
   }
 
-  /// Counts waiting Bot work sessions owned by `botId` across this host and any paired targets.
+  /// 统计指定 Bot 当前真正需要用户审批的数量（仅统计已升级的 `waiting_user` 请求与等待中的 `bot_main` 对话，
+  /// 不再把 Bot 自己正在处理的未升级 `bot_work` 误计入）。
   func waitingBotWorkCount(for botId: String) -> Int {
-    let allHosts = app?.hosts ?? [self]
-    return allHosts.reduce(0) { total, host in
-      total
-        + host.summaries.values.count {
-          $0.archivedAt == nil && $0.origin == .botWork && $0.bot?.botId == botId && $0.waits
-        }
+    let escalatedRequests = botRequests.count {
+      $0.botId == botId && $0.archivedAt == nil && $0.status == .waitingUser
     }
+    let waitingMain = summaries.values.reduce(0) { total, summary in
+      guard summary.archivedAt == nil, summary.origin == .botMain, summary.bot?.botId == botId, summary.waits else {
+        return total
+      }
+      return total + max(1, summary.permissionCount)
+    }
+    return max(escalatedRequests, waitingMain)
   }
 
   /// Refreshes cached start options for every agent on this host.
@@ -874,6 +968,349 @@ final class HostModel: Identifiable {
   func refreshBotTargets() async {
     guard let targets = try? await client.botTargets() else { return }
     botTargets = targets
+  }
+
+  /// 刷新当前宿主机的 Kettu 托管 SSH 服务器列表缓存。
+  func refreshSshServers() async {
+    guard state.isConnected, let vault = try? await client.sshVault() else { return }
+    sshServers = vault.activeServers
+  }
+
+  /// 判断指定租约 ID 当前是否仍处于活跃状态（供 `SshAccessLine` 控制「撤销」按钮显示）。
+  func isSshLeaseActive(_ leaseId: String) -> Bool {
+    activeSshLeaseIds.contains(leaseId)
+  }
+
+  /// 查看包含已授予 SSH 访问租约的会话时，按需向宿主机拉取一次该会话的活跃租约列表。
+  func ensureSshLeasesLoaded(for sessionId: String) async {
+    guard state.isConnected, !hasLoadedHostSshLeases, !loadedSshLeaseSessions.contains(sessionId) else { return }
+    loadedSshLeaseSessions.insert(sessionId)
+    do {
+      let fetched = try await client.listSshLeases(sessionId: sessionId)
+      guard !hasLoadedHostSshLeases else { return }
+      // 按会话合并租约，保留其他会话已拉取到的活跃租约，同时替换本会话的快照。
+      var merged = sshLeases.filter { $0.sessionId != sessionId }
+      merged.append(contentsOf: fetched)
+      sshLeases = merged
+      activeSshLeaseIds = Set(merged.map(\.id))
+    } catch {
+      loadedSshLeaseSessions.remove(sessionId)
+    }
+  }
+
+  /// 撤销指定的托管 SSH 会话租约，并立即在本地乐观移除活跃标记。
+  @discardableResult
+  func revokeSshLease(_ leaseId: String) async throws -> Int {
+    let revoked = try await client.revokeSshLease(leaseId: leaseId)
+    if activeSshLeaseIds.contains(leaseId) {
+      activeSshLeaseIds.remove(leaseId)
+      sshLeases.removeAll { $0.id == leaseId }
+    }
+    return revoked
+  }
+
+  /// 应用主机实时广播的活跃 SSH 租约全量列表（`ssh.leases` 事件）。
+  private func applySshLeases(_ leases: [SshAccessLease]) {
+    sshLeases = leases
+    activeSshLeaseIds = Set(leases.map(\.id))
+    hasLoadedHostSshLeases = true
+  }
+
+  /// 断线或非恢复态重连时重置本地 SSH 租约缓存，避免展示过期的撤销按钮。
+  private func clearSshLeases() {
+    if !sshLeases.isEmpty { sshLeases = [] }
+    if !activeSshLeaseIds.isEmpty { activeSshLeaseIds = [] }
+    hasLoadedHostSshLeases = false
+    loadedSshLeaseSessions.removeAll()
+  }
+
+  /// 可用于驱动 Bot 协调器对话的 Agent 列表（已注册、可启动、未隐藏且支持 HTTP MCP）。
+  var botAgentChoices: [AgentStatus] {
+    agents.menuAgents.filter { $0.capabilities?.mcpHttp != false }
+  }
+
+  /// 登记或更新某个页面正在查看的 Bot 与对话会话；已连接时同步本地乐观清除未读并有序上报 `bots.show`。
+  func botAppear(_ screen: UUID, botId: String, chatSessionId: String? = nil) {
+    if state.isConnected {
+      clearBotUnreadOptimistically(botId)
+    }
+    botScreens.appear(screen, botId: botId, chatSessionId: chatSessionId)
+  }
+
+  /// 撤销某个页面的 Bot 可见性声明；仅当不再有任何页面查看该 Bot 时才向主机上报切换或 `nil`。
+  func botDisappear(_ screen: UUID) {
+    botScreens.disappear(screen)
+  }
+
+  /// 对当前位于前台的全部 Bot 乐观清除本地未读态（避免在 `bots.show` 回推前或 `bots.list` 旧快照覆盖时闪烁）。
+  private func clearUnreadForVisibleBots() {
+    guard state.isConnected else { return }
+    for botId in botScreens.shownBotIds {
+      clearBotUnreadOptimistically(botId)
+    }
+  }
+
+  /// 仅当本地缓存中指定 Bot 确实处于未读态时才写入清除，避免触发多余的列表发布。
+  private func clearBotUnreadOptimistically(_ botId: String) {
+    guard cache.bots[botId]?.unread == true else { return }
+    cache.clearBotUnread(botId)
+  }
+
+  /// 刷新单个 Bot 最新视图。
+  func refreshBot(_ botId: String) async {
+    guard state.isConnected, var fresh = try? await client.bot(botId) else { return }
+    if botScreens.isShowing(botId), fresh.unread { fresh.unread = false }
+    cache.apply(.botChanged(fresh))
+    saveLists()
+  }
+
+  /// 导出 Bot 完整归档压缩包（.zip）。
+  func exportBot(_ botId: String) async throws -> BotExportResult {
+    try await client.exportBot(botId)
+  }
+
+  /// 迁移 Bot 到另一台已配对的主电脑。
+  func moveBotHome(_ botId: String, toHostId hostId: String) async throws {
+    try await client.moveBotHome(botId, hostId: hostId)
+    cache.apply(.botRemoved(botId: botId))
+    saveLists()
+  }
+
+  /// 忽略一批 30 天闲置 Bot 的提醒。
+  func dismissIdleBots(_ botIds: [String]) async {
+    do {
+      _ = try await client.dismissIdleBots(botIds)
+      await refreshBots()
+    } catch {
+      actionError = words(for: error)
+    }
+  }
+
+  /// 上传自定义头像图片，并刷新头像缓存。
+  func uploadBotAvatar(
+    _ botId: String, mimeType: String, dataBase64: String, crop: BotAvatar.Crop? = nil
+  ) async throws -> BotView {
+    let updated = try await client.uploadBotAvatar(
+      botId: botId, mimeType: mimeType, dataBase64: dataBase64, crop: crop)
+    botAvatarImages[botId] = nil
+    cache.apply(.botChanged(updated))
+    saveLists()
+    return updated
+  }
+
+  /// 校验本地或远端普通文件夹路径是否安全有效。
+  func checkBotFolder(hostId: String?, path: String) async throws -> BotCheckFolderResult {
+    try await client.checkBotFolder(hostId: hostId, path: path)
+  }
+
+  // MARK: Bot 多对话
+
+  /// 在主对话之外开启一条并行对话（或复用已有的空对话）。
+  func newBotChat(_ botId: String) async throws -> BotNewChatResult {
+    let result = try await client.newBotChat(botId)
+    cache.apply(.botChanged(result.bot))
+    saveLists()
+    return result
+  }
+
+  /// 向指定 Bot 对话发送消息；首条消息可选携带启动 Agent/模型/推理强度。
+  func sendBotChat(
+    botId: String, chatId: String, text: String, content: [UserContent]? = nil, start: BotChatStart? = nil
+  ) async throws -> BotSendMainResult {
+    let result = try await client.sendBotChat(
+      botId: botId, chatId: chatId, text: text, content: content, start: start)
+    cache.apply(.botChanged(result.bot))
+    saveLists()
+    return result
+  }
+
+  /// 归档 Bot 对话（支持归档默认对话，后端按模型 X 自动接棒）。
+  func archiveBotChat(botId: String, chatId: String) async throws -> BotView {
+    let updated = try await client.archiveBotChat(botId: botId, chatId: chatId)
+    cache.apply(.botChanged(updated))
+    saveLists()
+    return updated
+  }
+
+  /// 恢复已归档对话。
+  func restoreBotChat(botId: String, chatId: String) async throws -> BotView {
+    let updated = try await client.restoreBotChat(botId: botId, chatId: chatId)
+    cache.apply(.botChanged(updated))
+    saveLists()
+    return updated
+  }
+
+  /// 永久删除一条 Bot 对话及其底层会话。
+  func deleteBotChat(botId: String, chatId: String) async throws -> BotView {
+    let updated = try await client.deleteBotChat(botId: botId, chatId: chatId)
+    cache.apply(.botChanged(updated))
+    saveLists()
+    return updated
+  }
+
+  /// 重命名指定 Bot 对话。
+  func renameBotChat(botId: String, chatId: String, title: String) async throws -> BotView {
+    let updated = try await client.renameBotChat(botId: botId, chatId: chatId, title: title)
+    cache.apply(.botChanged(updated))
+    saveLists()
+    return updated
+  }
+
+  /// 将指定个人对话设为当前默认对话。
+  func setBotDefaultChat(botId: String, chatId: String) async throws -> BotView {
+    let updated = try await client.setBotDefaultChat(botId: botId, chatId: chatId)
+    cache.apply(.botChanged(updated))
+    saveLists()
+    return updated
+  }
+
+  /// 单独设置某条对话的权限级别。
+  func setBotChatLevel(botId: String, chatId: String, level: BotGrantLevel) async throws -> BotView {
+    let updated = try await client.setBotChatLevel(botId: botId, chatId: chatId, level: level)
+    cache.apply(.botChanged(updated))
+    saveLists()
+    return updated
+  }
+
+  // MARK: Bot 空间与外部记忆提议
+
+  /// 获取 Bot 空间三分区清单（Notes / From you / Temp）。
+  func botSpaceList(_ botId: String) async throws -> BotSpaceList {
+    try await client.botSpaceList(botId)
+  }
+
+  /// 上传文件到 Bot 空间的 From you 分区。
+  func botSpaceAdd(botId: String, name: String, bytes: Data) async throws -> BotWorkspaceEntry {
+    try await client.botSpaceAdd(botId: botId, name: name, bytes: bytes)
+  }
+
+  /// 拉取某只 Bot 待主人确认的外部记忆提议。
+  func refreshBotMemoryProposals(_ botId: String) async {
+    guard state.isConnected, let list = try? await client.botMemoryProposals(botId) else { return }
+    cache.load(botMemoryProposals: list, for: botId)
+  }
+
+  /// 同意或忽略一条外部记忆提议。
+  func answerBotMemoryProposal(botId: String, proposal: BotMemoryProposal, remember: Bool) async throws {
+    try await client.answerBotMemoryProposal(
+      botId: botId, sessionId: proposal.sessionId, entryId: proposal.entryId, remember: remember)
+    let remaining = (botMemoryProposals[botId] ?? []).filter { $0.id != proposal.id }
+    cache.load(botMemoryProposals: remaining, for: botId)
+  }
+
+  // MARK: Bot 交付、队列与只读工作会话操作
+
+  /// 对代码交付卡片执行用户动作（推分支开 PR / 合并 / 丢弃 / 暂停交付 / 继续交付）。
+  func botDeliveryAction(requestId: String, action: BotDeliveryAction) async throws -> BotRequest {
+    let updated = try await client.botDeliveryAction(requestId: requestId, action: action)
+    cache.apply(.botRequest(updated))
+    saveLists()
+    return updated
+  }
+
+  /// 将等待离线电脑的任务改派到另一台电脑。
+  func moveBotRequest(requestId: String, hostId: String?) async throws -> BotRequest {
+    let updated = try await client.moveBotRequest(requestId: requestId, hostId: hostId)
+    cache.apply(.botRequest(updated))
+    saveLists()
+    return updated
+  }
+
+  /// 将排队中的任务提到队列最前。
+  func moveBotRequestToFront(requestId: String) async throws -> BotRequest {
+    let updated = try await client.moveBotRequestToFront(requestId: requestId)
+    cache.apply(.botRequest(updated))
+    saveLists()
+    return updated
+  }
+
+  /// 停止只读工作会话并将其完整复制为我的普通项目会话。
+  func copyBotWorkAsMySession(_ sessionId: String) async throws -> BotCopiedSessionResult {
+    let result = try await client.copyBotWorkAsMySession(sessionId)
+    await refreshBots()
+    return result
+  }
+
+  // MARK: 一对一渠道与 Webhook
+
+  /// 为单个 Bot 连接独立的一对一外部渠道凭据。
+  func connectBotChannel(
+    botId: String, channelKey: String, credentials: [String: String]
+  ) async throws -> BotView {
+    let updated = try await client.connectBotChannel(
+      botId: botId, channelKey: channelKey, credentials: credentials)
+    cache.apply(.botChanged(updated))
+    await refreshBotChannels()
+    return updated
+  }
+
+  /// 断开并忘掉单个 Bot 在一对一外部渠道的凭据。
+  func disconnectBotChannel(botId: String, channelKey: String) async throws -> BotView {
+    let updated = try await client.disconnectBotChannel(botId: botId, channelKey: channelKey)
+    cache.apply(.botChanged(updated))
+    await refreshBotChannels()
+    return updated
+  }
+
+  /// 解绑某个已配对的主人账号。
+  func unbindBotChannelOwner(botId: String, channelKey: String, ownerId: String) async throws {
+    try await client.unbindBotChannelOwner(botId: botId, channelKey: channelKey, ownerId: ownerId)
+    await refreshBotChannels()
+  }
+
+  /// 同意或拒绝群聊加入申请。
+  func answerBotChannelGroup(botId: String, channelKey: String, chatId: String, join: Bool) async throws {
+    try await client.answerBotChannelGroup(botId: botId, channelKey: channelKey, chatId: chatId, join: join)
+    await refreshBotChannels()
+  }
+
+  /// 从已接群聊名单中移除群聊。
+  func removeBotChannelGroup(botId: String, channelKey: String, chatId: String) async throws {
+    try await client.removeBotChannelGroup(botId: botId, channelKey: channelKey, chatId: chatId)
+    await refreshBotChannels()
+  }
+
+  /// 审核发送或留在 Kettu 内的待确认群回帖。
+  func answerBotChannelReply(
+    botId: String, replyId: String, sendToChannel: Bool, text: String? = nil
+  ) async throws -> BotView {
+    let updated = try await client.answerBotChannelReply(
+      botId: botId, replyId: replyId, sendToChannel: sendToChannel, text: text)
+    cache.apply(.botChanged(updated))
+    saveLists()
+    return updated
+  }
+
+  /// 新建 Webhook 入口并返回一次性签名密钥。
+  func createBotWebhook(botId: String, webhook: BotWebhookInput) async throws -> BotWebhookSecretResult {
+    let result = try await client.createBotWebhook(botId: botId, webhook: webhook)
+    cache.apply(.botChanged(result.bot))
+    saveLists()
+    return result
+  }
+
+  /// 更新已有 Webhook 入口。
+  func updateBotWebhook(botId: String, webhookId: String, changes: BotWebhookInput) async throws -> BotView {
+    let updated = try await client.updateBotWebhook(botId: botId, webhookId: webhookId, changes: changes)
+    cache.apply(.botChanged(updated))
+    saveLists()
+    return updated
+  }
+
+  /// 轮换 Webhook 签名密钥并返回新的一次性密钥。
+  func rotateBotWebhook(botId: String, webhookId: String) async throws -> BotWebhookSecretResult {
+    let result = try await client.rotateBotWebhook(botId: botId, webhookId: webhookId)
+    cache.apply(.botChanged(result.bot))
+    saveLists()
+    return result
+  }
+
+  /// 删除指定 Webhook 入口。
+  func removeBotWebhook(botId: String, webhookId: String) async throws -> BotView {
+    let updated = try await client.removeBotWebhook(botId: botId, webhookId: webhookId)
+    cache.apply(.botChanged(updated))
+    saveLists()
+    return updated
   }
 
   /// 在宿主机上创建新 Bot，并立即同步到本地缓存。
@@ -948,15 +1385,17 @@ final class HostModel: Identifiable {
     return updated
   }
 
-  func testBotChannel(_ channelKey: String) async throws -> BotChannelTestResult {
-    try await client.testBotChannel(channelKey)
+  func testBotChannel(_ channelKey: String, botId: String? = nil) async throws -> BotChannelTestResult {
+    try await client.testBotChannel(channelKey, botId: botId)
   }
 
-  func startBotChannelPairing(_ channelKey: String) async throws -> BotPairingCode {
-    let code = try await client.startBotChannelPairing(channelKey)
-    if var existing = cache.botChannels.first(where: { $0.channelKey == channelKey }) {
+  func startBotChannelPairing(_ channelKey: String, botId: String? = nil) async throws -> BotPairingCode {
+    let code = try await client.startBotChannelPairing(channelKey, botId: botId)
+    if botId == nil, var existing = cache.botChannels.first(where: { $0.channelKey == channelKey }) {
       existing.pairingCode = code
       cache.upsert(botChannel: existing)
+    } else if botId != nil {
+      await refreshBotChannels()
     }
     return code
   }
@@ -1034,6 +1473,30 @@ final class HostModel: Identifiable {
     }
   }
 
+  /// Dismisses specific finished or approval-timed-out requests from the Tasks panel and updates cache in place.
+  @discardableResult
+  func archiveBotRequests(_ requestIds: [String]) async throws -> [BotRequest] {
+    guard !requestIds.isEmpty else { return [] }
+    let updated = try await client.archiveBotRequests(requestIds)
+    for request in updated {
+      cache.apply(.botRequest(request))
+    }
+    if !updated.isEmpty { saveLists() }
+    return updated
+  }
+
+  /// Restores previously dismissed requests back to the Tasks panel (e.g. via Undo toast).
+  @discardableResult
+  func unarchiveBotRequests(_ requestIds: [String]) async throws -> [BotRequest] {
+    guard !requestIds.isEmpty else { return [] }
+    let updated = try await client.unarchiveBotRequests(requestIds)
+    for request in updated {
+      cache.apply(.botRequest(request))
+    }
+    if !updated.isEmpty { saveLists() }
+    return updated
+  }
+
   /// Loads and caches a custom uploaded Bot avatar image via `bots.readAvatar`.
   func botAvatarImage(_ botId: String) async -> UIImage? {
     if let cached = botAvatarImages[botId] { return cached }
@@ -1103,6 +1566,8 @@ final class HostModel: Identifiable {
         reloadTask = nil
         viewers = [:]
         browserTabs.clear()
+        clearSshLeases()
+        botScreens.disconnected()
         daemonBackfillTask?.cancel()
         daemonBackfillTask = nil
       }
@@ -1121,9 +1586,14 @@ final class HostModel: Identifiable {
         app?.pairingRequests.connected(self)
         if !resuming {
           browserTabs.clear()
+          clearSshLeases()
           client.invalidateArtifactLists()
+          botScreens.reconnected()
+          clearUnreadForVisibleBots()
           startReload()
         } else {
+          botScreens.resumed()
+          clearUnreadForVisibleBots()
           let visible = screens.sessionIds
           if !visible.isEmpty {
             Task { [weak self] in
@@ -1195,6 +1665,7 @@ final class HostModel: Identifiable {
       guard let event = try? HostEvent(json: json) else { return }
       switch event {
       case .sessionPatches(let batch): receive([batch])
+      case .sshLeases(let leases): applySshLeases(leases)
       case .other(_, let json):
         if let artifactEvent = ArtifactEvent(json: json) {
           switch artifactEvent {
@@ -1208,13 +1679,26 @@ final class HostModel: Identifiable {
         }
         if let (sessionId, list) = SessionViewer.event(json) { viewers[sessionId] = list.isEmpty ? nil : list }
         browserTabs.handleEvent(json)
+        if type == "sshVault.changed",
+          let snap = try? (json["snapshot"] ?? .null).decode(as: SshVaultSnapshot.self)
+        {
+          sshServers = snap.activeServers
+        }
         if let state = GitHubStarState(event: json) { star = state }
         references.receive(json)
         load.receive(json)
         listeners.values.forEach { $0.yield(json) }
         followers.values.forEach { $0.yield(.event(json)) }
       default:
-        cache.apply(event)
+        let normalizedEvent: HostEvent
+        if case .botChanged(var bot) = event, state.isConnected, botScreens.isShowing(bot.id), bot.unread {
+          // 当前前台正在查看该 Bot 时，过滤在 `bots.show` 落盘前到达的过期 `unread == true` 事件，避免蓝点闪烁。
+          bot.unread = false
+          normalizedEvent = .botChanged(bot)
+        } else {
+          normalizedEvent = event
+        }
+        cache.apply(normalizedEvent)
         saveLists()
         // A task's page reads its whole view from the event, of which the list keeps the summary.
         switch event {
@@ -1222,6 +1706,8 @@ final class HostModel: Identifiable {
         case .sessionRemoved(let sessionId, _):
           viewers[sessionId] = nil
           browserTabs.forget(sessionId)
+        case .botTargetsChanged:
+          Task { await self.refreshBotTargets() }
         default: break
         }
       }
@@ -1309,15 +1795,22 @@ final class HostModel: Identifiable {
       async let botsList = try? client.bots()
       async let targetsList = try? client.botTargets()
       async let hostCloud = try? client.cloudEnabled()
-      let (tasks, bots, targets, cloud) = await (tasksList, botsList, targetsList, hostCloud)
+      async let noProjectRead = try? client.noProject()
+      let (tasks, bots, targets, cloud, noProject) = await (
+        tasksList, botsList, targetsList, hostCloud, noProjectRead
+      )
       guard !Task.isCancelled, reloadGeneration == generation, state == .connected else {
         await screensBack
         return
       }
       if let tasks { cache.load(tasks: tasks) }
-      if let bots { cache.load(bots: bots) }
+      if let bots {
+        cache.load(bots: bots)
+        clearUnreadForVisibleBots()
+      }
       if let targets { botTargets = targets }
       if let cloud { setCloudEnabled(cloud) }
+      if let noProject { cache.load(noProject: noProject) }
       cachedAt = nil
       listsDropped = false
       saveLists()

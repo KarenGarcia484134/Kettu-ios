@@ -96,6 +96,55 @@ final class ArtifactsModel {
       do { try await action() } catch { actionError = FailureWords.of(error) }
     }
   }
+
+  /// 批量将多个产物移入各自主机的「最近删除」，返回成功删除列表以便支持一键撤销。
+  /// 使用继承主线程隔离域的并发 `Task` 句柄，规避 Swift 6.4 Release 下 `TaskGroup` 的 region isolation 限制。
+  func deleteArtifacts(
+    _ targets: [(host: HostModel, artifact: ArtifactSummary)]
+  ) async -> [(host: HostModel, artifact: ArtifactSummary)] {
+    guard !targets.isEmpty else { return [] }
+    let jobs = targets.map { target in
+      Task { () -> (host: HostModel, artifact: ArtifactSummary, error: String?) in
+        do {
+          try await target.host.client.deleteArtifact(target.artifact.id)
+          return (target.host, target.artifact, nil)
+        } catch {
+          return (target.host, target.artifact, FailureWords.of(error) ?? error.localizedDescription)
+        }
+      }
+    }
+    var deleted: [(host: HostModel, artifact: ArtifactSummary)] = []
+    var firstError: String?
+    var failedCount = 0
+    for job in jobs {
+      let result = await job.value
+      if let err = result.error {
+        failedCount += 1
+        if firstError == nil { firstError = err }
+      } else {
+        deleted.append((result.host, result.artifact))
+      }
+    }
+    if failedCount > 0 {
+      if failedCount == 1, let firstError {
+        actionError = firstError
+      } else {
+        actionError = String(localized: "Couldn't delete ^[\(failedCount) artifact](inflect: true).")
+      }
+    }
+    return deleted
+  }
+
+  /// 批量恢复刚删除的产物（用于批量删除后的 Toast「撤销」）。
+  func undeleteArtifacts(_ targets: [(host: HostModel, artifact: ArtifactSummary)]) {
+    guard !targets.isEmpty else { return }
+    Task {
+      let jobs = targets.map { target in
+        Task { try? await target.host.client.undeleteArtifact(target.artifact.id) }
+      }
+      for job in jobs { _ = await job.value }
+    }
+  }
 }
 
 /// A host's artifact list as this iPhone last read it, kept in the caches folder so the page can

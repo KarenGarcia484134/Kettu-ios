@@ -79,18 +79,8 @@ struct NewSubSessionPage: View {
     }
     .listGround()
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      VStack(spacing: 0) {
+      KeyboardSafeBottomBar(observer: keyboard) {
         composer
-          .background {
-            let ground = Palette.app
-            LinearGradient(
-              stops: [.init(color: ground.opacity(0), location: 0), .init(color: ground, location: 0.3)],
-              startPoint: .top, endPoint: .bottom
-            )
-            .padding(.top, -24)
-            .ignoresSafeArea(edges: .bottom)
-          }
-        KeyboardInsetSpacer(observer: keyboard)
       }
     }
     .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -107,6 +97,16 @@ struct NewSubSessionPage: View {
       Text(failure ?? "")
     }
     .attachmentPickers(drafts, photos: $choosingPhotos, camera: $takingPhoto, files: $choosingFiles)
+    // 系统附件选择器关闭后立即对账键盘高度，避免输入框藏在输入法下方
+    .onChange(of: choosingPhotos) { wasOpen, open in
+      if wasOpen && !open { keyboard.scheduleReconcileAfterModalDismiss() }
+    }
+    .onChange(of: takingPhoto) { wasOpen, open in
+      if wasOpen && !open { keyboard.scheduleReconcileAfterModalDismiss() }
+    }
+    .onChange(of: choosingFiles) { wasOpen, open in
+      if wasOpen && !open { keyboard.scheduleReconcileAfterModalDismiss() }
+    }
     .onAppear {
       if drafts == nil { drafts = DraftAttachments(host: host) }
     }
@@ -161,14 +161,20 @@ struct NewSubSessionPage: View {
         .padding(.trailing, 3)
       Text(host.displayName).lineLimit(1).truncationMode(.tail)
       Text(verbatim: "/").foregroundStyle(.quaternary).padding(.horizontal, 2)
-      ProjectIconMark(
-        icon: parent.flatMap { $0.scratch ? nil : host.projectIcon($0.projectPath) },
-        size: 15,
-        fallback: .folder(),
-        defaultIconTint: Palette.iconInk,
-        dynamicType: false
-      )
-      Text(parent.map { host.projectName($0.projectPath) } ?? "").lineLimit(1).truncationMode(.tail)
+      let isScratch = parent?.scratch == true
+      if isScratch {
+        DashedFolder(size: 15)
+      } else {
+        ProjectIconMark(
+          icon: parent.flatMap { host.projectIcon($0.projectPath) },
+          size: 15,
+          fallback: .folder(),
+          defaultIconTint: Palette.iconInk,
+          dynamicType: false
+        )
+      }
+      Text(isScratch ? String(localized: "No project") : (parent.map { host.projectName($0.projectPath) } ?? ""))
+        .lineLimit(1).truncationMode(.tail)
       Spacer(minLength: 4).layoutPriority(-1)
       if let branch = parent?.branch {
         Image(icon: .branch)

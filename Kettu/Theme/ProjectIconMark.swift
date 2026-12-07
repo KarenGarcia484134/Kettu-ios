@@ -1,5 +1,6 @@
 import KettuKit
 import SwiftUI
+import UIKit
 
 extension ProjectIconColor {
   /// Theme-adapted preset color matching the desktop `--project-icon-*` tokens.
@@ -157,6 +158,23 @@ struct ProjectFolderMark: View {
   }
 }
 
+/// 无项目会话使用的虚线文件夹轮廓图标，支持按需指定尺寸（默认 18pt）。
+/// 放在 `ProjectIconMark.swift` 内，确保主 App 与 `KettuShare` 扩展均可复用。
+struct DashedFolder: View {
+  var size: CGFloat = 18
+
+  private static let outline = SVGPath.parse(
+    "M8 7H16.75C18.8567 7 19.91 7 20.6667 7.50559C20.9943 7.72447 21.2755 8.00572 21.4944 8.33329C22 9.08996 22 10.1433 22 12.25C22 15.7612 22 17.5167 21.1573 18.7779C20.7926 19.3238 20.3238 19.7926 19.7779 20.1573C18.5167 21 16.7612 21 13.25 21H12C7.28595 21 4.92893 21 3.46447 19.5355C2 18.0711 2 15.714 2 11V7.94427C2 6.1278 2 5.21956 2.38032 4.53806C2.65142 4.05227 3.05227 3.65142 3.53806 3.38032C4.21956 3 5.1278 3 6.94427 3C8.10802 3 8.6899 3 9.19926 3.19101C10.3622 3.62712 10.8418 4.68358 11.3666 5.73313L12 7"
+  )
+
+  var body: some View {
+    VectorShape(path: Self.outline, viewBox: CGRect(x: 0, y: 0, width: 24, height: 24))
+      .stroke(Palette.iconInk, style: StrokeStyle(lineWidth: 1.15, lineCap: .round, dash: [2, 2]))
+      .frame(width: size, height: size)
+      .accessibilityHidden(true)
+  }
+}
+
 /// Renders a project's custom icon (built-in linear icon with optional preset color, or single
 /// emoji) or falls back to the caller's default folder appearance when unconfigured.
 struct ProjectIconMark: View {
@@ -220,5 +238,85 @@ struct ProjectIconMark: View {
       }
     }
     .accessibilityHidden(true)
+  }
+}
+
+extension Image {
+  /// 生成供原生系统 `Menu` 使用的原色项目图标，覆盖默认双色文件夹（含可选 Git 分支标）、
+  /// 自定义内置彩色图标、Emoji 与无项目虚线文件夹，避免被系统菜单压成单色模板。
+  init(
+    projectIcon icon: ProjectIcon?,
+    repo: Bool = false,
+    dashed: Bool = false,
+    size: CGFloat = 18,
+    colorScheme: ColorScheme
+  ) {
+    let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
+    let fallbackTint = UIColor(Palette.iconInk).resolvedColor(with: traits)
+    if dashed {
+      if let rendered = ProjectMenuImageCache.dashed(size: size, colorScheme: colorScheme) {
+        self.init(uiImage: rendered)
+      } else {
+        self.init(icon: .dashed, tint: fallbackTint)
+      }
+      return
+    }
+    switch icon {
+    case nil:
+      if let rendered = ProjectMenuImageCache.folder(repo: repo, size: size) {
+        self.init(uiImage: rendered)
+      } else {
+        self.init(icon: .folder, tint: fallbackTint)
+      }
+    case .icon(let name, let color):
+      let tint = UIColor(color?.paletteColor ?? Palette.iconInk).resolvedColor(with: traits)
+      self.init(icon: name.imageResource, tint: tint)
+    case .emoji(let emoji):
+      if let rendered = ProjectMenuImageCache.emoji(emoji, size: size) {
+        self.init(uiImage: rendered)
+      } else {
+        self.init(icon: .folder, tint: fallbackTint)
+      }
+    }
+  }
+}
+
+/// 缓存光栅化后的项目菜单位图，避免每次展开原生菜单重复离屏渲染。
+private enum ProjectMenuImageCache {
+  private static var cache: [String: UIImage] = [:]
+  private static let maxEntries = 128
+
+  static func folder(repo: Bool, size: CGFloat) -> UIImage? {
+    render(key: "folder:\(repo):\(size)") {
+      ProjectFolderMark(size: size, repo: repo)
+    }
+  }
+
+  static func dashed(size: CGFloat, colorScheme: ColorScheme) -> UIImage? {
+    let dark = colorScheme == .dark
+    return render(key: "dashed:\(dark):\(size)") {
+      DashedFolder(size: size).environment(\.colorScheme, colorScheme)
+    }
+  }
+
+  static func emoji(_ emoji: String, size: CGFloat) -> UIImage? {
+    render(key: "emoji:\(emoji):\(size)") {
+      Text(verbatim: emoji)
+        .font(.system(size: max(10, size * 0.84)))
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+        .frame(width: size, height: size)
+    }
+  }
+
+  private static func render<Content: View>(key: String, @ViewBuilder content: () -> Content) -> UIImage? {
+    if let existing = cache[key] { return existing }
+    let renderer = ImageRenderer(content: content())
+    renderer.scale = max(UITraitCollection.current.displayScale, 2)
+    guard let image = renderer.uiImage, image.size.width > 0, image.size.height > 0 else { return nil }
+    let original = image.withRenderingMode(.alwaysOriginal)
+    if cache.count >= maxEntries { cache.removeAll(keepingCapacity: true) }
+    cache[key] = original
+    return original
   }
 }

@@ -83,9 +83,10 @@ struct SessionListView: View {
   private func sidebarList(_ selection: Binding<SidebarItem?>) -> some View {
     List(selection: selection) {
       Section {
-        sectionRow(.sessions, "Sessions", .sessions, badge: app.waitingCount)
-        sectionRow(.bots, "Bots", .bot, badge: app.botNeedsYouCount)
+        // The same four as the iPhone's tabs, without counts: the request bar says what waits.
+        sectionRow(.sessions, "Sessions", .sessions)
         sectionRow(.artifacts, "Artifacts", .artifacts)
+        sectionRow(.routines, "Routines", .routines)
         sectionRow(.usage, "Usage", .usage)
       }
       Section {
@@ -176,14 +177,8 @@ struct SessionListView: View {
     }
   }
 
-  private func sectionRow(
-    _ section: AppSection, _ title: LocalizedStringKey, _ icon: ImageResource, badge: Int = 0
-  ) -> some View {
-    // Keep `.tag` outermost so SwiftUI `List(selection:)` preserves the row's selection tag
-    // when a badge modifier is attached.
-    Label(title, image: icon)
-      .badge(badge)
-      .tag(SidebarItem.section(section))
+  private func sectionRow(_ section: AppSection, _ title: LocalizedStringKey, _ icon: ImageResource) -> some View {
+    Label(title, image: icon).tag(SidebarItem.section(section))
   }
 
   // MARK: Page

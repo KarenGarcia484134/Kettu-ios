@@ -88,14 +88,14 @@ extension AppModel {
       if let focused = focusedSession,
         let focusedHost = hosts.first(where: { $0.id == focused.hostId && !$0.wasRemoved && $0.loaded }),
         let summary = focusedHost.summaries[focused.sessionId],
-        summary.archivedAt == nil && summary.prepared == nil && summary.permissionCount > 0
+        summary.archivedAt == nil && summary.prepared == nil && summary.origin != .botWork && summary.permissionCount > 0
       {
         seenSessions.insert(focused)
         sources.append(AskSource(host: focusedHost, sessionId: summary.id, changedAt: summary.updatedAt))
       }
       for host in hosts where !host.wasRemoved && host.loaded {
         let waitingSessions = host.summaries.values
-          .filter { $0.archivedAt == nil && $0.prepared == nil && $0.permissionCount > 0 }
+          .filter { $0.archivedAt == nil && $0.prepared == nil && $0.origin != .botWork && $0.permissionCount > 0 }
           .sorted { $0.updatedAt > $1.updatedAt }
         for summary in waitingSessions {
           let ref = SessionRef(hostId: host.id, sessionId: summary.id)

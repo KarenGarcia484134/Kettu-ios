@@ -52,7 +52,7 @@ struct MarkdownText: View {
     let context = ReferenceContext(
       table: references, repository: projectPath.flatMap { references?.repositories[$0] }, session: pr,
       enabled: references != nil)
-    let parsed = Self.linked(blocks ?? MarkdownBlock.text(markdown, keep: !streaming), context)
+    let parsed = Self.linked(blocks ?? MarkdownBlock.text(markdown, keep: !streaming, streaming: streaming), context)
     let media = mediaUnder == nil ? [:] : Self.mediaByBlock(parsed, after: mediaBefore)
     let formulas = Self.formulaNumbers(parsed, after: formulasBefore)
     let inlineMath = Self.inlineFormulas(parsed)
@@ -201,16 +201,38 @@ struct MarkdownText: View {
           }
         default: CodeFrame(code: code, fence: fence, incomplete: incomplete)
         }
-      case .quote:
-        Group {
-          if selectable {
-            SelectableReplyText(text: uiText(block.text, replyFont, context, color: Palette.ink2), onReply: onReply)
-          } else {
-            inline(block.text, context).font(font).foregroundStyle(Palette.ink2)
+      case .quote(let alert):
+        if let alert {
+          VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+              Image(icon: alert.icon)
+                .font(Typography.icon(15))
+              Text(alert.title)
+                .threadFont(14, .semibold, relativeTo: .subheadline)
+            }
+            .foregroundStyle(alert.color)
+            if !block.text.characters.isEmpty {
+              if selectable {
+                SelectableReplyText(text: uiText(block.text, replyFont, context, color: Palette.prose), onReply: onReply)
+              } else {
+                inline(block.text, context).font(font).foregroundStyle(Palette.prose)
+              }
+            }
           }
+          .padding(.vertical, 2)
+          .padding(.leading, 14)
+          .overlay(alignment: .leading) { Rectangle().fill(alert.color).frame(width: 2) }
+        } else {
+          Group {
+            if selectable {
+              SelectableReplyText(text: uiText(block.text, replyFont, context, color: Palette.ink2), onReply: onReply)
+            } else {
+              inline(block.text, context).font(font).foregroundStyle(Palette.ink2)
+            }
+          }
+          .padding(.leading, 12)
+          .overlay(alignment: .leading) { Rectangle().fill(Palette.lineStrong).frame(width: 2) }
         }
-        .padding(.leading, 12)
-        .overlay(alignment: .leading) { Rectangle().fill(Palette.lineStrong).frame(width: 2) }
       case .rule:
         Divider()
       case .table(let table):
@@ -264,7 +286,8 @@ struct MarkdownText: View {
       let text =
         switch block.kind {
         case .paragraph: !(media[block.id] != nil && bare(block))
-        case .heading, .listItem, .quote: true
+        case .heading, .listItem: true
+        case .quote(let alert): alert == nil
         default: false
         }
       guard text else {
@@ -415,7 +438,7 @@ struct MarkdownText: View {
         // A later paragraph of the item lines up under its first.
         hang = indent + width + 8
         lead = continued ? hang : indent
-      case .quote:
+      case .quote(nil):
         color = Palette.ink2
         lead += 12
         hang = lead
@@ -1081,7 +1104,7 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
     /// a later paragraph of the item, set under its first without the marker.
     case listItem(marker: String, depth: Int, task: Bool? = nil, continued: Bool = false)
     case code(CodeFence)
-    case quote
+    case quote(alert: MarkdownAlertKind? = nil)
     case rule
     case table(DocumentTable)
   }
@@ -1116,28 +1139,34 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
   /// A text's blocks, kept for a text that no longer changes, so a reply drawn again, as when it
   /// scrolls back into view, is not parsed again. A long text is parsed a part at a time and each
   /// finished part kept, so a reply being written parses only its last part on each update.
-  static func text(_ markdown: String, keep: Bool) -> [MarkdownBlock] {
+  static func text(_ markdown: String, keep: Bool, streaming: Bool = false) -> [MarkdownBlock] {
     let key = markdown as NSString
-    if let kept = kept.object(forKey: key) { return kept.blocks }
+    if !streaming, let kept = kept.object(forKey: key) { return kept.blocks }
     let parts = parts(markdown)
     var blocks: [MarkdownBlock] = []
     for (index, part) in parts.enumerated() {
       let offset = blocks.count
+      let isLastPart = index == parts.count - 1
+      let partStreaming = streaming && isLastPart
       // A text of one part is kept whole, not as a part too.
-      for var block in partBlocks(part, keep: parts.count > 1 && (keep || index < parts.count - 1)) {
+      for var block in partBlocks(
+        part, keep: !partStreaming && parts.count > 1 && (keep || !isLastPart), streaming: partStreaming)
+      {
         block.id += offset
         blocks.append(block)
       }
     }
-    if keep { kept.setObject(Kept(blocks), forKey: key, cost: key.length) }
+    if keep && !streaming { kept.setObject(Kept(blocks), forKey: key, cost: key.length) }
     return blocks
   }
 
-  private static func partBlocks(_ part: Substring, keep: Bool) -> [MarkdownBlock] {
+  private static func partBlocks(_ part: Substring, keep: Bool, streaming: Bool = false) -> [MarkdownBlock] {
     let key = String(part) as NSString
-    if let kept = keptParts.object(forKey: key) { return kept.blocks }
-    let blocks = parse(keepingLineBreaks(MathMarkup.prepare(String(part))))
-    if keep { keptParts.setObject(Kept(blocks), forKey: key, cost: key.length) }
+    if !streaming, let kept = keptParts.object(forKey: key) { return kept.blocks }
+    let raw = String(part)
+    let prepared = keepingLineBreaks(MathMarkup.prepare(InlineSvgMarkup.prepare(raw, streaming: streaming)))
+    let blocks = parse(prepared)
+    if keep && !streaming { keptParts.setObject(Kept(blocks), forKey: key, cost: key.length) }
     return blocks
   }
 
@@ -1177,6 +1206,9 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
     // The fenced block's mark, a backtick or a tilde, while one is open.
     var fence: UInt8?
     var math = false
+    // 多行 `\[ ... \]` 块级公式与裸 `<svg>...</svg>` 未闭合期间禁止切分长文本，防止跨块截断。
+    var bracketMath = false
+    var svgDepth = 0
     var afterBlank = false
     var line = 0
     while line < bytes.count {
@@ -1186,7 +1218,11 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
       var content = line
       while content < end, bytes[content] == 0x20 || bytes[content] == 0x09 { content += 1 }
       let opens = { (mark: UInt8) in end - content >= 3 && (0..<3).allSatisfy { bytes[content + $0] == mark } }
-      let dollars = displayMath(UnsafeBufferPointer(rebasing: bytes[line..<end]))
+      let lineSlice = UnsafeBufferPointer(rebasing: bytes[line..<end])
+      let dollars = displayMath(lineSlice)
+      let needsLineText =
+        bracketMath || svgDepth > 0 || lineSlice.contains(0x5C) || lineSlice.contains(0x3C)
+      let lineText = needsLineText ? String(decoding: lineSlice, as: UTF8.self) : nil
       if let mark = fence {
         if opens(mark) { fence = nil }
         lastText = end
@@ -1194,6 +1230,20 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
       }
       if math {
         if dollars { math = false }
+        lastText = end
+        continue
+      }
+      if bracketMath {
+        if let text = lineText, MathMarkup.closesMultilineBracketBlock(text) {
+          bracketMath = false
+        }
+        lastText = end
+        continue
+      }
+      if svgDepth > 0 {
+        if let text = lineText {
+          InlineSvgMarkup.updateSvgDepth(in: text, depth: &svgDepth)
+        }
         lastText = end
         continue
       }
@@ -1214,6 +1264,10 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
         fence = bytes[content]
       } else if dollars {
         math = true
+      } else if let text = lineText, MathMarkup.opensMultilineBracketBlock(text) {
+        bracketMath = true
+      } else if let text = lineText, InlineSvgMarkup.startsInlineSvg(text) {
+        InlineSvgMarkup.updateSvgDepth(in: text, depth: &svgDepth)
       }
     }
     return cuts
@@ -1332,8 +1386,10 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
           kind = .listItem(marker: marker, depth: depth, continued: !items.insert(item.identity).inserted)
         }
         let item = intent?.components.first { if case .listItem = $0.kind { true } else { false } }
+        let quoteComponent = intent?.components.first { $0.kind == .blockQuote }
         var block = MarkdownBlock(id: blocks.count, kind: kind, text: text, intent: intent)
         block.item = item?.identity
+        block.quoteId = quoteComponent?.identity
         block.listDepth = intent?.components.filter { $0.kind == .orderedList || $0.kind == .unorderedList }.count ?? 0
         blocks.append(block)
       }
@@ -1341,26 +1397,73 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
     flushTable()
     // A task item's later paragraphs keep the task box's room, so they line up under its text.
     var tasks: [Int: Bool] = [:]
-    return blocks.map {
-      var out: MarkdownBlock
-      if case .listItem(let marker, let depth, _, false) = $0.kind, let task = task($0.text) {
-        if let item = $0.item { tasks[item] = task.done }
-        out = MarkdownBlock(id: $0.id, kind: .listItem(marker: marker, depth: depth, task: task.done), text: task.text)
-      } else if case .listItem(let marker, let depth, _, true) = $0.kind, let item = $0.item, let done = tasks[item] {
-        out = MarkdownBlock(
-          id: $0.id, kind: .listItem(marker: marker, depth: depth, task: done, continued: true), text: $0.text)
+    // 识别并合并同一引用组内的 GitHub Alert（`> [!NOTE]` 等），使多段 Alert 共享完整连续的左侧色条。
+    var alertQuotes: [Int: MarkdownAlertKind] = [:]
+    var seenQuoteIds: Set<Int> = []
+    var result: [MarkdownBlock] = []
+    result.reserveCapacity(blocks.count)
+
+    for block in blocks {
+      if case .listItem(let marker, let depth, _, false) = block.kind, let task = task(block.text) {
+        if let item = block.item { tasks[item] = task.done }
+        var out = MarkdownBlock(
+          id: result.count, kind: .listItem(marker: marker, depth: depth, task: task.done), text: task.text)
+        out.listDepth = block.listDepth
+        result.append(out)
+      } else if case .listItem(let marker, let depth, _, true) = block.kind, let item = block.item,
+        let done = tasks[item]
+      {
+        var out = MarkdownBlock(
+          id: result.count, kind: .listItem(marker: marker, depth: depth, task: done, continued: true), text: block.text)
+        out.listDepth = block.listDepth
+        result.append(out)
+      } else if case .quote(nil) = block.kind {
+        let qid = block.quoteId
+        let isFirstInQuote = qid.map { seenQuoteIds.insert($0).inserted } ?? true
+        if isFirstInQuote, let parsedAlert = MarkdownAlerts.parseMarker(from: block.text) {
+          if let qid { alertQuotes[qid] = parsedAlert.kind }
+          var out = MarkdownBlock(
+            id: result.count, kind: .quote(alert: parsedAlert.kind), text: trimmed(parsedAlert.body, code: false))
+          out.listDepth = block.listDepth
+          out.quoteId = qid
+          result.append(out)
+        } else if let qid, let existingKind = alertQuotes[qid] {
+          let piece = trimmed(block.text, code: false)
+          if let lastIndex = result.indices.last,
+            result[lastIndex].quoteId == qid,
+            case .quote(alert: existingKind) = result[lastIndex].kind
+          {
+            if !result[lastIndex].text.characters.isEmpty && !piece.characters.isEmpty {
+              result[lastIndex].text.append(AttributedString("\n\n"))
+            }
+            result[lastIndex].text.append(piece)
+          } else {
+            var out = MarkdownBlock(id: result.count, kind: .quote(alert: existingKind), text: piece)
+            out.listDepth = block.listDepth
+            out.quoteId = qid
+            result.append(out)
+          }
+        } else {
+          var out = MarkdownBlock(id: result.count, kind: .quote(alert: nil), text: trimmed(block.text, code: false))
+          out.listDepth = block.listDepth
+          out.quoteId = qid
+          result.append(out)
+        }
       } else {
-        let code = if case .code = $0.kind { true } else { false }
-        out = MarkdownBlock(id: $0.id, kind: $0.kind, text: trimmed($0.text, code: code))
+        let code = if case .code = block.kind { true } else { false }
+        var out = MarkdownBlock(id: result.count, kind: block.kind, text: trimmed(block.text, code: code))
+        out.listDepth = block.listDepth
+        result.append(out)
       }
-      out.listDepth = $0.listDepth
-      return out
     }
+    return result
   }
 
   private var intent: PresentationIntent?
   /// The list item it belongs to, by its component's identity.
   fileprivate var item: Int?
+  /// 所属引用块的组件标识，用于将多段 GitHub Alert 归入同一语义色条组。
+  fileprivate var quoteId: Int?
   /// How many lists it sits in; a code block, quote or table in a list item is set under its text.
   var listDepth = 0
 
@@ -1380,7 +1483,7 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
       case .codeBlock(let language): return .code(CodeFence(info: language))
       case .header(let level): return .heading(level)
       case .thematicBreak: return .rule
-      case .blockQuote: return .quote
+      case .blockQuote: return .quote(alert: nil)
       default: break
       }
     }
@@ -1435,5 +1538,38 @@ private struct TextSelection: ViewModifier {
 
   func body(content: Content) -> some View {
     if enabled { content.textSelection(.enabled) } else { content }
+  }
+}
+
+/// GitHub Alert 在 iOS 端的图标、语义色与本地化标题（与桌面端 `alert.tsx` / `globals.css` 1:1 对齐）。
+private extension MarkdownAlertKind {
+  var icon: ImageResource {
+    switch self {
+    case .note: .info
+    case .tip: .bulb
+    case .important: .alertCircle
+    case .warning: .alert
+    case .caution: .stopCircle
+    }
+  }
+
+  var color: Color {
+    switch self {
+    case .note: Palette.primaryInk
+    case .tip: Palette.success
+    case .important: Palette.merged
+    case .warning: Palette.warning
+    case .caution: Palette.danger
+    }
+  }
+
+  var title: LocalizedStringKey {
+    switch self {
+    case .note: "Note"
+    case .tip: "Tip"
+    case .important: "Important"
+    case .warning: "Warning"
+    case .caution: "Caution"
+    }
   }
 }

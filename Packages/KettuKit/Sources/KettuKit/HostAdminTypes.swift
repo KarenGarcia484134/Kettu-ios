@@ -9,6 +9,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
   public struct General: Codable, Hashable, Sendable {
     /// A small model titles a session its agent leaves untitled.
     public var sessionTitles: Bool
+    /// The agent guesses the next message after a turn; nil from hosts that do not report it.
+    public var promptSuggestions: Bool?
     /// The model Kettu's own requests ask: titles, branch names, outline titles, commit messages
     /// and report drafts; nil from hosts before 0.1.13.
     public var lightModel: LightModel?
@@ -396,6 +398,7 @@ public struct HostSettingsPatch: Hashable, Sendable {
   }
 
   public func sessionTitles(_ on: Bool) -> Self { setting("general", ["sessionTitles": .bool(on)]) }
+  public func promptSuggestions(_ on: Bool) -> Self { setting("general", ["promptSuggestions": .bool(on)]) }
   /// Replaced whole. Hosts before 0.1.13 refuse the key.
   public func lightModel(_ model: HostSettings.LightModel) -> Self {
     setting("general", ["lightModel": (try? JSONValue(encoding: model)) ?? .null])

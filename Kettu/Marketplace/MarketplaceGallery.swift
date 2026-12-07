@@ -73,7 +73,11 @@
       ]
       if signedOut {
         answers["market.account"] = ["account": nil]
-        answers["market.community"] = ["signedIn": false, "items": [], "next": nil, "yours": [], "error": nil]
+        if case .object(var community)? = answers["market.community"] {
+          community["signedIn"] = false
+          community["yours"] = []
+          answers["market.community"] = .object(community)
+        }
         answers["market.published"] = ["account": nil, "mine": nil, "error": nil, "drafts": [], "origins": [:]]
       }
       if !olderHost { PluginsGallery.answers(into: &answers) }

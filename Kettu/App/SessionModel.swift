@@ -17,8 +17,8 @@ final class SessionModel {
       // A card's answer draws no message, so it starts no turn of rows.
       if case .user(let user) = entry { user.approval != true } else { false }
     },
-    make: { entries in
-      let items = ConversationItem.build(entries)
+    make: { entries, runState in
+      let items = ConversationItem.build(entries, runState: runState)
       return (items, TurnFacts(entries))
     },
     facts: { TurnFacts($0) })
@@ -79,12 +79,9 @@ final class SessionModel {
   /// Steps whose whole entry is being read, and those whose read failed.
   private(set) var readingWhole: Set<String> = []
   private(set) var wholeFailed: Set<String> = []
-  /// 用户手动展开的工具调用 entryId 集合（收起/展开状态按 entryId 持久记忆，不受后续增量补丁丢失）。
-  private(set) var expandedToolIds: Set<String> = []
-  /// 用户手动收起的默认展开工具调用（如失败工具）entryId 集合。
-  private(set) var collapsedToolIds: Set<String> = []
-  /// 用户手动展开的多步骤工作组 ID 集合。
-  private(set) var expandedWorkIds: Set<String> = []
+  /// Per-row expand/collapse overrides for tool steps and multi-step work groups; kept
+  /// `@ObservationIgnored` at the container level so toggling one row invalidates only that row.
+  @ObservationIgnored private let disclosures = SessionDisclosureStore()
   var draft = "" {
     didSet { if draft != oldValue { keepDraft() } }
   }
@@ -92,6 +89,8 @@ final class SessionModel {
   let attachments: DraftAttachments
   /// 队列立即发送协调器，确保在途期间防止连点重复派发，并在失败时保留队列条目。
   let queueSend = QueueSendNowCoordinator()
+  /// Tracks dismissal and optimistic in-flight suppression for the composer's next-message guess.
+  private(set) var suggestionState = PromptSuggestionState()
   /// The values chosen for the agent picked to take over, such as its model, and whether it sums
   /// up the earlier conversation first.
   var switchOptions: [String: ConfigValue] = [:]
@@ -307,11 +306,14 @@ final class SessionModel {
   private func threadChanged(_ change: ThreadChange) {
     if let thread { toolTimes.observe(thread) } else { toolTimes = ToolTimes() }
     let interval = Signposts.session.beginInterval("Build rows", id: Signposts.session.makeSignpostID())
+    let lastRunState = thread?.session.turnRunState ?? .idle
     let changed =
       switch (change, thread) {
-      case (.entries(let ids), let thread?): !ids.isEmpty && turns.update(thread, changed: ids)
-      case (.saved, let thread?): readSaved(thread)
-      default: turns.read(thread)
+      case (.entries(let ids), let thread?):
+        (!ids.isEmpty || lastRunState != turns.lastTurnRunState)
+          && turns.update(thread, changed: ids, lastTurnRunState: lastRunState)
+      case (.saved, let thread?): readSaved(thread, lastTurnRunState: lastRunState)
+      default: turns.read(thread, lastTurnRunState: lastRunState)
       }
     Signposts.session.endInterval("Build rows", interval)
     if changed {
@@ -322,6 +324,7 @@ final class SessionModel {
     if agentId != session?.agentId { agentId = session?.agentId }
     if projectPath != session?.projectPath { projectPath = session?.projectPath }
     if status != session?.status { status = session?.status }
+    suggestionState.observe(suggestion: session?.suggestion, isActivelyRunning: session?.isActivelyRunning ?? false)
     mirrorSummary()
     // A value the host now holds needs no holding here.
     if !pendingOptions.isEmpty, let config = session?.config {
@@ -361,6 +364,18 @@ final class SessionModel {
     if lastTurnUserId != lastUser { lastTurnUserId = lastUser }
     let lastEnd = Rewind.lastTurnEndId(in: entries)
     if lastTurnEndId != lastEnd { lastTurnEndId = lastEnd }
+    // 当会话中出现已授予的 SSH 访问租约时，按需触发一次租约快照拉取以精确显示「撤销」按钮。
+    if host.state.isConnected,
+      entries.contains(where: {
+        if case .sshAccess(let ask) = $0 { return ask.activeLeaseId != nil }
+        return false
+      })
+    {
+      let sessionId = id
+      Task { [weak host] in
+        await host?.ensureSshLeasesLoaded(for: sessionId)
+      }
+    }
   }
 
   /// The session was tapped and its screen is on its way: the host is asked for it now, under a
@@ -445,8 +460,8 @@ final class SessionModel {
   /// Reads a saved thread with the rows of the turns of its latest entries, and of earlier turns
   /// until there are more rows than the screen first draws, so it draws what the whole thread's
   /// rows would make it draw.
-  private func readSaved(_ thread: ThreadState) -> Bool {
-    let changed = turns.read(thread, rowsForLast: Self.entriesAtOnce)
+  private func readSaved(_ thread: ThreadState, lastTurnRunState: TurnRunState) -> Bool {
+    let changed = turns.read(thread, rowsForLast: Self.entriesAtOnce, lastTurnRunState: lastTurnRunState)
     while turns.waiting > 0, turns.rows.count <= SessionScreen.firstDrawn { turns.makeRows(turns: 1) }
     return changed
   }
@@ -761,37 +776,24 @@ final class SessionModel {
   /// 当前设备在主机上的配对标识，用于区分本机回声与跨设备消息。
   private var ownDeviceId: String? { host.app?.deviceId }
 
-  /// 查询工具/思考步骤是否处于展开状态（按 entryId 持久记忆，增量补丁不丢失状态）。
+  /// 查询工具/思考步骤是否处于展开状态（按 entryId 持久记忆且仅订阅当前行状态）。
   func isToolExpanded(_ entryId: String, defaultOpen: Bool) -> Bool {
-    if expandedToolIds.contains(entryId) { return true }
-    if collapsedToolIds.contains(entryId) { return false }
-    return defaultOpen
+    disclosures.isToolExpanded(entryId, defaultOpen: defaultOpen)
   }
 
   /// 切换指定工具/思考步骤的展开与折叠状态并按 entryId 记住。
   func toggleToolExpanded(_ entryId: String, defaultOpen: Bool) {
-    let next = !isToolExpanded(entryId, defaultOpen: defaultOpen)
-    if next {
-      expandedToolIds.insert(entryId)
-      collapsedToolIds.remove(entryId)
-    } else {
-      collapsedToolIds.insert(entryId)
-      expandedToolIds.remove(entryId)
-    }
+    disclosures.toggleToolExpanded(entryId, defaultOpen: defaultOpen)
   }
 
-  /// 查询多步骤工作组是否展开（按组 ID 持久记忆）。
+  /// 查询多步骤工作组是否展开（按组 ID 持久记忆且仅订阅当前组状态）。
   func isWorkExpanded(_ workId: String) -> Bool {
-    expandedWorkIds.contains(workId)
+    disclosures.isWorkExpanded(workId)
   }
 
   /// 切换多步骤工作组展开与折叠状态。
   func toggleWorkExpanded(_ workId: String) {
-    if expandedWorkIds.contains(workId) {
-      expandedWorkIds.remove(workId)
-    } else {
-      expandedWorkIds.insert(workId)
-    }
+    disclosures.toggleWorkExpanded(workId)
   }
 
   /// 立即在当前线程末尾追加一条本地乐观发送气泡，返回其唯一本地 ID。
@@ -892,10 +894,35 @@ final class SessionModel {
     fail(error, notSent: true)
   }
 
+  /// Current next-message suggestion eligible to display, accounting for dismissal and in-flight
+  /// sends.
+  var activeSuggestion: String? {
+    suggestionState.visible(from: session?.suggestion)
+  }
+
+  /// Hides the current next-message suggestion on this device until the host emits a new one.
+  func dismissSuggestion() {
+    suggestionState.dismiss(current: session?.suggestion)
+  }
+
+  /// Fills the composer with `text` and sends it immediately via the standard send pipeline.
+  func sendSuggestion(_ text: String, runningMode: RunningSendMode? = nil) {
+    guard let accepted = PromptSuggestion.acceptedText(text) else { return }
+    draft = accepted
+    send(runningMode: runningMode)
+  }
+
   /// Runs what sends a message the box held; a failure puts the message back.
   private func send(_ taken: Taken, _ action: @escaping () async throws -> Void) {
+    let hold = suggestionState.beginSend(current: session?.suggestion)
     Task {
-      do { try await action() } catch { putBack(taken, because: error) }
+      do {
+        try await action()
+        suggestionState.endSend(hold, failed: false)
+      } catch {
+        suggestionState.endSend(hold, failed: true)
+        putBack(taken, because: error)
+      }
     }
   }
 
@@ -1035,7 +1062,7 @@ final class SessionModel {
     if !commented.isEmpty, switchingTo == nil {
       let marker = QueuedComments(
         count: commented.count, text: String((text.isEmpty ? commented[0].note : text).prefix(QueuedComments.maxText)))
-      if session.status.isRunning {
+      if session.isActivelyRunning {
         let effectiveMode = (runningMode ?? RunningSendMode.current()).effectiveMode(supportsSteering: supportsSteering)
         if effectiveMode == .steer {
           queueAndSteer(taken, content: content, comments: marker)
@@ -1044,22 +1071,40 @@ final class SessionModel {
         }
       } else {
         let optimisticId = appendOptimistic(content: content)
+        let hold = suggestionState.beginSend(current: session.suggestion)
         Task {
           do {
             let queuedId = try await self.host.client.queue(self.id, content: content, comments: marker)
+            self.suggestionState.endSend(hold, failed: false)
             if queuedId != nil { self.rollbackOptimistic(optimisticId) }
           } catch {
+            self.suggestionState.endSend(hold, failed: true)
             self.rollbackOptimistic(optimisticId)
             self.putBack(taken, because: error)
           }
         }
       }
-    } else if session.status.isRunning {
+    } else if session.isActivelyRunning {
       let effectiveMode = (runningMode ?? RunningSendMode.current()).effectiveMode(supportsSteering: supportsSteering)
       if effectiveMode == .steer {
         queueAndSteer(taken, content: content)
       } else {
         send(taken) { _ = try await self.host.client.queue(self.id, content: content) }
+      }
+    } else if session.isWaitingBackground {
+      // 后台任务空闲等待态下，追问直接通过 `sessions.queue` 投递为新回合（与桌面端一致）。
+      let optimisticId = appendOptimistic(content: content)
+      let hold = suggestionState.beginSend(current: session.suggestion)
+      Task {
+        do {
+          let queuedId = try await self.host.client.queue(self.id, content: content)
+          self.suggestionState.endSend(hold, failed: false)
+          if queuedId != nil { self.rollbackOptimistic(optimisticId) }
+        } catch {
+          self.suggestionState.endSend(hold, failed: true)
+          self.rollbackOptimistic(optimisticId)
+          self.putBack(taken, because: error)
+        }
       }
     } else if let agent = switchingTo {
       let options = switchOptions
@@ -1072,10 +1117,13 @@ final class SessionModel {
       }
     } else {
       let optimisticId = appendOptimistic(content: content)
+      let hold = suggestionState.beginSend(current: session.suggestion)
       Task {
         do {
           try await self.host.client.prompt(self.id, content: content)
+          self.suggestionState.endSend(hold, failed: false)
         } catch {
+          self.suggestionState.endSend(hold, failed: true)
           self.rollbackOptimistic(optimisticId)
           self.putBack(taken, because: error)
         }

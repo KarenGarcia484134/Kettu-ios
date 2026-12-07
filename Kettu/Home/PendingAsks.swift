@@ -18,6 +18,7 @@ enum PendingAsk {
     for entry in entries.reversed() {
       switch entry {
       case .tool(let tool) where tool.permission != nil && tool.permissionResult == nil: return .tool(tool)
+      case .botWorkRequest(let work) where work.waits: return .tool(work.syntheticToolEntry)
       case .deviceAccess(let access) where access.decision == nil: return .device(access)
       case .settingsChange(let change) where change.asked && change.outcome == nil: return .settings(change)
       case .routineChange(let change) where change.outcome == nil: return .routineChange(change)
@@ -41,7 +42,8 @@ struct AskSource {
 /// how many there are.
 @Observable
 final class PendingAsks {
-  private var asks: [SessionRef: OpenRequest] = [:]
+  /// 每个会话当前所有待用户处理（非 calm）的请求列表，按线程顺序排列，支持同一 Bot 对话并发多条上报请求。
+  private var allAsks: [SessionRef: [OpenRequest]] = [:]
   /// When each session's request began to wait, and its workflow suggestion, from hosts that say.
   private var times: [SessionRef: Double] = [:]
   private var suggestions: [SessionRef: KettuKit.WorkflowSuggestion] = [:]
@@ -51,19 +53,26 @@ final class PendingAsks {
   /// How many sessions' requests are read at once.
   private static let parallelReads = 4
   /// What a card hid as it was answered, until the requests are read again, to put back if the
-  /// answer fails.
-  @ObservationIgnored private var hidden: [SessionRef: (ask: OpenRequest?, suggestion: KettuKit.WorkflowSuggestion?)] =
-    [:]
-  /// Why the last answer on a session's card failed, with the request it was for.
-  private var failures: [SessionRef: (requestId: String, words: String)] = [:]
+  /// answer fails. Observed, so the request bar drops a request the moment it is answered.
+  private var hidden: [SessionRef: (asks: [OpenRequest], suggestion: KettuKit.WorkflowSuggestion?)] = [:]
+  /// 按条目 ID 乐观隐藏的单条请求（同一 Bot 对话并发多条 `bot_work_request` 时互不影响）。
+  private var hiddenEntries: [SessionRef: Set<String>] = [:]
+  /// Why the last answer on a session's card failed, keyed by session and request entry id.
+  private var failures: [SessionRef: [String: String]] = [:]
 
   /// What is picked and written so far for the questions and plans on the card.
   @ObservationIgnored let drafts = RequestDrafts()
 
-  /// The request a session's dock would show, the oldest still open, while its host is online.
-  func ask(_ host: HostModel, _ sessionId: String) -> OpenRequest? {
+  /// 返回会话当前待审批请求；指定 `entryId` 时精确匹配该条目，避免同一 Bot 对话多并发上报时串台。
+  func ask(_ host: HostModel, _ sessionId: String, entryId: String? = nil) -> OpenRequest? {
     guard host.state.isConnected else { return nil }
-    return asks[SessionRef(hostId: host.id, sessionId: sessionId)]
+    let ref = SessionRef(hostId: host.id, sessionId: sessionId)
+    let hiddenIds = hiddenEntries[ref] ?? []
+    let visible = (allAsks[ref] ?? []).filter { !hiddenIds.contains($0.id) }
+    if let entryId {
+      return visible.first { $0.id == entryId }
+    }
+    return visible.first
   }
 
   /// When the session's open request began to wait, from hosts that say.
@@ -122,49 +131,98 @@ final class PendingAsks {
   /// What a session's requests read as, read at `key`; nil when it no longer waits or could not be
   /// read.
   private func set(_ ref: SessionRef, _ read: Waiting?, key: String?) {
-    let ask = read.flatMap { OpenRequest.waiting(in: $0.entries).first(where: { !$0.calm }) }
-    if asks[ref] != ask { asks[ref] = ask }
+    let list = read.map { OpenRequest.waiting(in: $0.entries).filter { !$0.calm } } ?? []
+    let next: [OpenRequest]? = list.isEmpty ? nil : list
+    if allAsks[ref] != next { allAsks[ref] = next }
     if times[ref] != read?.askedAt { times[ref] = read?.askedAt }
     if suggestions[ref] != read?.suggestion { suggestions[ref] = read?.suggestion }
     readKeys[ref] = key
-    hidden[ref] = nil
+    if hidden[ref] != nil { hidden[ref] = nil }
+    if hiddenEntries[ref] != nil { hiddenEntries[ref] = nil }
+    if let existingFailures = failures[ref] {
+      let alive = Set(list.map(\.id))
+      let kept = existingFailures.filter { alive.contains($0.key) }
+      failures[ref] = kept.isEmpty ? nil : kept
+    }
+  }
+
+  /// The session's request was answered here and stays hidden until its session is read again.
+  func answeredHere(_ host: HostModel, _ sessionId: String, entryId: String? = nil) -> Bool {
+    let ref = SessionRef(hostId: host.id, sessionId: sessionId)
+    if let entryId {
+      return hiddenEntries[ref]?.contains(entryId) == true || hidden[ref] != nil
+    }
+    return hidden[ref] != nil
   }
 
   /// Hides the request at once; the session's next summary says what is still waiting.
-  func answered(_ host: HostModel, _ sessionId: String) {
+  func answered(_ host: HostModel, _ sessionId: String, entryId: String? = nil) {
     let ref = SessionRef(hostId: host.id, sessionId: sessionId)
-    hidden[ref] = (asks[ref], suggestions[ref])
+    if let entryId {
+      var ids = hiddenEntries[ref] ?? []
+      ids.insert(entryId)
+      hiddenEntries[ref] = ids
+      failures[ref]?.removeValue(forKey: entryId)
+      let remaining = (allAsks[ref] ?? []).filter { !ids.contains($0.id) }
+      if remaining.isEmpty && suggestions[ref] == nil {
+        hidden[ref] = (allAsks[ref] ?? [], suggestions[ref])
+      }
+      return
+    }
+    hidden[ref] = (allAsks[ref] ?? [], suggestions[ref])
     failures[ref] = nil
-    asks[ref] = nil
+    allAsks[ref] = nil
     suggestions[ref] = nil
   }
 
   /// The answer did not go: the request it hid comes back at once, with why on its card.
-  func answerFailed(_ host: HostModel, _ sessionId: String, _ words: String?) {
+  func answerFailed(_ host: HostModel, _ sessionId: String, entryId: String? = nil, _ words: String?) {
     let ref = SessionRef(hostId: host.id, sessionId: sessionId)
+    if let entryId {
+      if var ids = hiddenEntries[ref] {
+        ids.remove(entryId)
+        hiddenEntries[ref] = ids.isEmpty ? nil : ids
+      }
+      if let kept = hidden.removeValue(forKey: ref), (allAsks[ref] ?? []).isEmpty, suggestions[ref] == nil {
+        if !kept.asks.isEmpty { allAsks[ref] = kept.asks }
+        suggestions[ref] = kept.suggestion
+      }
+      if let words, let id = ask(host, sessionId, entryId: entryId)?.id {
+        var map = failures[ref] ?? [:]
+        map[id] = words
+        failures[ref] = map
+      }
+      return
+    }
     // Requests read again meanwhile say what waits better than what was hidden.
-    if let kept = hidden.removeValue(forKey: ref), asks[ref] == nil, suggestions[ref] == nil {
-      asks[ref] = kept.ask
+    if let kept = hidden.removeValue(forKey: ref), (allAsks[ref] ?? []).isEmpty, suggestions[ref] == nil {
+      if !kept.asks.isEmpty { allAsks[ref] = kept.asks }
       suggestions[ref] = kept.suggestion
     }
-    if let words, let id = asks[ref]?.id { failures[ref] = (id, words) }
+    if let words, let id = ask(host, sessionId)?.id {
+      var map = failures[ref] ?? [:]
+      map[id] = words
+      failures[ref] = map
+    }
   }
 
   /// Why answering the request the session's card shows failed, until it is answered again.
-  func failure(_ host: HostModel, _ sessionId: String) -> String? {
+  func failure(_ host: HostModel, _ sessionId: String, entryId: String? = nil) -> String? {
     let ref = SessionRef(hostId: host.id, sessionId: sessionId)
-    guard let failure = failures[ref], failure.requestId == ask(host, sessionId)?.id else { return nil }
-    return failure.words
+    guard let id = ask(host, sessionId, entryId: entryId)?.id else { return nil }
+    return failures[ref]?[id]
   }
 
   /// Answers a session's request on a card: it hides at once and comes back, with why, if the
   /// answer fails.
-  func answerer(_ host: HostModel, _ sessionId: String, sent: @escaping @MainActor () -> Void = {}) -> RequestAnswerer {
+  func answerer(
+    _ host: HostModel, _ sessionId: String, entryId: String? = nil, sent: @escaping @MainActor () -> Void = {}
+  ) -> RequestAnswerer {
     RequestAnswerer(
       host: host, sessionId: sessionId,
-      failed: { [weak self] in self?.answerFailed(host, sessionId, $0) },
+      failed: { [weak self] in self?.answerFailed(host, sessionId, entryId: entryId, $0) },
       sent: { [weak self] in
-        self?.answered(host, sessionId)
+        self?.answered(host, sessionId, entryId: entryId)
         sent()
       })
   }

@@ -6,6 +6,8 @@ struct NewSessionTarget: Identifiable, Hashable {
   let id = UUID()
   var hostId: String?
   var projectPath: String?
+  /// Starts on No project instead of a project.
+  var noProject = false
   /// The agent picked where the session was asked for, as in a share.
   var agentId: String?
   /// What was shared to Kettu for this session: the first message, and pictures and files that go
@@ -110,7 +112,7 @@ struct NewSessionView: View {
   private var options: [ConfigOption] {
     let known = host?.agentOptions.first { $0.agentId == agent }
     if let config = preparedSession?.prepared?.config {
-      return config.showing(picks: values, levels: known?.levels ?? [:])
+      return config.showing(picks: values, levels: known?.levels ?? [:], noLevels: known?.noLevels ?? [])
     }
     return known?.startConfig(picks: values) ?? []
   }
@@ -158,6 +160,7 @@ struct NewSessionView: View {
         ?? hosts.first?.id
     }
     if projectPath == nil {
+      if target.noProject { noProject = true }
       projectPath =
         target.projectPath
         ?? (last?.host.id == hostId ? last?.projectPath : nil) ?? host?.projects.first?.path
@@ -297,7 +300,7 @@ struct NewSessionView: View {
     .listGround()
     .allowsHitTesting(card == nil)
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      VStack(spacing: 0) {
+      KeyboardSafeBottomBar(observer: keyboard) {
         VStack(spacing: 10) {
           if let host, noAgent {
             AgentGuide(host: host) { route = $0 }
@@ -308,16 +311,6 @@ struct NewSessionView: View {
           }
           composer
         }
-        .background {
-          let ground = Palette.app
-          LinearGradient(
-            stops: [.init(color: ground.opacity(0), location: 0), .init(color: ground, location: 0.3)],
-            startPoint: .top, endPoint: .bottom
-          )
-          .padding(.top, -24)
-          .ignoresSafeArea(edges: .bottom)
-        }
-        KeyboardInsetSpacer(observer: keyboard)
       }
     }
     .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -327,9 +320,25 @@ struct NewSessionView: View {
     .measureMenuSafeTop($safeTop)
     .navigationDestination(item: $route) { RouteView(route: $0) }
     .onChange(of: route) { _, next in if next != nil { card = nil } }
-    .onChange(of: openingFolder) { _, open in if open { card = nil } }
-    .onChange(of: choosingWorktree) { _, open in if open { card = nil } }
-    .onChange(of: choosingWorkflow) { _, open in if open { card = nil } }
+    .onChange(of: openingFolder) { wasOpen, open in
+      if open { card = nil } else if wasOpen { keyboard.scheduleReconcileAfterModalDismiss() }
+    }
+    .onChange(of: choosingWorktree) { wasOpen, open in
+      if open { card = nil } else if wasOpen { keyboard.scheduleReconcileAfterModalDismiss() }
+    }
+    .onChange(of: choosingWorkflow) { wasOpen, open in
+      if open { card = nil } else if wasOpen { keyboard.scheduleReconcileAfterModalDismiss() }
+    }
+    // 系统相册、相机或文件选择器关闭后立即对账键盘高度，防止上传附件后输入框被输入法遮挡
+    .onChange(of: choosingPhotos) { wasOpen, open in
+      if wasOpen && !open { keyboard.scheduleReconcileAfterModalDismiss() }
+    }
+    .onChange(of: takingPhoto) { wasOpen, open in
+      if wasOpen && !open { keyboard.scheduleReconcileAfterModalDismiss() }
+    }
+    .onChange(of: choosingFiles) { wasOpen, open in
+      if wasOpen && !open { keyboard.scheduleReconcileAfterModalDismiss() }
+    }
     .onDisappear { card = nil }
     .animation(.easeOut(duration: 0.2), value: prompt.isEmpty)
     .task { if app.star.shown(app) { await app.star.refresh(app) } }
@@ -649,13 +658,17 @@ struct NewSessionView: View {
       toggle(.project)
     } label: {
       TrayItem(title: name, picks: true) {
-        ProjectIconMark(
-          icon: icon,
-          size: 15,
-          fallback: .folder(),
-          defaultIconTint: Palette.iconInk,
-          dynamicType: false
-        )
+        if project == nil {
+          DashedFolder(size: 15)
+        } else {
+          ProjectIconMark(
+            icon: icon,
+            size: 15,
+            fallback: .folder(),
+            defaultIconTint: Palette.iconInk,
+            dynamicType: false
+          )
+        }
       }
     }
     .buttonStyle(.plain)
@@ -826,7 +839,16 @@ struct NewSessionView: View {
   }
 
   private func pick(_ id: String, _ value: ConfigValue) {
+    let isModel = options.first(where: { $0.id == id })?.category == .model
     values[id] = value
+    if isModel,
+      case .string(let modelValue) = value,
+      let known = host?.agentOptions.first(where: { $0.agentId == agent }),
+      known.hasNoLevels(for: modelValue)
+    {
+      // 切到不支持思考等级的模型时，清掉本地残留的 thought_level 选择。
+      for levelId in known.thoughtLevelIds { values[levelId] = nil }
+    }
     if let host, let session = preparedSession { set(id, value, on: session.id, host: host) }
   }
 
@@ -1140,19 +1162,5 @@ struct HostMenuItem: View {
     if host.info.sharedBy != nil { return String(localized: "Shared") }
     if !host.state.isConnected && host.state != .connecting { return String(localized: "Offline") }
     return host.reachLabel
-  }
-}
-
-/// The folder icon's outline drawn dashed, for No project in the project menu.
-struct DashedFolder: View {
-  private static let outline = SVGPath.parse(
-    "M8 7H16.75C18.8567 7 19.91 7 20.6667 7.50559C20.9943 7.72447 21.2755 8.00572 21.4944 8.33329C22 9.08996 22 10.1433 22 12.25C22 15.7612 22 17.5167 21.1573 18.7779C20.7926 19.3238 20.3238 19.7926 19.7779 20.1573C18.5167 21 16.7612 21 13.25 21H12C7.28595 21 4.92893 21 3.46447 19.5355C2 18.0711 2 15.714 2 11V7.94427C2 6.1278 2 5.21956 2.38032 4.53806C2.65142 4.05227 3.05227 3.65142 3.53806 3.38032C4.21956 3 5.1278 3 6.94427 3C8.10802 3 8.6899 3 9.19926 3.19101C10.3622 3.62712 10.8418 4.68358 11.3666 5.73313L12 7"
-  )
-
-  var body: some View {
-    VectorShape(path: Self.outline, viewBox: CGRect(x: 0, y: 0, width: 24, height: 24))
-      .stroke(Palette.iconInk, style: StrokeStyle(lineWidth: 1.15, lineCap: .round, dash: [2, 2]))
-      .frame(width: 18, height: 18)
-      .accessibilityHidden(true)
   }
 }

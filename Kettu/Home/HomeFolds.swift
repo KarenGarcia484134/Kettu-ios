@@ -48,11 +48,28 @@ final class HomeFolds {
     return index[key] ?? defaultOpen
   }
 
+  /// 返回当前设备保存的全部显式折叠记录，供展开树默认展开判定读取并建立 Observation 依赖。
+  var savedStates: [String: Bool] {
+    _ = choices.count
+    return index
+  }
+
   /// Persists the user's fold choice for a parent identified by `key`.
   func set(key: String, open: Bool) {
     choices.removeAll { $0.key == key }
     choices.append(Choice(key: key, open: open))
     if choices.count > Self.kept { choices.removeFirst(choices.count - Self.kept) }
+    if let data = try? JSONEncoder().encode(choices) { UserDefaults.standard.set(data, forKey: Self.key) }
+  }
+
+  /// 批量持久化多个父节点的折叠状态，避免一键折叠/展开全部时重复编码和多次刷新。
+  func setMany(_ updates: [(key: String, open: Bool)]) {
+    guard !updates.isEmpty else { return }
+    let keys = Set(updates.map(\.key))
+    var next = choices.filter { !keys.contains($0.key) }
+    next.append(contentsOf: updates.map { Choice(key: $0.key, open: $0.open) })
+    if next.count > Self.kept { next.removeFirst(next.count - Self.kept) }
+    choices = next
     if let data = try? JSONEncoder().encode(choices) { UserDefaults.standard.set(data, forKey: Self.key) }
   }
 }

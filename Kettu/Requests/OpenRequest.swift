@@ -16,6 +16,16 @@ enum OpenRequest: Identifiable, Hashable {
   case mcpChange(McpChangeEntry)
   /// An agent's card that proposes creating, updating, deleting, or editing a Bot's role.
   case botChange(BotChangeEntry)
+  /// Bot 就地放行项目、文件夹或整台电脑的授权申请。
+  case botTargetAccess(BotTargetAccessEntry)
+  /// Bot 就地放行托管 SSH 服务器的授权申请。
+  case botSshAccess(BotSshAccessEntry)
+  /// 普通会话的托管 SSH 访问租约申请（`outcome == nil`）。
+  case sshAccess(SshAccessEntry)
+  /// 普通会话的托管 SSH 命令执行审批（`phase == .pendingExec`）。
+  case sshExec(SshExecEntry)
+  /// 普通会话的托管 SSH 试跑后推开审批（`phase == .pendingRollout`）。
+  case sshRollout(SshExecEntry)
   /// An agent's card that proposes creating, updating, deleting, or running a routine.
   case routineChange(RoutineChangeEntry)
   case projectHooks(ProjectHooksEntry)
@@ -42,6 +52,11 @@ enum OpenRequest: Identifiable, Hashable {
     case .projectMcp(let e): e.id
     case .mcpChange(let e): e.id
     case .botChange(let e): e.id
+    case .botTargetAccess(let e): e.id
+    case .botSshAccess(let e): e.id
+    case .sshAccess(let e): e.id
+    case .sshExec(let e): "\(e.id):exec"
+    case .sshRollout(let e): "\(e.id):rollout"
     case .routineChange(let e): e.id
     case .projectHooks(let e): e.id
     case .memory(let e): e.id
@@ -61,6 +76,11 @@ enum OpenRequest: Identifiable, Hashable {
     case .hostRequest(let e): e.expiresAt
     case .mcpChange(let e): e.expiresAt
     case .botChange(let e): e.expiresAt > 0 ? e.expiresAt : nil
+    case .botTargetAccess(let e): e.expiresAt > 0 ? e.expiresAt : nil
+    case .botSshAccess(let e): e.expiresAt > 0 ? e.expiresAt : nil
+    case .sshAccess(let e): e.expiresAt > 0 ? e.expiresAt : nil
+    case .sshExec(let e): e.expiresAt.flatMap { $0 > 0 ? $0 : nil }
+    case .sshRollout(let e): e.expiresAt.flatMap { $0 > 0 ? $0 : nil }
     case .routineChange(let e): e.expiresAt > 0 ? e.expiresAt : nil
     default: nil
     }
@@ -82,15 +102,24 @@ enum OpenRequest: Identifiable, Hashable {
       } else {
         self = .permission(tool)
       }
+    case .botWorkRequest(let work):
+      // Bot 工作会话上报到主对话的权限/提问/计划/表单请求，统一复用原生请求模型，经由当前 Bot 对话提交审批。
+      guard work.waits, let resolved = OpenRequest(.tool(work.syntheticToolEntry)) else { return nil }
+      self = resolved
     case .settingsChange(let e) where e.asked && e.outcome == nil: self = .settings(e)
     case .surfaceAccess(let e) where e.decision == nil: self = .surface(e)
     case .deviceAccess(let e) where e.decision == nil: self = .device(e)
     case .projectMcp(let e) where e.waits: self = .projectMcp(e)
     case .mcpChange(let e) where e.outcome == nil: self = .mcpChange(e)
     case .botChange(let e) where e.outcome == nil: self = .botChange(e)
+    case .botTargetAccess(let e) where e.outcome == nil: self = .botTargetAccess(e)
+    case .botSshAccess(let e) where e.outcome == nil: self = .botSshAccess(e)
+    case .sshAccess(let e) where e.outcome == nil: self = .sshAccess(e)
+    case .sshExec(let e) where e.phase == .pendingExec: self = .sshExec(e)
+    case .sshExec(let e) where e.phase == .pendingRollout: self = .sshRollout(e)
     case .routineChange(let e) where e.outcome == nil: self = .routineChange(e)
     case .projectHooks(let e) where e.decision == nil: self = .projectHooks(e)
-    case .memory(let e) where e.layer == .global && e.status == .proposed: self = .memory(e)
+    case .memory(let e) where (e.layer == .global || e.layer == .bot) && e.status == .proposed: self = .memory(e)
     case .controlAsk(let e) where e.outcome == nil: self = .control(e)
     case .hostRequest(let e) where e.answer == nil: self = .hostRequest(e)
     case .marketPublish(let e) where e.outcome == nil: self = .publish(e)

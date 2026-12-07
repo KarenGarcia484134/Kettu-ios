@@ -72,14 +72,17 @@ final class StepSessionModel {
   }
 }
 
-/// A step session's title in the bar: the step's name with the chevron of the session menu, over
-/// the task's branch; the crumb under the bar names the task and the round.
+/// 工作流步骤会话导航栏双行标题：主行为步骤名，副行优先展示任务分支，无分支时兜底展示项目/宿主机。
 struct StepTitleLabel: View {
   let title: String
   let branch: String?
+  var projectName: String? = nil
+  var projectIcon: ProjectIcon? = nil
+  var hostName: String? = nil
+  var hostInfo: HostInfo? = nil
 
   var body: some View {
-    VStack(spacing: 0) {
+    VStack(spacing: 1) {
       HStack(spacing: 6) {
         Text(title)
           .font(.headline)
@@ -98,11 +101,41 @@ struct StepTitleLabel: View {
         }
         .font(.caption)
         .foregroundStyle(.secondary)
+      } else if projectName != nil || hostName != nil {
+        HStack(spacing: 5) {
+          if let projectName {
+            HStack(spacing: 4) {
+              ProjectIconMark(
+                icon: projectIcon,
+                size: 12,
+                fallback: .folder(),
+                defaultIconTint: Palette.ink3,
+                dynamicType: false
+              )
+              Text(verbatim: projectName).lineLimit(1).truncationMode(.middle)
+            }
+          }
+          if projectName != nil && hostName != nil {
+            Text(verbatim: "·").opacity(0.5).fixedSize()
+          }
+          if let hostName {
+            HStack(spacing: 4) {
+              if projectName == nil, let hostInfo {
+                HostIcon(hostInfo, size: 11, relativeTo: .caption)
+              }
+              Text(verbatim: hostName).lineLimit(1)
+            }
+          }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
       }
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Text(title))
-    .accessibilityValue(Text(verbatim: branch ?? ""))
+    .accessibilityValue(
+      Text(verbatim: branch ?? [projectName, hostName].compactMap(\.self).joined(separator: ", "))
+    )
   }
 }
 

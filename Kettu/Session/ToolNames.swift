@@ -161,6 +161,10 @@ struct ToolName: Equatable {
     "find_settings": ("Find settings", [.arg("query")]),
     "open_settings": ("Open settings", [.arg("id", mono: true)]),
     "change_settings": ("Change settings", []),
+    "ssh_list_servers": ("List managed SSH servers", [.arg("group"), .arg("query")]),
+    "ssh_request_access": ("Request SSH access", [.list("servers", separator: ", ")]),
+    "ssh_read_file": ("Read remote SSH file", [.arg("path", mono: true), .arg("server")]),
+    "ssh_exec": ("Run SSH command", [.arg("command", mono: true)]),
   ]
 
   /// The name of a call of an MCP tool, nil for any other call. `session` names a session by its id.
@@ -214,6 +218,7 @@ struct ToolName: Equatable {
     case _ where tool.contains("session") || tool == "send_message": .subsession
     case _ where tool.contains("memor") || tool == "remember": .memory
     case _ where tool.hasPrefix("marketplace_"): .marketplace
+    case _ where tool.hasPrefix("ssh_"): .server
     case _ where tool.contains("workflow") || tool.contains("step"): .workflow
     default: .mcp
     }

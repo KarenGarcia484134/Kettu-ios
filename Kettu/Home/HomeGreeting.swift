@@ -11,8 +11,8 @@ struct HomeGreeting: View {
     /// No computer answers yet: those being reached, or the only one shown and not reached.
     case reaching([HostModel])
     /// How many requests wait for the user, how many sessions and tasks run, with the agents of
-    /// each, and how many are ready to deliver; `host` is the one computer shown while it is not
-    /// connected.
+    /// each, and how many are ready to deliver; `host` is the one computer shown, whose
+    /// connection ends the line.
     case status(
       requests: Int, requestAgents: [String], running: Int, runningAgents: [String], ready: Int, host: HostModel?)
   }
@@ -47,7 +47,7 @@ struct HomeGreeting: View {
         if host.signal.isBusy {
           Text("Connecting to \(host.displayName)…").foregroundStyle(Palette.ink2)
         } else {
-          Text(verbatim: "\(host.displayName) · \(host.homeConnection)").foregroundStyle(Palette.ink2)
+          Text(verbatim: "\(host.displayName) · \(host.pickerConnection())").foregroundStyle(Palette.ink2)
         }
       } else if hosts.contains(where: { !$0.signal.isBusy }) {
         Text("None of your computers is connected").foregroundStyle(Palette.ink2)
@@ -55,8 +55,8 @@ struct HomeGreeting: View {
         Text("Connecting to \(hosts.count) computers…").foregroundStyle(Palette.ink2)
       }
     case .status(let requests, let requestAgents, let running, let runningAgents, let ready, let host):
-      let parts = [requests > 0, running > 0, ready > 0, host.map { !$0.state.isConnected } ?? false]
-      if !parts.contains(true) {
+      let counts = requests > 0 || running > 0 || ready > 0
+      if !counts && host == nil {
         Text("Nothing needs you here")
       }
       if requests > 0 {
@@ -73,10 +73,11 @@ struct HomeGreeting: View {
         if requests > 0 || running > 0 { dot }
         Text("\(ready) ready")
       }
-      if let host, !host.state.isConnected {
-        if parts.prefix(3).contains(true) { dot }
-        ConnectionMark(signal: host.signal, size: 9).frame(width: 14)
-        Text(verbatim: host.homeConnection)
+      if let host {
+        if counts { dot }
+        ComputerDot(host: host, size: 9).frame(width: 14)
+        Text(verbatim: host.pickerConnection())
+          .foregroundStyle(host.needsKettuUpdate ? Palette.warning : Palette.ink2)
       }
     }
   }

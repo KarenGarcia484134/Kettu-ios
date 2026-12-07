@@ -31,7 +31,7 @@ struct MemoryImportSheet: View {
           }
           ToolbarItem(placement: .confirmationAction) {
             if busy {
-              ProgressView()
+              DotMatrix(phase: .chase, size: 14, tint: Palette.ink2)
             } else {
               Button("Import", image: .check, action: run)
                 .disabled(chosen.allSatisfy(\.entries.isEmpty) || !host.state.isConnected)

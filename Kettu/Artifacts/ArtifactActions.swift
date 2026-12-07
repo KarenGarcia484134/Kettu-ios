@@ -16,6 +16,8 @@ struct ArtifactMenuItems: View {
   var published: PublishedArtifact?
   let rename: () -> Void
   let openSession: (String) -> Void
+  /// 在列表页长按菜单中提供「选择」入口以直接进入多选模式并勾选当前产物；详情页为 nil。
+  var select: (() -> Void)? = nil
   /// After it moved to Recently deleted, as the viewer closes.
   var deleted: (() -> Void)?
   @Environment(AppModel.self) private var app
@@ -44,6 +46,15 @@ struct ArtifactMenuItems: View {
             Text("Copy link")
           } icon: {
             Image(icon: .link)
+          }
+        }
+      }
+      if let select {
+        Button(action: select) {
+          Label {
+            Text("Select")
+          } icon: {
+            Image(icon: .checkCircle)
           }
         }
       }

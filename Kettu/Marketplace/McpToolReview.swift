@@ -58,7 +58,7 @@ struct McpToolReviewSheet: View {
       .padding(.top, 4)
     } else if diffs == nil {
       HStack(spacing: 8) {
-        ProgressView().controlSize(.small)
+        DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
         Text("Reading the changes…")
       }
       .font(Typography.scaled(14.5, relativeTo: .subheadline))
@@ -133,7 +133,7 @@ struct McpToolReviewSheet: View {
           Label {
             Text("Accept \(checked.count)")
           } icon: {
-            if accepting { ProgressView().controlSize(.small) } else { Image(icon: .check) }
+            if accepting { DotMatrix(phase: .chase, size: 14, tint: Palette.primaryInk) } else { Image(icon: .check) }
           }
         }
         .buttonStyle(.primary(.large, fill: true))

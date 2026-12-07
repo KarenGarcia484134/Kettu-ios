@@ -80,12 +80,19 @@ private struct QuietMediaStrip: View {
   var topPadding: CGFloat = 0
   @State private var loaded: [MediaItem.Source: Outcome] = [:]
   @State private var attempts: [MediaItem.Source: Int] = [:]
+  @State private var inFlight: Set<MediaItem.Source> = []
   @Environment(\.displayScale) private var displayScale
 
   private enum Outcome {
     case image(UIImage)
     case video
     case failed(MediaFailure?, String)
+    /// 主机已明确返回不存在、无权限或非媒体时记为静默隐藏，避免重连后重复探测占位文件名。
+    case hidden
+
+    var isHidden: Bool {
+      if case .hidden = self { true } else { false }
+    }
   }
 
   private struct LoadKey: Equatable {
@@ -96,7 +103,7 @@ private struct QuietMediaStrip: View {
 
   var body: some View {
     let visible = items.compactMap { item -> (item: MediaItem, outcome: Outcome)? in
-      guard let outcome = loaded[item.source] else { return nil }
+      guard let outcome = loaded[item.source], !outcome.isHidden else { return nil }
       return (item, outcome)
     }
     let pictures = visible.filter {
@@ -105,7 +112,8 @@ private struct QuietMediaStrip: View {
     let rest = visible.filter {
       if case .image = $0.outcome { false } else { true }
     }
-    Group {
+    // 使用具体容器 VStack 而非透明 Group 挂载 .task，避免初始 visible 为空时 .task 被分发到空内容而永不执行。
+    VStack(alignment: .leading, spacing: 0) {
       if !visible.isEmpty {
         VStack(alignment: .leading, spacing: 8) {
           if pictures.count > 1 {
@@ -133,7 +141,7 @@ private struct QuietMediaStrip: View {
                 loaded.removeValue(forKey: entry.item.source)
                 attempts[entry.item.source, default: 0] += 1
               }
-            case .image:
+            case .image, .hidden:
               EmptyView()
             }
           }
@@ -145,6 +153,13 @@ private struct QuietMediaStrip: View {
     .task(id: LoadKey(ids: items.map(\.id), scale: displayScale, attempts: attempts)) {
       await loadAll()
     }
+    .onChange(of: model.host.state.isConnected) { _, isConnected in
+      guard isConnected else { return }
+      // 主机恢复连接后，仅重试此前因离线或瞬时传输错误未完成加载且不在途的条目。
+      let retrySources = items.map(\.source).filter { loaded[$0] == nil && !inFlight.contains($0) }
+      guard !retrySources.isEmpty else { return }
+      for source in retrySources { attempts[source, default: 0] += 1 }
+    }
   }
 
   private func loadAll() async {
@@ -154,6 +169,9 @@ private struct QuietMediaStrip: View {
     let host = model.host
     let pending = items.filter { loaded[$0.source] == nil }
     guard !pending.isEmpty else { return }
+    let pendingSources = Set(pending.map(\.source))
+    inFlight.formUnion(pendingSources)
+    defer { inFlight.subtract(pendingSources) }
 
     await withTaskGroup(of: (MediaItem.Source, Outcome?).self) { group in
       for item in pending {
@@ -162,6 +180,7 @@ private struct QuietMediaStrip: View {
         }
       }
       for await (source, outcome) in group {
+        inFlight.remove(source)
         guard !Task.isCancelled else { return }
         if let outcome { loaded[source] = outcome }
       }
@@ -182,7 +201,7 @@ private struct QuietMediaStrip: View {
         let availability = MediaAvailability(read)
         await MainActor.run { MediaLoading.recordAvailability(availability, for: item, host: host) }
         guard case .granted = read else {
-          return (item.source, nil)
+          return (item.source, .hidden)
         }
         return (item.source, .video)
       } catch {
@@ -197,7 +216,7 @@ private struct QuietMediaStrip: View {
     } catch let failure as MediaFailure {
       switch failure {
       case .notFound, .forbidden, .notMedia:
-        return (item.source, nil)
+        return (item.source, .hidden)
       case .tooLarge, .unreadable, .unsupported:
         return (item.source, .failed(failure, failure.localizedDescription))
       }
@@ -242,6 +261,12 @@ struct InlineMedia: View {
         picture
           .task(id: LoadKey(id: item.id, attempt: attempt, scale: displayScale)) {
             await load()
+          }
+          .onChange(of: model.host.state.isConnected) { _, isConnected in
+            // 主机恢复连接后，自动重试此前因离线或传输异常失败的显式图片。
+            if isConnected, case .failed(let failure, _) = state, failure == nil {
+              attempt += 1
+            }
           }
       }
     }

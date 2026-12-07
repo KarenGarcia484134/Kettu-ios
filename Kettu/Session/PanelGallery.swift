@@ -62,6 +62,7 @@
       }
       if SessionBench.isHome {
         answers["sessions.list"] = BenchThread.homeSessions(now)
+        answers["projects.list"] = BenchThread.homeProjects()
         answers["sessions.requests"] = ["entries": [], "askedAt": [:], "suggestions": []]
       }
       let channel = PanelChannel(answers: answers, seed: seed, made: made, delay: delay)

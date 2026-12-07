@@ -36,6 +36,7 @@ struct StepPickSheet<Footer: View>: View {
   @State private var choice: Choice?
   @State private var effort: String?
   @State private var settings: WorkflowSettings?
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var planLimitDisplayMode = PlanLimitDisplayMode.used
 
   private enum Choice: Hashable {
     case auto
@@ -147,16 +148,19 @@ struct StepPickSheet<Footer: View>: View {
     }
   }
 
-  /// The one window that holds back the agent's start model, as New session's agent menu tags it:
-  /// "5h full until 14:20" once used up, the one that resets last, else "5h 93%" for the fullest at
-  /// 90% or more; nothing otherwise.
+  /// 展示限制该智能体默认模型的最紧窗口：已用完显示恢复时间，90% 及以上按全局设置显示已用或剩余百分比。
   @ViewBuilder private func planNote(_ agent: AgentStatus) -> some View {
     if let window = heldWindow(agent) {
       if window.reached {
         Pill(
           Text("\(window.limit.barName) full until \(window.limit.resetsAt.map(UsageFormat.reset) ?? "")"), tone: .bad)
       } else {
-        Pill(Text(verbatim: "\(window.limit.barName) \(window.percent)%"), tone: .fox)
+        switch planLimitDisplayMode {
+        case .used:
+          Pill(Text(verbatim: "\(window.limit.barName) \(window.formattedPercent(in: .used))"), tone: .fox)
+        case .left:
+          Pill(Text("\(window.limit.barName) \(window.shownPercent(in: .left))% left"), tone: .fox)
+        }
       }
     }
   }

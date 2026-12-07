@@ -75,6 +75,50 @@ struct RequestAnswerer {
     }
   }
 
+  func botTargetAccess(
+    _ entryId: String, decision: BotTargetAccessDecision,
+    projectMode: BotHostProjectMode? = nil, projectPaths: [String]? = nil, level: BotGrantLevel? = nil
+  ) {
+    send(allows: decision != .decline) {
+      try await $0.answerBotTargetAccess(
+        $1, entryId: entryId, decision: decision,
+        projectMode: projectMode, projectPaths: projectPaths, level: level)
+    }
+  }
+
+  func botSshAccess(_ entryId: String, decision: BotSshAccessDecision, level: BotSshGrantLevel? = nil) {
+    send(allows: decision != .decline) {
+      try await $0.answerBotSshAccess($1, entryId: entryId, decision: decision, level: level)
+    }
+  }
+
+  /// 回答普通会话的托管 SSH 访问租约申请。
+  func sshAccess(_ entryId: String, decision: SshAccessDecision, durationMinutes: Int? = nil) {
+    send(allows: decision != .deny) {
+      try await $0.answerSshAccess(
+        $1, entryId: entryId, decision: decision, durationMinutes: decision == .deny ? nil : durationMinutes)
+    }
+  }
+
+  /// 回答普通会话的托管 SSH 命令执行审批。
+  func sshExec(
+    _ entryId: String, decision: SshExecDecision, canary: Bool? = nil, canaryAlias: String? = nil
+  ) {
+    send(allows: decision == .run) {
+      try await $0.answerSshExec(
+        $1, entryId: entryId, decision: decision,
+        canary: decision == .deny ? nil : canary,
+        canaryAlias: decision == .deny ? nil : canaryAlias)
+    }
+  }
+
+  /// 回答普通会话的托管 SSH 试跑后推开审批。
+  func sshRollout(_ entryId: String, decision: SshRolloutDecision) {
+    send(allows: decision == .continue) {
+      try await $0.answerSshRollout($1, entryId: entryId, decision: decision)
+    }
+  }
+
   func routineChange(_ entryId: String, decision: RoutineChangeEntry.Decision) {
     send(allows: decision == .confirm) {
       try await $0.answerRoutineChange($1, entryId: entryId, decision: decision)
@@ -182,6 +226,34 @@ final class RequestDrafts {
   var planNotes: [String: String] = [:]
   /// The mode a plan starts building in, per plan.
   var planModes: [String: String] = [:]
+  /// 普通会话 SSH 访问申请在流内卡片与底部 Dock 间共享的已选授权时长（分钟；0 表示本次会话）。
+  var sshAccessDurations: [String: Int] = [:]
+  /// 普通会话 SSH 命令审批共享的试跑开关状态。
+  var sshExecCanaryEnabled: [String: Bool] = [:]
+  /// 普通会话 SSH 命令审批共享的试跑服务器别名。
+  var sshExecCanaryAlias: [String: String] = [:]
+
+  /// 读取某条 SSH 访问申请当前选中的授权时长，未修改过时回落到条目默认值。
+  func sshAccessDuration(for entry: SshAccessEntry) -> Int {
+    SshLeaseDuration.normalized(sshAccessDurations[entry.id] ?? entry.defaultDurationMinutes)
+  }
+
+  /// 读取某条 SSH 命令审批当前是否开启单台试跑，未修改过时回落到条目默认值。
+  func sshExecCanary(for entry: SshExecEntry) -> Bool {
+    guard entry.supportsCanary else { return false }
+    return sshExecCanaryEnabled[entry.id] ?? entry.defaultCanary
+  }
+
+  /// 读取某条 SSH 命令审批当前选中的试跑服务器别名，确保始终落在目标列表中。
+  func sshExecCanaryTarget(for entry: SshExecEntry) -> String {
+    if let picked = sshExecCanaryAlias[entry.id], entry.targets.contains(where: { $0.alias == picked }) {
+      return picked
+    }
+    if entry.targets.contains(where: { $0.alias == entry.canaryTargetAlias }) {
+      return entry.canaryTargetAlias
+    }
+    return entry.resolvedCanaryAlias
+  }
 
   func questions(_ tool: ToolEntry) -> QuestionDraft {
     if let draft = questions[tool.id] { return draft }

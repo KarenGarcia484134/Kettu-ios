@@ -50,6 +50,49 @@ extension MarketplaceModel {
     if next != nil { await loadKept() }
   }
 
+  /// 更新插件单个非敏感设置项，失败时抛出错误由表单提示。
+  func setPluginSetting(_ plugin: InstalledKettuPlugin, key: String, value: PluginSettingValue) async throws {
+    let next = try await host.client.setPluginSetting(id: plugin.id, key: key, value: value)
+    kettuPlugins.keep(next)
+  }
+
+  /// 更新或清空插件敏感密钥设置，原值仅加密传给宿主钥匙串存储。
+  func setPluginSecret(_ plugin: InstalledKettuPlugin, key: String, value: String?) async throws {
+    let next = try await host.client.setPluginSecret(id: plugin.id, key: key, value: value)
+    kettuPlugins.keep(next)
+  }
+
+  /// 更新插件某个通知渠道订阅的系统事件种类列表。
+  func setPluginChannelKinds(_ plugin: InstalledKettuPlugin, channel: String, kinds: [String]) async {
+    let client = host.client
+    _ = await changePlugin(
+      plugin,
+      failure: { String(localized: "Couldn't update notifications for \($0): \($1)") },
+      run: { try await client.setPluginChannelKinds(id: plugin.id, channel: channel, kinds: kinds) })
+  }
+
+  /// 更新插件提供的工具分配给哪些 Agent。
+  func setPluginToolAgents(_ plugin: InstalledKettuPlugin, agents: MarketAgents) async {
+    let client = host.client
+    _ = await changePlugin(
+      plugin,
+      failure: { String(localized: "Couldn't update tool agents for \($0): \($1)") },
+      run: { try await client.setPluginToolAgents(id: plugin.id, agents: agents) })
+  }
+
+  /// 重新加载本地开发插件目录。
+  func reloadPlugin(_ plugin: InstalledKettuPlugin) async {
+    let client = host.client
+    let next = await changePlugin(
+      plugin,
+      failure: { String(localized: "Couldn't reload \($0): \($1)") },
+      run: { try await client.reloadPlugin(id: plugin.id) })
+    if let next {
+      await loadKept()
+      show(String(localized: "Reloaded \(pluginName(next))."))
+    }
+  }
+
   /// Looks for a newer version of one plugin and says what it found.
   func checkPluginUpdate(_ plugin: InstalledKettuPlugin) async {
     let key = Self.pluginBusy(plugin.id)

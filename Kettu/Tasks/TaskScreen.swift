@@ -69,6 +69,7 @@ struct TaskScreen: View {
     }
     .background(Palette.app)
     .toolbarVisibility(.hidden, for: .tabBar)
+    .toolbarVisibility(.visible, for: .navigationBar)
     .toolbar {
       if let summary = model.summary {
         ToolbarItem(placement: .principal) { titleButton(summary) }
@@ -206,7 +207,7 @@ struct TaskScreen: View {
       } else {
         TaskTimeline(view: view, model: model, actions: actions)
           .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
+            KeyboardSafeBottomBar(observer: keyboard) {
               Group {
                 if !needs.isEmpty {
                   TaskDock(view: view, model: model, actions: actions)
@@ -216,26 +217,16 @@ struct TaskScreen: View {
                   TaskEndedBar(view: view, host: host)
                 }
               }
-              .background {
-                LinearGradient(
-                  stops: [
-                    .init(color: Palette.app.opacity(0), location: 0),
-                    .init(color: Palette.app, location: 0.3),
-                  ], startPoint: .top, endPoint: .bottom
-                )
-                .padding(.top, -24)
-                .ignoresSafeArea(edges: .bottom)
-                .allowsHitTesting(false)
-              }
-              KeyboardInsetSpacer(observer: keyboard)
             }
           }
       }
     }
     .ignoresSafeArea(.keyboard, edges: .bottom)
     .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
-    .safeAreaInset(edge: .top, spacing: 0) {
-      TaskViewSwitch(chart: $chart).padding(.bottom, 8)
+    .kettuSafeAreaBar(edge: .top) {
+      TaskViewSwitch(chart: $chart)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
     }
     .onChange(of: needs.isEmpty) { _, empty in
       if empty { docked = false }
@@ -424,8 +415,10 @@ struct TaskScreen: View {
     switch item {
     case .files:
       if let worktree {
-        Text(verbatim: (worktree as NSString).lastPathComponent).font(.system(size: 13)).foregroundStyle(.secondary)
-          .lineLimit(1)
+        Text(verbatim: SessionLocationInfo.lastPathComponent(worktree)).font(.system(size: 13)).foregroundStyle(
+          .secondary
+        )
+        .lineLimit(1)
       }
     case .changes:
       if panelSummary.insertions + panelSummary.deletions > 0 {

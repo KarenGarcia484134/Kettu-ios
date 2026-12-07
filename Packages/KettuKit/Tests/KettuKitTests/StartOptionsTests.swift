@@ -201,11 +201,13 @@ private final class RecordingChannel: HostChannel {
 
 @Suite struct StartOptions {
   private func agent(
-    _ config: JSONValue, remembered: JSONValue = [:], levels: JSONValue = [:], startMode: String? = nil
+    _ config: JSONValue, remembered: JSONValue = [:], levels: JSONValue = [:],
+    noLevels: [String]? = nil, startMode: String? = nil
   ) throws -> AgentOptions {
     var json: JSONObject = [
       "agentId": "claude-code", "config": config, "levels": levels, "remembered": remembered, "observedAt": 1,
     ]
+    if let noLevels { json["noLevels"] = .array(noLevels.map(JSONValue.string)) }
     if let startMode { json["startMode"] = .string(startMode) }
     return try JSONValue.object(json).decode()
   }
@@ -285,6 +287,44 @@ private final class RecordingChannel: HostChannel {
     #expect(invalid.first { $0.id == "service-tier" }?.value == .string("ultrafast"))
     let wrongType = rememberedShown.showing(picks: ["service-tier": .bool(true)], levels: [:])
     #expect(wrongType.first { $0.id == "service-tier" }?.value == .string("ultrafast"))
+  }
+
+  @Test func hidesThoughtLevelForNoLevelsModelsAndRestoresWhenSwitchingBack() throws {
+    let agyConfig: JSONValue = [
+      select("model", "model", "gemini-4-neon", ["gemini-4-neon", "gemini-pro-orchestrator-neon"]),
+      select("thought_level", "thought_level", "high", ["low", "medium", "high"]),
+    ]
+    let entry = try agent(
+      agyConfig,
+      remembered: ["thought_level": "medium"],
+      levels: ["gemini-4-neon": select("thought_level", "thought_level", "high", ["low", "medium", "high"])],
+      noLevels: ["gemini-pro-orchestrator-neon"])
+
+    #expect(entry.hasNoLevels(for: "gemini-pro-orchestrator-neon"))
+    #expect(!entry.hasNoLevels(for: "gemini-4-neon"))
+    #expect(entry.effortOption(for: "gemini-pro-orchestrator-neon") == nil)
+    #expect(entry.effortOption(for: "gemini-4-neon")?.id == "thought_level")
+    #expect(entry.thoughtLevelIds == ["thought_level"])
+
+    // 切到 noLevels 模型时，startConfig、showing 和 startValues 均不再包含 thought_level。
+    let orchShown = entry.startConfig(picks: ["model": .string("gemini-pro-orchestrator-neon")])
+    #expect(orchShown.first { $0.category == .thoughtLevel } == nil)
+    #expect(orchShown.startValues(picks: ["model": .string("gemini-pro-orchestrator-neon")])["thought_level"] == nil)
+
+    let preparedShown = entry.config.showing(
+      picks: ["model": .string("gemini-pro-orchestrator-neon")],
+      levels: entry.levels ?? [:],
+      noLevels: entry.noLevels ?? [])
+    #expect(preparedShown.first { $0.category == .thoughtLevel } == nil)
+
+    // 反向场景：默认模型无思考等级时，切回已知支持思考等级的模型应补回 thought_level 并继承 remembered。
+    let orchDefault = try agent(
+      [select("model", "model", "gemini-pro-orchestrator-neon", ["gemini-4-neon", "gemini-pro-orchestrator-neon"])],
+      remembered: ["thought_level": "medium"],
+      levels: ["gemini-4-neon": select("thought_level", "thought_level", "high", ["low", "medium", "high"])],
+      noLevels: ["gemini-pro-orchestrator-neon"])
+    let restored = orchDefault.startConfig(picks: ["model": .string("gemini-4-neon")])
+    #expect(restored.first { $0.id == "thought_level" }?.value == .string("medium"))
   }
 }
 

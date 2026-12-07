@@ -111,20 +111,43 @@ public struct PluginSetting: Hashable, Sendable, Codable, Identifiable {
   public struct Option: Hashable, Sendable, Codable {
     public var value: String
     public var title: String
+    public var titles: [String: String]?
+
+    public init(value: String, title: String, titles: [String: String]? = nil) {
+      self.value = value
+      self.title = title
+      self.titles = titles
+    }
+
+    public func shownTitle(locale: String) -> String {
+      PluginText.pick(titles ?? [:], own: title, locale: locale)
+    }
   }
 
   public var key: String
-  /// `boolean`, `string`, `select` or `secret`.
+  /// `boolean`, `string`, `select`, `secret` 或 `url`。
   public var type: String
   public var title: String
+  public var titles: [String: String]?
   public var description: String?
+  public var descriptions: [String: String]?
   public var `default`: JSONValue?
   public var options: [Option]?
+  public var required: Bool?
 
   public var id: String { key }
   public var isSecret: Bool { type == "secret" }
   /// What it holds before the user sets it, when the plugin names one.
   public var defaultValue: PluginSettingValue? { PluginSettingValue(json: `default`) }
+
+  public func shownTitle(locale: String) -> String {
+    PluginText.pick(titles ?? [:], own: title, locale: locale)
+  }
+
+  public func shownDescription(locale: String) -> String? {
+    let picked = PluginText.pick(descriptions ?? [:], own: description ?? "", locale: locale)
+    return picked.isEmpty ? nil : picked
+  }
 }
 
 /// What a plugin's setting holds, as the host reports and takes it.
@@ -154,13 +177,157 @@ public struct PluginTool: Hashable, Sendable, Codable {
   public var description: String
 }
 
-/// A view a plugin declares; the phone draws none of them yet, the side panel's panes included.
+/// 插件声明的视图（用于侧边面板或插件主页状态区）。
 public struct PluginViewDecl: Hashable, Sendable, Codable, Identifiable {
   public var id: String
-  /// `list`, `detail`, `form` or `actions`.
+  /// `list`, `detail`, `form` 或 `actions`。
   public var kind: String
   public var title: [String: String]
+  public var description: [String: String]?
   public var pane: Bool?
+  public var page: Bool?
+
+  public init(
+    id: String, kind: String, title: [String: String], description: [String: String]? = nil, pane: Bool? = nil,
+    page: Bool? = nil
+  ) {
+    self.id = id
+    self.kind = kind
+    self.title = title
+    self.description = description
+    self.pane = pane
+    self.page = page
+  }
+
+  public func shownTitle(locale: String) -> String { PluginText.pick(title, own: id, locale: locale) }
+
+  public func shownDescription(locale: String) -> String? {
+    guard let description else { return nil }
+    let text = PluginText.pick(description, own: "", locale: locale)
+    return text.isEmpty ? nil : text
+  }
+}
+
+/// 插件向搜索命令面板注册的动作声明。
+public struct PluginActionDecl: Hashable, Sendable, Codable, Identifiable {
+  public var id: String
+  public var title: [String: String]
+  public var description: [String: String]?
+  public var icon: String?
+
+  public init(id: String, title: [String: String], description: [String: String]? = nil, icon: String? = nil) {
+    self.id = id
+    self.title = title
+    self.description = description
+    self.icon = icon
+  }
+
+  public func shownTitle(locale: String) -> String { PluginText.pick(title, own: id, locale: locale) }
+
+  public func shownDescription(locale: String) -> String? {
+    guard let description else { return nil }
+    let text = PluginText.pick(description, own: "", locale: locale)
+    return text.isEmpty ? nil : text
+  }
+}
+
+/// 插件声明的通知渠道（如飞书提醒、ntfy）。
+public struct PluginChannelDecl: Hashable, Sendable, Codable, Identifiable {
+  public var id: String
+  public var title: [String: String]
+  public var description: [String: String]?
+
+  public init(id: String, title: [String: String], description: [String: String]? = nil) {
+    self.id = id
+    self.title = title
+    self.description = description
+  }
+
+  public func shownTitle(locale: String) -> String { PluginText.pick(title, own: id, locale: locale) }
+
+  public func shownDescription(locale: String) -> String? {
+    guard let description else { return nil }
+    let text = PluginText.pick(description, own: "", locale: locale)
+    return text.isEmpty ? nil : text
+  }
+}
+
+/// 插件通知渠道支持的 5 类系统提醒。
+public enum PluginNoticeKind: String, Hashable, Sendable, Codable, CaseIterable, Identifiable {
+  case permission
+  case turnEnded
+  case error
+  case routines
+  case planLimits
+
+  public var id: String { rawValue }
+}
+
+/// 插件双向 Bot 渠道的能力标记。
+public struct PluginBotChannelCapabilities: Hashable, Sendable, Codable {
+  public var direct: Bool?
+  public var group: Bool?
+  public var pairing: Bool?
+  public var replyModes: [String]?
+  public var scopes: Bool?
+  public var sharedApp: Bool?
+
+  public init(
+    direct: Bool? = nil, group: Bool? = nil, pairing: Bool? = nil, replyModes: [String]? = nil, scopes: Bool? = nil,
+    sharedApp: Bool? = nil
+  ) {
+    self.direct = direct
+    self.group = group
+    self.pairing = pairing
+    self.replyModes = replyModes
+    self.scopes = scopes
+    self.sharedApp = sharedApp
+  }
+}
+
+/// 插件声明的双向 Bot 渠道（如 Telegram / 飞书 / GitHub 渠道）。
+public struct PluginBotChannelDecl: Hashable, Sendable, Codable, Identifiable {
+  public var id: String
+  public var title: [String: String]
+  public var description: [String: String]?
+  /// 头部胶囊与卡片短标（例如 TG / FS / GH）。
+  public var shortLabel: String?
+  public var capabilities: PluginBotChannelCapabilities?
+  /// 在该平台上向 Bot 提问的示例模板（如 `@{{handle}} ...`）。
+  public var howToAsk: String?
+
+  public init(
+    id: String, title: [String: String], description: [String: String]? = nil, shortLabel: String? = nil,
+    capabilities: PluginBotChannelCapabilities? = nil, howToAsk: String? = nil
+  ) {
+    self.id = id
+    self.title = title
+    self.description = description
+    self.shortLabel = shortLabel
+    self.capabilities = capabilities
+    self.howToAsk = howToAsk
+  }
+
+  public func shownTitle(locale: String) -> String { PluginText.pick(title, own: id, locale: locale) }
+
+  public func shownDescription(locale: String) -> String? {
+    guard let description else { return nil }
+    let text = PluginText.pick(description, own: "", locale: locale)
+    return text.isEmpty ? nil : text
+  }
+}
+
+/// 插件安装时因与已有 Skill 同名而被跳过的项。
+public struct PluginSkippedSkill: Hashable, Sendable, Codable, Identifiable {
+  public var name: String
+  public var from: String
+
+  public var id: String { name }
+
+  public init(name: String, from: String) {
+    self.name = name
+    self.from = from
+  }
 }
 
 /// A source of items for the composer's `@` menu.
@@ -169,6 +336,8 @@ public struct PluginMentionDecl: Hashable, Sendable, Codable, Identifiable {
   /// By language tag, such as `en` and `zh-CN`.
   public var title: [String: String]
   public var icon: String?
+
+  public func shownTitle(locale: String) -> String { PluginText.pick(title, own: id, locale: locale) }
 }
 
 /// A kind of link in replies a plugin draws as a reference.
@@ -182,8 +351,16 @@ public struct PluginLinkDecl: Hashable, Sendable, Codable, Identifiable {
 /// A plugin's texts by language tag, in the language shown, else English, else the package's own.
 public enum PluginText {
   public static func pick(_ texts: [String: String], own: String, locale: String) -> String {
-    let short = locale.split(separator: "-").first.map(String.init) ?? locale
-    return texts[locale] ?? texts[short] ?? texts["en"] ?? own
+    let normalized = locale.replacingOccurrences(of: "_", with: "-")
+    if let exact = texts[normalized] ?? texts[locale] { return exact }
+    let lower = normalized.lowercased()
+    let short = lower.split(separator: "-").first.map(String.init) ?? lower
+    if short == "zh", lower.contains("hans") || lower.contains("cn") || lower == "zh",
+      let zh = texts["zh-CN"] ?? texts["zh-Hans"] ?? texts["zh"]
+    {
+      return zh
+    }
+    return texts[short] ?? texts["en"] ?? own
   }
 }
 
@@ -214,11 +391,27 @@ public struct PluginContents: Hashable, Sendable, Codable {
   public var script: Script?
   /// What the script asks for, as declared.
   public var permissions: [String]
+  /// 唤醒插件脚本的事件列表；旧宿主省略时为空。
+  public var events: [String]
   public var settings: [PluginSetting]
   public var tools: [PluginTool]
   public var views: [PluginViewDecl]
+  /// 搜索面板动作声明；旧宿主省略时为空。
+  public var actions: [PluginActionDecl]
   public var mentions: [PluginMentionDecl]
   public var links: [PluginLinkDecl]
+  /// 通知渠道声明；旧宿主省略时为空。
+  public var channels: [PluginChannelDecl]
+  /// 双向 Bot 渠道声明；旧宿主省略时为空。
+  public var botChannels: [PluginBotChannelDecl]
+  /// 能力场景分类；旧宿主省略时为 nil。
+  public var category: String?
+  /// 目录检索关键词标签列表（对应 JSON 键 `tags`，与资产摘要计算属性 `tags: [PluginTag]` 区分）。
+  public var marketTags: [String]?
+  /// 多语言信息；旧宿主省略时为 nil。
+  public var locales: MarketLocales?
+  /// 插件运行档位（content / sandbox / native）；旧宿主省略时为 nil。
+  public var runtimeTier: String?
   /// Portable hooks in the package, which never run in Kettu.
   public var hooks: Bool
   /// What was reported and left out.
@@ -229,14 +422,24 @@ public struct PluginContents: Hashable, Sendable, Codable {
     public var api: Int
   }
 
+  private enum CodingKeys: String, CodingKey {
+    case name, title, description, version, author, homepage, repository, license, titles, descriptions, kettu, icon
+    case skills, servers, commands, roles, workflows, themes, templates, script, permissions, events, settings, tools
+    case views, actions, mentions, links, channels, botChannels, category
+    case marketTags = "tags"
+    case locales, runtimeTier, hooks, warnings
+  }
+
   public init(
     name: String, title: String, description: String = "", version: String? = nil, author: String? = nil,
     homepage: String? = nil, repository: String? = nil, license: String? = nil, titles: [String: String] = [:],
     descriptions: [String: String] = [:], kettu: String? = nil, icon: String? = nil, skills: [PluginSkill] = [],
     servers: [PluginServer] = [], commands: [PluginItem] = [], roles: [PluginItem] = [],
     workflows: [PluginItem] = [], themes: [PluginItem] = [], templates: [PluginItem] = [], script: Script? = nil,
-    permissions: [String] = [], settings: [PluginSetting] = [], tools: [PluginTool] = [],
-    views: [PluginViewDecl] = [], mentions: [PluginMentionDecl] = [], links: [PluginLinkDecl] = [],
+    permissions: [String] = [], events: [String] = [], settings: [PluginSetting] = [], tools: [PluginTool] = [],
+    views: [PluginViewDecl] = [], actions: [PluginActionDecl] = [], mentions: [PluginMentionDecl] = [],
+    links: [PluginLinkDecl] = [], channels: [PluginChannelDecl] = [], botChannels: [PluginBotChannelDecl] = [],
+    category: String? = nil, marketTags: [String]? = nil, locales: MarketLocales? = nil, runtimeTier: String? = nil,
     hooks: Bool = false, warnings: [String] = []
   ) {
     self.name = name
@@ -260,11 +463,19 @@ public struct PluginContents: Hashable, Sendable, Codable {
     self.templates = templates
     self.script = script
     self.permissions = permissions
+    self.events = events
     self.settings = settings
     self.tools = tools
     self.views = views
+    self.actions = actions
     self.mentions = mentions
     self.links = links
+    self.channels = channels
+    self.botChannels = botChannels
+    self.category = category
+    self.marketTags = marketTags
+    self.locales = locales
+    self.runtimeTier = runtimeTier
     self.hooks = hooks
     self.warnings = warnings
   }
@@ -292,11 +503,19 @@ public struct PluginContents: Hashable, Sendable, Codable {
     templates = try c.decodeIfPresent([PluginItem].self, forKey: .templates) ?? []
     script = try c.decodeIfPresent(Script.self, forKey: .script)
     permissions = try c.decodeIfPresent([String].self, forKey: .permissions) ?? []
+    events = try c.decodeIfPresent([String].self, forKey: .events) ?? []
     settings = try c.decodeIfPresent([PluginSetting].self, forKey: .settings) ?? []
     tools = try c.decodeIfPresent([PluginTool].self, forKey: .tools) ?? []
     views = try c.decodeIfPresent([PluginViewDecl].self, forKey: .views) ?? []
+    actions = try c.decodeIfPresent([PluginActionDecl].self, forKey: .actions) ?? []
     mentions = try c.decodeIfPresent([PluginMentionDecl].self, forKey: .mentions) ?? []
     links = try c.decodeIfPresent([PluginLinkDecl].self, forKey: .links) ?? []
+    channels = try c.decodeIfPresent([PluginChannelDecl].self, forKey: .channels) ?? []
+    botChannels = try c.decodeIfPresent([PluginBotChannelDecl].self, forKey: .botChannels) ?? []
+    category = try c.decodeIfPresent(String.self, forKey: .category)
+    marketTags = try c.decodeIfPresent([String].self, forKey: .marketTags)
+    locales = try? c.decodeIfPresent(MarketLocales.self, forKey: .locales)
+    runtimeTier = MarketIconDecoder.decodeRuntimeTier(from: c, forKey: .runtimeTier)
     hooks = try c.decodeIfPresent(Bool.self, forKey: .hooks) ?? false
     warnings = try c.decodeIfPresent([String].self, forKey: .warnings) ?? []
   }
@@ -408,16 +627,74 @@ public struct InstalledKettuPlugin: Hashable, Sendable, Codable, Identifiable {
   public var previous: Previous?
   public var held: PluginHeldUpdate?
   public var updateError: String?
+  /// 因与已有 Skill 同名而被跳过的技能列表；旧宿主省略时为 nil。
+  public var skipped: [PluginSkippedSkill]?
   /// What each declared setting but a secret holds now; absent from older hosts.
   public var values: [String: JSONValue]?
   /// The secrets that are set, by key, never their values; absent from older hosts.
   public var secretsSet: [String]?
+  /// 每个通知渠道勾选的通知类型，按 channelId 索引；旧宿主省略时为 nil。
+  public var channelKinds: [String: [String]]?
   /// `active` while its script is loaded, `idle` until something wakes it, `disabled` after
   /// crashing too often; nil without a script or while the plugin is off.
   public var scriptState: String?
+  /// 脚本自报的一行纯文字状态（不超过 120 字符）；旧宿主省略时为 nil。
+  public var status: String?
+  /// 插件工具交给哪些 Agent；旧宿主省略时默认交给全部 Agent。
+  public var toolAgents: MarketAgents?
+  /// 顶层摘要分类（可由宿主直接下发，否则回退 `contents.category`）。
+  public var category: String?
+  /// 顶层运行档位（可由宿主直接下发，否则回退 `contents.runtimeTier`）。
+  public var runtimeTier: String?
+  /// 顶层摘要 Bot 渠道列表（若宿主放在摘要层而非 `contents` 内时同样可读）。
+  public var botChannels: [PluginBotChannelDecl]?
+
+  /// Kettu 判定的插件运行状态，与桌面端 `pluginState` 规则完全一致。
+  public enum State: String, Hashable, Sendable {
+    case ready
+    case needsSetup
+    case off
+    case error
+  }
 
   public func setting(_ key: String) -> PluginSettingValue? { PluginSettingValue(json: values?[key]) }
   public func secretIsSet(_ key: String) -> Bool { secretsSet?.contains(key) ?? false }
+
+  /// 插件声明的双向 Bot 渠道（优先读取 `contents.botChannels`，兼容顶层 `botChannels`）。
+  public var declaredBotChannels: [PluginBotChannelDecl] {
+    contents.botChannels.isEmpty ? (botChannels ?? []) : contents.botChannels
+  }
+
+  /// 插件所属能力分类（优先顶层，回退 `contents.category`）。
+  public var resolvedCategory: String? { category ?? contents.category }
+
+  /// 插件运行档位（优先顶层，回退 `contents.runtimeTier`）。
+  public var resolvedRuntimeTier: String? { runtimeTier ?? contents.runtimeTier }
+
+  /// 尚未填写的必填设置项（密钥未设置，或文本/URL 去除空白后为空）。
+  public var missingRequiredSettings: [PluginSetting] {
+    contents.settings.filter { setting in
+      guard setting.required == true else { return false }
+      if setting.type == "secret" { return !secretIsSet(setting.key) }
+      guard setting.type == "string" || setting.type == "url" else { return false }
+      let value: String
+      if case .text(let current)? = self.setting(setting.key) {
+        value = current
+      } else if case .text(let fallback)? = setting.defaultValue {
+        value = fallback
+      } else {
+        value = ""
+      }
+      return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+  }
+
+  /// 由 Kettu 判定的规范运行状态：已关 / 脚本崩溃停用 / 需要设置 / 可用。
+  public var state: State {
+    if !enabled { return .off }
+    if scriptState == "disabled" || scriptState == "crashed" || scriptState == "error" { return .error }
+    return missingRequiredSettings.isEmpty ? .ready : .needsSetup
+  }
 }
 
 /// An inspected package waiting for the user's answer; nothing of it is installed or has run.
@@ -430,6 +707,8 @@ public struct PluginPlan: Hashable, Sendable, Codable {
   public var replaces: String?
   /// Why it cannot be installed as it is; Install stays off.
   public var blocked: String?
+  /// 因同名被跳过的技能；旧宿主省略时为 nil。
+  public var skipped: [PluginSkippedSkill]?
 }
 
 /// How much a permission lets a script do; the high ones show in red.
@@ -449,6 +728,9 @@ public struct PluginPermission: Hashable, Sendable, Identifiable {
     case sessionsContent = "sessions.content"
     case requestsAnswer = "requests.answer"
     case sessionsStart = "sessions.start"
+    case botsBridge = "bots.bridge"
+    case networkCustom = "network.custom"
+    case kettuConnector = "kettu.connector"
     case network
     /// A word this version does not know, which a later host may add.
     case other
@@ -481,7 +763,7 @@ public struct PluginPermission: Hashable, Sendable, Identifiable {
   public var risk: PluginRisk {
     switch kind {
     case .promptAttach, .requestsCheck: .caution
-    case .sessionsContent, .requestsAnswer, .sessionsStart: .high
+    case .sessionsContent, .requestsAnswer, .sessionsStart, .botsBridge, .networkCustom, .kettuConnector: .high
     default: .normal
     }
   }

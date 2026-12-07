@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import KettuKit
@@ -219,14 +220,15 @@ import Testing
       (.sentinel, "penguin"),
       (.scribe, "bear"),
       (.courier, "rabbit"),
-      (.compass, "shiba"),
-      (.anvil, "cat"),
-      (.spark, "koala"),
+      (.compass, "lion"),
+      (.anvil, "elephant"),
+      (.spark, "whale"),
     ]
     for (preset, animal) in expected {
       #expect(preset.animalName == animal)
       #expect(preset.assetName == "BotAvatar-\(animal)")
     }
+    #expect(BotAvatarPreset.allPresets.count == 12)
   }
 
   @Test func requestSourceBadgeFallsBackToChannelTitle() {
@@ -745,6 +747,106 @@ import Testing
     #expect(try await legacyClient.botWorkspaceList("bot-1").entries.isEmpty)
     #expect(try await legacyClient.botWorkspaceClean("bot-1") == 0)
     #expect(try await legacyClient.botWorkspaceReveal("bot-1") == false)
+  }
+
+  @Test func fallsBackToLegacyAvatarPresetOnOlderHosts() async throws {
+    #expect(BotAvatarPreset.fox.legacyRawValue == "architect")
+    #expect(BotAvatarPreset.whale.legacyRawValue == "spark")
+    #expect(BotAvatarPreset.owl.legacyRawValue == "owl")
+    #expect(BotAvatarPreset.turtle.legacyRawValue == "scribe")
+
+    let sent = Mutex<[String]>([])
+    let minimalBot: JSONValue = [
+      "id": "bot-1",
+      "name": "Fox",
+      "handle": "fox",
+      "description": "",
+      "avatar": ["kind": "preset", "preset": "architect", "palette": "fox"],
+      "agentId": "claude-code",
+      "targets": [],
+      "scope": ["level": "read", "web": false],
+      "limits": ["maxConcurrent": 2, "maxDaily": 20, "timeLimitMinutes": 30],
+      "status": "idle",
+      "needsYouCount": 0,
+      "activeCount": 0,
+      "todayCount": 0,
+      "unread": false,
+      "mainSessionId": "s-1",
+      "createdAt": 1,
+      "updatedAt": 1,
+    ]
+    let channel = RecordingChannel { method, params in
+      let preset: String? =
+        if method == "bots.create" {
+          params["avatar"]?["preset"]?.stringValue
+        } else {
+          params["changes"]?["avatar"]?["preset"]?.stringValue
+        }
+      if let preset {
+        sent.withLock { $0.append(preset) }
+        if preset == "fox" || preset == "turtle" {
+          throw HostRequestError(code: "invalid_params", message: "Unknown avatar preset: \(preset)")
+        }
+      }
+      return minimalBot
+    }
+    let client = HostClient(channel: channel)
+    let draft = BotDraft(
+      name: "Fox",
+      avatar: .preset(preset: .fox, palette: .fox),
+      agentId: "claude-code"
+    )
+    _ = try await client.createBot(draft)
+    _ = try await client.updateBot("bot-1", changes: BotChanges(avatar: .preset(preset: .turtle, palette: .sage)))
+
+    #expect(sent.withLock { $0 } == ["fox", "architect", "turtle", "scribe"])
+  }
+
+  // MARK: - BotLimits 可选限额与显式 null 编解码
+
+  @Test func botLimitsDefaultsToUnlimitedAndDecodesMissingOrNullAsNil() throws {
+    // 默认值与 standard 均应全为 nil（无限制），绝不回落旧版硬编码数值
+    #expect(BotLimits.standard == BotLimits(maxConcurrent: nil, maxDaily: nil, timeLimitMinutes: nil, maxUnattendedRounds: nil))
+    #expect(BotLimits.standard.isUnlimited)
+    #expect(BotLimits().isUnlimited)
+    #expect(BotExampleSpec.all.allSatisfy { $0.limits.isUnlimited })
+
+    // 空对象与显式 null 对象均解码为全 nil
+    let emptyDecoded = try JSONDecoder().decode(BotLimits.self, from: Data("{}".utf8))
+    #expect(emptyDecoded == .standard)
+
+    let allNullJSON = #"{"maxConcurrent":null,"maxDaily":null,"timeLimitMinutes":null,"maxUnattendedRounds":null}"#
+    let nullDecoded = try JSONDecoder().decode(BotLimits.self, from: Data(allNullJSON.utf8))
+    #expect(nullDecoded == .standard)
+
+    // 部分设值、部分 null / 缺省时，各自保持准确语义
+    let mixedJSON = #"{"maxConcurrent":4,"maxDaily":null,"maxUnattendedRounds":15}"#
+    let mixedDecoded = try JSONDecoder().decode(BotLimits.self, from: Data(mixedJSON.utf8))
+    #expect(mixedDecoded.maxConcurrent == 4)
+    #expect(mixedDecoded.maxDaily == nil)
+    #expect(mixedDecoded.timeLimitMinutes == nil)
+    #expect(mixedDecoded.maxUnattendedRounds == 15)
+    #expect(!mixedDecoded.isUnlimited)
+  }
+
+  @Test func botLimitsEncodesNilFieldsAsExplicitJSONNull() throws {
+    // 全无限制编码时，四个键必须全部存在且为 JSON null
+    let unlimitedData = try JSONEncoder().encode(BotLimits.standard)
+    let unlimitedJSON = try JSONDecoder().decode(JSONValue.self, from: unlimitedData)
+    #expect(unlimitedJSON["maxConcurrent"] == .null)
+    #expect(unlimitedJSON["maxDaily"] == .null)
+    #expect(unlimitedJSON["timeLimitMinutes"] == .null)
+    #expect(unlimitedJSON["maxUnattendedRounds"] == .null)
+
+    // BotChanges 携带部分清除为无限制的 limits 时，被清除的项必须显式发送 null
+    let partial = BotLimits(maxConcurrent: 3, maxDaily: nil, timeLimitMinutes: 60, maxUnattendedRounds: nil)
+    let changesData = try JSONEncoder().encode(BotChanges(limits: partial))
+    let changesJSON = try JSONDecoder().decode(JSONValue.self, from: changesData)
+    let limitsObj = try #require(changesJSON["limits"])
+    #expect(limitsObj["maxConcurrent"] == .int(3))
+    #expect(limitsObj["maxDaily"] == .null)
+    #expect(limitsObj["timeLimitMinutes"] == .int(60))
+    #expect(limitsObj["maxUnattendedRounds"] == .null)
   }
 }
 

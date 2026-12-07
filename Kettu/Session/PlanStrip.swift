@@ -29,132 +29,111 @@ struct Breathing: ViewModifier {
   }
 }
 
-/// The plan's strip, fixed under the title so it never covers the thread: the ring, which step
-/// it is, 3/5, and the step itself. A tap opens the whole plan over it.
+/// 导航栏下方居中贴合内容的原生液态玻璃计划胶囊（P1）：按步骤文字自然撑宽避免通栏大空白，
+/// 轻点在胶囊正下方以系统原生 Popover 展开完整步骤清单，保持胶囊原位可见。
 struct PlanStrip: View {
   let plan: PlanEntry
   let phase: PlanPhase
+  var popoverWidth: CGFloat = 326
   @Binding var open: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     let current = plan.currentIndex.map { plan.items[$0] } ?? plan.items.last
     Button {
-      withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.82)) {
-        open.toggle()
-      }
+      open.toggle()
     } label: {
-      HStack(spacing: 8) {
-        PlanProgressRing(items: plan.items, phase: phase, size: 16)
-        Text(verbatim: "\(plan.stepNumber)/\(plan.items.count)").monospacedDigit().foregroundStyle(Palette.ink3)
+      HStack(spacing: 7) {
+        PlanProgressRing(items: plan.items, phase: phase, size: 15)
+        Text(verbatim: "\(plan.stepNumber)/\(plan.items.count)")
+          .monospacedDigit()
+          .foregroundStyle(Palette.ink3)
+          .fixedSize()
         if let current {
+          Text(verbatim: "·")
+            .foregroundStyle(Palette.faint)
+            .fixedSize()
           Text(current.content)
             .fontWeight(.medium)
             .foregroundStyle(Palette.ink)
             .lineLimit(1)
             .contentTransition(.opacity)
         }
-        Spacer(minLength: 0)
-        Image(icon: .chevronDown).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
+        Image(icon: .chevronDown)
+          .font(Typography.icon(13))
+          .foregroundStyle(Palette.ink3)
+          .rotationEffect(.degrees(open ? 180 : 0))
+          .animation(reduceMotion ? .easeOut(duration: 0.15) : .easeOut(duration: 0.2), value: open)
+          .fixedSize()
       }
-      .font(.system(size: 14))
-      .padding(.leading, 9)
-      .padding(.trailing, 10)
-      .frame(height: 36)
-      .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-      .contentShape(Rectangle())
+      .font(.system(size: 13.5))
+      .padding(.leading, 10)
+      .padding(.trailing, 11)
+      .frame(height: 34)
+      .contentShape(Capsule())
     }
     .buttonStyle(.plain)
+    .kettuGlass(in: Capsule(), interactive: true)
+    // 直接锚定在液态玻璃胶囊本体，确保系统气泡尖角精准指向胶囊底边中央。
+    .popover(isPresented: $open, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+      PlanListPopover(plan: plan, phase: phase, width: popoverWidth)
+        .presentationCompactAdaptation(.popover)
+    }
     .padding(.horizontal, 16)
-    .padding(.bottom, 6)
-    // The thread passes under the bar, not around the strip.
-    .background(Palette.app.ignoresSafeArea(edges: .top))
     .animation(.easeOut(duration: 0.2), value: plan.currentIndex)
     .accessibilityLabel(
       Text("Plan, step \(plan.stepNumber) of \(plan.items.count), \(current?.content ?? "")")
     )
-    .accessibilityHint(open ? "Hides the plan" : "Shows the whole plan")
+    .accessibilityHint(open ? Text("Hides the plan") : Text("Shows the whole plan"))
   }
 }
 
-/// The whole plan, opened over the strip: done steps checked in green and faint, the current one
-/// with a blue ring, the rest open circles. A tap on its head or a swipe up closes it.
-struct PlanListCard: View {
+/// 锚定在计划胶囊正下方的系统原生 Popover 步骤清单：
+/// 胶囊原位已展示进度与当前步骤，气泡内不再重复头部；短计划自然贴合内容高度，
+/// 长计划封顶内滚并自动定位到当前步骤。
+struct PlanListPopover: View {
   let plan: PlanEntry
   let phase: PlanPhase
-  var maxHeight: CGFloat? = nil
-  let close: () -> Void
-  @State private var drag: CGFloat = 0
-
-  init(plan: PlanEntry, phase: PlanPhase, maxHeight: CGFloat? = nil, close: @escaping () -> Void) {
-    self.plan = plan
-    self.phase = phase
-    self.maxHeight = maxHeight
-    self.close = close
-  }
+  var width: CGFloat = 326
+  var maxHeight: CGFloat = 332
 
   var body: some View {
-    MenuCard(maxHeight: maxHeight, scrollToID: plan.currentIndex) {
-      ForEach(Array(plan.items.enumerated()), id: \.offset) { index, item in
-        let current = index == plan.currentIndex
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-          StepMark(status: item.status, current: current, phase: phase)
-            .frame(width: 18)
-            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
-          Text(item.content)
-            .font(.system(size: 15, weight: current ? .medium : .regular))
-            .foregroundStyle(
-              item.status == .completed ? Palette.ink3 : current ? Palette.ink : Palette.ink2
+    MenuMaxHeightCapLayout(maxHeight: maxHeight) {
+      VStack(alignment: .leading, spacing: 0) {
+        MenuAdaptiveScroll(scrollToID: plan.currentIndex) {
+          ForEach(Array(plan.items.enumerated()), id: \.offset) { index, item in
+            let current = index == plan.currentIndex
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+              StepMark(status: item.status, current: current, phase: phase)
+                .frame(width: 18)
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+              Text(item.content)
+                .font(.system(size: 15, weight: current ? .medium : .regular))
+                .foregroundStyle(
+                  item.status == .completed ? Palette.ink3 : current ? Palette.ink : Palette.ink2
+                )
+                .lineLimit(4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .frame(minHeight: 38)
+            .background(
+              current ? Palette.hover : Color.clear,
+              in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
-            .lineLimit(3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
-        .frame(minHeight: 36)
-        .id(index)
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(Text(stepState(item.status, current: current)))
-      }
-    } header: {
-      Button(action: close) {
-        HStack(spacing: 8) {
-          PlanProgressRing(items: plan.items, phase: phase, size: 16)
-          Text(verbatim: "\(plan.stepNumber)/\(plan.items.count)").monospacedDigit().foregroundStyle(Palette.ink3)
-          Text("Plan").fontWeight(.medium).foregroundStyle(Palette.ink)
-          Spacer(minLength: 0)
-          Image(icon: .chevronUp).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
-        }
-        .font(.system(size: 14))
-        .padding(.horizontal, 8)
-        .frame(height: 36)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Hide the plan")
-      Divider().padding(.horizontal, 8).padding(.bottom, 4)
-    }
-    .padding(.horizontal, 16)
-    .offset(y: drag)
-    .gesture(
-      DragGesture(minimumDistance: 6)
-        .onChanged { value in
-          let y = value.translation.height
-          // Up follows the finger; down meets resistance.
-          drag = y < 0 ? y : y * 0.25
-        }
-        .onEnded { value in
-          if value.translation.height < -36 || value.predictedEndTranslation.height < -90 {
-            close()
-          } else {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) { drag = 0 }
+            .id(index)
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(Text(stepState(item.status, current: current)))
           }
         }
-    )
+      }
+      .padding(6)
+    }
+    .frame(width: width)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Plan")
-    .accessibilityAction(.escape, close)
   }
 
   private func stepState(_ status: PlanItem.Status, current: Bool) -> String {

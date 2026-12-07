@@ -19,7 +19,6 @@ struct HostSettingsPage: View {
     }
     .formPage(Text("Settings"), computer: host, density: .compact, wideIcons: true)
     .task { admin.start() }
-    .task { await HostPlugins.of(host).follow() }
   }
 
   @ViewBuilder private func content(_ settings: HostSettings) -> some View {
@@ -66,7 +65,6 @@ struct HostSettingsPage: View {
         }
       }
     }
-    PluginSettingsGroup(host: host)
     Section {
       link(Text("Computer use"), icon: .cursor, value: computerUseValue(settings)) {
         ComputerUsePage(host: host)
@@ -533,133 +531,5 @@ private struct ProxyPage: View {
         failure = error.localizedDescription
       }
     }
-  }
-}
-
-/// A host's archived sessions: restore one to the list, or delete it for good. Opened from a
-/// project's page it shows that project's, with a chip that clears the filter.
-struct ArchivedSessionsView: View {
-  let host: HostModel
-  var project: String?
-  /// Whether that project is a Git repository, for the chip's folder mark.
-  var repo = false
-  @State private var deleting: SessionSummary?
-  @State private var cleared = false
-
-  private var filter: String? { cleared ? nil : project }
-  private var shown: [SessionSummary] {
-    guard let filter else { return host.archivedSessions }
-    return host.archivedSessions.filter { $0.projectPath == filter }
-  }
-
-  var body: some View {
-    Form {
-      if let filter {
-        Section {
-          Button {
-            withAnimation(.snappy) { cleared = true }
-          } label: {
-            HStack(spacing: 6) {
-              ProjectIconMark(
-                icon: host.projectIcon(filter),
-                size: 15,
-                fallback: .folder(repo: repo),
-                defaultIconTint: Palette.iconInk,
-                dynamicType: false
-              )
-              Text(verbatim: host.projectName(filter)).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-              Image(icon: .xCircle).font(Typography.icon(14)).foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(Palette.subtle, in: Capsule())
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel(Text("Show every project's"))
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .formBareRow()
-        }
-      }
-      if shown.isEmpty {
-        ContentUnavailableView("No archived sessions", image: .archive).formBareRow()
-      } else {
-        Section {
-          ForEach(shown) { summary in
-            HStack(spacing: 12) {
-              VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                  Text(summary.title ?? String(localized: "New session")).lineLimit(1)
-                  if let botRef = summary.bot {
-                    BotOriginBadge(
-                      ref: botRef, bot: host.bot(botRef.botId), sourceLabel: host.botSourceLabel(for: summary))
-                  }
-                }
-                HStack(spacing: 5) {
-                  if filter == nil, !summary.scratch, let icon = host.projectIcon(summary.projectPath) {
-                    ProjectIconMark(
-                      icon: icon,
-                      size: 12.5,
-                      fallback: .line(Palette.ink3),
-                      defaultIconTint: Palette.ink3,
-                      relativeTo: .footnote
-                    )
-                    .fixedSize()
-                  }
-                  Text(subtitle(summary)).font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1)
-                }
-                if let parent = summary.parentId.flatMap({ host.summaries[$0] }) {
-                  Text("Sub-session of \u{201C}\(parent.shownTitle)\u{201D}")
-                    .font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1)
-                }
-              }
-              Spacer(minLength: 0)
-              Button("Restore") { host.unarchive(summary.id) }
-                .buttonStyle(.secondary(.small))
-                .fontWeight(.medium)
-            }
-            .confirmationDialog(
-              "Delete \u{201C}\(summary.title ?? String(localized: "New session"))\u{201D}?",
-              isPresented: Binding(
-                get: { deleting?.id == summary.id }, set: { if !$0 { deleting = nil } }),
-              titleVisibility: .visible
-            ) {
-              Button("Delete", role: .destructive) { host.delete(summary.id) }
-            } message: {
-              Text("The conversation is deleted from the host. This can't be undone.")
-            }
-            .swipeActions(edge: .trailing) {
-              Button(role: .destructive) {
-                deleting = summary
-              } label: {
-                Label("Delete", image: .trash)
-              }
-            }
-          }
-        } header: {
-          HStack(spacing: 8) {
-            ComputerHeader(info: host.info, name: host.displayName)
-            if filter != nil { Text(shown.count, format: .number).monospacedDigit() }
-          }
-        } footer: {
-          FormFootnoteMark {
-            Text("An archived session takes no messages. Restore it to carry on in its project.")
-          }
-        }
-      }
-    }
-    .disabled(!host.state.isConnected)
-    .formPage(Text("Archived sessions"))
-  }
-
-  /// "habit-tracker · 2 days ago", or "feat/csv · Codex · 2 days ago" within one project.
-  private func subtitle(_ summary: SessionSummary) -> String {
-    var parts =
-      filter == nil
-      ? [host.projectName(summary.projectPath)]
-      : [summary.branch, host.agentName(summary.agentId)].compactMap { $0 }
-    if let archivedAt = summary.archivedAt {
-      parts.append(Date(timeIntervalSince1970: archivedAt / 1000).formatted(.relative(presentation: .named)))
-    }
-    return parts.joined(separator: " · ")
   }
 }

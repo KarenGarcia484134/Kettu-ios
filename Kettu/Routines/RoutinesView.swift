@@ -332,16 +332,15 @@ struct RoutineRunRef: Hashable {
   }
 }
 
-/// A run is a session: its page, with a quiet banner under the bar naming the routine, the run and
-/// its scope. Replying continues the run's session by hand.
+/// 例行任务运行会话页：复用 SessionScreen，顶部通过原生 safeAreaBar 挂接居中紧凑的液态玻璃运行来源胶囊。
 struct RoutineRunScreen: View {
   let ref: RoutineRunRef
   let host: HostModel
 
   var body: some View {
     SessionScreen(model: host.session(ref.sessionId))
-      .safeAreaInset(edge: .top, spacing: 0) {
-        HStack(spacing: 9) {
+      .kettuSafeAreaBar(edge: .top) {
+        HStack(spacing: 8) {
           Image(icon: .repeat).font(.footnote.weight(.medium)).foregroundStyle(Palette.ink3)
           Group {
             if let at = ref.runTime {
@@ -353,17 +352,16 @@ struct RoutineRunScreen: View {
             }
           }
           .lineLimit(1)
-          Spacer(minLength: 0)
         }
         .font(.system(size: 13))
         .foregroundStyle(Palette.ink2)
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .hairlineCard(radius: 12)
+        .frame(height: 34)
+        .kettuGlass(in: Capsule())
         .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-        .background(Palette.app)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
       }
   }

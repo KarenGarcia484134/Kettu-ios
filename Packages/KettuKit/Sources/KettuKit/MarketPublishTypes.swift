@@ -108,8 +108,51 @@ public struct MineListing: Hashable, Sendable, Codable, Identifiable {
   public var takenDown: TakenDown?
   public var createdAt: String
   public var updatedAt: String
-  /// Published by Kettu's own publisher; nil from a host older than the field.
+  /// 是否由 Kettu 官方发布者发布；旧宿主省略时为 nil。
   public var official: Bool?
+  /// 当前版本或最新待审版本的云端图标元数据；旧宿主省略时为 nil。
+  public var icon: MarketIcon?
+  /// 是否仍可安装（历史 Harness 插件为 false）；旧宿主省略时为 nil。
+  public var installable: Bool?
+  /// 能力场景分类。
+  public var category: String?
+  /// 标签列表。
+  public var tags: [String]?
+  /// 多语言信息。
+  public var locales: MarketLocales?
+  /// 插件运行档位。
+  public var runtimeTier: String?
+
+  enum CodingKeys: String, CodingKey {
+    case id, handle, slug, name, kind, harness, description, about, visibility, current, versions, installs, takenDown,
+      createdAt, updatedAt, official, icon, installable, category, tags, locales, runtimeTier
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    handle = try c.decode(String.self, forKey: .handle)
+    slug = try c.decode(String.self, forKey: .slug)
+    name = try c.decode(String.self, forKey: .name)
+    kind = try c.decode(String.self, forKey: .kind)
+    harness = try c.decodeIfPresent(String.self, forKey: .harness)
+    description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+    about = try c.decodeIfPresent(String.self, forKey: .about)
+    visibility = try c.decode(ListingVisibility.self, forKey: .visibility)
+    current = try c.decodeIfPresent(String.self, forKey: .current)
+    versions = try c.decodeIfPresent([MineVersion].self, forKey: .versions) ?? []
+    installs = try c.decode(Installs.self, forKey: .installs)
+    takenDown = try c.decodeIfPresent(TakenDown.self, forKey: .takenDown)
+    createdAt = try c.decode(String.self, forKey: .createdAt)
+    updatedAt = try c.decode(String.self, forKey: .updatedAt)
+    official = try c.decodeIfPresent(Bool.self, forKey: .official)
+    icon = MarketIconDecoder.decodeIcon(from: c, forKey: .icon)
+    installable = try c.decodeIfPresent(Bool.self, forKey: .installable)
+    category = try c.decodeIfPresent(String.self, forKey: .category)
+    tags = try c.decodeIfPresent([String].self, forKey: .tags)
+    locales = try? c.decodeIfPresent(MarketLocales.self, forKey: .locales)
+    runtimeTier = MarketIconDecoder.decodeRuntimeTier(from: c, forKey: .runtimeTier)
+  }
 }
 
 extension MineListing {
@@ -197,7 +240,7 @@ public struct PublishOrigin: Hashable, Sendable, Codable {
 
 /// What Marketplace › Published shows of a host.
 public struct MarketPublished: Hashable, Sendable, Codable {
-  /// Nil while the host is signed out or Kettu's services are off, which hides the tab.
+  /// Nil while the host is signed out or Kettu's services are off.
   public var account: MarketAccount?
   /// Nil while signed out, or when the service could not be read.
   public var mine: MarketMine?
@@ -205,6 +248,8 @@ public struct MarketPublished: Hashable, Sendable, Codable {
   public var drafts: [PublishDraft]
   /// By listing id.
   public var origins: [String: PublishOrigin]
+  /// 当前账号各插件条目已缓存的图标 data URL，按 listingId 索引；旧宿主省略时为 nil。
+  public var icons: [String: String]?
 
   /// A listing's version the service refused, waiting for a fix.
   public func refused(_ listingId: String) -> PublishDraft? {

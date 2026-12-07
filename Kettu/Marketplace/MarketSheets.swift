@@ -134,7 +134,7 @@ struct SheetButton: View {
 
   var body: some View {
     Button(action: action) {
-      if busy { ProgressView().tint(Palette.primaryInk) } else { title }
+      if busy { DotMatrix(phase: .chase, size: 16, tint: Palette.primaryInk) } else { title }
     }
     .buttonStyle(.primary(.large, fill: true))
     .padding(.top, 14)
@@ -206,7 +206,7 @@ private struct ConnectSheet: View {
         device(code: code, uri: uri)
       case .waiting?, .starting?:
         VStack(spacing: 10) {
-          ProgressView().controlSize(.large)
+          DotMatrix(phase: .chase, size: 22, tint: Palette.ink3)
           Text(
             state == .starting
               ? "Starting the sign-in on \(model.host.displayName)…" : "Finish signing in on \(model.host.displayName)"
@@ -285,7 +285,7 @@ private struct ConnectSheet: View {
         .multilineTextAlignment(.center)
         .padding(.top, 12)
       HStack(spacing: 8) {
-        ProgressView().controlSize(.small)
+        DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
         Text("Waiting for \(title)…")
       }
       .font(Typography.scaled(14.5, relativeTo: .subheadline))
@@ -333,7 +333,7 @@ private struct ConnectSheet: View {
   /// A sign-in that finishes in a browser, which only the computer can open.
   @ViewBuilder private var choose: some View {
     if flow == "device" {
-      ProgressView().controlSize(.large).frame(maxWidth: .infinity).padding(.vertical, 18)
+      DotMatrix(phase: .chase, size: 22, tint: Palette.ink3).frame(maxWidth: .infinity).padding(.vertical, 18)
     } else {
       Text("Signing in to \(title) opens a browser on \(model.host.displayName). Finish it in Kettu there.")
         .font(Typography.scaled(15, relativeTo: .subheadline))

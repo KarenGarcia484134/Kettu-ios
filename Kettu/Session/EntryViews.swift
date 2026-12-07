@@ -28,7 +28,10 @@ struct ConversationItemView: View, Equatable {
     case .replyPart(let part): AgentMessage(part: part, model: model)
     case .work(let id, let steps): WorkLine(id: id, steps: steps, model: model, latest: latest)
     case .permission(let tool):
-      if case .form(let server, let message, let fields) = tool.permission?.elicitation,
+      if model.origin == .botWork {
+        // 只读工作会话禁止就地审批，展示只读提示并引导回到 Bot 对话处理。
+        BotWorkReadOnlyPermissionCard(tool: tool, model: model)
+      } else if case .form(let server, let message, let fields) = tool.permission?.elicitation,
         ElicitationFormCard.draws(fields)
       {
         ElicitationFormCard(tool: tool, server: server, message: message, fields: fields, model: model)
@@ -80,12 +83,46 @@ struct ConversationItemView: View, Equatable {
       } else {
         BotChangeLine(entry: entry, model: model)
       }
+    case .botTargetAccess(let entry):
+      if entry.outcome == nil {
+        BotTargetAccessCard(entry: entry, model: model)
+      } else {
+        BotTargetAccessLine(entry: entry)
+      }
+    case .botSshAccess(let entry):
+      if entry.outcome == nil {
+        BotSshAccessCard(entry: entry, model: model)
+      } else {
+        BotSshAccessLine(entry: entry)
+      }
+    case .botWorkRequest(let entry):
+      BotWorkRequestCard(entry: entry, model: model)
+    case .botChannelReply(let entry):
+      if entry.state == .waiting {
+        BotChannelReplyCard(entry: entry, model: model)
+      } else {
+        BotChannelReplyLine(entry: entry)
+      }
+    case .botReceipt(let entry):
+      BotReceiptCard(entry: entry, model: model)
+    case .botNotice(let entry):
+      BotNoticeCard(entry: entry, model: model)
+    case .botEvent(let entry):
+      BotEventLine(entry: entry)
+    case .botDelivery(let entry):
+      BotDeliveryCard(entry: entry, model: model)
     case .routineChange(let entry):
       if entry.outcome == nil {
         RoutineChangeCard(entry: entry, model: model)
       } else {
         RoutineChangeLine(entry: entry, model: model)
       }
+    case .sshAccess(let entry):
+      SshAccessEntryView(entry: entry, model: model)
+    case .sshExec(let entry):
+      SshExecEntryView(entry: entry, model: model)
+    case .sshAlert(let entry):
+      SshAlertCard(entry: entry, hostName: model.host.displayName)
     case .genui(let entry):
       GenUiCardView(entry: entry, model: model)
     case .projectHooks(let entry):
@@ -102,7 +139,9 @@ struct ConversationItemView: View, Equatable {
         HostRequestLine(entry: entry, model: model)
       }
     case .memory(let entry):
-      if entry.status == .proposed {
+      if entry.status == .written || entry.status == .undone {
+        MemoryStepLine(entry: entry, model: model)
+      } else if entry.status == .proposed {
         MemoryProposalCard(entry: entry, model: model)
       } else {
         MemoryProposalLine(entry: entry, model: model)
@@ -1047,7 +1086,8 @@ struct QuietLine: View {
 struct TakeoverLine: View {
   let entry: TakeoverEntry
   let host: HostModel
-  @State private var open = true
+  /// 默认折叠交接上下文，点击分隔条后再展开（与桌面端保持一致）
+  @State private var open = false
   @State private var whole = false
 
   var body: some View {
@@ -1649,6 +1689,12 @@ struct RunActivity: Equatable {
       case .deviceAccess(let access) where access.decision == nil: return .answer
       case .mcpChange(let change) where change.outcome == nil: return .approval
       case .botChange(let change) where change.outcome == nil: return .approval
+      case .botTargetAccess(let ask) where ask.outcome == nil: return .approval
+      case .botSshAccess(let ask) where ask.outcome == nil: return .approval
+      case .sshAccess(let ask) where ask.outcome == nil: return .approval
+      case .sshExec(let exec) where exec.phase == .pendingExec || exec.phase == .pendingRollout: return .approval
+      case .botChannelReply(let reply) where reply.state == .waiting: return .approval
+      case .botWorkRequest(let req) where req.waits: return .approval
       case .routineChange(let change) where change.outcome == nil: return .approval
       case .projectHooks(let hooks) where hooks.decision == nil: return .answer
       case .marketPublish(let publish) where publish.outcome == nil: return .answer
@@ -1715,7 +1761,6 @@ extension ToolEntry {
 struct AnsweredStep: View {
   let tool: ToolEntry
   let model: SessionModel
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   /// 仅失败且非用户拒绝的工具默认展开；运行中默认折叠为精炼摘要。
   private var defaultOpen: Bool {
@@ -1764,10 +1809,8 @@ struct AnsweredStep: View {
       }
       if open && ranTool {
         ToolCallCard(tool: tool, model: model) { toggle() }
-          .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
       }
     }
-    .unfoldsFromTop()
   }
 
   /// A tool that ran and gave something back, or an approved plan; questions open their own answers.
@@ -1778,8 +1821,6 @@ struct AnsweredStep: View {
   }
 
   private func toggle() {
-    withAnimation(reduceMotion ? nil : .easeOutQuint(0.32)) {
-      model.toggleToolExpanded(tool.id, defaultOpen: defaultOpen)
-    }
+    model.toggleToolExpanded(tool.id, defaultOpen: defaultOpen)
   }
 }

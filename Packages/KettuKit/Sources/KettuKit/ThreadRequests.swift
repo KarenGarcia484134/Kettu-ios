@@ -4,7 +4,14 @@ import Foundation
 /// and `undo` names the record that takes it back, nil once undone; a global write is only
 /// proposed, `draft` holding what would be written until the user answers.
 public struct MemoryWriteEntry: Codable, Hashable, Sendable {
-  public enum Layer: String, Codable, Sendable { case global, project }
+  public enum Layer: String, Codable, Sendable {
+    case global, project, bot
+
+    public init(from decoder: any Decoder) throws {
+      let raw = try decoder.singleValueContainer().decode(String.self)
+      self = Layer(rawValue: raw) ?? .project
+    }
+  }
   public enum Action: String, Codable, Sendable { case remember, update, forget }
 
   /// A project write is `written`, then `undone` if the user takes it back; a global one is

@@ -25,7 +25,7 @@ struct McpStateLabel: View {
     HStack(spacing: 5) {
       if dot {
         if check == .checking {
-          ProgressView().controlSize(.mini)
+          DotMatrix(phase: .chase, size: 12, tint: Palette.ink3)
         } else if let tone {
           Circle().fill(tone).frame(width: 7, height: 7)
         } else {

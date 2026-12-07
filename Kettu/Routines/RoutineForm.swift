@@ -96,7 +96,7 @@ struct RoutineWhereRows: View {
       Label("Agent", image: .bot)
     }
     if let model = option(.model) {
-      let effort = option(.thoughtLevel)
+      let effort = effortOption(for: model)
       let effortSummary = effort.flatMap { $0.shownEffortName(for: chosen($0)) }
       LabeledContent {
         Menu {
@@ -175,6 +175,13 @@ struct RoutineWhereRows: View {
     host?.agentOptions.first { $0.agentId == agentId }?.config.first {
       $0.category == category && !$0.isBoolean
     }
+  }
+
+  /// 按当前选中的模型解析思考等级选项，已观测为无思考等级的模型不展示该菜单。
+  private func effortOption(for model: ConfigOption) -> ConfigOption? {
+    let selected = chosen(model)
+    return host?.agentOptions.first { $0.agentId == agentId }?.effortOption(
+      for: selected.isEmpty ? nil : selected)
   }
 
   private func chosen(_ option: ConfigOption) -> String {

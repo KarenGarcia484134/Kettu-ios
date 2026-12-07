@@ -347,12 +347,11 @@ extension Array {
   }
 }
 
-/// The counts the tab and the Overview show of one computer's parents, kept as parents change.
+/// The counts the notifications and the Overview follow of one computer's parents, kept as
+/// parents change.
 struct HomeTotals: Equatable {
-  /// The requests in Needs you.
+  /// The requests below the parents that need the user.
   var needsYou = 0
-  /// The requests everywhere, and the failed parents that wait for nothing else.
-  var waiting = 0
   /// The parents ready to look at or waiting for the user, as the Overview marks them.
   var overview = 0
 
@@ -367,7 +366,6 @@ struct HomeTotals: Equatable {
 
   private mutating func add(_ node: HomeNode, _ sign: Int) {
     if node.needsYou { needsYou += sign * node.requests }
-    waiting += sign * (node.requests + (node.failed && !node.needsYou ? 1 : 0))
     if OverviewRow.state(node).map({ $0 == .ready || $0 == .you }) ?? false { overview += sign }
   }
 }

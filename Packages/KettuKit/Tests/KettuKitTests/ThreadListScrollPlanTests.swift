@@ -1,3 +1,4 @@
+import CoreGraphics
 import KettuKit
 import Testing
 
@@ -301,6 +302,138 @@ struct ThreadListScrollPlanTests {
         sectionItemCounts: [21],
         remainingRetries: 0
       ) == .ready(section: 0, item: 10)
+    )
+  }
+
+  // MARK: Bottom Offset & Settle Coordination
+
+  @Test func computesBottomContentOffsetAndRemainingDistance() {
+    // 内容超出一屏时，目标偏移应严格对齐 contentHeight + bottomInset - boundsHeight，使 toEnd 为 0。
+    let targetY = ThreadListScrollPlan.bottomContentOffsetY(
+      contentHeight: 2400,
+      boundsHeight: 800,
+      topInset: 98,
+      bottomInset: 184
+    )
+    #expect(targetY == 1784)
+    #expect(
+      ThreadListScrollPlan.remainingToBottom(
+        currentOffsetY: 1200,
+        contentHeight: 2400,
+        boundsHeight: 800,
+        topInset: 98,
+        bottomInset: 184
+      ) == 584
+    )
+    #expect(
+      ThreadListScrollPlan.remainingToBottom(
+        currentOffsetY: 1784,
+        contentHeight: 2400,
+        boundsHeight: 800,
+        topInset: 98,
+        bottomInset: 184
+      ) == 0
+    )
+
+    // 内容不足一屏时，底部目标应钳制在 -topInset，避免向上越界过滚。
+    let shortTargetY = ThreadListScrollPlan.bottomContentOffsetY(
+      contentHeight: 220,
+      boundsHeight: 800,
+      topInset: 98,
+      bottomInset: 184
+    )
+    #expect(shortTargetY == -98)
+    #expect(
+      ThreadListScrollPlan.remainingToBottom(
+        currentOffsetY: -98,
+        contentHeight: 220,
+        boundsHeight: 800,
+        topInset: 98,
+        bottomInset: 184
+      ) == 0
+    )
+
+    // 非有限数值输入不得传播 NaN 或无穷大。
+    let sanitizedY = ThreadListScrollPlan.bottomContentOffsetY(
+      contentHeight: .nan,
+      boundsHeight: .infinity,
+      topInset: .nan,
+      bottomInset: .infinity
+    )
+    #expect(sanitizedY.isFinite)
+    #expect(sanitizedY == 0)
+  }
+
+  @Test func preservesSettlingBottomJumpAgainstPassiveFollowOnly() {
+    // 主动跳底收敛进行中，普通流式跟随应让位而不打断当前跳转。
+    #expect(
+      ThreadListScrollPlan.shouldPreserveActiveRequest(
+        activeIsSettlingBottom: true,
+        incomingIsBottom: true,
+        incomingSettles: false
+      )
+    )
+    // 再次主动跳底允许接管。
+    #expect(
+      !ThreadListScrollPlan.shouldPreserveActiveRequest(
+        activeIsSettlingBottom: true,
+        incomingIsBottom: true,
+        incomingSettles: true
+      )
+    )
+    // 跳往指定消息行（大纲/查找）应立即接管。
+    #expect(
+      !ThreadListScrollPlan.shouldPreserveActiveRequest(
+        activeIsSettlingBottom: true,
+        incomingIsBottom: false,
+        incomingSettles: false
+      )
+    )
+    // 当前不是主动跳底收敛时，新请求正常接管。
+    #expect(
+      !ThreadListScrollPlan.shouldPreserveActiveRequest(
+        activeIsSettlingBottom: false,
+        incomingIsBottom: true,
+        incomingSettles: false
+      )
+    )
+  }
+
+  // MARK: Host Collection View Matching
+
+  @Test func matchesDetailListAndExcludesSidebarOrNestedCollections() {
+    let detailProbe = CGRect(x: 320, y: 0, width: 704, height: 820)
+    let sidebarList = CGRect(x: 0, y: 0, width: 320, height: 820)
+    let nestedHorizontalStrip = CGRect(x: 336, y: 420, width: 672, height: 120)
+    let detailList = CGRect(x: 320, y: 0, width: 704, height: 820)
+
+    #expect(
+      ThreadListScrollPlan.bestMatchingCollectionIndex(
+        probeFrame: detailProbe,
+        candidates: [sidebarList, nestedHorizontalStrip, detailList]
+      ) == 2
+    )
+
+    // 只有侧边栏与行内小列表时必须返回 nil，不能误绑到其他列表。
+    #expect(
+      ThreadListScrollPlan.bestMatchingCollectionIndex(
+        probeFrame: detailProbe,
+        candidates: [sidebarList, nestedHorizontalStrip]
+      ) == nil
+    )
+
+    // 无效或零尺寸探测框安全返回 nil。
+    #expect(
+      ThreadListScrollPlan.bestMatchingCollectionIndex(
+        probeFrame: .zero,
+        candidates: [detailList]
+      ) == nil
+    )
+    #expect(
+      ThreadListScrollPlan.bestMatchingCollectionIndex(
+        probeFrame: .null,
+        candidates: [detailList]
+      ) == nil
     )
   }
 }

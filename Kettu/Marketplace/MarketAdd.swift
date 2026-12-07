@@ -108,7 +108,7 @@ struct AddedServerSheet: View {
         .buttonStyle(.primary(.large, fill: true))
         .padding(.vertical, 10)
         HStack(spacing: 8) {
-          ProgressView().controlSize(.small)
+          DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
           Text("Waiting for \(service)…").foregroundStyle(.secondary)
           Spacer(minLength: 0)
         }
@@ -135,7 +135,7 @@ struct AddedServerSheet: View {
       done
     default:
       HStack(spacing: 8) {
-        ProgressView()
+        DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
         Text("Starting the sign-in on \(host.displayName)…").foregroundStyle(.secondary)
       }
       .frame(maxWidth: .infinity)
@@ -243,7 +243,7 @@ private struct FolderSkillPage: View {
     .toolbar {
       ToolbarItem(placement: .confirmationAction) {
         if busy {
-          ProgressView()
+          DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
         } else {
           Button("Add", image: .check, action: add)
             .disabled(skill == nil || chosen.isEmpty)

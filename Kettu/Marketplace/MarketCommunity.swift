@@ -51,10 +51,14 @@ struct CommunityRow: View {
   @Binding var sheet: MarketSheet?
 
   var body: some View {
+    let locale = WorkflowLocale.code
+    let title = item.shownName(locale: locale)
+    let desc = item.shownDescription(locale: locale)
     MarketRow(
-      tile: MarketTile(art: .community(kind: item.kind, slug: item.slug), size: .list), title: item.name,
-      description: item.kind == "workflow" && !(item.steps ?? []).isEmpty ? nil : item.description,
-      below: steps, holds: item.kind == "agent-plugin" ? PluginTag.of(adds: item.adds) : []
+      tile: MarketTile(art: .community(kind: item.kind, slug: item.slug, name: title, icon: item.icon), size: .list),
+      title: title,
+      description: item.kind == "workflow" && !(item.steps ?? []).isEmpty ? nil : desc,
+      below: steps
     ) {
       MarketFacts(kind: MarketKind.of(kind: item.kind), kettu: item.official == true, parts: facts)
     } trailing: {
@@ -110,7 +114,7 @@ struct CommunityAction: View {
     if model.busy.contains("community:\(item.id)") || model.busy.contains("skill:\(CommunityIds.kept(item.id))")
       || model.busy.contains(CommunityIds.kept(item.id))
     {
-      ProgressView().frame(width: 30, height: 30)
+      DotMatrix(phase: .chase, size: 16, tint: Palette.ink3).frame(width: 30, height: 30)
     } else if model.installedHere(item.id, kind: item.kind) {
       if item.kind != "mcp-server", model.communityUpdate(item.id, kind: item.kind) != nil {
         Button("Update") { Task { await update() } }.marketAction()
@@ -204,23 +208,7 @@ struct CommunitySections: View {
 
   @ViewBuilder private var content: some View {
     let pages = model.communityPages[scope]
-    if let pages, !pages.signedIn {
-      Section {
-        MarketRow(
-          tile: MarketTile(art: .glyph(.user), size: .list),
-          title: String(localized: "\(model.host.displayName) isn’t signed in to Kettu"),
-          description: String(localized: "Sign in on \(model.host.displayName) to see and add what people publish."),
-          tight: true
-        ) {
-          EmptyView()
-        } trailing: {
-          EmptyView()
-        }
-        .marketRowInsets(tight: true)
-      } header: {
-        Text("Community")
-      }
-    } else if let pages, pages.read {
+    if let pages, pages.read {
       let yours = pages.yours
       let items = pages.items
       if !yours.isEmpty {
@@ -241,21 +229,44 @@ struct CommunitySections: View {
               .font(Typography.scaled(14.5, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
           }
         } header: {
-          MarketCountHeader(title: Text("Community"), count: items.count, more: pages.next != nil)
+          MarketCountHeader(title: Text("Kettu Marketplace"), count: items.count, more: pages.next != nil)
+        } footer: {
+          if !pages.signedIn {
+            FormFootnoteMark {
+              Text("Browsing in read-only mode. Sign in to Kettu on \(model.host.displayName) to install or publish.")
+            }
+          }
+        }
+      } else if !pages.signedIn {
+        Section {
+          MarketRow(
+            tile: MarketTile(art: .glyph(.user), size: .list),
+            title: String(localized: "\(model.host.displayName) isn’t signed in to Kettu"),
+            description: String(localized: "Sign in on \(model.host.displayName) to install community listings or publish your own."),
+            tight: true
+          ) {
+            EmptyView()
+          } trailing: {
+            EmptyView()
+          }
+          .marketRowInsets(tight: true)
+        } header: {
+          Text("Kettu Marketplace")
         }
       }
     } else if scope.query == nil {
       Section {
         FormLoadingRow()
       } header: {
-        Text("Community")
+        Text("Kettu Marketplace")
       }
     }
   }
 
   private func link(_ item: CommunityItem) -> some View {
-    NavigationLink {
-      CommunityItemPage(model: model, listingId: item.id, name: item.name)
+    let title = item.shownName(locale: WorkflowLocale.code)
+    return NavigationLink {
+      CommunityItemPage(model: model, listingId: item.id, name: title)
     } label: {
       CommunityRow(model: model, item: item, sheet: $sheet)
     }
@@ -271,10 +282,12 @@ struct CommunitySections: View {
       if let error = pages.moreError {
         [Text("Couldn't read more: \(error)")]
       } else {
-        MarketFold.words(rest.prefix(2).map(\.name), total: rest.count, open: open)
+        MarketFold.words(rest.prefix(2).map { $0.shownName(locale: WorkflowLocale.code) }, total: rest.count, open: open)
       }
     MarketFold(
-      tiles: rest.prefix(3).map { .community(kind: $0.kind, slug: $0.slug) }, texts: texts, busy: pages.loading
+      tiles: rest.prefix(3).map {
+        .community(kind: $0.kind, slug: $0.slug, name: $0.shownName(locale: WorkflowLocale.code), icon: $0.icon)
+      }, texts: texts, busy: pages.loading
     ) {
       withAnimation(.snappy) { shown += Self.step }
       if open, rest.count < Self.step { Task { await model.loadMoreCommunity(scope) } }
@@ -447,19 +460,25 @@ struct CommunityItemPage: View {
   }
 
   private func head(_ listing: MarketListing, bundle: BundleRef?) -> some View {
+    let locale = WorkflowLocale.code
+    let title = listing.shownName(locale: locale)
     let official = listing.official == true
     var by: [Text] = [Text(verbatim: "@\(listing.handle)")]
     if listing.mine && !preview { by.append(Text("you")) }
     by.append(official ? Text("Kettu official") : Text("Community"))
     let about = listing.about?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedIcon =
+      listing.resolvedIcon
+      ?? model.kettuPlugins.plugin(ofListing: listing.id)?.contents.icon
+      ?? model.communityPages.values.lazy.flatMap(\.items).first(where: { $0.id == listing.id })?.icon
     return Section {
       MarketHeadCard(
-        art: .community(kind: listing.kind, slug: listing.slug), title: listing.name,
+        art: .community(kind: listing.kind, slug: listing.slug, name: title, icon: resolvedIcon), title: title,
         kind: listing.kind == "workflow"
           ? nil
           : bundle != nil
             ? MarketKind(text: String(localized: "MCP bundle"), icon: .package) : MarketKind.page(kind: listing.kind),
-        line: about?.isEmpty == false ? about : listing.description
+        line: about?.isEmpty == false ? about : listing.shownDescription(locale: locale)
       ) {
         if listing.kind == "workflow" {
           MarketByLine(parts: [Text("Workflow")] + by, markAt: official ? 1 : nil)
@@ -818,13 +837,10 @@ struct CommunityItemPage: View {
     }
   }
 
-  /// A plugin listing's sections: a held update, what it holds and what its script may do. Before
-  /// it is here they come from what its publisher's check listed; once it is, from the package.
+  /// 已安装云端插件直接复用 `PluginHomeSections` 单一家园；未安装时预览清单项与权限说明。
   @ViewBuilder private func pluginBody(_ listing: MarketListing) -> some View {
     if let plugin = model.kettuPlugins.plugin(ofListing: listing.id), !preview {
-      PluginHeldBanner(plugin: plugin, sheet: $sheet)
-      PluginItemsSection(rows: PluginItemRow.rows(of: plugin.contents))
-      PluginRunsSection(contents: plugin.contents)
+      PluginHomeSections(model: model, plugin: plugin, sheet: $sheet, uninstalling: $uninstalling)
     } else {
       PluginItemsSection(rows: PluginItemRow.rows(adds: listing.adds))
       PluginListedRuns(script: (listing.adds ?? []).contains { $0.label == "script" })
@@ -911,8 +927,15 @@ struct CommunityWorkflowBar: View {
           .buttonStyle(.secondary(.regular))
         }
       } else {
-        MarketBarAction(title: Text("Add"), busy: busy) {
-          Task { await model.addCommunityWorkflow(listing.id, name: listing.name) }
+        MarketBarAction(title: Text("Install & approve"), busy: busy) {
+          Task { await model.addCommunityWorkflow(listing.id, name: listing.name, approve: true) }
+        }
+        MarketBarMore {
+          Button {
+            Task { await model.addCommunityWorkflow(listing.id, name: listing.name, approve: false) }
+          } label: {
+            Label("Add without approving", image: .download)
+          }
         }
       }
     }
@@ -941,7 +964,7 @@ struct CommunitySkillSheet: View {
       MarketSheetHead(title: String(localized: "Install \(pick.name)"))
       MarketSheetCard {
         HStack(spacing: 12) {
-          MarketTile(art: .community(kind: pick.kind, slug: ""))
+          MarketTile(art: .community(kind: pick.kind, slug: "", name: pick.name))
           VStack(alignment: .leading, spacing: 1) {
             Text(verbatim: pick.name).fontWeight(.medium)
             Text(
@@ -1047,7 +1070,9 @@ struct BundleSheet: View {
         Section {
           MarketRow(
             tile: MarketTile(
-              art: listing.map { .community(kind: $0.kind, slug: $0.slug) } ?? .glyph(MarketTileArt.server),
+              art: listing.map {
+                .community(kind: $0.kind, slug: $0.slug, name: $0.name, icon: $0.resolvedIcon)
+              } ?? .glyph(MarketTileArt.server),
               size: .list),
             title: plan.name, tight: true
           ) {
@@ -1113,7 +1138,7 @@ struct BundleSheet: View {
         }
         ToolbarItem(placement: .confirmationAction) {
           if busy {
-            ProgressView()
+            DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
           } else {
             Button(action: commit) {
               Group { if kept == nil { Text("Install") } else { Text("Update") } }

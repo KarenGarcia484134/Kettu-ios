@@ -24,6 +24,9 @@ struct AgentPage: View {
   @State private var choosingMode = false
   @State private var renaming = false
   @State private var readAt: Date?
+  // 邮箱复制提示状态与触发计数，连续点击时自动刷新停留时间
+  @State private var showCopyToast = false
+  @State private var copyToastTick = 0
 
   private var agent: AgentStatus? { host.agents.first { $0.id == agentId } }
   private var admin: HostAdminModel { host.admin }
@@ -99,7 +102,8 @@ struct AgentPage: View {
       Section {
         PageHero(
           title: Text(verbatim: agent.name), tags: agent.tags.map { Text($0) },
-          line: agent.isDefault == true
+          // 默认智能体保持原名时仅展示主机名；用户改名后补充原 Harness 名称便于区分。
+          line: agent.isDefault == true && agent.name == (agent.harnessName ?? agent.name)
             ? Text(verbatim: host.displayName)
             : Text("on \(agent.harnessName ?? agent.name) · \(host.displayName)"),
           dim: agent.isOff, dot: host.agentColor(agent)
@@ -151,6 +155,20 @@ struct AgentPage: View {
         }
       }
     }
+    .overlay(alignment: .bottom) {
+      if showCopyToast {
+        ToastPill(icon: .check, text: Text("Copied"))
+          .padding(.bottom, 24)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+          .task(id: copyToastTick) {
+            AccessibilityNotification.Announcement(String(localized: "Copied")).post()
+            try? await Task.sleep(for: .seconds(1.8))
+            guard !Task.isCancelled else { return }
+            withAnimation(.snappy) { showCopyToast = false }
+          }
+      }
+    }
+    .animation(.snappy, value: showCopyToast)
   }
 
   // MARK: Install
@@ -168,8 +186,11 @@ struct AgentPage: View {
       if let method = loginMethod(agent) {
         LabeledContent("Login method") { Text(verbatim: method) }
       }
-      if let email = agent.account?.email {
-        LabeledContent("Email") { Text(verbatim: email).lineLimit(1).truncationMode(.middle) }
+      if let email = agent.account?.email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
+        CopyableEmailRow(email: email) {
+          copyToastTick += 1
+          withAnimation(.snappy) { showCopyToast = true }
+        }
       }
       if let plan = agent.account?.plan {
         LabeledContent {
@@ -900,5 +921,52 @@ private struct StartModeSheet: View {
     if lower.contains("accept") || lower.contains("edit") { return .fileEdit }
     if lower.contains("auto") { return .auto }
     return .shield
+  }
+}
+
+/// 账号邮箱行：点击整行复制到剪贴板，并切换行尾对勾图标与触觉反馈。
+private struct CopyableEmailRow: View {
+  let email: String
+  let onCopied: () -> Void
+  @State private var copied = false
+  @State private var copyTick = 0
+  @State private var resetTask: Task<Void, Never>?
+
+  var body: some View {
+    Button(action: copy) {
+      LabeledContent {
+        HStack(spacing: 6) {
+          Text(verbatim: email)
+            .lineLimit(1)
+            .truncationMode(.middle)
+          Image(icon: copied ? .check : .copy)
+            .font(Typography.icon(14))
+            .foregroundStyle(copied ? Palette.ok : Palette.faint)
+        }
+      } label: {
+        Text("Email").foregroundStyle(Palette.ink)
+      }
+      .contentShape(Rectangle())
+    }
+    .foregroundStyle(Palette.ink)
+    .sensoryFeedback(.success, trigger: copyTick)
+    .accessibilityHint(Text("Copy"))
+    .onDisappear {
+      resetTask?.cancel()
+      resetTask = nil
+    }
+  }
+
+  private func copy() {
+    UIPasteboard.general.string = email
+    copyTick += 1
+    withAnimation(.snappy(duration: 0.2)) { copied = true }
+    resetTask?.cancel()
+    resetTask = Task {
+      try? await Task.sleep(for: .seconds(1.5))
+      guard !Task.isCancelled else { return }
+      withAnimation(.snappy(duration: 0.2)) { copied = false }
+    }
+    onCopied()
   }
 }

@@ -33,6 +33,11 @@ struct ArtifactsView: View {
   @State private var openSession: SessionRef?
   @State private var renaming: ArtifactRef?
   @State private var newTitle = ""
+  /// 批量多选删除状态（对齐归档会话的原生多选交互）。
+  @State private var selecting = false
+  @State private var selectedIds: Set<String> = []
+  @State private var confirmingBatchDelete = false
+  @State private var deletingBatch = false
   /// The filter's or the order's menu, open under its button.
   @State private var toolMenu: ToolMenu?
   /// 记录工具栏底边坐标的非观察引用盒，避免列表滚动时每帧写入 SwiftUI 状态。
@@ -172,6 +177,9 @@ struct ArtifactsView: View {
   var body: some View {
     let recency = recency
     let items = items(recency)
+    let selectableItems = items.filter { !$0.copy }
+    let activeSelected = activeSelectedItems(in: selectableItems)
+    let allVisibleSelected = !selectableItems.isEmpty && activeSelected.count == selectableItems.count
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 0) {
         if scope == nil {
@@ -193,7 +201,7 @@ struct ArtifactsView: View {
               grid(items, recency, hostNames: hosts.count > 1).padding(.top, 14)
             }
             notes(empty: items.isEmpty)
-            if !connected.isEmpty { libraryDeletedLink }
+            if !connected.isEmpty && !selecting { libraryDeletedLink }
           }
         } else {
           if !items.isEmpty {
@@ -206,10 +214,10 @@ struct ArtifactsView: View {
           // The project's newest first, whatever order the tab keeps.
           grid(items.sorted { $0.artifact.updatedAt > $1.artifact.updatedAt }, [:], hostNames: false)
           notes(empty: items.isEmpty)
-          if deletedCount > 0 { libraryDeletedLink }
+          if deletedCount > 0 && !selecting { libraryDeletedLink }
         }
       }
-      .padding(.bottom, 28)
+      .padding(.bottom, selecting ? 96 : 28)
     }
     .scrollDismissesKeyboard(.immediately)
     .coordinateSpace(.named(Self.space))
@@ -244,7 +252,23 @@ struct ArtifactsView: View {
         .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
       }
     }
-    .modifier(ArtifactsChrome(host: scopeHost, projectPath: scopePath, searchable: !nothingAnywhere) { toggleSearch() })
+    .modifier(
+      ArtifactsChrome(
+        host: scopeHost,
+        projectPath: scopePath,
+        searchable: !nothingAnywhere,
+        canSelect: !selectableItems.isEmpty,
+        selecting: selecting,
+        selectedCount: activeSelected.count,
+        allSelected: allVisibleSelected,
+        deleting: deletingBatch,
+        search: { toggleSearch() },
+        enterSelection: { enterSelection() },
+        exitSelection: { exitSelection() },
+        toggleSelectAll: { toggleSelectAll(in: selectableItems) },
+        requestDelete: { confirmingBatchDelete = true }
+      )
+    )
     .navigationDestination(item: $opened) { ref in
       if let host = app.host(ref.hostId) { ArtifactViewer(host: host, id: ref.id) }
     }
@@ -257,14 +281,34 @@ struct ArtifactsView: View {
     .onChange(of: opened) { _, next in if next != nil { toolMenu = nil } }
     .onChange(of: showDeleted) { _, shown in if shown { toolMenu = nil } }
     .onChange(of: openSession) { _, next in if next != nil { toolMenu = nil } }
-    .onChange(of: app.hostFilter) { toolMenu = nil }
-    .onChange(of: app.section) { toolMenu = nil }
-    .onChange(of: app.computerMenu.open) { _, open in if open { toolMenu = nil } }
-    .onDisappear { toolMenu = nil }
+    .onChange(of: app.hostFilter) {
+      toolMenu = nil
+      if selecting { exitSelection() }
+    }
+    .onChange(of: app.section) {
+      toolMenu = nil
+      if selecting { exitSelection() }
+    }
+    .onChange(of: selectableItems.isEmpty) { _, isEmpty in
+      if isEmpty && selecting { exitSelection() }
+    }
+    .onDisappear {
+      toolMenu = nil
+      if selecting { exitSelection() }
+    }
     .task(id: connected.map(\.id)) { await model.follow(connected) }
     .onChange(of: offline.map(\.id), initial: true) { model.readCopies(offline) }
     .textAlert("Rename artifact", isPresented: renamingShown, text: newTitle, placeholder: "Title", confirm: "Rename") {
       rename($0)
+    }
+    .alert(
+      Text("Delete ^[\(activeSelected.count) artifact](inflect: true)?"),
+      isPresented: $confirmingBatchDelete
+    ) {
+      Button("Delete", role: .destructive) { deleteSelected(activeSelected) }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("They move to Recently Deleted and stay there for 30 days before being removed for good.")
     }
     .alert(
       "Something went wrong",
@@ -433,12 +477,16 @@ struct ArtifactsView: View {
       .accessibilityAddTraits(.isHeader)
       .padding(.vertical, 1.25)
       Spacer(minLength: 0)
-      HStack(spacing: 5) {
-        HostIcon(group.host.info, size: 12, relativeTo: .footnote)
-        Text(verbatim: group.host.displayName).lineLimit(1)
+      if selecting {
+        groupSelectButton(for: group)
+      } else {
+        HStack(spacing: 5) {
+          HostIcon(group.host.info, size: 12, relativeTo: .footnote)
+          Text(verbatim: group.host.displayName).lineLimit(1)
+        }
+        .font(.footnote)
+        .foregroundStyle(.tertiary)
       }
-      .font(.footnote)
-      .foregroundStyle(.tertiary)
     }
     .font(Typography.section)
     .foregroundStyle(Palette.ink3)
@@ -567,22 +615,35 @@ struct ArtifactsView: View {
       spacing: 10
     ) {
       ForEach(items) { item in
-        Button {
-          ArtifactOpens.opened(item.host.id, item.artifact.id)
-          opened = ArtifactRef(hostId: item.host.id, id: item.artifact.id)
+        let isSelected = selecting && !item.copy && selectedIds.contains(item.id)
+        let cardButton = Button {
+          if selecting {
+            toggleSelection(item.id)
+          } else {
+            ArtifactOpens.opened(item.host.id, item.artifact.id)
+            opened = ArtifactRef(hostId: item.host.id, id: item.artifact.id)
+          }
         } label: {
           ArtifactCard(
             host: item.host, artifact: item.artifact,
             access: item.copy ? nil : model.access(item.host.id, item.artifact.id),
             // The time the order goes by: when it was opened here or written, or when it was written.
             time: sort == .updated ? nil : recency[item.id], hostName: hostNames ? item.host.displayName : nil,
-            tag: scope != nil && item.artifact.sessionId == sessionId ? "This session" : nil)
+            tag: scope != nil && item.artifact.sessionId == sessionId ? "This session" : nil,
+            selecting: selecting,
+            selected: isSelected,
+            selectable: !item.copy)
         }
         .buttonStyle(ArtifactPressStyle())
-        .disabled(item.copy)
+        .disabled(item.copy || deletingBatch)
         .opacity(item.copy ? 0.5 : 1)
-        .contextMenu {
-          if !item.copy { menu(item.host, item.artifact) }
+
+        if selecting {
+          cardButton
+        } else {
+          cardButton.contextMenu {
+            if !item.copy { menu(item) }
+          }
         }
       }
     }
@@ -609,14 +670,109 @@ struct ArtifactsView: View {
     .padding(.top, 14)
   }
 
-  @ViewBuilder private func menu(_ host: HostModel, _ artifact: ArtifactSummary) -> some View {
+  @ViewBuilder private func menu(_ item: Item) -> some View {
+    let host = item.host
+    let artifact = item.artifact
     ArtifactMenuItems(
       host: host, artifact: artifact, published: model.sharing[host.id]?.page(artifact.id),
       rename: {
         newTitle = artifact.title
         renaming = ArtifactRef(hostId: host.id, id: artifact.id)
       },
-      openSession: { openSession = SessionRef(hostId: host.id, sessionId: $0) })
+      openSession: { openSession = SessionRef(hostId: host.id, sessionId: $0) },
+      select: { enterSelection(preselecting: item.id) })
+  }
+
+  // MARK: - 批量选择与删除逻辑
+
+  private func activeSelectedItems(in selectableItems: [Item]) -> [Item] {
+    guard !selectedIds.isEmpty else { return [] }
+    return selectableItems.filter { selectedIds.contains($0.id) }
+  }
+
+  private func enterSelection(preselecting id: String? = nil) {
+    toolMenu = nil
+    withAnimation(.snappy(duration: 0.2)) {
+      selectedIds = id.map { [$0] } ?? []
+      selecting = true
+    }
+    UISelectionFeedbackGenerator().selectionChanged()
+  }
+
+  private func exitSelection() {
+    withAnimation(.snappy(duration: 0.2)) {
+      selecting = false
+      selectedIds.removeAll()
+    }
+  }
+
+  private func toggleSelection(_ id: String) {
+    withAnimation(.snappy(duration: 0.16)) {
+      if selectedIds.contains(id) {
+        selectedIds.remove(id)
+      } else {
+        selectedIds.insert(id)
+      }
+    }
+    UISelectionFeedbackGenerator().selectionChanged()
+  }
+
+  private func toggleSelectAll(in selectableItems: [Item]) {
+    let allIds = Set(selectableItems.map(\.id))
+    let allChosen = !allIds.isEmpty && allIds.isSubset(of: selectedIds)
+    withAnimation(.snappy(duration: 0.18)) {
+      if allChosen {
+        selectedIds.subtract(allIds)
+      } else {
+        selectedIds.formUnion(allIds)
+      }
+    }
+    UISelectionFeedbackGenerator().selectionChanged()
+  }
+
+  @ViewBuilder private func groupSelectButton(for group: ProjectGroup) -> some View {
+    let ids = Set(group.items.filter { !$0.copy }.map(\.id))
+    if !ids.isEmpty {
+      let allChosen = ids.isSubset(of: selectedIds)
+      Button {
+        withAnimation(.snappy(duration: 0.18)) {
+          if allChosen {
+            selectedIds.subtract(ids)
+          } else {
+            selectedIds.formUnion(ids)
+          }
+        }
+        UISelectionFeedbackGenerator().selectionChanged()
+      } label: {
+        Text(allChosen ? "Deselect group" : "Select group")
+      }
+      .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+      .foregroundStyle(Palette.primaryInk)
+      .buttonStyle(.borderless)
+      .disabled(deletingBatch)
+    }
+  }
+
+  private func deleteSelected(_ items: [Item]) {
+    guard !items.isEmpty, !deletingBatch else { return }
+    let targets = items.map { ($0.host, $0.artifact) }
+    deletingBatch = true
+    Task {
+      let deleted = await model.deleteArtifacts(targets)
+      deletingBatch = false
+      exitSelection()
+      guard !deleted.isEmpty else { return }
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      let message: String =
+        if deleted.count == 1, let only = deleted.first {
+          String(localized: "Moved \u{201C}\(only.artifact.title)\u{201D} to Recently Deleted")
+        } else {
+          String(localized: "Moved ^[\(deleted.count) artifact](inflect: true) to Recently Deleted")
+        }
+      app.toast = Toast(message: message) {
+        model.undeleteArtifacts(deleted)
+      }
+    }
   }
 
   @ViewBuilder private func notes(empty: Bool) -> some View {
@@ -688,40 +844,162 @@ struct ArtifactsView: View {
   }
 }
 
-/// The page's bars: on the tab, the tabs' own top bar, whose search opens the title filter, over
-/// the plain list's ground; on iPad the navigation bar; in a session's panel, the title over the
-/// project.
+/// 产物页导航栏、Tab 顶栏与多选底部液态玻璃操作栏（收口为独立 ViewModifier 保持主视图浅层结构）。
 private struct ArtifactsChrome: ViewModifier {
   let host: HostModel?
   let projectPath: String?
   let searchable: Bool
+  let canSelect: Bool
+  let selecting: Bool
+  let selectedCount: Int
+  let allSelected: Bool
+  let deleting: Bool
   let search: () -> Void
+  let enterSelection: () -> Void
+  let exitSelection: () -> Void
+  let toggleSelectAll: () -> Void
+  let requestDelete: () -> Void
   @Environment(\.inSplitLayout) private var inSplitLayout
 
   func body(content: Content) -> some View {
+    let chromed = applyTopChrome(to: content)
+    chromed
+      .kettuSafeAreaBar(edge: .bottom) {
+        if selecting {
+          ArtifactsSelectionBar(
+            selectedCount: selectedCount,
+            allSelected: allSelected,
+            deleting: deleting,
+            onToggleAll: toggleSelectAll,
+            onDelete: requestDelete
+          )
+        }
+      }
+  }
+
+  @ViewBuilder private func applyTopChrome(to content: Content) -> some View {
     if let host {
-      content.panelPage(Text("Artifacts"), subtitle: projectPath.map(host.projectName))
+      content
+        .panelPage(
+          selecting ? selectionNavTitle : Text("Artifacts"),
+          subtitle: selecting ? nil : projectPath.map(host.projectName)
+        )
+        .navigationBarBackButtonHidden(selecting)
+        .toolbar {
+          selectionToolbarItems(includeSearch: false)
+        }
     } else if inSplitLayout {
       content
         .listGround()
-        .navigationTitle("Artifacts")
+        .navigationTitle(selecting ? selectionNavTitle : Text("Artifacts"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-          AccountToolbarItem()
-          if searchable {
-            ToolbarItem(placement: .topBarTrailing) {
-              Button(action: search) {
-                Image(icon: .search)
-              }
-              .accessibilityLabel("Search")
-            }
-          }
+          if !selecting { AccountToolbarItem() }
+          selectionToolbarItems(includeSearch: searchable)
         }
     } else {
       content
         .listGround()
-        .tabTopBar(search: searchable ? .own(search) : .hidden)
+        .toolbarVisibility(selecting ? .hidden : .visible, for: .tabBar)
+        .tabTopBar(search: selecting ? .hidden : (searchable ? .own(search) : .hidden)) {
+          if selecting {
+            GlassButton(prominent: true, action: exitSelection) {
+              Text("Done")
+                .font(Typography.scaled(15, .semibold, relativeTo: .callout))
+                .padding(.horizontal, 12)
+            }
+            .disabled(deleting)
+          } else if canSelect {
+            GlassButton(.checkCircle, label: "Select", action: enterSelection)
+          }
+        }
     }
+  }
+
+  private var selectionNavTitle: Text {
+    selectedCount > 0 ? Text("\(selectedCount) selected") : Text("Select artifacts")
+  }
+
+  @ToolbarContentBuilder
+  private func selectionToolbarItems(includeSearch: Bool) -> some ToolbarContent {
+    if selecting {
+      ToolbarItem(placement: .topBarLeading) {
+        Button(allSelected ? "Deselect all" : "Select all", action: toggleSelectAll)
+          .disabled(deleting)
+      }
+      ToolbarItem(placement: .topBarTrailing) {
+        Button("Done", action: exitSelection)
+          .fontWeight(.semibold)
+          .disabled(deleting)
+      }
+    } else {
+      if canSelect {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("Select", action: enterSelection)
+        }
+      }
+      if includeSearch {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button(action: search) {
+            Image(icon: .search)
+          }
+          .accessibilityLabel("Search")
+        }
+      }
+    }
+  }
+}
+
+/// 产物批量删除底部液态玻璃操作栏（对齐 `ArchivedSessionsView` 的悬浮玻璃胶囊规范）。
+private struct ArtifactsSelectionBar: View {
+  let selectedCount: Int
+  let allSelected: Bool
+  let deleting: Bool
+  let onToggleAll: () -> Void
+  let onDelete: () -> Void
+
+  var body: some View {
+    HStack(spacing: 8) {
+      Group {
+        if selectedCount > 0 {
+          Text("\(selectedCount) selected")
+            .foregroundStyle(Palette.ink)
+            .monospacedDigit()
+        } else {
+          Text("Select artifacts")
+            .foregroundStyle(Palette.ink3)
+        }
+      }
+      .font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
+      .lineLimit(1)
+      .frame(maxWidth: .infinity, alignment: .leading)
+
+      Button(action: onToggleAll) {
+        Text(allSelected ? "Deselect all" : "Select all")
+      }
+      .buttonStyle(.secondary(.regular, pill: true))
+      .disabled(deleting)
+
+      Button(action: onDelete) {
+        HStack(spacing: 5) {
+          if deleting {
+            DotMatrix(phase: .chase, size: 13, tint: .white)
+          } else {
+            Image(icon: .trash)
+          }
+          Text("Delete")
+        }
+      }
+      .buttonStyle(.danger(.regular, pill: true))
+      .disabled(selectedCount == 0 || deleting)
+    }
+    .padding(.leading, 16)
+    .padding(.trailing, 8)
+    .frame(height: 58)
+    .kettuGlass(in: Capsule(), fallback: .surface)
+    .padding(.horizontal, 12)
+    .padding(.top, 8)
+    .padding(.bottom, 6)
   }
 }
 

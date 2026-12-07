@@ -32,7 +32,19 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
   case botDispatch(BotDispatchEntry)
   case botHandoff(BotHandoffEntry)
   case botChange(BotChangeEntry)
+  case botTargetAccess(BotTargetAccessEntry)
+  case botSshAccess(BotSshAccessEntry)
+  case botWorkRequest(BotWorkRequestEntry)
+  case botChannelReply(BotChannelReplyEntry)
+  case botReceipt(BotReceiptEntry)
+  case botNotice(BotNoticeEntry)
+  case botEvent(BotEventEntry)
+  case botDelivery(BotDeliveryEntry)
   case routineChange(RoutineChangeEntry)
+  /// 普通会话的托管 SSH 访问申请、命令执行审批与主机指纹阻断卡片。
+  case sshAccess(SshAccessEntry)
+  case sshExec(SshExecEntry)
+  case sshAlert(SshAlertEntry)
   case genui(GenUiEntry)
   case unsupported(id: String, kind: String)
 
@@ -67,7 +79,18 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case .botDispatch(let e): e.id
     case .botHandoff(let e): e.id
     case .botChange(let e): e.id
+    case .botTargetAccess(let e): e.id
+    case .botSshAccess(let e): e.id
+    case .botWorkRequest(let e): e.id
+    case .botChannelReply(let e): e.id
+    case .botReceipt(let e): e.id
+    case .botNotice(let e): e.id
+    case .botEvent(let e): e.id
+    case .botDelivery(let e): e.id
     case .routineChange(let e): e.id
+    case .sshAccess(let e): e.id
+    case .sshExec(let e): e.id
+    case .sshAlert(let e): e.id
     case .genui(let e): e.id
     case .unsupported(let id, _): id
     }
@@ -109,7 +132,18 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case "bot_dispatch": self = decode(ThreadEntry.botDispatch)
     case "bot_handoff": self = decode(ThreadEntry.botHandoff)
     case "bot_change": self = decode(ThreadEntry.botChange)
+    case "bot_target_access": self = decode(ThreadEntry.botTargetAccess)
+    case "bot_ssh_access": self = decode(ThreadEntry.botSshAccess)
+    case "bot_work_request": self = decode(ThreadEntry.botWorkRequest)
+    case "bot_channel_reply": self = decode(ThreadEntry.botChannelReply)
+    case "bot_receipt": self = decode(ThreadEntry.botReceipt)
+    case "bot_notice": self = decode(ThreadEntry.botNotice)
+    case "bot_event": self = decode(ThreadEntry.botEvent)
+    case "bot_delivery": self = decode(ThreadEntry.botDelivery)
     case "routine_change": self = decode(ThreadEntry.routineChange)
+    case "ssh_access": self = decode(ThreadEntry.sshAccess)
+    case "ssh_exec": self = decode(ThreadEntry.sshExec)
+    case "ssh_alert": self = decode(ThreadEntry.sshAlert)
     case "genui": self = decode(ThreadEntry.genui)
     // A session the agent started draws as one of its sub-sessions does.
     case "session_started": self = decode(ThreadEntry.subagent)

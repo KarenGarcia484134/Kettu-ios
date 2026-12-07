@@ -43,7 +43,8 @@ enum LiveActivityPicker {
         $0.archivedAt == nil && $0.prepared == nil && !muted.contains($0.id)
       }
       if choices.permission {
-        totalWaiting += visible.reduce(0) { $0 + $1.permissionCount }
+        // bot_work 工作会话只读不可直接审批，已升级的请求由 bot_main 计入，避免重复计数与非法快捷审批。
+        totalWaiting += visible.filter { $0.origin != .botWork }.reduce(0) { $0 + $1.permissionCount }
       }
       if includeProgress {
         totalRunning += visible.count { $0.status.isRunning }
@@ -115,7 +116,8 @@ enum LiveActivityPicker {
 
     // P1: waiting permission / question requests (highest priority)
     if choices.permission {
-      let waiting = visible.filter { $0.permissionCount > 0 }
+      // 排除只读 bot_work 子会话，仅对可直接审批的会话（含 bot_main 上报卡片）展示灵动岛快捷审批。
+      let waiting = visible.filter { $0.permissionCount > 0 && $0.origin != .botWork }
       if let picked = LiveActivitySessionPicker.pickByTimestamp(
         waiting, focusedSessionId: focusedSessionId, id: \.id, timestamp: \.updatedAt)
       {

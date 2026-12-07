@@ -85,6 +85,80 @@ public struct McpSpec: Hashable, Sendable, Codable {
         description: value["description"]?.stringValue, prefix: value["prefix"]?.stringValue)
     }
   }
+
+  /// 同源 MCP 服务指纹，用于在 Discover 与已安装库之间按目标地址或启动命令去重识别。
+  public var fingerprint: String? {
+    McpFingerprint.of(self)
+  }
+}
+
+/// MCP 同源端点指纹计算工具，与宿主侧 `src/shared/mcp-fingerprint.ts` 规则保持一致。
+public enum McpFingerprint {
+  /// 根据远程 URL 计算标准化指纹。
+  public static func remote(url raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalized = normalizeRemoteURL(trimmed) ?? trimmed
+    return encode(["remote", normalized])
+  }
+
+  /// 根据本地 stdio 命令与参数计算标准化指纹。
+  public static func stdio(command: String, args: [String]) -> String {
+    let npxPackage = #/^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@[^/\\\s]+)?$/#.ignoresCase()
+    if command == "npx", args.count >= 2, args[0] == "-y" || args[0] == "--yes",
+      let match = args[1].wholeMatch(of: npxPackage)
+    {
+      let pkg = String(match.output.1)
+      return encode(["npx", pkg] + Array(args.dropFirst(2)))
+    }
+    return encode(["stdio", command] + args)
+  }
+
+  /// 从 `McpSpec` 抽取端点信息并计算指纹；缺少必要字段时返回 `nil`。
+  public static func of(_ spec: McpSpec) -> String? {
+    let kind = spec.json["type"]?.stringValue
+    if kind == "http" || kind == "sse" {
+      guard let url = spec.json["url"]?.stringValue,
+        !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { return nil }
+      return remote(url: url)
+    }
+    guard let command = spec.json["command"]?.stringValue, !command.isEmpty else { return nil }
+    let args: [String]
+    if case .array(let items)? = spec.json["args"] {
+      args = items.compactMap(\.stringValue)
+    } else {
+      args = []
+    }
+    return stdio(command: command, args: args)
+  }
+
+  private static func normalizeRemoteURL(_ raw: String) -> String? {
+    guard var components = URLComponents(string: raw),
+      let scheme = components.scheme?.lowercased(), !scheme.isEmpty,
+      let host = components.host?.lowercased(), !host.isEmpty
+    else { return nil }
+    components.scheme = scheme
+    components.host = host
+    components.fragment = nil
+    if (scheme == "https" && components.port == 443) || (scheme == "http" && components.port == 80) {
+      components.port = nil
+    }
+    var path = components.percentEncodedPath
+    if path.hasSuffix("/") {
+      path.removeLast()
+    }
+    components.percentEncodedPath = path
+    return components.string
+  }
+
+  private static func encode(_ parts: [String]) -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.withoutEscapingSlashes]
+    guard let data = try? encoder.encode(parts), let text = String(data: data, encoding: .utf8) else {
+      return parts.joined(separator: "\u{0}")
+    }
+    return text
+  }
 }
 
 /// Where a server Kettu keeps stands with its sign-in.
@@ -258,6 +332,45 @@ public struct CatalogServer: Hashable, Sendable, Codable, Identifiable {
   /// A mark the app ships for this server.
   public var brand: String?
   public var spec: McpSpec
+  /// 目录扩展元数据（兼容旧宿主缺失返回）。
+  public var category: String?
+  public var tags: [String]?
+  public var locales: MarketLocales?
+  public var runtimeTier: String?
+
+  private enum Keys: String, CodingKey {
+    case id, title, publisher, official, description, version, updated, repository, website, brand, spec
+    case category, tags, locales, runtimeTier
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: Keys.self)
+    id = try c.decode(String.self, forKey: .id)
+    title = try c.decode(String.self, forKey: .title)
+    publisher = try c.decode(String.self, forKey: .publisher)
+    official = try c.decode(Bool.self, forKey: .official)
+    description = try c.decode(String.self, forKey: .description)
+    version = try c.decode(String.self, forKey: .version)
+    updated = try c.decodeIfPresent(String.self, forKey: .updated)
+    repository = try c.decodeIfPresent(String.self, forKey: .repository)
+    website = try c.decodeIfPresent(String.self, forKey: .website)
+    brand = try c.decodeIfPresent(String.self, forKey: .brand)
+    spec = try c.decode(McpSpec.self, forKey: .spec)
+    category = try c.decodeIfPresent(String.self, forKey: .category)
+    tags = try c.decodeIfPresent([String].self, forKey: .tags)
+    locales = try? c.decodeIfPresent(MarketLocales.self, forKey: .locales)
+    runtimeTier = MarketIconDecoder.decodeRuntimeTier(from: c, forKey: .runtimeTier)
+  }
+
+  /// 按当前语言偏好返回展示标题。
+  public func shownTitle(locale: String = Locale.preferredLanguages.first ?? "en") -> String {
+    locales?.localizedName(locale: locale) ?? title
+  }
+
+  /// 按当前语言偏好返回展示简介。
+  public func shownDescription(locale: String = Locale.preferredLanguages.first ?? "en") -> String {
+    locales?.localizedDescription(locale: locale) ?? description
+  }
 }
 
 public struct CatalogSection: Hashable, Sendable, Codable, Identifiable {
@@ -317,6 +430,53 @@ public struct CatalogSkill: Hashable, Sendable, Codable, Identifiable {
   public var repository: String
   public var path: String
   public var version: String?
+  /// 信任级别与扩展元数据（兼容旧宿主缺失返回）。
+  public var trust: String?
+  public var license: String?
+  public var allowedTools: [String]?
+  public var category: String?
+  public var tags: [String]?
+  public var locales: MarketLocales?
+  public var runtimeTier: String?
+
+  private enum Keys: String, CodingKey {
+    case id, name, description, publisher, official, repository, path, version
+    case trust, license, allowedTools, category, tags, locales, runtimeTier
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: Keys.self)
+    id = try c.decode(String.self, forKey: .id)
+    name = try c.decode(String.self, forKey: .name)
+    description = try c.decode(String.self, forKey: .description)
+    publisher = try c.decode(String.self, forKey: .publisher)
+    official = try c.decode(Bool.self, forKey: .official)
+    repository = try c.decode(String.self, forKey: .repository)
+    path = try c.decode(String.self, forKey: .path)
+    version = try c.decodeIfPresent(String.self, forKey: .version)
+    trust = try c.decodeIfPresent(String.self, forKey: .trust)
+    license = try c.decodeIfPresent(String.self, forKey: .license)
+    allowedTools = try c.decodeIfPresent([String].self, forKey: .allowedTools)
+    category = try c.decodeIfPresent(String.self, forKey: .category)
+    tags = try c.decodeIfPresent([String].self, forKey: .tags)
+    locales = try? c.decodeIfPresent(MarketLocales.self, forKey: .locales)
+    runtimeTier = MarketIconDecoder.decodeRuntimeTier(from: c, forKey: .runtimeTier)
+  }
+
+  /// 是否为官方信任来源。
+  public var isOfficial: Bool { official || trust == "official" }
+  /// 是否为已验证来源。
+  public var isVerified: Bool { trust == "verified" }
+
+  /// 按当前语言偏好返回展示名称。
+  public func shownName(locale: String = Locale.preferredLanguages.first ?? "en") -> String {
+    locales?.localizedName(locale: locale) ?? name
+  }
+
+  /// 按当前语言偏好返回展示简介。
+  public func shownDescription(locale: String = Locale.preferredLanguages.first ?? "en") -> String {
+    locales?.localizedDescription(locale: locale) ?? description
+  }
 }
 
 /// A skill an agent keeps itself, read only.
@@ -357,12 +517,22 @@ public struct MarketSkills: Hashable, Sendable, Codable {
   public var error: String?
   /// Kettu's own skills, handed with its server; nil from a host older than them.
   public var builtIn: [BuiltInSkill]?
+  /// 目录是否来自过期缓存。
+  public var stale: Bool?
+  /// Skills 目录关联的仓库状态。
+  public var repositories: [SkillRepository]?
 }
 
 /// One of Kettu's own skills, `kettu-*`.
-public struct BuiltInSkill: Hashable, Sendable, Codable {
+public struct BuiltInSkill: Hashable, Sendable, Codable, Identifiable {
+  public var id: String { name }
   public var name: String
   public var description: String
+  /// 宿主若返回显式启停状态则直接读取，否则结合 `MarketSettings.disabledBuiltinSkills` 判定。
+  public var enabled: Bool?
+  public var on: Bool?
+
+  public var isEnabled: Bool { enabled ?? on ?? true }
 }
 
 /// Where a skill to add comes from.
@@ -413,14 +583,37 @@ public struct McpStatus: Hashable, Sendable, Codable {
   public var places: [Place]
 }
 
-/// What Kettu keeps in the host settings' `marketplace`.
+/// 宿主机设置中保存的 `marketplace` 配置段。
 public struct MarketSettings: Hashable, Sendable, Codable {
   public var mcp: [MarketServer]
   public var skills: [MarketSkill]
+  /// 被用户关闭的 Kettu 内置 Skill 名称列表（与桌面端 `settings-schema.ts` 的 `disabledBuiltinSkills` 保持一致）。
+  public var disabledBuiltinSkills: [String]?
 
-  public init(mcp: [MarketServer] = [], skills: [MarketSkill] = []) {
+  public init(mcp: [MarketServer] = [], skills: [MarketSkill] = [], disabledBuiltinSkills: [String]? = nil) {
     self.mcp = mcp
     self.skills = skills
+    self.disabledBuiltinSkills = disabledBuiltinSkills
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case mcp, skills, disabledBuiltinSkills, builtInSkillsOff
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    mcp = try container.decode([MarketServer].self, forKey: .mcp)
+    skills = try container.decode([MarketSkill].self, forKey: .skills)
+    disabledBuiltinSkills =
+      try container.decodeIfPresent([String].self, forKey: .disabledBuiltinSkills)
+      ?? container.decodeIfPresent([String].self, forKey: .builtInSkillsOff)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(mcp, forKey: .mcp)
+    try container.encode(skills, forKey: .skills)
+    try container.encodeIfPresent(disabledBuiltinSkills, forKey: .disabledBuiltinSkills)
   }
 }
 

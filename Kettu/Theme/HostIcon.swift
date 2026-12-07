@@ -88,19 +88,21 @@ struct HostIcon: View {
 }
 
 extension Image {
-  /// A host's icon as a template image, for menus and labels the system draws.
-  init(host info: HostInfo, size: CGFloat = 20) {
+  /// A host's icon as a template image, for menus and labels the system draws; with `tint`, in
+  /// that one color, for a system menu that would otherwise tint it with the accent.
+  init(host info: HostInfo, size: CGFloat = 20, tint: UIColor? = nil) {
     guard let system = HostSystem(info.system) else {
-      self.init(icon: info.kind.icon)
+      if let tint { self.init(icon: info.kind.icon, tint: tint) } else { self.init(icon: info.kind.icon) }
       return
     }
     let pad = system.padding
     let box = CGRect(x: -pad, y: -pad, width: 24 + 2 * pad, height: 24 + 2 * pad)
     let image = UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { context in
       let path = VectorShape(path: system.path, viewBox: box).path(in: CGRect(x: 0, y: 0, width: size, height: size))
+      if let tint { context.cgContext.setFillColor(tint.cgColor) }
       context.cgContext.addPath(path.cgPath)
       context.cgContext.fillPath(using: .evenOdd)
     }
-    self.init(uiImage: image.withRenderingMode(.alwaysTemplate))
+    self.init(uiImage: image.withRenderingMode(tint == nil ? .alwaysTemplate : .alwaysOriginal))
   }
 }

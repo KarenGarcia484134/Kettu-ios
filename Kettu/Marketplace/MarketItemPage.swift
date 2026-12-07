@@ -26,7 +26,7 @@ struct MarketItemPage: View {
 
   private var keptServer: MarketServer? {
     switch item {
-    case .server(let s): model.keptServer(s.id)
+    case .server(let s): model.keptServer(matching: s)
     case .kept(let k): model.keptServer(k.id) ?? k
     default: nil
     }

@@ -116,6 +116,9 @@ extension PluginPermission {
     case .sessionsContent: Text("Read conversations")
     case .requestsAnswer: Text("Relay answers")
     case .sessionsStart: Text("Start sessions and send messages")
+    case .botsBridge: Text("Bridge bot channels")
+    case .networkCustom: Text("Connect to custom servers")
+    case .kettuConnector: Text("Use Kettu connector")
     case .network: Text("Network")
     case .other: Text(verbatim: raw)
     }
@@ -136,6 +139,12 @@ extension PluginPermission {
         "Pass on your answer to a permission request given somewhere else, such as a chat app. It can allow once or deny, never always allow."
       )
     case .sessionsStart: Text("Start sessions and send messages to them, with agents that work in Auto mode at most.")
+    case .botsBridge:
+      Text("Deliver messages from external chat apps to your Kettu Bots and relay replies back.")
+    case .networkCustom:
+      Text("Connect over https to server addresses you configure in this plugin's settings.")
+    case .kettuConnector:
+      Text("Connect this plugin's bridge service with your Kettu account.")
     case .network:
       subdomains
         ? Text("Connect to any subdomain of \(domain ?? "") over https.")
@@ -145,7 +154,7 @@ extension PluginPermission {
   }
 
   var icon: ImageResource {
-    if kind == .network { return .globe }
+    if kind == .network || kind == .networkCustom { return .globe }
     return risk == .high ? .shield : .info
   }
 }
@@ -274,11 +283,89 @@ struct PluginItemsSection: View {
 // MARK: Its tile
 
 extension MarketTileArt {
-  /// An installed or inspected plugin's tile: its own icon when the package carries a raster one,
-  /// else a puzzle in a hue taken from its name.
-  static func kettuPlugin(name: String, icon: String?) -> MarketTileArt {
+  /// 已安装或待审插件的图标瓷砖：支持 data URL、远程图片 URL、已知品牌与优雅首字母/拼图兜底。
+  static func kettuPlugin(name: String, title: String? = nil, icon: String?) -> MarketTileArt {
     if let image = PluginIcon.image(from: icon) { return .logo(image) }
-    return .tinted(.puzzle, MarketHue.of(name))
+    let hue = MarketHue.of(name)
+    let letter = MarketTileArt.monogram(from: title ?? name)
+    if let icon, MarketRemoteIconStore.isRemoteURL(icon) {
+      return .remote(url: icon, fallbackIcon: .puzzle, hue: hue, monogram: letter)
+    }
+    if let mark = BrandMark.named(name) { return .mark(mark) }
+    return .tinted(.puzzle, hue)
+  }
+}
+
+/// 市场云端图标异步加载与内存缓存中心（支持去重并发下载、容量受限与安全位图校验）。
+@MainActor
+final class MarketRemoteIconStore {
+  static let shared = MarketRemoteIconStore()
+
+  private let cache: NSCache<NSString, UIImage> = {
+    let cache = NSCache<NSString, UIImage>()
+    cache.countLimit = 128
+    cache.totalCostLimit = 16 * 1024 * 1024
+    return cache
+  }()
+  private var inFlight: [String: Task<UIImage?, Never>] = [:]
+  private var failed: Set<String> = []
+  private let session: URLSession = {
+    let config = URLSessionConfiguration.default
+    config.requestCachePolicy = .returnCacheDataElseLoad
+    config.timeoutIntervalForRequest = 10
+    config.timeoutIntervalForResource = 15
+    config.urlCache = URLCache(memoryCapacity: 8 * 1024 * 1024, diskCapacity: 32 * 1024 * 1024)
+    return URLSession(configuration: config)
+  }()
+
+  private init() {}
+
+  /// 判断地址是否为合法的远程图标 URL（仅允许 http/https，并排除 .svg 文本矢量）。
+  nonisolated static func isRemoteURL(_ raw: String) -> Bool {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
+      scheme == "https" || scheme == "http", url.host != nil
+    else { return false }
+    return !url.pathExtension.lowercased().hasPrefix("svg")
+  }
+
+  /// 同步读取内存缓存中的已解码位图，命中后可直接无闪烁绘制。
+  func cached(for urlString: String) -> UIImage? {
+    cache.object(forKey: urlString as NSString)
+  }
+
+  /// 异步拉取并解码远程图标；同一地址的并发请求自动合并，失败地址记录防抖。
+  func load(_ urlString: String) async -> UIImage? {
+    let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let hit = cache.object(forKey: trimmed as NSString) { return hit }
+    if failed.contains(trimmed) { return nil }
+    guard Self.isRemoteURL(trimmed), let url = URL(string: trimmed) else { return nil }
+
+    if let running = inFlight[trimmed] {
+      return await running.value
+    }
+
+    let urlSession = session
+    let task = Task<UIImage?, Never> {
+      var request = URLRequest(url: url)
+      request.setValue("image/png,image/webp,image/jpeg,image/*;q=0.8", forHTTPHeaderField: "Accept")
+      guard let (data, response) = try? await urlSession.data(for: request) else { return nil }
+      if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
+      if let mime = response.mimeType?.lowercased(), mime.contains("svg") || mime.hasPrefix("text/") { return nil }
+      guard !data.isEmpty, data.count <= 2 * 1024 * 1024 else { return nil }
+      return UIImage(data: data)
+    }
+    inFlight[trimmed] = task
+    let image = await task.value
+    inFlight[trimmed] = nil
+
+    if let image {
+      let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+      cache.setObject(image, forKey: trimmed as NSString, cost: max(1, cost))
+    } else {
+      failed.insert(trimmed)
+    }
+    return image
   }
 }
 

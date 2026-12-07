@@ -28,6 +28,7 @@ struct BotSourceBadge: View {
     switch kind {
     case .channel: return String(localized: "Channel")
     case .routine: return String(localized: "RT")
+    case .webhook: return String(localized: "Hook")
     case .handoff: return String(localized: "Handoff")
     case .mention: return String(localized: "Mention")
     case .main: return String(localized: "Chat")
@@ -37,7 +38,7 @@ struct BotSourceBadge: View {
 
   private func resolvedStyle(for text: String) -> (ink: Color, tint: Color) {
     switch kind {
-    case .routine:
+    case .routine, .webhook:
       return (Palette.warning, Palette.warningTint)
     case .channel, .other:
       return BotChannelTone.style(for: text)
@@ -217,6 +218,7 @@ struct BotRequestStatusPill: View {
   private var label: LocalizedStringKey {
     switch status {
     case .waitingUser: "Needs approval"
+    case .approvalTimeout: "Timed out"
     case .running: "Running"
     case .received, .queued: "Queued"
     case .waitingHost: "Waiting host"
@@ -230,7 +232,7 @@ struct BotRequestStatusPill: View {
 
   private var tone: Tone {
     switch status {
-    case .waitingUser: .fox
+    case .waitingUser, .approvalTimeout: .fox
     case .running, .received, .queued: .blue
     case .waitingHost: .warn
     case .delivered: .ok
@@ -298,7 +300,7 @@ struct BotStarterTemplate: Identifiable, Hashable {
       description: String(localized: "Dispatches features, bug fixes & release tasks"),
       avatar: .preset(preset: .architect, palette: .fox),
       scope: PermissionScope(level: .commands, web: true),
-      limits: BotLimits(maxConcurrent: 4, maxDaily: 50, timeLimitMinutes: 60, maxUnattendedRounds: 10),
+      limits: .standard,
       roleMarkdown: """
         # Dev Manager
         - Break incoming requests into focused project sessions and report concise progress.
@@ -313,7 +315,7 @@ struct BotStarterTemplate: Identifiable, Hashable {
       description: String(localized: "Reviews diffs for security, races & edge cases"),
       avatar: .preset(preset: .owl, palette: .indigo),
       scope: PermissionScope(level: .read, web: false),
-      limits: BotLimits(maxConcurrent: 3, maxDaily: 50, timeLimitMinutes: 60, maxUnattendedRounds: 10),
+      limits: .standard,
       roleMarkdown: """
         # PR Reviewer
         - Inspect pull requests strictly in read-only mode.
@@ -328,7 +330,7 @@ struct BotStarterTemplate: Identifiable, Hashable {
       description: String(localized: "Monitors failed builds & prepares minimal fixes"),
       avatar: .preset(preset: .sentinel, palette: .amber),
       scope: PermissionScope(level: .edit, web: true),
-      limits: BotLimits(maxConcurrent: 2, maxDaily: 40, timeLimitMinutes: 30, maxUnattendedRounds: 8),
+      limits: .standard,
       roleMarkdown: """
         # CI On-Call
         - Triage failing builds and flaky tests across managed repositories.
@@ -422,7 +424,7 @@ enum BotDisplay {
     if let name = target.projectName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
       return name
     }
-    let last = (target.projectPath as NSString).lastPathComponent
+    let last = SessionLocationInfo.lastPathComponent(target.projectPath)
     return last.isEmpty ? target.projectPath : last
   }
 

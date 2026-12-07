@@ -66,6 +66,7 @@ struct FindBar: View {
       Image(icon: .search).font(Typography.icon(16)).foregroundStyle(Palette.ink3)
       TextField("Find in session", text: $finder.query)
         .font(.system(size: 15))
+        .frame(minWidth: 0, maxWidth: .infinity)
         .focused($focused)
         .submitLabel(.search)
         .onSubmit { step(1) }
@@ -88,7 +89,6 @@ struct FindBar: View {
     .frame(height: 40)
     .kettuGlass(in: Capsule())
     .padding(.horizontal, 16)
-    .padding(.bottom, 6)
     .onAppear { focused = true }
   }
 

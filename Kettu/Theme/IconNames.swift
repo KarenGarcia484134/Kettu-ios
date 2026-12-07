@@ -13,6 +13,7 @@ extension ImageResource {
     .arrowDown: "arrow-down",
     .arrowLeft: "arrow-left",
     .arrowRight: "arrow-right",
+    .arrowRightToLine: "arrow-right-to-line",
     .arrowUp: "arrow-up",
     .artifacts: "artifacts",
     .at: "at",

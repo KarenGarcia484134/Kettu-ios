@@ -485,4 +485,190 @@ struct KeyboardInsetStateTests {
       ) == 0
     )
   }
+
+  @Test func reconcileLiftsAfterModalDismissEvenDuringStaleHideLock() {
+    var state = KeyboardInsetState()
+    state.windowAttachmentChanged(attached: true)
+
+    // 模拟相册/文件选择器弹出前触发键盘隐藏动画，进入 hide 动画锁定期
+    _ = state.keyboardWillHide(
+      animation: KeyboardInsetAnimation(duration: 0.25, curveRawValue: 7),
+      now: 10.0
+    )
+    #expect(state.bottomInset == 0)
+    #expect(!state.isKeyboardVisible)
+
+    // 选择器关闭后底层输入框立刻恢复聚焦且 guide 已上报真实键盘高度，即使仍在旧 hide 锁期内也必须立即抬起
+    let lifted = state.reconcile(
+      guideInset: 302,
+      hasTextInputFirstResponder: true,
+      isCoveredByModal: false,
+      now: 10.08
+    )
+    #expect(lifted.changed)
+    #expect(lifted.bottomInset == 302)
+    #expect(lifted.isVisible)
+
+    // 若此时并无活跃文本焦点，则仍严格保持 0，防止残留空白
+    _ = state.keyboardWillHide(
+      animation: KeyboardInsetAnimation(duration: 0.25, curveRawValue: 7),
+      now: 20.0
+    )
+    let keptHidden = state.reconcile(
+      guideInset: 302,
+      hasTextInputFirstResponder: false,
+      isCoveredByModal: false,
+      now: 20.08
+    )
+    #expect(!keptHidden.changed)
+    #expect(state.bottomInset == 0)
+    #expect(!state.isKeyboardVisible)
+  }
+
+  @Test func reconcileRecoversInsetWhenModalCoverageDroppedShowNotification() {
+    var state = KeyboardInsetState()
+    state.windowAttachmentChanged(attached: true)
+
+    // 模态选择器遮挡期间到达的键盘通知会被安全归零
+    _ = state.modalCoverageChanged(covered: true)
+    let dropped = state.keyboardWillChange(
+      inset: 302,
+      animation: KeyboardInsetAnimation(duration: 0.25, curveRawValue: 7),
+      isLocal: true,
+      now: 30.0
+    )
+    #expect(!dropped.changed)
+    #expect(state.bottomInset == 0)
+
+    // 模态完全退场后执行兜底对账，必须恢复真实键盘垫高
+    let recovered = state.reconcile(
+      guideInset: 302,
+      hasTextInputFirstResponder: true,
+      isCoveredByModal: false,
+      now: 30.2
+    )
+    #expect(recovered.changed)
+    #expect(recovered.bottomInset == 302)
+    #expect(recovered.isVisible)
+  }
+
+  @Test func phoneToleratesMinorThirdPartyBottomOffsetWhileRejectingDetachedFrames() {
+    let container = KeyboardRect(x: 0, y: 0, width: 393, height: 852)
+    // 模拟 iPhone 上第三方输入法或缩放偏差导致键盘底边略高于窗口底边 24pt
+    let slightlyOffsetKeyboard = KeyboardRect(x: 0, y: 492, width: 393, height: 336)
+
+    // iPhone 模式（不支持浮动键盘）必须正常抬起，避免输入框被埋在输入法下方
+    let phoneInset = KeyboardInsetState.additionalBottomInset(
+      keyboardFrame: slightlyOffsetKeyboard,
+      containerFrame: container,
+      windowHeight: 852,
+      windowBottomSafeArea: 34,
+      allowsFloatingKeyboard: false
+    )
+    #expect(phoneInset == 326)
+
+    // iPad 模式仍将其视为浮动键盘归零
+    let ipadInset = KeyboardInsetState.additionalBottomInset(
+      keyboardFrame: slightlyOffsetKeyboard,
+      containerFrame: container,
+      windowHeight: 852,
+      windowBottomSafeArea: 34,
+      allowsFloatingKeyboard: true
+    )
+    #expect(ipadInset == 0)
+
+    // iPhone 上半空悬浮的异常过渡 guide 依然会被拒绝
+    let detachedMidScreenGuide = KeyboardRect(x: 0, y: 260, width: 393, height: 180)
+    let rejected = KeyboardInsetState.additionalBottomInset(
+      guideFrame: detachedMidScreenGuide,
+      containerFrame: container,
+      windowHeight: 852,
+      windowBottomSafeArea: 34,
+      allowsFloatingKeyboard: false
+    )
+    #expect(rejected == 0)
+  }
+
+  @Test func guideUpdateWithActiveResponderBreaksStaleHideLock() {
+    var state = KeyboardInsetState()
+    state.windowAttachmentChanged(attached: true)
+
+    // 模拟输入法切换内部面板或模态过渡触发的瞬态 hide 动画锁
+    _ = state.keyboardWillHide(
+      animation: KeyboardInsetAnimation(duration: 0.25, curveRawValue: 7),
+      now: 40.0
+    )
+    #expect(state.isNotificationLocked(at: 40.05))
+
+    // 无活跃焦点时仍严格拦截残留 guide，防止收起留白
+    let staleWithoutResponder = state.guideDidUpdate(
+      inset: 302,
+      hasTextInputFirstResponder: false,
+      now: 40.05
+    )
+    #expect(!staleWithoutResponder.changed)
+    #expect(state.bottomInset == 0)
+
+    // 若输入框明确处于编辑态且实时 guide 非零，必须立刻打破旧隐藏锁抬起输入栏
+    let liftedWithResponder = state.guideDidUpdate(
+      inset: 302,
+      hasTextInputFirstResponder: true,
+      now: 40.06
+    )
+    #expect(liftedWithResponder.changed)
+    #expect(liftedWithResponder.bottomInset == 302)
+    #expect(liftedWithResponder.isVisible)
+  }
+
+  @Test func activeResponderAcceptsForeignKeyboardDuringInactiveTransition() {
+    var state = KeyboardInsetState()
+    state.windowAttachmentChanged(attached: true)
+    _ = state.sceneStateChanged(inForeground: true, isActive: false, hasTextInputFirstResponder: true)
+
+    // 无活跃焦点时，非激活态仍拒绝外部键盘
+    let ignored = state.keyboardWillChange(
+      inset: 302,
+      animation: KeyboardInsetAnimation(duration: 0.25, curveRawValue: 7),
+      isLocal: false,
+      now: 50.0,
+      hasTextInputFirstResponder: false
+    )
+    #expect(!ignored.changed)
+    #expect(state.bottomInset == 0)
+
+    // 窗口内有活跃文本焦点时（如跨进程选择器刚关闭或第三方输入法切换），必须正常抬起
+    let lifted = state.keyboardWillChange(
+      inset: 302,
+      animation: KeyboardInsetAnimation(duration: 0.25, curveRawValue: 7),
+      isLocal: false,
+      now: 50.1,
+      hasTextInputFirstResponder: true
+    )
+    #expect(lifted.changed)
+    #expect(lifted.bottomInset == 302)
+    #expect(lifted.isVisible)
+  }
+
+  @Test func computesClosedBottomBarSinkAndKeyboardSpacerCompensation() {
+    // 带 Home 指示条的全面屏 iPhone（34pt 安全区）：收起态温和下沉 16pt，叠加 2pt 托盘底距后距屏底 20pt。
+    #expect(KeyboardInsetState.closedBottomBarSink(effectiveBottomSafeArea: 34) == 16)
+    // 横屏 iPhone（21pt）与 iPad 贴底页（20pt）：分别下沉 3pt 与 2pt。
+    #expect(KeyboardInsetState.closedBottomBarSink(effectiveBottomSafeArea: 21) == 3)
+    #expect(KeyboardInsetState.closedBottomBarSink(effectiveBottomSafeArea: 20) == 2)
+    // 无 Home 指示条设备或未贴底的 iPad 居中弹窗（0pt）：绝不下沉越界。
+    #expect(KeyboardInsetState.closedBottomBarSink(effectiveBottomSafeArea: 0) == 0)
+    #expect(KeyboardInsetState.closedBottomBarSink(effectiveBottomSafeArea: 14) == 0)
+
+    // 键盘收起时占位高度为 0，由外层负底部内边距自然下沉 16pt。
+    #expect(
+      KeyboardInsetState.effectiveSpacerHeight(keyboardInset: 0, isKeyboardVisible: false, bottomSink: 16) == 0
+    )
+    // 键盘弹出或拖拽过程中补回 16pt，保证净高度仍严格等于硬件安全区 + 键盘抬升量。
+    #expect(
+      KeyboardInsetState.effectiveSpacerHeight(keyboardInset: 302, isKeyboardVisible: true, bottomSink: 16) == 318
+    )
+    #expect(
+      KeyboardInsetState.effectiveSpacerHeight(keyboardInset: 10, isKeyboardVisible: true, bottomSink: 16) == 26
+    )
+  }
 }

@@ -44,8 +44,70 @@ enum MarketItem: Hashable, Identifiable {
   }
 }
 
-/// The tabs over the directory, as the desktop's; Published shows only while the computer is
-/// signed in to Kettu.
+/// Marketplace 顶层三空间（与桌面、Android、HarmonyOS 100% 同构）：
+/// Discover（发现目录）/ Installed（已安装管理）/ Published（我发布的）。
+enum MarketSpace: Hashable, CaseIterable {
+  case discover, installed, published
+
+  var name: String {
+    switch self {
+    case .discover: String(localized: "Discover")
+    case .installed: String(localized: "Installed")
+    case .published: String(localized: "Published")
+    }
+  }
+}
+
+/// Discover 空间下的子品类筛选胶囊。
+enum DiscoverFilter: Hashable, CaseIterable {
+  case all, plugins, skills, mcp, workflows
+
+  var name: String {
+    switch self {
+    case .all: String(localized: "All")
+    case .plugins: String(localized: "Plugins")
+    case .skills: String(localized: "Skills")
+    case .mcp: String(localized: "MCP")
+    case .workflows: String(localized: "Workflows")
+    }
+  }
+
+  /// 对应的云端目录 `kind` 参数；`All` 时为 nil。
+  var communityKind: String? {
+    switch self {
+    case .plugins: "agent-plugin"
+    case .skills: "skill"
+    case .mcp: "mcp-server"
+    case .workflows: "workflow"
+    case .all: nil
+    }
+  }
+}
+
+/// Installed 空间下的子品类筛选胶囊。
+enum InstalledFilter: Hashable, CaseIterable {
+  case overview, plugins, mcp, skills, workflows
+
+  var name: String {
+    switch self {
+    case .overview: String(localized: "Overview")
+    case .plugins: String(localized: "Plugins")
+    case .mcp: String(localized: "MCP")
+    case .skills: String(localized: "Skills")
+    case .workflows: String(localized: "Workflows")
+    }
+  }
+}
+
+/// Installed 空间顶栏克制的待办收敛条条目。
+struct InstalledAttention: Identifiable, Hashable {
+  let id: String
+  let filter: InstalledFilter
+  let label: String
+  let count: Int
+}
+
+/// 兼容历史外部深链的初始落点枚举，统一映射至三空间 IA。
 enum MarketTab: Hashable, CaseIterable {
   case all, plugins, skills, mcp, workflows, installed, published
 
@@ -54,10 +116,41 @@ enum MarketTab: Hashable, CaseIterable {
     case .all: String(localized: "All")
     case .plugins: String(localized: "Plugins")
     case .skills: String(localized: "Skills")
-    case .mcp: String(localized: "MCP servers")
+    case .mcp: String(localized: "MCP")
     case .workflows: String(localized: "Workflows")
     case .installed: String(localized: "Installed")
     case .published: String(localized: "Published")
+    }
+  }
+
+  /// 该深链对应的顶层空间（外部 `.mcp` 入口均来自会话/Agent 管理，直落 `Installed › MCP`）。
+  var defaultSpace: MarketSpace {
+    switch self {
+    case .installed, .mcp: .installed
+    case .published: .published
+    case .all, .plugins, .skills, .workflows: .discover
+    }
+  }
+
+  /// 当落点为 Discover 时的子筛选。
+  var defaultDiscoverFilter: DiscoverFilter {
+    switch self {
+    case .plugins: .plugins
+    case .skills: .skills
+    case .workflows: .workflows
+    case .mcp: .mcp
+    default: .all
+    }
+  }
+
+  /// 当落点为 Installed 时的子筛选。
+  var defaultInstalledFilter: InstalledFilter {
+    switch self {
+    case .mcp: .mcp
+    case .plugins: .plugins
+    case .skills: .skills
+    case .workflows: .workflows
+    default: .overview
     }
   }
 
@@ -107,7 +200,47 @@ final class MarketplaceModel {
   /// The latest change, for the page's toast.
   var toast: MarketToast?
   var query = ""
-  var tab = MarketTab.all
+  /// 顶层三空间状态：Discover / Installed / Published。
+  var space: MarketSpace = .discover
+  /// Discover 子品类筛选胶囊。
+  var discoverFilter: DiscoverFilter = .all
+  /// Installed 子品类筛选胶囊。
+  var installedFilter: InstalledFilter = .overview
+  /// Discover 排序方式（popular / recent / official）。
+  var discoverSort: MarketDirectorySort = .popular
+  /// Discover 可选场景分类过滤。
+  var discoverCategory: String?
+  /// Discover 可选发布者过滤（例如 `kettu-labs`）。
+  var discoverPublisher: String?
+
+  /// 兼容历史深链与视图对 `tab` 的读写。
+  var tab: MarketTab {
+    get {
+      switch space {
+      case .installed: installedFilter == .mcp ? .mcp : .installed
+      case .published: .published
+      case .discover:
+        switch discoverFilter {
+        case .all: .all
+        case .plugins: .plugins
+        case .skills: .skills
+        case .mcp: .mcp
+        case .workflows: .workflows
+        }
+      }
+    }
+    set { apply(newValue) }
+  }
+
+  /// 按外部路由落点初始化三空间与子筛选。
+  func apply(_ routeTab: MarketTab) {
+    space = routeTab.defaultSpace
+    if space == .discover {
+      discoverFilter = routeTab.defaultDiscoverFilter
+    } else if space == .installed {
+      installedFilter = routeTab.defaultInstalledFilter
+    }
+  }
 
   // The Kettu Marketplace and Published, read with the computer's own Kettu account.
 
@@ -121,6 +254,8 @@ final class MarketplaceModel {
   var listingFlows: [String: ListingFlow] = [:]
   /// The computer's Kettu account; nil while it is signed out or its services are off.
   var account: MarketAccount?
+  /// 是否已完成一次账号状态检查，避免未登录时在 Published 持续转圈。
+  var accountLoaded = false
   var published: MarketPublished?
   var publishedError: String?
   /// A server added by hand and what its sign-in check found, for the sheet that follows Add.
@@ -211,7 +346,7 @@ final class MarketplaceModel {
   /// Asks the registry once typing rests, for a query of 3 to 100 characters.
   func find() async {
     let text = String(query.trimmingCharacters(in: .whitespaces).prefix(100))
-    guard text.count >= 3, tab == .all || tab == .mcp else {
+    guard text.count >= 3, space == .discover, discoverFilter == .all || discoverFilter == .mcp else {
       search = nil
       return
     }
@@ -237,11 +372,28 @@ final class MarketplaceModel {
     if let flow = connecting, flow.fresh, flow.serverId == id { return nil }
     return kept?.mcp.first { $0.id == id }
   }
+
+  /// 通过 ID 精确匹配或同源端点指纹匹配已安装的 MCP 服务器，确保 Discover 准确识别已装状态。
+  func keptServer(matching server: CatalogServer) -> MarketServer? {
+    if let exact = keptServer(server.id) { return exact }
+    return keptServer(matchingSpec: server.spec)
+  }
+
+  /// 按可选 listingId 与同源端点指纹匹配已安装 MCP 服务器。
+  func keptServer(matchingSpec spec: McpSpec, listingId: String? = nil) -> MarketServer? {
+    if let listingId, let exact = keptServer(CommunityIds.kept(listingId)) { return exact }
+    guard let fp = spec.fingerprint else { return nil }
+    return kept?.mcp.first { candidate in
+      if let flow = connecting, flow.fresh, flow.serverId == candidate.id { return false }
+      return candidate.spec.fingerprint == fp
+    }
+  }
+
   func keptSkill(_ id: String) -> MarketSkill? { kept?.skills.first { $0.id == id } }
 
   func isInstalled(_ item: MarketItem) -> Bool {
     switch item {
-    case .server(let s): keptServer(s.id) != nil
+    case .server(let s): keptServer(matching: s) != nil
     case .kept: true
     case .skill(let s): keptSkill(s.id) != nil
     case .keptSkill: true
@@ -254,12 +406,110 @@ final class MarketplaceModel {
   /// Pi starts with fixed arguments, so Kettu has nowhere to hand it a skills folder.
   static func takesSkills(_ agentId: String) -> Bool { AgentMark.harness(agentId) != "pi" }
 
-  /// The tabs this computer shows: Published only while it is signed in to Kettu.
-  var tabs: [MarketTab] { MarketTab.allCases.filter { $0 != .published || account != nil } }
+  /// 顶层三空间始终保留 Discover / Installed / Published，未登录也不隐藏 Published 入口。
+  var spaces: [MarketSpace] { MarketSpace.allCases }
 
   /// How many things Kettu and the agents keep, as the Installed tab counts them.
   var installedCount: Int {
     (kept?.mcp.count ?? 0) + (kept?.skills.count ?? 0) + kettuPlugins.installed.count
+      + WorkflowLibrary.of(host).entries.count
+  }
+
+  /// 汇总 Installed 空间需要关注的待办项（插件待配置/权限更新/异常、MCP 需登录/工具变更/新发现、Workflow 待审批）。
+  var installedAttention: [InstalledAttention] {
+    var items: [InstalledAttention] = []
+    let needsSetup = kettuPlugins.installed.count { $0.state == .needsSetup }
+    if needsSetup > 0 {
+      items.append(
+        InstalledAttention(
+          id: "plugin-setup", filter: .plugins,
+          label: String(localized: "^[\(needsSetup) plugin](inflect: true) need setup"),
+          count: needsSetup))
+    }
+    let heldPlugins = kettuPlugins.installed.count { $0.held != nil }
+    if heldPlugins > 0 {
+      items.append(
+        InstalledAttention(
+          id: "plugin-held", filter: .plugins,
+          label: String(localized: "^[\(heldPlugins) plugin update](inflect: true) waiting"),
+          count: heldPlugins))
+    }
+    let errorPlugins = kettuPlugins.installed.count { $0.state == .error }
+    if errorPlugins > 0 {
+      items.append(
+        InstalledAttention(
+          id: "plugin-error", filter: .plugins,
+          label: String(localized: "^[\(errorPlugins) plugin](inflect: true) stopped"),
+          count: errorPlugins))
+    }
+    let mcpLib = McpLibrary.of(host)
+    let mcpIssues =
+      (kept?.mcp ?? []).count { server in
+        if mcpLib.toolChanges[server.id] != nil { return true }
+        switch mcpLib.state(of: server, connection: connections[server.id]) {
+        case .needsSignIn?, .error?: return true
+        default: return false
+        }
+      } + (mcpLib.discovery?.notice != nil ? mcpLib.fresh.count : 0)
+    if mcpIssues > 0 {
+      items.append(
+        InstalledAttention(
+          id: "mcp-issues", filter: .mcp,
+          label: String(localized: "^[\(mcpIssues) MCP server](inflect: true) need attention"),
+          count: mcpIssues))
+    }
+    let pendingWorkflows = WorkflowLibrary.of(host).entries.count { $0.block?.waits == true }
+    if pendingWorkflows > 0 {
+      items.append(
+        InstalledAttention(
+          id: "workflow-approval", filter: .workflows,
+          label: String(localized: "^[\(pendingWorkflows) Workflow](inflect: true) need approval"),
+          count: pendingWorkflows))
+    }
+    return items
+  }
+
+  /// Installed 顶层分段红点/数字角标总数。
+  var installedAttentionCount: Int {
+    installedAttention.reduce(0) { $0 + $1.count }
+  }
+
+  /// 判断 Kettu 内置 Skill 当前是否处于启用状态。
+  func isBuiltInSkillOn(_ skill: BuiltInSkill) -> Bool {
+    if let off = kept?.disabledBuiltinSkills { return !off.contains(skill.name) }
+    return skill.isEnabled
+  }
+
+  /// 切换单个 Kettu 内置 Skill 的启停状态，并回写宿主设置与本地列表快照。
+  func setBuiltInSkill(_ skill: BuiltInSkill, on: Bool) async {
+    var off: Set<String>
+    if let keptOff = kept?.disabledBuiltinSkills {
+      off = Set(keptOff)
+    } else {
+      off = Set((skills?.builtIn ?? []).filter { !$0.isEnabled }.map(\.name))
+    }
+    if on { off.remove(skill.name) } else { off.insert(skill.name) }
+    do {
+      let updated = try await host.client.setDisabledBuiltinSkills(off.sorted())
+      kept = updated
+      // 桌面端在全部开启时会删除 disabledBuiltinSkills 键返回 nil，需同步刷新本地 builtIn 快照防回弹。
+      let resolvedOff = Set(updated.disabledBuiltinSkills ?? [])
+      if var currentSkills = skills, var builtIn = currentSkills.builtIn {
+        for idx in builtIn.indices {
+          builtIn[idx].enabled = !resolvedOff.contains(builtIn[idx].name)
+        }
+        currentSkills.builtIn = builtIn
+        skills = currentSkills
+      }
+    } catch {
+      show(String(localized: "Couldn't change \(skill.name): \(error.localizedDescription)"), ok: false)
+    }
+  }
+
+  /// 一键将外部 Agent 目录中发现的 Skill 导入到 Kettu 统一库。
+  @discardableResult
+  func importOwnSkill(_ skill: AgentOwnSkill) async -> Bool {
+    await installSkill(.local(path: skill.path), agents: .all, key: "own-skill:\(skill.path)")
   }
 
   // MARK: Servers

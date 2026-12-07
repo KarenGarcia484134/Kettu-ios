@@ -70,6 +70,25 @@ extension HostClient {
       ["pluginId": .string(id), "key": .string(key), "value": value.map(JSONValue.string) ?? .null])
   }
 
+  /// 更新插件单个通知渠道订阅的通知类型列表；传空数组即关闭该渠道。
+  public func setPluginChannelKinds(id: String, channel: String, kinds: [String]) async throws -> InstalledKettuPlugin {
+    try await plugin(
+      "plugins.setChannelKinds",
+      ["pluginId": .string(id), "channel": .string(channel), "kinds": .array(kinds.map(JSONValue.string))])
+  }
+
+  /// 更新插件工具分配给哪些 Agent。
+  public func setPluginToolAgents(id: String, agents: MarketAgents) async throws -> InstalledKettuPlugin {
+    try await plugin(
+      "plugins.setToolAgents",
+      ["pluginId": .string(id), "agents": try JSONValue(encoding: agents)])
+  }
+
+  /// 重新加载本地开发中的插件文件夹。
+  public func reloadPlugin(id: String) async throws -> InstalledKettuPlugin {
+    try await plugin("plugins.reload", ["pluginId": .string(id)])
+  }
+
   /// Looks for newer versions, of one plugin or all: a newer one is installed and the one before
   /// kept, but one that adds a script or asks for more waits as the plugin's `held`.
   public func checkPluginUpdates(id: String? = nil) async throws -> [InstalledKettuPlugin] {

@@ -198,7 +198,7 @@ extension NotificationsModel {
     try? await UNUserNotificationCenter.current().add(request)
   }
 
-  /// Opens what a notification is about: its session, or for routines that paused, the host's.
+  /// 打开通知对应的目标页面：按会话归属合成返回栈，套餐限额与例行任务暂停切至对应 Tab。
   func open(_ notice: PushNotice) async {
     let app = await attachedApp()
     guard let host = host(signedAs: notice.host) else { return }
@@ -210,23 +210,18 @@ extension NotificationsModel {
       app.popToRoot()
       return app.open(.host(host.id))
     case .planLimit:
-      var link = URLComponents()
-      link.scheme = "kettu"
-      link.host = "usage"
-      link.queryItems = [URLQueryItem(name: "host", value: host.id)]
-      if let url = link.url { app.handle(url, regular: app.regular) }
+      app.openExternalUsage(hostId: host.id)
       return
     default: break
     }
     guard let sessionId = notice.sessionId else {
-      app.popToRoot()
-      app.open(.routines(hostId: host.id))
+      app.openExternalRoutines(hostId: host.id)
       return
     }
-    var link = URLComponents()
-    link.scheme = "kettu"
-    link.host = "session"
-    link.queryItems = [URLQueryItem(name: "host", value: host.id), URLQueryItem(name: "id", value: sessionId)]
-    if let url = link.url { app.handle(url, regular: app.regular) }
+    app.openExternalSession(
+      hostId: host.id,
+      sessionId: sessionId,
+      regular: app.regular,
+      hintRoutine: notice.kind == .routineEnded)
   }
 }

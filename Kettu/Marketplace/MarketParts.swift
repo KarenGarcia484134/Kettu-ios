@@ -77,14 +77,16 @@ enum MarketHue: Int, CaseIterable {
   }
 }
 
-/// What a tile shows: a service's mark, a plugin's own logo, a remote server's site icon, an icon
-/// in a product's hue, an icon on the sunk gray, an agent's mark for its own plugin, or Kettu's
-/// icon for what Kettu builds in.
+/// What a tile shows: a service's mark, a plugin's own logo, a remote icon with graceful fallback,
+/// a remote server's site icon, an icon in a product's hue, an initial monogram, an icon on the
+/// sunk gray, an agent's mark for its own plugin, or Kettu's icon for what Kettu builds in.
 enum MarketTileArt {
   case mark(BrandMark)
   case logo(UIImage)
+  case remote(url: String, fallbackIcon: ImageResource, hue: MarketHue, monogram: String?)
   case site(UIImage)
   case tinted(ImageResource, MarketHue)
+  case monogram(String, MarketHue)
   case glyph(ImageResource)
   case agent(String)
   case kettu
@@ -107,13 +109,37 @@ enum MarketTileArt {
   static let plugin = ImageResource.puzzle
   static let workflow = ImageResource.flow
 
-  /// A Kettu Marketplace listing's tile, by its kind and name.
-  static func community(kind: String, slug: String) -> MarketTileArt {
-    let hue = MarketHue.of(slug)
+  /// 从名称或 slug 提取首字符作为优雅兜底字标（支持中文与拉丁字符）。
+  static func monogram(from text: String?) -> String? {
+    guard let raw = text?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+    let cleaned = raw.drop { $0 == "@" || $0 == "/" || $0 == "." || $0 == "-" || $0 == "_" }
+    guard let first = cleaned.first ?? raw.first else { return nil }
+    return String(first).uppercased()
+  }
+
+  /// 云端条目（插件 / Skill / MCP / Workflow）的瓷砖视觉：优先真实云端图标（data URL 或远程 URL），
+  /// 其次品牌徽标，最后按品类提供柔和色调与首字母兜底，杜绝空白占位方块。
+  static func community(kind: String, slug: String, name: String? = nil, icon: String? = nil) -> MarketTileArt {
+    if let image = PluginIcon.image(from: icon) { return .logo(image) }
+    let hue = MarketHue.of(slug.isEmpty ? (name ?? kind) : slug)
+    let fallbackIcon: ImageResource =
+      switch kind {
+      case "skill": skills[slug]?.0 ?? .sparkles
+      case "agent-plugin", "plugin": plugin
+      case "workflow": workflowIcon(slug.isEmpty ? (name ?? "") : slug)
+      default: server
+      }
+    let letter = monogram(from: name ?? slug)
+    if let icon, MarketRemoteIconStore.isRemoteURL(icon) {
+      return .remote(url: icon, fallbackIcon: fallbackIcon, hue: hue, monogram: letter)
+    }
+    if !slug.isEmpty, let mark = BrandMark.named(slug) { return .mark(mark) }
     switch kind {
     case "skill": return skills[slug].map { .tinted($0.0, $0.1) } ?? .tinted(.sparkles, hue)
-    case "agent-plugin", "plugin": return .tinted(plugin, hue)
-    case "workflow": return .tinted(workflowIcon(slug), hue)
+    case "agent-plugin", "plugin":
+      if let letter { return .monogram(letter, hue) }
+      return .tinted(plugin, hue)
+    case "workflow": return .tinted(fallbackIcon, hue)
     default: return .tinted(server, hue)
     }
   }
@@ -179,6 +205,9 @@ struct MarketTile: View {
           .background(Palette.card, in: shape)
           .clipShape(shape)
           .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
+      case .remote(let url, let fallbackIcon, let hue, let monogram):
+        RemoteMarketTileImage(
+          url: url, fallbackIcon: fallbackIcon, hue: hue, monogram: monogram, size: size)
       case .site(let image):
         Image(uiImage: image).resizable().interpolation(.high).scaledToFit()
           .frame(width: size.glyph, height: size.glyph)
@@ -187,6 +216,13 @@ struct MarketTile: View {
           .background { Color.clear.raised(.card, in: shape) }
       case .tinted(let icon, let hue):
         Image(icon: icon).font(.system(size: size.glyph)).foregroundStyle(hue.ink)
+          .frame(width: size.side, height: size.side)
+          .background(hue.ground, in: shape)
+          .overlay(shape.strokeBorder(hue.ring, lineWidth: 0.5))
+      case .monogram(let letter, let hue):
+        Text(verbatim: letter)
+          .font(.system(size: size.glyph * 0.86, weight: .semibold, design: .rounded))
+          .foregroundStyle(hue.ink)
           .frame(width: size.side, height: size.side)
           .background(hue.ground, in: shape)
           .overlay(shape.strokeBorder(hue.ring, lineWidth: 0.5))
@@ -206,6 +242,49 @@ struct MarketTile: View {
       }
     }
     .accessibilityHidden(true)
+  }
+}
+
+/// 异步渲染远程云端图标，优先命中内存缓存，未完成或失败时优雅回退至首字母或柔和品类图标。
+private struct RemoteMarketTileImage: View {
+  let url: String
+  let fallbackIcon: ImageResource
+  let hue: MarketHue
+  let monogram: String?
+  let size: MarketTileSize
+  @State private var loaded: UIImage?
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: size.radius, style: .continuous)
+    let resolved = loaded ?? MarketRemoteIconStore.shared.cached(for: url)
+    Group {
+      if let resolved {
+        Image(uiImage: resolved).resizable().interpolation(.high).scaledToFit()
+          .frame(width: size.side, height: size.side)
+          .background(Palette.card, in: shape)
+          .clipShape(shape)
+          .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
+      } else if let monogram {
+        Text(verbatim: monogram)
+          .font(.system(size: size.glyph * 0.86, weight: .semibold, design: .rounded))
+          .foregroundStyle(hue.ink)
+          .frame(width: size.side, height: size.side)
+          .background(hue.ground, in: shape)
+          .overlay(shape.strokeBorder(hue.ring, lineWidth: 0.5))
+      } else {
+        Image(icon: fallbackIcon).font(.system(size: size.glyph)).foregroundStyle(hue.ink)
+          .frame(width: size.side, height: size.side)
+          .background(hue.ground, in: shape)
+          .overlay(shape.strokeBorder(hue.ring, lineWidth: 0.5))
+      }
+    }
+    .task(id: url) {
+      if let cached = MarketRemoteIconStore.shared.cached(for: url) {
+        loaded = cached
+        return
+      }
+      loaded = await MarketRemoteIconStore.shared.load(url)
+    }
   }
 }
 
@@ -431,7 +510,7 @@ struct MarketFold: View {
         .foregroundStyle(Palette.ink2)
         Spacer(minLength: 0)
         if busy {
-          ProgressView().controlSize(.small)
+          DotMatrix(phase: .chase, size: 14, tint: Palette.ink3)
         } else {
           Image(icon: .chevronRight).font(Typography.icon(16)).foregroundStyle(Palette.faint)
         }

@@ -1,3 +1,5 @@
+import CoreGraphics
+
 /// Pure index mapping and bounds validation for scrolling a conversation `List` via UIKit without
 /// passing stale index paths into `UICollectionView.scrollToItem(at:at:animated:)`.
 ///
@@ -121,5 +123,101 @@ public enum ThreadListScrollPlan: Sendable {
       }
       return .ready(section: 0, item: rowIndex)
     }
+  }
+
+  /// 计算垂直滚动容器严格贴合内容最底部的目标 `contentOffset.y`，
+  /// 与 `ThreadOutlineScroll` 中的 `toEnd` 计算口径保持一致，并对非有限值做安全防护。
+  public static func bottomContentOffsetY(
+    contentHeight: Double,
+    boundsHeight: Double,
+    topInset: Double,
+    bottomInset: Double
+  ) -> Double {
+    let safeContent = GeometrySafety.nonNegativeFinite(contentHeight)
+    let safeBounds = GeometrySafety.nonNegativeFinite(boundsHeight)
+    let safeTop = GeometrySafety.finite(topInset)
+    let safeBottom = GeometrySafety.finite(bottomInset)
+    let minY = -safeTop
+    let maxY = safeContent + safeBottom - safeBounds
+    return Swift.max(minY, maxY)
+  }
+
+  /// 计算当前 `contentOffset.y` 距离最底部的剩余垂直距离（pt）；`<= 0` 表示已到达或越过底部。
+  public static func remainingToBottom(
+    currentOffsetY: Double,
+    contentHeight: Double,
+    boundsHeight: Double,
+    topInset: Double,
+    bottomInset: Double
+  ) -> Double {
+    let safeCurrent = GeometrySafety.finite(currentOffsetY)
+    let target = bottomContentOffsetY(
+      contentHeight: contentHeight,
+      boundsHeight: boundsHeight,
+      topInset: topInset,
+      bottomInset: bottomInset
+    )
+    return GeometrySafety.finite(target - safeCurrent)
+  }
+
+  /// 判断新到达的滚动请求是否应让位给当前正在执行的主动跳底收敛任务。
+  /// 当用户主动点击回到底部按钮并处于动画/自调整收敛阶段时，普通流式跟随请求不应打断它；
+  /// 但再次主动跳底、行定位跳转或显式取消仍会照常接管。
+  public static func shouldPreserveActiveRequest(
+    activeIsSettlingBottom: Bool,
+    incomingIsBottom: Bool,
+    incomingSettles: Bool
+  ) -> Bool {
+    activeIsSettlingBottom && incomingIsBottom && !incomingSettles
+  }
+
+  /// 从候选 `UICollectionView` 的窗口坐标矩形中选出最匹配列表背景探测视图的索引。
+  /// 通过几何覆盖度与尺寸量级过滤，精准锁定当前会话列表，排除分栏侧边栏与行内嵌套小型集合视图。
+  public static func bestMatchingCollectionIndex(
+    probeFrame: CGRect,
+    candidates: [CGRect]
+  ) -> Int? {
+    guard GeometrySafety.isValidRect(probeFrame),
+      probeFrame.width > 1,
+      probeFrame.height > 1
+    else {
+      return nil
+    }
+    let probeArea = probeFrame.width * probeFrame.height
+    guard probeArea.isFinite, probeArea > 0 else { return nil }
+
+    var bestIndex: Int?
+    var bestScore = -1.0
+
+    for (index, candidate) in candidates.enumerated() {
+      guard GeometrySafety.isValidRect(candidate),
+        candidate.width > 1,
+        candidate.height > 1
+      else {
+        continue
+      }
+      // 候选列表宽高需与会话列表容器同量级，避免误匹配消息行内嵌套的横向列表。
+      guard candidate.width >= probeFrame.width * 0.7,
+        candidate.height >= probeFrame.height * 0.5
+      else {
+        continue
+      }
+      let overlap = probeFrame.intersection(candidate)
+      guard !overlap.isNull, !overlap.isEmpty else { continue }
+      let overlapWidthRatio = overlap.width / Swift.min(probeFrame.width, candidate.width)
+      let overlapHeightRatio = overlap.height / Swift.min(probeFrame.height, candidate.height)
+      guard overlapWidthRatio >= 0.7, overlapHeightRatio >= 0.7 else { continue }
+
+      let overlapArea = overlap.width * overlap.height
+      let unionArea = probeArea + (candidate.width * candidate.height) - overlapArea
+      guard unionArea.isFinite, unionArea > 0 else { continue }
+      let iou = Double(overlapArea / unionArea)
+      if iou > bestScore {
+        bestScore = iou
+        bestIndex = index
+      }
+    }
+
+    return bestIndex
   }
 }

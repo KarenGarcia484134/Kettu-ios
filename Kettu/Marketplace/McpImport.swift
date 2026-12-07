@@ -194,6 +194,8 @@ struct McpAgentsMenu: View {
           Text(verbatim: model.host.agentName(agent.id))
         }
       }
+      // 恢复系统菜单原生的勾选样式，避免继承根视图 `.toggleStyle(.soft)` 导致拆分与禁用。
+      .toggleStyle(.automatic)
     } label: {
       if bare {
         Image(icon: .chevronRight).font(Typography.icon(14)).foregroundStyle(Palette.faint)
@@ -465,7 +467,7 @@ struct McpAddSheet: View {
         } label: {
           ZStack {
             Text("Add and check").opacity(busy ? 0 : 1)
-            if busy { ProgressView() }
+            if busy { DotMatrix(phase: .chase, size: 16, tint: Palette.primaryInk) }
           }
           .frame(maxWidth: .infinity)
         }

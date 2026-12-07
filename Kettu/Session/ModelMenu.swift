@@ -49,6 +49,7 @@ struct ModelMenu: View {
   @State private var mainHeight: CGFloat = 0
   @FocusState private var searching: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @AppStorage(PlanLimitDisplayMode.storageKey) private var planLimitDisplayMode = PlanLimitDisplayMode.used
 
   private enum Level: Hashable {
     case main, more, agents
@@ -592,7 +593,7 @@ struct ModelMenu: View {
 
   private func agentRow(_ item: AgentStatus) -> some View {
     let current = item.id == agentId
-    let tag = Self.tag(item, host: host)
+    let tag = Self.tag(item, host: host, displayMode: planLimitDisplayMode)
     return Button {
       chooseAgent(item.id)
     } label: {
@@ -798,15 +799,26 @@ struct ModelMenu: View {
     return order.map { ($0, by[$0] ?? []) }
   }
 
-  /// What would stop an agent, as its row's end says it: signed out, a window used up, or one at
-  /// 90% or more.
-  static func tag(_ item: AgentStatus, host: HostModel) -> (text: LocalizedStringKey, bad: Bool)? {
+  /// 返回智能体行尾的状态提示标签：未登录、限额已用完，或已用量达到 90% 及以上（按当前展示模式显示已用或剩余百分比）。
+  static func tag(
+    _ item: AgentStatus,
+    host: HostModel,
+    displayMode: PlanLimitDisplayMode = .used
+  ) -> (text: LocalizedStringKey, bad: Bool)? {
     if item.signIn == "required" { return ("Sign in", false) }
     guard let window = host.planLimits(of: item).tightest(now: Date.now.timeIntervalSince1970 * 1000) else {
       return nil
     }
     if window.reached || window.percent >= 100 { return ("\(window.limit.label) used up", true) }
-    if window.percent >= 90 { return ("\(window.limit.label) \(window.percent)%", false) }
+    if window.percent >= 90 {
+      let shown = window.shownPercent(in: displayMode)
+      switch displayMode {
+      case .used:
+        return ("\(window.limit.label) \(shown)%", false)
+      case .left:
+        return ("\(window.limit.label) \(shown)% left", false)
+      }
+    }
     return nil
   }
 }

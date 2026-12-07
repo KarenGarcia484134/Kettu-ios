@@ -609,7 +609,7 @@ struct McpSettingsTab: View {
           Button {
             Task { await save() }
           } label: {
-            if saving { ProgressView() } else { Text("Save changes") }
+            if saving { DotMatrix(phase: .chase, size: 16, tint: Palette.ink3) } else { Text("Save changes") }
           }
           .disabled(server.spec.running(text) == nil || saving)
         }

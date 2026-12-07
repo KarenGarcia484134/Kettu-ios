@@ -560,14 +560,18 @@ struct BotEditorSheet: View {
 
   private static func defaultPalette(for preset: BotAvatarPreset) -> BotAvatarPalette {
     switch preset {
-    case .architect: .fox
+    case .fox: .fox
     case .owl: .indigo
-    case .sentinel: .amber
-    case .scribe: .sage
-    case .courier: .rose
-    case .compass: .cyan
-    case .anvil: .slate
-    case .spark: .plum
+    case .penguin: .amber
+    case .bear: .sage
+    case .rabbit: .rose
+    case .lion: .cyan
+    case .elephant: .slate
+    case .whale: .plum
+    case .turtle: .sage
+    case .snail: .amber
+    case .bat: .indigo
+    case .lamb: .rose
     case .other: .fox
     }
   }

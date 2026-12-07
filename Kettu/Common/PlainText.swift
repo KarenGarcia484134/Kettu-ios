@@ -45,6 +45,16 @@ struct PlainTextEditor: View {
   var canSubmit = true
   /// Invoked when the user submits via Return (when `returnToSend` is on) or Cmd+Return.
   var onSubmit: (() -> Void)?
+  /// Optional next-message suggestion shown in place of `placeholder` while the field is empty.
+  var suggestion: String? = nil
+  /// Invoked when the user taps the trailing `→|` pill or swipes right on the empty field.
+  var onAcceptSuggestion: (() -> Void)? = nil
+  /// Invoked from the long-press menu to fill the box and focus the keyboard for editing.
+  var onEditSuggestion: (() -> Void)? = nil
+  /// Invoked from the long-press menu to send the suggestion immediately.
+  var onSendSuggestion: (() -> Void)? = nil
+  /// Invoked from the long-press menu to hide the current suggestion until the next turn.
+  var onDismissSuggestion: (() -> Void)? = nil
 
   /// Where each of `words` stands whole in `text`, as references are found.
   static func references(_ words: [String], in text: String) -> [NSRange] {
@@ -52,6 +62,8 @@ struct PlainTextEditor: View {
   }
 
   var body: some View {
+    let suggestionPreview = PromptSuggestion.previewText(suggestion)
+    let suggestionMaxLines = min(PromptSuggestion.maxPreviewLines, lines.upperBound)
     PlainTextView(
       placeholder: String(shown: placeholder), text: $text, lines: lines, style: style, isFocused: $isFocused,
       onKey: onKey, references: references, chips: chips, tinted: tinted, chipTitles: chipTitles, caret: caret,
@@ -59,17 +71,32 @@ struct PlainTextEditor: View {
       onPaste: onPaste,
       returnToSend: returnToSend,
       canSubmit: canSubmit,
-      onSubmit: onSubmit
+      onSubmit: onSubmit,
+      suggestionPreview: suggestionPreview,
+      onAcceptSuggestion: onAcceptSuggestion
     )
     .frame(maxWidth: .infinity, alignment: .leading)
     .overlay(alignment: .topLeading) {
       if text.isEmpty {
-        Text(placeholder.shown)
-          .font(Font(Typography.preferred(style)))
-          .lineLimit(lines.lowerBound)
-          .foregroundStyle(placeholderColor)
-          .allowsHitTesting(false)
-          .accessibilityHidden(true)
+        if let suggestionPreview, let onAcceptSuggestion {
+          SuggestionInlineOverlay(
+            previewText: suggestionPreview,
+            style: style,
+            maxLines: suggestionMaxLines,
+            color: placeholderColor,
+            onAccept: onAcceptSuggestion,
+            onEdit: onEditSuggestion ?? onAcceptSuggestion,
+            onSendNow: onSendSuggestion ?? onAcceptSuggestion,
+            onDismiss: onDismissSuggestion ?? {}
+          )
+        } else {
+          Text(placeholder.shown)
+            .font(Font(Typography.preferred(style)))
+            .lineLimit(lines.lowerBound)
+            .foregroundStyle(placeholderColor)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
       }
     }
   }
@@ -92,6 +119,8 @@ private struct PlainTextView: UIViewRepresentable {
   let returnToSend: Bool
   let canSubmit: Bool
   let onSubmit: (() -> Void)?
+  let suggestionPreview: String?
+  let onAcceptSuggestion: (() -> Void)?
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -114,6 +143,7 @@ private struct PlainTextView: UIViewRepresentable {
     view.textContainer.lineFragmentPadding = 0
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    view.installSuggestionSwipe()
     return view
   }
 
@@ -169,6 +199,8 @@ private struct PlainTextView: UIViewRepresentable {
     view.returnToSend = returnToSend
     view.canSubmit = canSubmit
     view.onSubmit = onSubmit
+    view.hasSuggestion = suggestionPreview != nil
+    view.onAcceptSuggestion = onAcceptSuggestion
     let desiredReturnKey: UIReturnKeyType = (returnToSend && onSubmit != nil) ? .send : .default
     if view.returnKeyType != desiredReturnKey {
       view.returnKeyType = desiredReturnKey
@@ -278,6 +310,7 @@ private struct PlainTextView: UIViewRepresentable {
     if isExactProposal, let cached = coordinator.cachedSize {
       if cached.width == width,
         cached.text == textNow,
+        cached.suggestionPreview == (textNow.isEmpty ? suggestionPreview : nil),
         cached.lines == lines,
         cached.fontSize == font.pointSize,
         cached.hasChipLineSpacing == hasChipLineSpacing,
@@ -313,6 +346,7 @@ private struct PlainTextView: UIViewRepresentable {
           coordinator.cachedSize = Coordinator.SizeCache(
             width: width,
             text: textNow,
+            suggestionPreview: nil,
             textLength: currentTextLength,
             lines: lines,
             fontSize: font.pointSize,
@@ -327,17 +361,30 @@ private struct PlainTextView: UIViewRepresentable {
     }
 
     if textNow.isEmpty {
-      let size = CGSize(width: width, height: ceil(minHeight))
+      var targetHeight = minHeight
+      if let suggestionPreview {
+        let maxSuggestionLines = min(PromptSuggestion.maxPreviewLines, lines.upperBound)
+        let measured = SuggestionOverlayLayout.layout(
+          previewText: suggestionPreview,
+          width: width,
+          font: font,
+          maxLines: maxSuggestionLines
+        )
+        let suggestionHeight = lineHeight * CGFloat(measured.lineCount)
+        targetHeight = min(max(targetHeight, suggestionHeight), maxHeight)
+      }
+      let size = CGSize(width: width, height: ceil(targetHeight))
       if isExactProposal {
         coordinator.cachedSize = Coordinator.SizeCache(
           width: width,
           text: textNow,
+          suggestionPreview: suggestionPreview,
           textLength: 0,
           lines: lines,
           fontSize: font.pointSize,
           hasChipLineSpacing: hasChipLineSpacing,
           chipCount: coordinator.currentChipCount,
-          clampedAtMax: minHeight >= maxHeight,
+          clampedAtMax: targetHeight >= maxHeight,
           size: size
         )
         coordinator.hadDeletionSinceSizeCache = false
@@ -360,6 +407,7 @@ private struct PlainTextView: UIViewRepresentable {
           coordinator.cachedSize = Coordinator.SizeCache(
             width: width,
             text: textNow,
+            suggestionPreview: nil,
             textLength: currentTextLength,
             lines: lines,
             fontSize: font.pointSize,
@@ -386,6 +434,7 @@ private struct PlainTextView: UIViewRepresentable {
       coordinator.cachedSize = Coordinator.SizeCache(
         width: width,
         text: textNow,
+        suggestionPreview: nil,
         textLength: currentTextLength,
         lines: lines,
         fontSize: font.pointSize,
@@ -736,6 +785,7 @@ private struct PlainTextView: UIViewRepresentable {
     struct SizeCache {
       let width: CGFloat
       let text: String
+      let suggestionPreview: String?
       let textLength: Int
       let lines: ClosedRange<Int>
       let fontSize: CGFloat
@@ -896,10 +946,36 @@ private final class KeyTextView: UITextView {
   var returnToSend = false
   var canSubmit = true
   var onSubmit: (() -> Void)?
+  var hasSuggestion = false
+  var onAcceptSuggestion: (() -> Void)?
+  private lazy var suggestionSwipe: UISwipeGestureRecognizer = {
+    let swipe = UISwipeGestureRecognizer(target: self, action: #selector(handleSuggestionSwipe))
+    swipe.direction = .right
+    return swipe
+  }()
+  private var suggestionSwipeInstalled = false
   /// True while `super.paste(_:)` is running so pasted newlines never trigger submission.
   private(set) var isPasting = false
   /// True while inserting a newline from Shift+Return / Option+Return on a hardware keyboard.
   private(set) var isInsertingNewline = false
+
+  func installSuggestionSwipe() {
+    guard !suggestionSwipeInstalled else { return }
+    suggestionSwipeInstalled = true
+    addGestureRecognizer(suggestionSwipe)
+  }
+
+  override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    if gestureRecognizer === suggestionSwipe {
+      return hasSuggestion && onAcceptSuggestion != nil && markedTextRange == nil && (text ?? "").isEmpty
+    }
+    return super.gestureRecognizerShouldBegin(gestureRecognizer)
+  }
+
+  @objc private func handleSuggestionSwipe() {
+    guard hasSuggestion, markedTextRange == nil, (text ?? "").isEmpty else { return }
+    onAcceptSuggestion?()
+  }
 
   override func paste(_ sender: Any?) {
     if let onPaste, let text = UIPasteboard.general.string, onPaste(text) { return }

@@ -1228,14 +1228,20 @@ struct BotWorkbenchSheet: View {
             .disabled(!host.state.isConnected)
           }
           kvRow(first: false, key: "Today's dispatches") {
-            Text(verbatim: "\(liveBot.todayCount) / \(liveBot.limits.maxDaily)")
-              .foregroundStyle(Palette.ink3)
-              .monospacedDigit()
+            Text(
+              verbatim: liveBot.limits.maxDaily.map { "\(liveBot.todayCount) / \($0)" }
+                ?? "\(liveBot.todayCount)"
+            )
+            .foregroundStyle(Palette.ink3)
+            .monospacedDigit()
           }
-          kvRow(first: false, key: "Concurrent ceiling") {
-            Text(verbatim: "\(liveBot.activeCount) / \(liveBot.limits.maxConcurrent)")
-              .foregroundStyle(Palette.ink3)
-              .monospacedDigit()
+          kvRow(first: false, key: liveBot.limits.maxConcurrent == nil ? "Running" : "Concurrent ceiling") {
+            Text(
+              verbatim: liveBot.limits.maxConcurrent.map { "\(liveBot.activeCount) / \($0)" }
+                ?? "\(liveBot.activeCount)"
+            )
+            .foregroundStyle(Palette.ink3)
+            .monospacedDigit()
           }
           Button {
             editorOpen = true

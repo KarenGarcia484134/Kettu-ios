@@ -25,9 +25,6 @@ struct WorkLine: View {
   let model: SessionModel
   /// The last thing in the thread of a turn that still runs.
   var latest = false
-  /// The steps already in place: those after them rise in turn, one that comes later at once.
-  @State private var settled = 0
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   /// 工作组标识，用于将展开状态按组持久化到 `SessionModel`，避免增量补丁重绘丢失展开态。
   private var workId: String { id ?? ("work:" + (steps.first?.id ?? "")) }
@@ -45,17 +42,14 @@ struct WorkLine: View {
   }
 
   var body: some View {
-    Group {
-      if steps.count == 1, let step = steps.first {
-        HStack(alignment: .top, spacing: 8) {
-          StepRow(step: step, model: model, lone: true)
-          WorkThumbs(tools: tools, model: model).frame(height: WorkMetrics.row)
-        }
-      } else {
-        group
+    if steps.count == 1, let step = steps.first {
+      HStack(alignment: .top, spacing: 8) {
+        StepRow(step: step, model: model, lone: true)
+        WorkThumbs(tools: tools, model: model).frame(height: WorkMetrics.row)
       }
+    } else {
+      group
     }
-    .unfoldsFromTop()
   }
 
   private var group: some View {
@@ -105,19 +99,15 @@ struct WorkLine: View {
         .accessibilityHint(open ? "Hides the steps" : "Shows the steps")
         WorkThumbs(tools: tools, model: model)
       }
-      Unfold(open: open) {
+      if open {
         VStack(alignment: .leading, spacing: 0) {
           ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
             StepRow(step: step, model: model, first: index == 0, last: index == steps.count - 1)
-              .transition(.stepEntrance(max(0, index - settled), reduceMotion: reduceMotion))
           }
         }
-        .animation(reduceMotion ? nil : .easeOutQuint(0.4), value: steps.count)
       }
     }
-    .animation(reduceMotion ? nil : .easeOutQuint(0.36), value: open)
     .padding(.vertical, -4)
-    .onChange(of: steps.count) { settled = steps.count }
   }
 
   private var tools: [ToolEntry] { steps.compactMap(\.tool) }
@@ -126,11 +116,6 @@ struct WorkLine: View {
   private var running: Bool { steps.contains(where: \.isActive) }
 
   private func toggle() {
-    if !open {
-      settled = 0
-      // Steps that come while it is open follow the ones now in place.
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { settled = steps.count }
-    }
     model.toggleWorkExpanded(workId)
   }
 
@@ -199,144 +184,12 @@ struct WorkLine: View {
   }
 }
 
-/// Content that opens downward and closes again, its height moved frame by frame on a clock of
-/// its own. A list animates a row whose height changes inside an animation in its own way, with
-/// the row's content displaced and its neighbors blinking; a height that is simply different on
-/// each frame carries the row and the rows under it along.
-struct Unfold<Content: View>: View {
-  let open: Bool
-  var opening = 0.38
-  @ViewBuilder let content: () -> Content
-  @State private var state: UnfoldState
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  init(open: Bool, opening: Double = 0.38, @ViewBuilder content: @escaping () -> Content) {
-    self.open = open
-    self.opening = opening
-    self.content = content
-    _state = State(initialValue: UnfoldState(open: open))
-  }
-
-  var body: some View {
-    Group {
-      if state.mounted {
-        let unfolded =
-          inner
-          .opacity(state.fading ? 0 : 1)
-          .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: state.fading)
-        // Keep `unfolded` in a single stable structural branch across opening, settled, and closing
-        // so SwiftUI never tears down child state or replays entrance transitions when `run`
-        // changes; pause the 30 fps clock while idle.
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !state.isAnimating)) { context in
-          unfolded
-            .frame(height: height(at: context.date), alignment: .top)
-            .clipShape(SideBleed())
-        }
-      }
-    }
-    .onChange(of: open) { _, now in
-      handleOpenChange(now)
-    }
-  }
-
-  private var inner: some View {
-    content()
-      .fixedSize(horizontal: false, vertical: true)
-      .onGeometryChange(for: CGFloat.self) {
-        $0.size.height
-      } action: {
-        measured($0)
-      }
-  }
-
-  private func handleOpenChange(_ now: Bool) {
-    var next = state
-    let transition = next.setOpen(now, opening: opening, reduceMotion: reduceMotion, at: .now)
-    if transition.animateMount {
-      withAnimation(.easeOutQuint(opening)) { state = next }
-    } else {
-      state = next
-    }
-    if let started = transition.started { scheduleFinish(started) }
-  }
-
-  private func height(at date: Date) -> CGFloat? {
-    state.height(at: date).map { CGFloat($0) }
-  }
-
-  private func measured(_ height: CGFloat) {
-    if let started = state.measured(Double(height), open: open, opening: opening, reduceMotion: reduceMotion, at: .now)
-    {
-      scheduleFinish(started)
-    }
-  }
-
-  private func scheduleFinish(_ next: UnfoldState.Run) {
-    let delay = UnfoldState.completionDelay(for: next, at: .now)
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-      state.finish(next)
-    }
-  }
-}
-
-extension View {
-  /// Keeps a list row's content at the row's top while the list animates the row's height, and
-  /// hides what the row has not reached yet. Left alone, the content is centered in the changing
-  /// row: its first line slides down and back, and its end lies over the next row.
-  func unfoldsFromTop() -> some View {
-    fixedSize(horizontal: false, vertical: true)
-      .frame(maxHeight: .infinity, alignment: .top)
-      .clipShape(SideBleed())
-  }
-}
-
-/// A clip that keeps a row's height and leaves 12 points at its sides for a card's shadow. A clip
-/// rather than a mask, which would draw the row offscreen.
-nonisolated private struct SideBleed: Shape {
-  func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: -12, dy: 0)) }
-}
-
 /// "385ms", "4.2s", "48s", "4m 43s".
 enum StepTime {
   static func text(_ seconds: TimeInterval) -> String {
     if seconds < 1 { return "\(Int((seconds * 1000).rounded()))ms" }
     if seconds < 10 { return "\((seconds * 10).rounded() / 10)s" }
     return Elapsed.text(seconds)
-  }
-}
-
-/// A step coming onto the timeline: its row rises out of a soft blur while the track draws down
-/// to it and its dot pops.
-private struct StepEntrance: ViewModifier, Animatable {
-  var progress: Double
-
-  var animatableData: Double {
-    get { progress }
-    set { progress = newValue }
-  }
-
-  func body(content: Content) -> some View {
-    // Fade and rise only: a blur on every frame dropped frames while a run opened.
-    content
-      .environment(\.stepEntrance, progress)
-      .opacity(progress)
-      .offset(y: (1 - progress) * 4)
-  }
-}
-
-extension EnvironmentValues {
-  /// How far a step has come onto the timeline, from 0 to 1.
-  @Entry fileprivate var stepEntrance: Double = 1
-}
-
-extension AnyTransition {
-  /// `index` steps of 30 ms after the first; a 120 ms fade out. Reduce Motion keeps the fade alone.
-  fileprivate static func stepEntrance(_ index: Int, reduceMotion: Bool) -> AnyTransition {
-    if reduceMotion { return .opacity }
-    return .asymmetric(
-      insertion: .modifier(active: StepEntrance(progress: 0), identity: StepEntrance(progress: 1))
-        .animation(.easeOutQuint(0.36).delay(Double(min(index, 12)) * 0.03)),
-      removal: .opacity.animation(.easeOut(duration: 0.12)))
   }
 }
 
@@ -454,7 +307,6 @@ private struct TrackNode: View {
   let step: WorkStep
   let first: Bool
   let last: Bool
-  @Environment(\.stepEntrance) private var entrance
 
   var body: some View {
     let gap: CGFloat = 7
@@ -465,9 +317,8 @@ private struct TrackNode: View {
       Color.clear.frame(width: 1.5, height: gap * 2)
       Rectangle().fill(WorkMetrics.track).frame(width: 1.5).frame(maxHeight: .infinity).opacity(last ? 0 : 1)
     }
-    .scaleEffect(y: entrance, anchor: .top)
     .overlay(alignment: .top) {
-      dot.scaleEffect(Self.pop(entrance)).frame(height: center * 2)
+      dot.frame(height: center * 2)
     }
     .frame(width: WorkMetrics.chevron)
     .accessibilityHidden(true)
@@ -483,11 +334,6 @@ private struct TrackNode: View {
         if step.isActive { Circle().fill(Palette.controlTint).padding(-3) }
       }
   }
-
-  /// The dot's size as it comes: up past its own, then back.
-  private static func pop(_ progress: Double) -> Double {
-    progress < 0.7 ? 0.3 + 0.9 * (progress / 0.7) : 1.2 - 0.2 * ((progress - 0.7) / 0.3)
-  }
 }
 
 /// One step: its row on the run's track, the dot under the chevron and its tile in the stacked
@@ -500,7 +346,6 @@ struct StepRow: View {
   var first = false
   var last = false
   var lone = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   init(step: WorkStep, model: SessionModel, first: Bool = false, last: Bool = false, lone: Bool = false) {
     self.step = step
@@ -588,7 +433,10 @@ struct StepRow: View {
           // 运行中折叠态下紧凑展示最新 1–2 行输出尾行预览，点击即可展开完整实时尾窗
           if !preview.isEmpty {
             ToolOutputTailPreview(lines: preview)
-              .padding(.leading, (lone ? WorkMetrics.chevron + WorkMetrics.gap : 0) + WorkMetrics.tile + WorkMetrics.gap)
+              .padding(
+                .leading,
+                (lone ? WorkMetrics.chevron + WorkMetrics.gap : 0) + WorkMetrics.tile + WorkMetrics.gap
+              )
               .padding(.bottom, 4)
           }
         }
@@ -599,7 +447,7 @@ struct StepRow: View {
       .buttonStyle(PressedGroundStyle())
       .disabled(!canOpen)
       .accessibilityHint(open ? "Hides the details" : "Shows the details")
-      Unfold(open: open, opening: 0.32) {
+      if open {
         switch step {
         case .tool(let tool): ToolCallDetails(tool: tool, model: model)
         case .thought(let thought): ThoughtDetails(thought: thought)
@@ -610,7 +458,6 @@ struct StepRow: View {
     .background {
       if open {
         Color.clear.raised(.card, in: shape)
-          .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
       }
     }
     .clipShape(shape)
@@ -618,7 +465,6 @@ struct StepRow: View {
     .background(alignment: .topLeading) {
       if !lone { TrackNode(step: step, first: first, last: last) }
     }
-    .animation(reduceMotion ? nil : open ? .easeOutQuint(0.32) : .easeInOut(duration: 0.26).delay(0.06), value: open)
     .accessibilityElement(children: .contain)
   }
 
@@ -802,26 +648,15 @@ private struct ThoughtStepLine: View {
 /// An opened thought: its words in a lighter ink on the card, with no label.
 private struct ThoughtDetails: View {
   let thought: ThoughtEntry
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var shown = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if shown {
-        MarkdownText(markdown: thought.markdown, font: .subheadline, streaming: thought.streaming)
-          .foregroundStyle(Palette.ink2)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 10)
-          .padding(.top, 8)
-          .padding(.bottom, 10)
-          .overlay(alignment: .top) { Rectangle().fill(Palette.lineSubtle).frame(height: 0.5) }
-          .transition(.blurRise(1, reduceMotion: reduceMotion))
-      }
-    }
-    .onAppear {
-      guard !shown else { return }
-      if reduceMotion { shown = true } else { withAnimation(.easeOutQuint(0.32)) { shown = true } }
-    }
+    MarkdownText(markdown: thought.markdown, font: .subheadline, streaming: thought.streaming)
+      .foregroundStyle(Palette.ink2)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 10)
+      .padding(.top, 8)
+      .padding(.bottom, 10)
+      .overlay(alignment: .top) { Rectangle().fill(Palette.lineSubtle).frame(height: 0.5) }
   }
 }
 
@@ -959,37 +794,26 @@ struct ToolCallCard: View {
 }
 
 /// What an opened step holds, under its row: a section for each of the command when the row cuts
-/// it, what it printed or read or gave back, and the lines it changed; then its pictures. The
-/// sections rise in turn out of a soft blur.
+/// it, what it printed or read or gave back, and the lines it changed; then its pictures.
 struct ToolCallDetails: View {
   let tool: ToolEntry
   let model: SessionModel
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var shown = false
 
   private var sections: [ToolCallCard.Section] { ToolCallCard.sections(tool) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       let sections = sections
-      ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-        if shown {
-          sectionView(section)
-            .transition(.blurRise(index + 1, reduceMotion: reduceMotion))
-        }
+      ForEach(sections) { section in
+        sectionView(section)
       }
-      if shown && tool.isDigested { whole }
+      if tool.isDigested { whole }
       let media = MediaReferences.inTool(tool)
-      if shown && !media.isEmpty {
+      if !media.isEmpty {
         NamedMedia(paths: media, model: model)
           .padding(10)
           .overlay(alignment: .top) { Rectangle().fill(Palette.lineSubtle).frame(height: 0.5) }
-          .transition(.blurRise(sections.count + 1, reduceMotion: reduceMotion))
       }
-    }
-    .onAppear {
-      guard !shown else { return }
-      if reduceMotion { shown = true } else { withAnimation(.easeOutQuint(0.32)) { shown = true } }
     }
     .task(id: tool.isDigested) {
       if tool.isDigested { await model.readWhole(tool.id) }
@@ -1063,6 +887,12 @@ struct ToolCallDetails: View {
     }
     return lines.joined(separator: "\n")
   }
+
+  /// Releases cached command syntax highlighting and prepared output chunks under memory pressure.
+  static func trimMemory() {
+    ClampedCommand.trimMemory()
+    OutputSection.trimMemory()
+  }
 }
 
 /// A section of the Tool Call Card: a small uppercase label, what it adds, Copy on the right, then
@@ -1116,31 +946,60 @@ private struct CardSection<Content: View>: View {
 private struct ClampedCommand: View {
   let command: String
   @State private var whole = false
-  @State private var height: CGFloat = 0
+  @State private var isLong = false
 
   private static let folded: CGFloat = 186
+  /// Avoid running Tree-sitter bash highlighting synchronously on oversized heredoc scripts.
+  private static let maxHighlightUnits = 16 * 1024
 
-  private var colored: AttributedString {
-    CodeLines(command, language: .bash).lines.enumerated().reduce(into: AttributedString()) { text, line in
-      if line.offset > 0 { text += AttributedString("\n") }
-      text += line.element
+  private final class HighlightedBox {
+    let text: AttributedString
+    init(_ text: AttributedString) { self.text = text }
+  }
+
+  private static let cache: NSCache<NSString, HighlightedBox> = {
+    let cache = NSCache<NSString, HighlightedBox>()
+    cache.countLimit = 128
+    cache.totalCostLimit = 512 * 1024
+    return cache
+  }()
+
+  static func trimMemory() {
+    cache.removeAllObjects()
+  }
+
+  private static func colored(_ command: String) -> AttributedString {
+    let cost = command.utf16.count
+    if cost > maxHighlightUnits {
+      return AttributedString(command)
     }
+    let key = command as NSString
+    if let cached = cache.object(forKey: key) {
+      return cached.text
+    }
+    let text = CodeLines(command, language: .bash).lines.enumerated().reduce(into: AttributedString()) {
+      result, line in
+      if line.offset > 0 { result += AttributedString("\n") }
+      result += line.element
+    }
+    cache.setObject(HighlightedBox(text), forKey: key, cost: cost)
+    return text
   }
 
   var body: some View {
-    let long = height > Self.folded + 1
+    let long = isLong
     VStack(alignment: .leading, spacing: 0) {
       ScrollView(.horizontal, showsIndicators: false) {
-        Text(colored)
+        Text(Self.colored(command))
           .font(Typography.mono(12.5, relativeTo: .footnote))
           .tracking(-0.25)
           .foregroundStyle(Palette.threadInk)
           .lineSpacing(3)
           .fixedSize()
-          .onGeometryChange(for: CGFloat.self) {
-            $0.size.height
-          } action: {
-            height = $0
+          .onGeometryChange(for: Bool.self) {
+            $0.size.height > Self.folded + 1
+          } action: { measuredLong in
+            if isLong != measuredLong { isLong = measuredLong }
           }
       }
       .frame(maxHeight: whole || !long ? nil : Self.folded, alignment: .top)
@@ -1154,7 +1013,7 @@ private struct ClampedCommand: View {
       }
       if long {
         Button {
-          withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { whole.toggle() }
+          whole.toggle()
         } label: {
           HStack(spacing: 4) {
             Image(icon: whole ? .chevronUp : .chevronDown).font(Typography.icon(13))
@@ -1180,18 +1039,57 @@ private struct OutputSection: View {
   let text: String
   @State private var whole = false
 
-  var body: some View {
+  private struct Prepared {
+    let chunks: [AttributedString]
+    let hidden: Int
+    let exitCode: String?
+  }
+
+  private final class PreparedBox {
+    let value: Prepared
+    init(_ value: Prepared) { self.value = value }
+  }
+
+  private static let cache: NSCache<NSString, PreparedBox> = {
+    let cache = NSCache<NSString, PreparedBox>()
+    cache.countLimit = 64
+    cache.totalCostLimit = 2 * 1024 * 1024
+    return cache
+  }()
+
+  private static let maxCachedUnits = 256 * 1024
+
+  static func trimMemory() {
+    cache.removeAllObjects()
+  }
+
+  private static func prepared(for text: String, whole: Bool) -> Prepared {
+    let cost = text.utf16.count
+    let key: NSString? = cost <= maxCachedUnits ? ("\(whole ? "1" : "0"):\(text)" as NSString) : nil
+    if let key, let cached = cache.object(forKey: key) {
+      return cached.value
+    }
     let lines = TextLines.split(text)
     let hidden = whole ? 0 : max(0, lines.count - 12)
+    let chunks = chunkedOutput(lines.dropFirst(hidden))
+    let value = Prepared(chunks: chunks, hidden: hidden, exitCode: parseExitCode(in: text))
+    if let key {
+      cache.setObject(PreparedBox(value), forKey: key, cost: cost)
+    }
+    return value
+  }
+
+  var body: some View {
+    let prepared = Self.prepared(for: text, whole: whole)
     CardSection(label: label, copy: text) {
       VStack(alignment: .leading, spacing: 4) {
-        if hidden > 0 {
+        if prepared.hidden > 0 {
           Button {
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { whole = true }
+            whole = true
           } label: {
             HStack(spacing: 5) {
               Image(icon: .chevronRight).font(Typography.icon(11))
-              Text("^[\(hidden) earlier line](inflect: true)")
+              Text("^[\(prepared.hidden) earlier line](inflect: true)")
             }
             .threadFont(12, relativeTo: .caption)
             .foregroundStyle(Palette.threadFaint)
@@ -1201,9 +1099,8 @@ private struct OutputSection: View {
           .padding(.bottom, 1)
         }
         ScrollView(.horizontal, showsIndicators: false) {
-          let chunks = Self.chunkedOutput(lines.dropFirst(hidden))
           VStack(alignment: .leading, spacing: 3) {
-            ForEach(Array(chunks.enumerated()), id: \.offset) { _, chunk in
+            ForEach(Array(prepared.chunks.enumerated()), id: \.offset) { _, chunk in
               Text(chunk)
                 .lineSpacing(3)
                 .fixedSize(horizontal: true, vertical: false)
@@ -1212,7 +1109,7 @@ private struct OutputSection: View {
           .font(Typography.mono(12.5, relativeTo: .footnote))
           .tracking(-0.25)
         }
-        if let exitCode {
+        if let exitCode = prepared.exitCode {
           Text("Exit code \(exitCode)")
             .font(Typography.mono(12, relativeTo: .caption))
             .foregroundStyle(exitCode == "0" ? Palette.threadMuted : Palette.dangerStrong)
@@ -1247,7 +1144,7 @@ private struct OutputSection: View {
   private static let exitCodeRegex = try? NSRegularExpression(pattern: #"[Ee]xit code:? (\d+)"#)
 
   /// "Exit code 1", when the output says so.
-  private var exitCode: String? {
+  private static func parseExitCode(in text: String) -> String? {
     guard let regex = Self.exitCodeRegex,
       let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
       let range = Range(match.range(at: 1), in: text)

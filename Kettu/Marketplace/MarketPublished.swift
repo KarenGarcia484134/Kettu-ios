@@ -16,7 +16,7 @@ extension MarketPublishEntry.Visibility {
   /// Who sees a listing of one's own, as the listing's page and Published's rows name it.
   var stateTitle: String {
     switch self {
-    case .everyone: String(localized: "Listed")
+    case .everyone: String(localized: "Published")
     case .onlyMe: String(localized: "Only me")
     case .unlisted: String(localized: "Unlisted")
     }
@@ -24,7 +24,10 @@ extension MarketPublishEntry.Visibility {
 
   var hint: String {
     switch self {
-    case .everyone: String(localized: "Listed in the Marketplace for anyone signed in to Kettu.")
+    case .everyone:
+      String(
+        localized:
+          "Public in the Marketplace. New submissions and updates go through review before going live.")
     case .onlyMe:
       String(
         localized:
@@ -88,12 +91,55 @@ struct PublishedSections: View {
   private var host: HostModel { model.host }
 
   var body: some View {
-    if let published = model.published {
-      content(published)
+    if !model.accountLoaded {
+      FormLoadingRow().padding(.vertical, 40).formBareRow()
+    } else if model.account == nil {
+      signedOutGuide
+    } else if let published = model.published {
+      if published.account == nil {
+        signedOutGuide
+      } else {
+        content(published)
+      }
     } else if let error = model.publishedError {
       readFailed(error)
     } else {
       FormLoadingRow().padding(.vertical, 40).formBareRow()
+    }
+  }
+
+  /// 未登录时保留 Published 空间入口并展示引导卡，清晰说明如何开启发布能力。
+  private var signedOutGuide: some View {
+    Section {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 10) {
+          MarketTile(art: .glyph(.upload), size: .list)
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Sign in to publish").font(.headline)
+            Text("Sign in to Kettu on \(host.displayName) to publish and manage your listings.")
+              .font(.subheadline).foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }
+      .padding(.vertical, 4)
+      TwoLineLabel(
+        title: Text("Public or Only me"),
+        note: Text("Public listings go through Kettu review before listing. Only me syncs across your computers."),
+        icon: .globe)
+      TwoLineLabel(
+        title: Text("Plugins, Skills, MCP and Workflows"),
+        note: Text("Publish folders containing plugin.json, SKILL.md, workflow.yaml, or server.json."),
+        icon: .package)
+      TwoLineLabel(
+        title: Text("Track versions and review status"),
+        note: Text("See Published, In review, Not approved, and Only me listings in one place."),
+        icon: .shieldCheck)
+      Button {
+        Task { await model.loadAccount() }
+      } label: {
+        Label("Check sign-in status", image: .refresh)
+      }
     }
   }
 
@@ -117,7 +163,9 @@ struct PublishedSections: View {
       if !drafts.isEmpty || !reviews.isEmpty {
         Section {
           ForEach(reviews, id: \.id) { review in
-            ReviewRow(model: model, listing: review.listing, version: review.version)
+            ReviewRow(
+              model: model, listing: review.listing, version: review.version,
+              icon: published.icons?[review.listing.id] ?? review.listing.icon?.url)
           }
           ForEach(drafts) { draft in
             NeedRow(
@@ -220,7 +268,9 @@ struct PublishedSections: View {
         NavigationLink {
           MineListingPage(model: model, listingId: listing.id)
         } label: {
-          MineRow(listing: listing, refused: published.refused(listing.id) != nil)
+          MineRow(
+            listing: listing, refused: published.refused(listing.id) != nil,
+            icon: published.icons?[listing.id] ?? listing.icon?.url)
         }
         .navigationLinkIndicatorVisibility(.hidden)
         .marketRowInsets(tight: true)
@@ -236,7 +286,8 @@ struct PublishedSections: View {
           \.openURL,
           OpenURLAction { url in
             guard url.scheme == "kettu-tab" else { return .systemAction }
-            model.tab = .installed
+            model.space = .installed
+            model.installedFilter = .mcp
             return .handled
           })
       }
@@ -289,41 +340,23 @@ extension String {
   fileprivate var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
-/// A listing in Published (`.mrow.tight`): its mark, name and kind; who sees it and its version,
-/// a red dot when a new version waits for a fix; its installs and this week's at its end.
+/// A listing in Published (`.mrow.tight`): 展示云端图标、类型与清晰状态（Published / In review / Not approved / Only me）。
 private struct MineRow: View {
   let listing: MineListing
   let refused: Bool
+  var icon: String?
 
   var body: some View {
     MarketRow(
-      tile: MarketTile(art: .community(kind: listing.kind, slug: listing.slug), size: .list),
+      tile: MarketTile(
+        art: .community(kind: listing.kind, slug: listing.slug, name: listing.name, icon: icon), size: .list),
       title: listing.name, tight: true, tags: [MarketKind.of(kind: listing.kind)]
     ) {
       HStack(spacing: 5) {
-        HStack(spacing: 4) {
-          if listing.takenDown != nil {
-            Image(icon: .alert).font(Typography.icon(13))
-            Text("Taken down")
-          } else {
-            Image(icon: listing.visibility.symbol).font(Typography.icon(13))
-            Text(listing.visibility.title)
-          }
-        }
-        .foregroundStyle(listing.takenDown != nil ? Palette.dangerStrong : Palette.ink3)
+        statusBadge
         if let current = listing.current {
           Text(verbatim: "·").foregroundStyle(Palette.faint)
           Text(verbatim: current).monospacedDigit()
-        }
-        if refused {
-          Circle().fill(Palette.dangerStrong).frame(width: 6, height: 6)
-            .accessibilityLabel(Text("A new version needs a fix"))
-        } else if let review = listing.reviewVersions.first {
-          let held = review.status == .held
-          Circle().fill(held ? Palette.warning : Palette.dangerStrong).frame(width: 6, height: 6)
-            .accessibilityLabel(
-              held
-                ? Text("\(review.version) is waiting for review") : Text("\(review.version) wasn't approved"))
         }
       }
       .font(Typography.scaled(12.5, relativeTo: .caption))
@@ -333,7 +366,7 @@ private struct MineRow: View {
     } trailing: {
       Group {
         if listing.visibility == .onlyMe {
-          Text("Your\ncomputers").font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+          Text("Only me").font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
             .multilineTextAlignment(.trailing).fixedSize()
         } else {
           VStack(alignment: .trailing, spacing: 1) {
@@ -347,7 +380,50 @@ private struct MineRow: View {
         }
       }
     }
-    .opacity(listing.visibility == .unlisted ? 0.5 : 1)
+    .opacity(listing.visibility == .unlisted ? 0.55 : 1)
+  }
+
+  /// 清晰区分 Published / In review (held) / Not approved / Only me / Unlisted / Taken down 状态。
+  @ViewBuilder private var statusBadge: some View {
+    if listing.takenDown != nil {
+      HStack(spacing: 4) {
+        Image(icon: .alert).font(Typography.icon(13))
+        Text("Taken down")
+      }
+      .foregroundStyle(Palette.dangerStrong)
+    } else if refused || listing.reviewVersions.first?.status == .refused {
+      HStack(spacing: 4) {
+        Circle().fill(Palette.dangerStrong).frame(width: 6, height: 6)
+        Text("Not approved")
+      }
+      .foregroundStyle(Palette.dangerStrong)
+    } else if listing.reviewVersions.first?.status == .held
+      || (listing.current == nil && listing.versions.contains(where: { $0.status == .held }))
+    {
+      HStack(spacing: 4) {
+        Circle().fill(Palette.warning).frame(width: 6, height: 6)
+        Text("In review")
+      }
+      .foregroundStyle(Palette.warning)
+    } else if listing.visibility == .onlyMe {
+      HStack(spacing: 4) {
+        Image(icon: .lock).font(Typography.icon(12))
+        Text("Only me")
+      }
+      .foregroundStyle(Palette.ink3)
+    } else if listing.visibility == .unlisted {
+      HStack(spacing: 4) {
+        Image(icon: .eyeOff).font(Typography.icon(12))
+        Text("Unlisted")
+      }
+      .foregroundStyle(Palette.ink3)
+    } else {
+      HStack(spacing: 4) {
+        Circle().fill(Palette.success).frame(width: 6, height: 6)
+        Text("Published")
+      }
+      .foregroundStyle(Palette.success)
+    }
   }
 }
 
@@ -356,13 +432,15 @@ private struct ReviewRow: View {
   let model: MarketplaceModel
   let listing: MineListing
   let version: MineVersion
+  var icon: String?
 
   var body: some View {
     NavigationLink {
       MineListingPage(model: model, listingId: listing.id)
     } label: {
       HStack(alignment: .top, spacing: 12) {
-        MarketTile(art: .community(kind: listing.kind, slug: listing.slug), size: .list)
+        MarketTile(
+          art: .community(kind: listing.kind, slug: listing.slug, name: listing.name, icon: icon), size: .list)
         VStack(alignment: .leading, spacing: 0) {
           HStack(alignment: .firstTextBaseline, spacing: 7) {
             Text(verbatim: "\(listing.name) \(version.version)")
@@ -386,19 +464,19 @@ private struct ReviewRow: View {
   }
 
   private var line: Text {
-    if version.status == .held { return Text("\(version.version) isn't listed until it's been reviewed.") }
+    if version.status == .held { return Text("\(version.version) is in review and isn't listed publicly yet.") }
     if let reason = version.refusal?.reason { return Text("\(version.version) wasn't approved: \(reason)") }
     return Text("\(version.version) wasn't approved.")
   }
 }
 
-/// A version's review state: waiting for review, or not approved.
+/// A version's review state: In review (held) or Not approved.
 private struct ReviewPill: View {
   let held: Bool
 
   var body: some View {
     if held {
-      Pill(Text("Waiting for review"), tone: .warn)
+      Pill(Text("In review"), tone: .warn)
     } else {
       Pill(Text("Not approved"), tone: .bad, icon: .alert)
     }
@@ -450,7 +528,7 @@ private struct NeedRow: View {
                 .buttonStyle(.primary(.small))
               Button("Discard") { discard() }.buttonStyle(.secondary(.small))
             }
-            if busy { ProgressView().controlSize(.small) }
+            if busy { DotMatrix(phase: .chase, size: 14, tint: Palette.ink3) }
           }
           .disabled(busy)
           .padding(.top, 10)
@@ -531,14 +609,13 @@ struct PublishMenu: View {
     } label: {
       Text("Publish")
     }
-    .disabled(!model.host.state.isConnected || !model.canPublish)
+    .disabled(!model.host.state.isConnected || !model.canPublish || model.account == nil)
   }
 }
 
 // MARK: Publishing a folder
 
-/// The folder browser on the computer, folders Kettu can publish marked; Check goes on to what it
-/// would publish.
+/// 电脑端文件夹选择器：自动识别 `plugin.json`、`SKILL.md`、`workflow.yaml` 与 `server.json` 清单。
 struct PublishFolderSheet: View {
   let model: MarketplaceModel
 
@@ -548,9 +625,10 @@ struct PublishFolderSheet: View {
       note: Text("Kettu checks the folder on \(model.host.displayName). Nothing is uploaded until you confirm."),
       mark: { listing in
         let names = Set(listing.entries.map(\.name))
+        if names.contains("plugin.json") { return "Plugin" }
         if names.contains("SKILL.md") { return "Skill" }
+        if names.contains("workflow.yaml") { return "Workflow" }
         if names.contains("server.json") { return "MCP server" }
-        if names.contains(".claude-plugin") || names.contains(".codex-plugin") { return "Plugin" }
         return nil
       },
       next: { path, close in
@@ -624,6 +702,7 @@ private struct PublishCheckPage: View {
             .font(.subheadline).foregroundStyle(.secondary)
             PublishCard(
               entry: ask, host: host, agentName: draftAgent,
+              publisherHandle: model.published?.mine?.publisher?.handle,
               laterTitle: draftId == nil ? String(localized: "Cancel") : nil
             ) { decision, visibility, notes, handle in
               if decision == .later {
@@ -653,7 +732,7 @@ private struct PublishCheckPage: View {
           }
         } else {
           VStack(spacing: 10) {
-            ProgressView().controlSize(.large)
+            DotMatrix(phase: .chase, size: 22, tint: Palette.ink3)
             Text("Checking \(InstalledList.homeShort(path))…").font(.subheadline).foregroundStyle(.secondary)
           }
           .frame(maxWidth: .infinity)
@@ -681,7 +760,7 @@ private struct PublishCheckPage: View {
       if plan.ask == nil {
         Text("Nothing to publish here").font(.headline)
         Text(
-          "Kettu publishes a folder with a SKILL.md, a .claude-plugin or .codex-plugin folder, or a server.json."
+          "Kettu publishes a folder with a plugin.json, a SKILL.md, a workflow.yaml, or a server.json."
         )
         .font(.subheadline).foregroundStyle(.secondary)
       } else {
@@ -842,7 +921,7 @@ struct EditListingSheet: View {
         }
         ToolbarItem(placement: .confirmationAction) {
           if busy {
-            ProgressView()
+            DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
           } else {
             Button("Save", image: .check, action: save)
               .disabled(!nameOk || !lineOk || change.isEmpty)
@@ -964,7 +1043,7 @@ struct MineListingPage: View {
         ContentUnavailableView(
           "This isn't one of yours", image: .folderSearch, description: Text("It may have been deleted."))
       } else {
-        ProgressView()
+        DotMatrix(phase: .chase, size: 22, tint: Palette.ink3)
       }
     }
     .sheet(item: $sheet) { MarketSheetView(model: model, sheet: $0) }
@@ -989,7 +1068,10 @@ struct MineListingPage: View {
     let origin = published.origins[listing.id]
     return Form {
       MarketHeadCard(
-        art: .community(kind: listing.kind, slug: listing.slug), title: listing.name,
+        art: .community(
+          kind: listing.kind, slug: listing.slug, name: listing.name,
+          icon: published.icons?[listing.id] ?? listing.icon?.url),
+        title: listing.name,
         kind: MarketKind.of(kind: listing.kind),
         line: listing.takenDown == nil ? listing.description : nil
       ) {
@@ -1171,9 +1253,10 @@ struct MineListingPage: View {
   private func state(_ listing: MineListing) -> some View {
     let (title, tone): (String, Tone) =
       if listing.takenDown != nil { (String(localized: "Taken down"), .bad) }
-      // Nothing of it is listed while its only version waits for review.
       else if listing.current == nil, listing.versions.contains(where: { $0.status == .held }) {
-        (String(localized: "Waiting for review"), .warn)
+        (String(localized: "In review"), .warn)
+      } else if listing.current == nil, listing.versions.contains(where: { $0.status == .refused }) {
+        (String(localized: "Not approved"), .bad)
       } else {
         switch listing.visibility {
         case .everyone: (listing.visibility.stateTitle, .ok)

@@ -18,6 +18,16 @@ struct GeneralSettingsPage: View {
             host: host, title: String(localized: "Write titles for new sessions"),
             detail: String(localized: "A short title from the first message."), value: settings.general.sessionTitles
           ) { HostSettingsPatch().sessionTitles($0) }
+          if let promptSuggestions = settings.general.promptSuggestions {
+            HostSettingSwitch(
+              host: host, title: String(localized: "Suggest the next message"),
+              detail: String(
+                localized:
+                  "After a turn, the empty box shows what you might say next. Tap the end button or swipe right to use it; press Tab on a hardware keyboard."
+              ),
+              value: promptSuggestions
+            ) { HostSettingsPatch().promptSuggestions($0) }
+          }
         } header: {
           Text("Sessions")
         }

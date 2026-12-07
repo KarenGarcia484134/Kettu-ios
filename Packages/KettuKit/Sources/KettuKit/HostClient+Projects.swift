@@ -1,5 +1,12 @@
 import Foundation
 
+/// The list whose order `projects.setSessionSort` sets.
+public enum SessionSortGroup: Hashable, Sendable {
+  case project(String)
+  case noProject
+  case pinned
+}
+
 extension HostClient {
   // MARK: Projects
 
@@ -33,6 +40,30 @@ extension HostClient {
   /// folder stays.
   public func removeProject(_ path: String) async throws {
     try await send("projects.remove", ["path": .string(path)])
+  }
+
+  /// Puts a project just before another of the same host, or last with nil; every project then
+  /// has a place in the host's order.
+  public func moveProject(_ path: String, before: String?) async throws {
+    try await send("projects.move", ["path": .string(path), "before": before.map(JSONValue.string) ?? .null])
+  }
+
+  /// The No project group's orders and the Pinned group's.
+  public func noProject() async throws -> NoProject {
+    try await call("projects.noProject")
+  }
+
+  /// Sets how a project, No project or the Pinned group orders its sessions and tasks, with the
+  /// order the user put them in for `custom`. Only the Pinned group takes `pin`.
+  public func setSessionSort(_ sort: SessionSort, for group: SessionSortGroup, order: [String]? = nil) async throws {
+    var params: JSONObject = ["sort": .string(sort.rawValue)]
+    switch group {
+    case .project(let path): params["path"] = .string(path)
+    case .noProject: params["path"] = .null
+    case .pinned: params["pinned"] = .bool(true)
+    }
+    if let order { params["order"] = .array(order.map(JSONValue.string)) }
+    try await send("projects.setSessionSort", .object(params))
   }
 
   public func worktreeSettings(_ path: String) async throws -> ProjectWorktreeSettings {

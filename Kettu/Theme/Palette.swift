@@ -229,12 +229,11 @@ enum Palette {
     Color(light: 0xFFBBA3, dark: 0x7A442F), Color(light: 0xFFDACD, dark: 0x50342C),
   ]
   static let rest = Color(light: 0xBEBEBE, dark: 0x5A5A5E)
-  /// `--part-*`: what the tokens are made of, in steps of ink: cache read, cache write, input,
-  /// output and reasoning.
+  /// `--part-*`：Token 构成五类配色（缓存读取、缓存写入、输入、输出、推理）。
   static let tokenParts: [Color] = [
-    Color(light: 0xB9B9B9, dark: 0x525255), Color(light: 0xDCDCDC, dark: 0x39393C),
-    Color(light: 0x414141, dark: 0xC1C1C2), Color(light: 0x6B6B6B, dark: 0x969698),
-    Color(light: 0x949494, dark: 0x717174),
+    Color(light: 0x2A78D6, dark: 0x3987E5), Color(light: 0x7CB6F4, dark: 0x7BB6F8),
+    Color(light: 0x1BAF7A, dark: 0x22B57F), Color(light: 0xEB6834, dark: 0xEE7444),
+    Color(light: 0x8B5CF6, dark: 0xA17DFF),
   ]
   /// `--chart-1` to `--chart-6` and the buffer's gray: the Context sheet's sources, in the
   /// report's order.

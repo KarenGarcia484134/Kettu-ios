@@ -353,4 +353,13 @@ extension HostClient {
 
   /// Asks for each agent's newer version; they arrive in the statuses it returns.
   public func checkAgentUpdates() async throws -> [AgentStatus] { try await call("agents.checkUpdates") }
+
+  /// 读取宿主机上的 Kettu 托管 SSH 服务器只读列表（`sshVault.get`）；旧主机不支持时降级为空快照。
+  public func sshVault() async throws -> SshVaultSnapshot {
+    do {
+      return try await call("sshVault.get")
+    } catch let error as HostRequestError where error.isMethodUnavailable {
+      return .empty
+    }
+  }
 }

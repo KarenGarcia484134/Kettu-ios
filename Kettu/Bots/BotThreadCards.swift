@@ -49,7 +49,7 @@ struct BotDispatchCard: View {
     let live = liveRequest?.projectName ?? ""
     if !live.isEmpty { return live }
     if !entry.projectName.isEmpty { return entry.projectName }
-    return (entry.projectPath as NSString).lastPathComponent
+    return SessionLocationInfo.lastPathComponent(entry.projectPath)
   }
   private var rawTargetHostId: String? {
     liveRequest?.targetHostId ?? entry.targetHostId
@@ -383,7 +383,7 @@ struct BotHandoffRow: View {
             .frame(width: 22, height: 22)
             .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 5) {
             Text(verbatim: entry.botName.isEmpty ? "@\(entry.botHandle)" : entry.botName)
               .fontWeight(.semibold)
@@ -392,14 +392,28 @@ struct BotHandoffRow: View {
               Text(verbatim: "@\(entry.botHandle)")
                 .foregroundStyle(Palette.threadFaint)
             }
+            if entry.fromBot == true {
+              BotMiniTag("Handoff")
+            }
             Text(statusWord)
               .foregroundStyle(statusColor)
           }
           .lineLimit(1)
+          if let title = entry.title, !title.isEmpty {
+            Text(verbatim: title)
+              .fontWeight(.medium)
+              .foregroundStyle(Palette.ink)
+              .lineLimit(1)
+          }
           if let text = preview, !text.isEmpty {
             Text(verbatim: text)
               .foregroundStyle(Palette.threadMuted)
               .lineLimit(2)
+          }
+          if let dispatches = entry.dispatches, !dispatches.isEmpty {
+            Text("^[\(dispatches.count) task](inflect: true) dispatched")
+              .font(Typography.scaled(11.5, relativeTo: .caption2))
+              .foregroundStyle(Palette.ink3)
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -443,6 +457,7 @@ struct BotHandoffRow: View {
 struct BotChangeCard: View {
   let entry: BotChangeEntry
   let model: SessionModel
+  @Environment(AppModel.self) private var app
   @Environment(\.answersInDock) private var answersInDock
   @State private var busy: String?
 
@@ -458,12 +473,79 @@ struct BotChangeCard: View {
             .threadFont(13.5, relativeTo: .footnote)
             .foregroundStyle(Palette.threadMuted)
             .lineLimit(1)
+          if let proposerName = entry.proposer?.botName, !proposerName.isEmpty {
+            Text("Proposed by \(proposerName)")
+              .font(Typography.scaled(11.5, relativeTo: .caption2))
+              .foregroundStyle(Palette.ink3)
+          }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .padding(.horizontal, 14)
       .padding(.top, 13)
       .padding(.bottom, answersInDock ? 14 : 10)
+
+      if let grants = entry.bot.grants, !grants.isEmpty {
+        let widerSet = Set(entry.proposer?.widerGrantIndices ?? [])
+        VStack(alignment: .leading, spacing: 4) {
+          ForEach(Array(grants.enumerated()), id: \.offset) { idx, grant in
+            HStack(spacing: 6) {
+              Text(verbatim: grant.displayName)
+                .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+                .foregroundStyle(Palette.ink)
+                .lineLimit(1)
+              Spacer(minLength: 4)
+              if widerSet.contains(idx) {
+                Text("Wider than proposer")
+                  .font(Typography.scaled(10.5, .semibold, relativeTo: .caption2))
+                  .foregroundStyle(Palette.att)
+                  .padding(.horizontal, 6)
+                  .padding(.vertical, 2)
+                  .background(Palette.attTint, in: Capsule())
+              }
+              switch grant {
+              case .ssh(_, _, let lvl):
+                BotSshLevelPill(level: lvl)
+              case .project(_, _, _, _, let lvl), .folder(_, _, _, _, let lvl), .computer(_, _, let lvl):
+                BotGrantLevelPill(level: lvl, compact: true)
+              }
+            }
+          }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
+      }
+
+      if entry.action == .create {
+        Button {
+          app.open(
+            .newBot(
+              NewBotRoute(
+                hostId: model.host.id,
+                prefill: NewBotRoute.Prefill(
+                  name: entry.bot.name,
+                  handle: entry.bot.handle,
+                  description: entry.bot.description,
+                  avatar: entry.bot.avatar,
+                  agentId: entry.bot.agentId,
+                  model: entry.bot.model,
+                  effort: entry.bot.effort,
+                  grants: entry.bot.grants ?? [],
+                  roleMarkdown: entry.bot.roleMarkdown ?? "",
+                  limits: entry.bot.limits,
+                  sourceSessionId: model.id,
+                  sourceEntryId: entry.id
+                )
+              )))
+        } label: {
+          Label("Edit first", image: .edit)
+            .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
+            .foregroundStyle(Palette.primaryInk)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
+      }
 
       if !answersInDock {
         BotChangeDock(entry: entry, host: model.host)
@@ -536,7 +618,7 @@ struct BotChangeDock: View {
         }
       }
       DockFact(label: Text("Limits")) {
-        Text("Up to \(entry.bot.limits.maxConcurrent) concurrent · \(entry.bot.limits.maxDaily)/day")
+        Text(verbatim: Self.limitsSummary(entry.bot.limits))
       }
       if entry.action == .delete, let sessions = entry.sessions, sessions > 0 {
         DockFact(label: Text("Sessions")) {
@@ -548,6 +630,24 @@ struct BotChangeDock: View {
         }
       }
     }
+  }
+
+  /// 将可选的 4 项限额拼成紧凑摘要；全为 `nil` 时显示“无限制”。
+  private static func limitsSummary(_ limits: BotLimits) -> String {
+    var parts: [String] = []
+    if let maxConcurrent = limits.maxConcurrent {
+      parts.append(String(localized: "\(maxConcurrent) at once"))
+    }
+    if let maxDaily = limits.maxDaily {
+      parts.append(String(localized: "\(maxDaily)/day"))
+    }
+    if let timeLimitMinutes = limits.timeLimitMinutes {
+      parts.append(String(localized: "\(timeLimitMinutes) min each"))
+    }
+    if let maxUnattendedRounds = limits.maxUnattendedRounds {
+      parts.append(String(localized: "\(maxUnattendedRounds) unattended rounds"))
+    }
+    return parts.isEmpty ? String(localized: "Unlimited") : parts.joined(separator: " · ")
   }
 }
 

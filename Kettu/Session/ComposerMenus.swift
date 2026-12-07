@@ -49,12 +49,35 @@ struct ModeMenu: View {
   let option: ConfigOption
   var running = false
   var maxHeight: CGFloat? = nil
+  /// 返回 true 时该模式项置灰禁用（如外部群聊超过入口上限的权限模式）。
+  var isDisabled: ((String) -> Bool)? = nil
+  /// 底部护栏说明文字（用于提示 Bot 资源或入口上限约束）。
+  var footerNote: String? = nil
+  /// 底部护栏跳转链接文案。
+  var footerActionTitle: String? = nil
+  /// 点击底部护栏链接的回调。
+  var onFooterAction: (() -> Void)? = nil
   let pick: (String) -> Void
+  /// 防止面容 ID 验证过程中连续点击重复拉起系统认证弹窗。
+  @State private var confirmingFullAccess = false
 
-  init(option: ConfigOption, running: Bool = false, maxHeight: CGFloat? = nil, pick: @escaping (String) -> Void) {
+  init(
+    option: ConfigOption,
+    running: Bool = false,
+    maxHeight: CGFloat? = nil,
+    isDisabled: ((String) -> Bool)? = nil,
+    footerNote: String? = nil,
+    footerActionTitle: String? = nil,
+    onFooterAction: (() -> Void)? = nil,
+    pick: @escaping (String) -> Void
+  ) {
     self.option = option
     self.running = running
     self.maxHeight = maxHeight
+    self.isDisabled = isDisabled
+    self.footerNote = footerNote
+    self.footerActionTitle = footerActionTitle
+    self.onFooterAction = onFooterAction
     self.pick = pick
   }
 
@@ -62,32 +85,82 @@ struct ModeMenu: View {
     let choices = option.choices ?? []
     let plain = choices.filter { !ModeIcon.isFullAccess($0.value, name: $0.name) }
     let full = choices.filter { ModeIcon.isFullAccess($0.value, name: $0.name) }
-    MenuCard(maxHeight: maxHeight, scrollToID: option.stringValue) {
-      ForEach(plain, id: \.value) { row($0, full: false).id($0.value) }
-      if !full.isEmpty {
-        if !plain.isEmpty { MenuRule() }
-        ForEach(full, id: \.value) { row($0, full: true).id($0.value) }
+    Group {
+      if let footerNote, !footerNote.isEmpty {
+        MenuCard(maxHeight: maxHeight, scrollToID: option.stringValue) {
+          rows(plain: plain, full: full)
+        } header: {
+          heading
+        } footer: {
+          footer(note: footerNote)
+        }
+      } else {
+        MenuCard(maxHeight: maxHeight, scrollToID: option.stringValue) {
+          rows(plain: plain, full: full)
+        } header: {
+          heading
+        }
       }
-    } header: {
-      Text("Permission mode")
-        .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-        .foregroundStyle(Palette.ink3)
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 4)
     }
     .frame(maxWidth: 330)
     .disabled(option.idleOnly == true && running)
     .sensoryFeedback(.selection, trigger: option.stringValue)
   }
 
+  private var heading: some View {
+    Text("Permission mode")
+      .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+      .foregroundStyle(Palette.ink3)
+      .padding(.horizontal, 12)
+      .padding(.top, 6)
+      .padding(.bottom, 4)
+  }
+
+  @ViewBuilder private func rows(plain: [ConfigOption.Choice], full: [ConfigOption.Choice]) -> some View {
+    ForEach(plain, id: \.value) { row($0, full: false).id($0.value) }
+    if !full.isEmpty {
+      if !plain.isEmpty { MenuRule() }
+      ForEach(full, id: \.value) { row($0, full: true).id($0.value) }
+    }
+  }
+
+  private func footer(note: String) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      MenuRule()
+      VStack(alignment: .leading, spacing: 3) {
+        Text(verbatim: note)
+          .font(Typography.scaled(11.5, relativeTo: .caption2))
+          .foregroundStyle(Palette.ink3)
+          .fixedSize(horizontal: false, vertical: true)
+        if let footerActionTitle, let onFooterAction {
+          Button(action: onFooterAction) {
+            Text(verbatim: footerActionTitle)
+              .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
+              .foregroundStyle(Palette.primaryInk)
+          }
+          .buttonStyle(.plain)
+        }
+      }
+      .padding(.horizontal, 12)
+      .padding(.top, 4)
+      .padding(.bottom, 6)
+    }
+  }
+
   private func row(_ choice: ConfigOption.Choice, full: Bool) -> some View {
     let selected = option.stringValue == choice.value
+    let locked = isDisabled?(choice.value) == true
     let tint = full ? Palette.dangerStrong : Palette.ink
     return Button {
+      guard !locked else { return }
       guard !selected else { return pick(choice.value) }
       if full {
-        Task { if await AppLock.mayChooseFullAccess() { pick(choice.value) } }
+        guard !confirmingFullAccess else { return }
+        confirmingFullAccess = true
+        Task {
+          defer { confirmingFullAccess = false }
+          if await AppLock.mayChooseFullAccess() { pick(choice.value) }
+        }
       } else {
         pick(choice.value)
       }
@@ -124,6 +197,7 @@ struct ModeMenu: View {
       .accessibilityAddTraits(selected ? .isSelected : [])
     }
     .buttonStyle(MenuCardRowStyle())
+    .disabled(locked)
     .accessibilityHint(Text(choice.description ?? ""))
   }
 }

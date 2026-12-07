@@ -28,7 +28,7 @@ final class HostMemory {
   @ObservationIgnored private var followers = 0
   @ObservationIgnored private var following: Task<Void, Never>?
 
-  /// 使用弱键表绑定到 HostModel 生命周期，移除电脑后自动释放，避免永久持有整棵 HostModel。
+  /// Weak-key map tied to HostModel lifetime so removed hosts release cleanly.
   private static let memories = NSMapTable<HostModel, HostMemory>.weakToStrongObjects()
 
   /// The host's memory, the same one for every page.
@@ -135,12 +135,14 @@ final class HostMemory {
   func save(_ scope: MemoryScope, id: String?, draft: MemoryDraft) async throws -> MemoryEntry {
     let saved = try await host.client.saveMemory(scope, id: id, draft: draft)
     keep(saved, in: scope)
+    if scope.botId != nil { Task { await host.refreshBots() } }
     return saved
   }
 
   func remove(_ scope: MemoryScope, id: String) async throws {
     try await host.client.removeMemory(scope, id: id)
     drop(id, from: scope)
+    if scope.botId != nil { Task { await host.refreshBots() } }
   }
 
   func moveToGlobal(project: String, id: String) async throws -> MemoryEntry {
@@ -195,6 +197,13 @@ enum MemoryText {
   /// Who wrote an entry last: its agent, or the user.
   static func writer(_ entry: MemoryEntry, on host: HostModel) -> String {
     entry.source.agentId.map { host.agentName($0) } ?? String(localized: "You")
+  }
+
+  /// Renders a memory entry as plain Markdown for copying to the clipboard.
+  static func markdown(for entry: MemoryEntry) -> String {
+    ["# \(entry.title)", entry.description, entry.body]
+      .filter { !$0.isEmpty }
+      .joined(separator: "\n\n")
   }
 }
 

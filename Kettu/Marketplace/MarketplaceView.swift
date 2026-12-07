@@ -107,6 +107,7 @@ struct MarketplaceView: View {
   }
 }
 
+/// Marketplace 主容器：顶栏主机切换、三空间（Discover / Installed / Published）分段切换与原生添加菜单。
 private struct MarketplacePage: View {
   let host: HostModel
   @Binding var hostId: String
@@ -115,11 +116,6 @@ private struct MarketplacePage: View {
   @State private var sheet: MarketSheet?
   /// The sheet that follows the one closing, such as a server's sign-in after Add.
   @State private var nextSheet: MarketSheet?
-  @State private var expanded: Set<String> = []
-  /// Add your own's menu is open.
-  @State private var adding = false
-  /// Said once that the harnesses' own plugins are no longer managed here.
-  @AppStorage("marketHarnessPluginsNoteSeen") private var harnessNoteSeen = false
   /// A library server's page opened at launch in a Debug build.
   @State private var launchServer: String?
 
@@ -127,16 +123,11 @@ private struct MarketplacePage: View {
     self.host = host
     _hostId = hostId
     let model = MarketplaceModel(host: host)
-    model.tab = tab
+    model.apply(tab)
     _model = State(initialValue: model)
   }
 
   private var library: WorkflowLibrary { WorkflowLibrary.of(host) }
-
-  /// The note under the tabs on the directory's first tabs, until it is dismissed or the page left.
-  private var showsHarnessNote: Bool {
-    !harnessNoteSeen && (model.tab == .all || model.tab == .plugins) && host.state.isConnected
-  }
 
   var body: some View {
     ScrollViewReader { reader in
@@ -144,31 +135,21 @@ private struct MarketplacePage: View {
         Section {
           MarketTop(model: model)
         }
-        ForEach(model.finishingOnComputer, id: \.self) { id in
-          Section {
-            Banner(tone: .warn, icon: .alert) {
-              Text(
-                "\(Text(verbatim: model.keptServer(id)?.title ?? id).fontWeight(.medium)) finishes in a browser on \(host.displayName). Not connected yet."
-              )
-            }
-            // 14 under the tabs, as the frame has it, inside the section's own spacing.
-            .padding(.top, -8)
-            .formBareRow()
-          }
-        }
+        MarketFinishingBanners(model: model)
         if !host.state.isConnected {
           Section {
             MarketNote(text: Text("\(host.displayName) is offline. The Marketplace shows once it is back."))
               .padding(.top, 14)
           }
-        } else if model.tab == .installed {
-          InstalledList(model: model, sheet: $sheet)
-        } else if model.tab == .published {
-          PublishedSections(model: model, sheet: $sheet)
-        } else if model.tab == .workflows {
-          WorkflowSections(model: model, library: library, sheet: $sheet)
         } else {
-          directory
+          switch model.space {
+          case .discover:
+            MarketDiscoverContent(model: model, library: library, sheet: $sheet)
+          case .installed:
+            InstalledList(model: model, sheet: $sheet)
+          case .published:
+            PublishedSections(model: model, sheet: $sheet)
+          }
         }
       }
       #if DEBUG
@@ -180,47 +161,20 @@ private struct MarketplacePage: View {
       #endif
     }
     .deskForm()
-    // The search sits just under the bar, as the frame has it.
     .contentMargins(.top, -11, for: .scrollContent)
     .scrollDismissesKeyboard(.immediately)
     .navigationTitle(Text("Marketplace"))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      ToolbarItem(placement: .principal) { hostMenu }
+      ToolbarItem(placement: .principal) {
+        MarketHostPicker(host: host, hosts: app.hosts, hostId: $hostId)
+      }
       ToolbarItem(placement: .topBarTrailing) {
-        if model.tab == .published { PublishMenu(model: model, sheet: $sheet) } else { addButton }
-      }
-    }
-    .allowsHitTesting(!adding)
-    .overlay {
-      // A tap or drag outside the open menu closes it and does not reach what is under it.
-      if adding {
-        Color.black.opacity(0.06).ignoresSafeArea()
-          .onTapGesture { withAnimation(.snappy) { adding = false } }
-          .simultaneousGesture(
-            DragGesture(minimumDistance: 6).onChanged { _ in withAnimation(.snappy) { adding = false } }
-          )
-          .accessibilityHidden(true)
-          .transition(.opacity)
-      }
-    }
-    .overlay(alignment: .topTrailing) {
-      if adding {
-        GeometryReader { geometry in
-          let maxHeight = FloatingMenuLayout.maxHeightBelow(
-            containerHeight: geometry.size.height,
-            topOffset: 0
-          )
-          MarketAddMenu(host: host, maxHeight: maxHeight) { choice in
-            withAnimation(.snappy) { adding = false }
-            sheet = choice
-          }
-          // Right under the bar's buttons, over the search.
-          .padding(.top, -4)
-          .padding(.trailing, 16)
-          .frame(maxWidth: .infinity, alignment: .topTrailing)
+        if model.space == .published {
+          PublishMenu(model: model, sheet: $sheet)
+        } else {
+          MarketAddToolbarMenu(host: host, sheet: $sheet)
         }
-        .transition(.scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
       }
     }
     .sheet(item: $sheet) {
@@ -231,8 +185,6 @@ private struct MarketplacePage: View {
     } content: {
       MarketSheetView(model: model, sheet: $0) { nextSheet = $0 }
     }
-    .onChange(of: sheet != nil) { _, open in if open { adding = false } }
-    .onDisappear { adding = false }
     .overlay(alignment: .bottom) {
       if let toast = model.toast, sheet == nil {
         MarketToastView(toast: toast) { model.toast = nil }
@@ -249,17 +201,17 @@ private struct MarketplacePage: View {
       host.admin.start()
       await model.open()
     }
-    .task(id: "\(model.query)/\(model.tab)") { await model.find() }
-    // Again once the computer connects, which may come after the page opens.
-    .task(id: "\(model.communityScope(model.tab))/\(host.state.isConnected)") {
-      guard host.state.isConnected, model.tab != .installed, model.tab != .published else { return }
-      // A search waits for the typing to settle before the host asks the Kettu Marketplace.
-      if model.communityScope(model.tab).query != nil { try? await Task.sleep(for: .milliseconds(350)) }
+    .task(id: "\(model.query)/\(model.space)/\(model.discoverFilter)") { await model.find() }
+    .task(id: "\(model.communityScope())/\(model.space)/\(host.state.isConnected)") {
+      guard host.state.isConnected, model.space == .discover else { return }
+      let scope = model.communityScope()
+      if scope.query != nil { try? await Task.sleep(for: .milliseconds(350)) }
       guard !Task.isCancelled else { return }
-      await model.loadCommunity(model.communityScope(model.tab))
+      await model.loadCommunity(scope)
     }
     .task { await library.follow() }
     .task(id: host.id) { await McpLibrary.of(host).follow() }
+    .task { await model.kettuPlugins.follow() }
     #if DEBUG
       .navigationDestination(item: $launchServer) { McpServerPage(model: model, serverId: $0) }
       .task(id: host.state.isConnected) {
@@ -270,7 +222,6 @@ private struct MarketplacePage: View {
         for _ in 0..<40 where model.kept == nil || McpLibrary.of(host).terminal == nil {
           try? await Task.sleep(for: .milliseconds(250))
         }
-        // A push while the Marketplace's own push still runs is dropped.
         try? await Task.sleep(for: .seconds(2))
         if let name = McpLaunch.server {
           launchServer = model.kept?.mcp.first { $0.name == name || $0.title == name }?.id
@@ -279,276 +230,271 @@ private struct MarketplacePage: View {
         }
       }
     #endif
-    .task { await model.kettuPlugins.follow() }
-    .onDisappear { if showsHarnessNote { harnessNoteSeen = true } }
+  }
+}
+
+// MARK: 顶栏控件
+
+/// 顶栏主机切换器：多主机时展示显性下拉菜单，单主机也保持清晰的目标电脑标示。
+private struct MarketHostPicker: View {
+  let host: HostModel
+  let hosts: [HostModel]
+  @Binding var hostId: String
+
+  var body: some View {
+    if hosts.count > 1 {
+      Menu {
+        ForEach(hosts) { item in
+          Button {
+            hostId = item.id
+          } label: {
+            Text(item.displayName)
+            Text(item.state.isConnected ? String(localized: "Online") : String(localized: "Offline"))
+            Image(host: item.info)
+          }
+        }
+      } label: {
+        titleLabel(showChevron: true)
+      }
+      .accessibilityLabel(Text("Marketplace on \(host.displayName)"))
+    } else {
+      titleLabel(showChevron: false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text("Marketplace on \(host.displayName)"))
+    }
   }
 
-  // MARK: Bar
-
-  private var hostMenu: some View {
-    Menu {
-      ForEach(app.hosts) { item in
-        Button {
-          hostId = item.id
-        } label: {
-          Text(item.displayName)
-          Text(item.state.isConnected ? String(localized: "Online") : String(localized: "Offline"))
-          Image(host: item.info)
-        }
-      }
-    } label: {
-      VStack(spacing: 1) {
-        Text("Marketplace").font(Typography.navTitle).foregroundStyle(Palette.ink)
-        HStack(spacing: 4) {
-          HostIcon(host.info, size: 11, relativeTo: .caption)
-          Text(verbatim: host.displayName).lineLimit(1)
+  private func titleLabel(showChevron: Bool) -> some View {
+    VStack(spacing: 1) {
+      Text("Marketplace").font(Typography.navTitle).foregroundStyle(Palette.ink)
+      HStack(spacing: 4) {
+        HostIcon(host.info, size: 11, relativeTo: .caption)
+        Text(verbatim: host.displayName).lineLimit(1)
+        if showChevron {
           Image(icon: .chevronDown).font(Typography.icon(11))
         }
-        .font(Typography.scaled(12.5, relativeTo: .caption))
-        .foregroundStyle(Palette.ink3)
       }
-      .frame(maxWidth: 220)
+      .font(Typography.scaled(12.5, relativeTo: .caption))
+      .foregroundStyle(Palette.ink3)
     }
-    .accessibilityLabel(Text("Marketplace on \(host.displayName)"))
+    .frame(maxWidth: 220)
   }
+}
 
-  /// The + of the bar, opening the menu card of what can be added.
-  private var addButton: some View {
-    Button {
-      withAnimation(.snappy) { adding.toggle() }
+/// 顶栏 `+` 添加按钮：采用 iOS 系统原生 Menu，替代手画浮层卡片。
+private struct MarketAddToolbarMenu: View {
+  let host: HostModel
+  @Binding var sheet: MarketSheet?
+
+  var body: some View {
+    Menu {
+      Button {
+        sheet = .addServer
+      } label: {
+        Label {
+          Text("An MCP server…")
+          Text("A URL, or a command on \(host.displayName)")
+        } icon: {
+          Image(icon: MarketTileArt.server)
+        }
+      }
+      Button {
+        sheet = .skillFolder
+      } label: {
+        Label {
+          Text("A skill from a folder…")
+          Text("A SKILL.md folder on \(host.displayName)")
+        } icon: {
+          Image(icon: .folder)
+        }
+      }
+      Button {
+        sheet = .addSkill
+      } label: {
+        Label {
+          Text("A skill from GitHub…")
+          Text("A repository, or a folder in one")
+        } icon: {
+          Image(icon: .github)
+        }
+      }
+      Button {
+        sheet = .addPlugin
+      } label: {
+        Label {
+          Text("A plugin from GitHub…")
+          Text("A repository, or a folder in one")
+        } icon: {
+          Image(icon: MarketTileArt.plugin)
+        }
+      }
+      Divider()
+      Button {
+        sheet = .addWorkflow
+      } label: {
+        Label {
+          Text("A workflow someone shared…")
+          Text("A GitHub file URL, or a .yaml file")
+        } icon: {
+          Image(icon: MarketTileArt.workflow)
+        }
+      }
     } label: {
       Image(icon: .plus)
     }
+    .menuOrder(.fixed)
     .disabled(!host.state.isConnected)
     .accessibilityLabel("Add your own")
   }
+}
 
-  // MARK: Directory
+/// 待在电脑端浏览器完成 OAuth 登录的提醒条。
+private struct MarketFinishingBanners: View {
+  let model: MarketplaceModel
 
-  @ViewBuilder private var directory: some View {
-    if model.tab == .plugins, !model.kettuPlugins.supported {
+  var body: some View {
+    ForEach(model.finishingOnComputer, id: \.self) { id in
       Section {
-        MarketNote(text: Text(verbatim: PluginsUnavailable.message)).padding(.top, 4)
-      }
-    } else {
-      listing
-    }
-  }
-
-  @ViewBuilder private var listing: some View {
-    let sections = MarketSections.of(model, tab: model.tab)
-    if showsHarnessNote, model.kettuPlugins.supported {
-      Section {
-        Banner(tone: .neutral, icon: .info) {
-          VStack(alignment: .leading, spacing: 8) {
-            Text(
-              "Claude Code and Codex plugins are now managed by Claude Code and Codex. The ones you installed keep working there. Kettu plugins work on every agent."
-            )
-            Button("Got it") { withAnimation(.snappy) { harnessNoteSeen = true } }
-              .buttonStyle(.secondary(.small))
-          }
+        Banner(tone: .warn, icon: .alert) {
+          Text(
+            "\(Text(verbatim: model.keptServer(id)?.title ?? id).fontWeight(.medium)) finishes in a browser on \(model.host.displayName). Not connected yet."
+          )
         }
+        .padding(.top, -8)
         .formBareRow()
       }
     }
-    if let note = sourceNote {
-      Section {
-        MarketNote(text: Text(note)).padding(.top, 4)
-      }
-    }
-    if model.tab == .mcp, model.query.isEmpty {
-      McpTabSections(model: model, sheet: $sheet)
-    }
-    let community = model.communityPages[model.communityScope(model.tab)]
-    if sections.allSatisfy({ $0.items.isEmpty }),
-      community?.items.isEmpty ?? true, community?.yours.isEmpty ?? true
-    {
-      Section {
-        if loading || community?.read != true {
-          FormLoadingRow().padding(.vertical, 40).formBareRow()
-        } else {
-          ContentUnavailableView(
-            "Nothing found", image: .search,
-            description: Text(
-              !model.query.isEmpty
-                ? "Nothing matches “\(model.query)”."
-                : model.tab == .plugins
-                  ? "A Kettu plugin works on every agent you run. Add one from GitHub with +."
-                  : "Nothing is listed here yet.")
-          )
-          .formBareRow()
-        }
-      }
-    }
-    ForEach(sections) { section in
-      if !section.items.isEmpty {
-        if section.cards {
-          Section {
-            MarketFeatured(model: model, items: section.items, sheet: $sheet)
-          } header: {
-            MarketCountHeader(title: Text(verbatim: section.title), count: section.items.count)
-          }
-        } else {
-          let open = expanded.contains(section.id)
-          Section {
-            ForEach(open ? section.items : Array(section.items.prefix(Self.shown))) { item in
-              MarketItemRow(model: model, item: item, sheet: $sheet)
-            }
-            if !open && section.items.count > Self.shown { more(section) }
-          } header: {
-            MarketCountHeader(title: Text(verbatim: section.title), count: section.items.count)
-          }
-        }
-      }
-    }
-    CommunitySections(model: model, scope: model.communityScope(model.tab), sheet: $sheet)
-  }
-
-  private var loading: Bool {
-    (model.catalog == nil && model.catalogError == nil) || (model.skills == nil && model.skillsError == nil)
-      || model.searching
-  }
-
-  /// Why a source could not be read, under the tabs.
-  private var sourceNote: String? {
-    let notes = [
-      model.catalogError.map { String(localized: "Couldn't reach the MCP Registry: \($0)") },
-      model.catalog?.error.map { _ in
-        String(localized: "The MCP Registry couldn't be reached, so the catalog may be out of date.")
-      },
-      model.skillsError.map { String(localized: "Couldn't read the skills catalog: \($0)") },
-    ]
-    let found = notes.compactMap(\.self)
-    return found.isEmpty ? nil : found.joined(separator: " ")
-  }
-
-  /// How many rows a section shows before the rest fold.
-  private static let shown = 4
-
-  /// The rows past the first few, folded: their tiles and "Figma, Vercel and 18 more".
-  private func more(_ section: MarketSection) -> some View {
-    let rest = Array(section.items.dropFirst(Self.shown))
-    return MarketFold(
-      tiles: rest.prefix(3).map { model.art($0) },
-      texts: MarketFold.words(rest.prefix(2).map(\.title), total: rest.count)
-    ) {
-      withAnimation(.snappy) { _ = expanded.insert(section.id) }
-    }
   }
 }
 
-/// Add your own (`.menu`, 300 wide): each way to add with what it takes on a second line, a
-/// workflow apart under a rule.
-private struct MarketAddMenu: View {
-  let host: HostModel
-  var maxHeight: CGFloat? = nil
-  let pick: (MarketSheet) -> Void
+// MARK: 顶部分段与筛选
 
-  init(host: HostModel, maxHeight: CGFloat? = nil, pick: @escaping (MarketSheet) -> Void) {
-    self.host = host
-    self.maxHeight = maxHeight
-    self.pick = pick
-  }
-
-  var body: some View {
-    MenuCard(maxHeight: maxHeight) {
-      MenuHead(text: Text("Add your own"))
-      row(.addServer, MarketTileArt.server, Text("An MCP server…"), Text("A URL, or a command on \(host.displayName)"))
-      row(.skillFolder, .folder, Text("A skill from a folder…"), Text("A SKILL.md folder on \(host.displayName)"))
-      row(.addSkill, .github, Text("A skill from GitHub…"), Text("A repository, or a folder in one"))
-      row(.addPlugin, MarketTileArt.plugin, Text("A plugin from GitHub…"), Text("A repository, or a folder in one"))
-      MenuRule()
-      row(
-        .addWorkflow, MarketTileArt.workflow, Text("A workflow someone shared…"),
-        Text("A GitHub file URL, or a .yaml file"))
-    }
-    // 300 wide as drawn, wider where a computer's name needs it.
-    .fixedSize(horizontal: true, vertical: false)
-    .frame(minWidth: 300)
-  }
-
-  private func row(_ sheet: MarketSheet, _ icon: ImageResource, _ title: Text, _ note: Text) -> some View {
-    Button {
-      pick(sheet)
-    } label: {
-      HStack(spacing: 11) {
-        Image(icon: icon).font(Typography.icon(19)).foregroundStyle(Palette.iconInk).frame(
-          width: Typography.iconSpace(20))
-        VStack(alignment: .leading, spacing: 1) {
-          title.font(Typography.body).foregroundStyle(Palette.ink)
-          note.font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3)
-        }
-        .lineLimit(1)
-        Spacer(minLength: 0)
-      }
-      .padding(.horizontal, 12)
-      .padding(.vertical, 8)
-      .frame(minHeight: 42)
-    }
-    .buttonStyle(MenuCardRowStyle())
-  }
-}
-
-/// The top of a tab (`.mk-top`): the search, then the tabs as chips that scroll sideways, fading
-/// at the edge that has more.
+/// 顶层三空间切换（Discover / Installed / Published）、搜索栏与空间内二级胶囊筛选栏。
 private struct MarketTop: View {
   @Bindable var model: MarketplaceModel
-  @State private var start = true
-  @State private var end = false
 
   var body: some View {
     VStack(spacing: 10) {
+      Segmented(selection: $model.space, options: model.spaces) { space in
+        spaceLabel(space)
+      }
+      .padding(.horizontal, 16)
+      .accessibilityLabel(Text("Marketplace spaces"))
+
       SearchField(prompt: Text(prompt), text: $model.query, desk: true)
         .submitLabel(.search)
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
         .padding(.horizontal, 16)
-      ScrollViewReader { reader in
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 8) {
-            ForEach(model.tabs, id: \.self) { tab in
-              FilterChip(title: Text(tab.name), on: model.tab == tab, desk: true) { model.tab = tab }
-                .id(tab)
-            }
-          }
-          .padding(.horizontal, 16)
-        }
-        .onScrollGeometryChange(for: [Bool].self) { geometry in
-          [
-            geometry.contentOffset.x <= 1,
-            geometry.contentOffset.x + geometry.containerSize.width >= geometry.contentSize.width - 1,
-          ]
-        } action: { _, edges in
-          start = edges[0]
-          end = edges[1]
-        }
-        .mask {
-          HStack(spacing: 0) {
-            LinearGradient(colors: [start ? .black : .clear, .black], startPoint: .leading, endPoint: .trailing)
-              .frame(width: 36)
-            Color.black
-            LinearGradient(colors: [.black, end ? .black : .clear], startPoint: .leading, endPoint: .trailing)
-              .frame(width: 36)
-          }
-        }
-        .onAppear { reader.scrollTo(model.tab, anchor: .center) }
-        // Published joins once the account reads, after the row first appears.
-        .onChange(of: model.tabs) { reader.scrollTo(model.tab, anchor: .center) }
-        .onChange(of: model.tab) { _, tab in
-          withAnimation(.snappy) { reader.scrollTo(tab, anchor: .center) }
-        }
+
+      if model.space == .discover {
+        MarketDiscoverFilterBar(model: model)
+      } else if model.space == .installed {
+        MarketInstalledFilterBar(model: model)
       }
-      .sensoryFeedback(.selection, trigger: model.tab)
     }
     .marketEdgeRow()
   }
 
+  private func spaceLabel(_ space: MarketSpace) -> Text {
+    if space == .installed, model.installedAttentionCount > 0 {
+      return Text(space.name) + Text(verbatim: " ")
+        + Text(verbatim: "\(model.installedAttentionCount)").foregroundStyle(Palette.warning)
+    }
+    return Text(space.name)
+  }
+
   private var prompt: String {
-    switch model.tab {
+    switch model.space {
+    case .discover: String(localized: "Search the Marketplace")
     case .installed: String(localized: "Search what’s installed")
     case .published: String(localized: "Search what you published")
-    default: String(localized: "Search the Marketplace")
     }
+  }
+}
+
+/// Discover 空间二级筛选胶囊行：All / Plugins / Skills / MCP / Workflows + 原生排序菜单 + 已选过滤标签清除。
+private struct MarketDiscoverFilterBar: View {
+  @Bindable var model: MarketplaceModel
+
+  var body: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(DiscoverFilter.allCases, id: \.self) { filter in
+          FilterChip(title: Text(filter.name), on: model.discoverFilter == filter, desk: true) {
+            model.discoverFilter = filter
+          }
+        }
+        MarketSortMenu(sort: $model.discoverSort)
+        if let publisher = model.discoverPublisher {
+          FilterChip(title: Text(verbatim: "@\(publisher)"), icon: .close, on: true, desk: true) {
+            model.discoverPublisher = nil
+          }
+        }
+        if let category = model.discoverCategory {
+          FilterChip(title: Text(verbatim: MarketText.title(category)), icon: .close, on: true, desk: true) {
+            model.discoverCategory = nil
+          }
+        }
+      }
+      .padding(.horizontal, 16)
+    }
+    .sensoryFeedback(.selection, trigger: model.discoverFilter)
+  }
+}
+
+/// 原生排序下拉菜单（Popular / Recent / Official）。
+private struct MarketSortMenu: View {
+  @Binding var sort: MarketDirectorySort
+
+  var body: some View {
+    Menu {
+      Picker(String(localized: "Sort"), selection: $sort) {
+        Text("Popular").tag(MarketDirectorySort.popular)
+        Text("Recent").tag(MarketDirectorySort.recent)
+        Text("Official").tag(MarketDirectorySort.official)
+      }
+    } label: {
+      HStack(spacing: 4) {
+        Image(icon: .sort).font(Typography.icon(13))
+        Text(sortTitle).lineLimit(1)
+        Image(icon: .chevronDown).font(Typography.icon(11))
+      }
+      .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
+      .foregroundStyle(sort == .popular ? Palette.ink2 : Palette.primaryInk)
+      .padding(.horizontal, 11)
+      .frame(minHeight: 32)
+      .background(sort == .popular ? Palette.selected : Palette.primaryBg, in: Capsule())
+    }
+    .menuOrder(.fixed)
+    .accessibilityLabel(Text("Sort directory"))
+  }
+
+  private var sortTitle: LocalizedStringKey {
+    switch sort {
+    case .popular: "Popular"
+    case .recent: "Recent"
+    case .official: "Official"
+    }
+  }
+}
+
+/// Installed 空间二级筛选胶囊行：Overview / Plugins / MCP / Skills / Workflows。
+private struct MarketInstalledFilterBar: View {
+  @Bindable var model: MarketplaceModel
+
+  var body: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(InstalledFilter.allCases, id: \.self) { filter in
+          FilterChip(title: Text(filter.name), on: model.installedFilter == filter, desk: true) {
+            model.installedFilter = filter
+          }
+        }
+      }
+      .padding(.horizontal, 16)
+    }
+    .sensoryFeedback(.selection, trigger: model.installedFilter)
   }
 }
 
@@ -563,59 +509,145 @@ extension View {
   }
 }
 
-/// Featured (`.feat`): cards in a row that scrolls sideways, each its tile and action, the name
-/// with its kind and three lines of description.
-private struct MarketFeatured: View {
+// MARK: Discover 安静单列平铺内容
+
+/// Discover 空间主体内容：统一为安静单列平铺列表，移除大卡片与跨 Tab 越界发现横幅。
+private struct MarketDiscoverContent: View {
   let model: MarketplaceModel
-  let items: [MarketItem]
+  let library: WorkflowLibrary
+  @Binding var sheet: MarketSheet?
+  @State private var expanded: Set<String> = []
+
+  private static let shown = 4
+
+  var body: some View {
+    if model.discoverFilter == .plugins, !model.kettuPlugins.supported {
+      Section {
+        MarketNote(text: Text(verbatim: PluginsUnavailable.message)).padding(.top, 4)
+      }
+    } else {
+      directorySections
+    }
+  }
+
+  @ViewBuilder private var directorySections: some View {
+    let scope = model.communityScope()
+    let sections = MarketSections.of(model, filter: model.discoverFilter)
+    let community = model.communityPages[scope]
+
+    if let note = sourceNote {
+      Section {
+        MarketNote(text: Text(note)).padding(.top, 4)
+      }
+    }
+
+    if model.discoverFilter == .workflows {
+      DiscoverWorkflowSections(model: model, library: library, scope: scope, sheet: $sheet)
+    } else {
+      let emptyLocal = sections.allSatisfy { $0.items.isEmpty }
+      let emptyCommunity = (community?.items.isEmpty ?? true) && (community?.yours.isEmpty ?? true)
+      if emptyLocal && emptyCommunity {
+        Section {
+          if isLoading || community?.read != true {
+            FormLoadingRow().padding(.vertical, 40).formBareRow()
+          } else {
+            ContentUnavailableView(
+              "Nothing found", image: .search,
+              description: Text(emptyDescription)
+            )
+            .formBareRow()
+          }
+        }
+      }
+
+      // 云端社区条目（支持官方、插件、Skills、MCP、Workflows 与未登录只读浏览）
+      CommunitySections(model: model, scope: scope, sheet: $sheet)
+
+      // 目录分组统一单列平铺，不再使用横向大卡片
+      ForEach(sections) { section in
+        if !section.items.isEmpty {
+          let open = expanded.contains(section.id)
+          Section {
+            ForEach(open ? section.items : Array(section.items.prefix(Self.shown))) { item in
+              MarketItemRow(model: model, item: item, sheet: $sheet)
+            }
+            if !open && section.items.count > Self.shown {
+              more(section)
+            }
+          } header: {
+            MarketCountHeader(title: Text(verbatim: section.title), count: section.items.count)
+          }
+        }
+      }
+    }
+  }
+
+  private var emptyDescription: String {
+    if !model.query.isEmpty {
+      return String(localized: "Nothing matches “\(model.query)”.")
+    }
+    if model.discoverFilter == .plugins {
+      return String(localized: "A Kettu plugin works on every agent you run. Add one from GitHub with +.")
+    }
+    return String(localized: "Nothing is listed here yet.")
+  }
+
+  private var isLoading: Bool {
+    (model.catalog == nil && model.catalogError == nil) || (model.skills == nil && model.skillsError == nil)
+      || model.searching
+  }
+
+  private var sourceNote: String? {
+    let notes = [
+      model.catalogError.map { String(localized: "Couldn't reach the MCP Registry: \($0)") },
+      model.catalog?.error.map { _ in
+        String(localized: "The MCP Registry couldn't be reached, so the catalog may be out of date.")
+      },
+      model.skillsError.map { String(localized: "Couldn't read the skills catalog: \($0)") },
+    ]
+    let found = notes.compactMap(\.self)
+    return found.isEmpty ? nil : found.joined(separator: " ")
+  }
+
+  private func more(_ section: MarketSection) -> some View {
+    let rest = Array(section.items.dropFirst(Self.shown))
+    return MarketFold(
+      tiles: rest.prefix(3).map { model.art($0) },
+      texts: MarketFold.words(rest.prefix(2).map(\.title), total: rest.count)
+    ) {
+      withAnimation(.snappy) { _ = expanded.insert(section.id) }
+    }
+  }
+}
+
+/// Discover › Workflows 视图：展示官方精选与公开社区 Workflow，本机库归属 Installed › Workflows。
+private struct DiscoverWorkflowSections: View {
+  let model: MarketplaceModel
+  let library: WorkflowLibrary
+  let scope: CommunityScope
   @Binding var sheet: MarketSheet?
 
   var body: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(alignment: .top, spacing: 10) {
-        ForEach(items) { item in
-          NavigationLink {
-            MarketItemPage(model: model, item: item)
-          } label: {
-            card(item)
+    let needle = model.query.trimmingCharacters(in: .whitespaces).lowercased()
+    let official = library.entries.filter { entry in
+      guard entry.group == .official else { return false }
+      if needle.isEmpty { return true }
+      return [entry.shownName, entry.name, entry.shownDescription ?? "", entry.workflow?.stepChain ?? ""]
+        .joined(separator: " ").lowercased().contains(needle)
+    }
+    if !official.isEmpty {
+      Section {
+        ForEach(official) { entry in
+          NavigationLink(value: AppRoute.workflow(hostId: library.host.id, workflowId: entry.id)) {
+            WorkflowRow(entry: entry, host: library.host)
           }
-          .buttonStyle(.plain)
+          .marketRowInsets()
         }
+      } header: {
+        MarketCountHeader(title: Text("Official workflows"), count: official.count)
       }
-      .padding(.horizontal, 16)
-      .padding(.top, 1)
-      .padding(.bottom, 3)
     }
-    .scrollClipDisabled()
-    .marketEdgeRow()
-  }
-
-  private func card(_ item: MarketItem) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(alignment: .top) {
-        MarketTile(art: model.art(item), size: .list)
-        Spacer(minLength: 8)
-        MarketRowAction(model: model, item: item, sheet: $sheet)
-      }
-      HStack(spacing: 6) {
-        Text(verbatim: item.title).font(Typography.scaled(15.5, .medium, relativeTo: .callout))
-          .foregroundStyle(Palette.ink).lineLimit(1)
-        MarketKind.of(item)
-      }
-      .padding(.top, 11)
-      Text(verbatim: item.line)
-        .font(Typography.scaled(13.5, relativeTo: .footnote))
-        .foregroundStyle(Palette.ink2)
-        .lineSpacing(1.5)
-        .lineLimit(3, reservesSpace: true)
-        .padding(.top, 5)
-    }
-    .padding(.horizontal, 14)
-    .padding(.top, 14)
-    .padding(.bottom, 16.5)
-    .frame(width: 236, alignment: .leading)
-    .kitCard(padding: nil)
-    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    CommunitySections(model: model, scope: scope, sheet: $sheet)
   }
 }
 
@@ -645,7 +677,7 @@ struct MarketItemRow: View {
 }
 
 /// What ends a directory row: Install, Connect, Set up or Reconnect, the installed mark once it
-/// is here, or a spinner while it changes.
+/// is here (matching by id or MCP fingerprint), or Kettu's 3x3 DotMatrix while changing.
 struct MarketRowAction: View {
   let model: MarketplaceModel
   let item: MarketItem
@@ -653,11 +685,11 @@ struct MarketRowAction: View {
 
   var body: some View {
     if model.busy.contains(busyKey) {
-      ProgressView().frame(width: 30, height: 30)
+      DotMatrix(phase: .chase, size: 16, tint: Palette.ink3).frame(width: 30, height: 30)
     } else {
       switch item {
       case .server(let server):
-        if let kept = model.keptServer(server.id) {
+        if let kept = model.keptServer(matching: server) {
           keptAction(kept)
         } else if server.spec.oauthFlow != nil {
           Button("Connect") { sheet = model.connect(server) }.marketAction()
@@ -703,44 +735,38 @@ struct MarketSection: Identifiable {
   let title: String
   var note: String?
   let items: [MarketItem]
-  /// Drawn as cards in a row that scrolls sideways, as Featured is.
-  var cards = false
 }
 
-/// The directory's groups for a tab, as the desktop builds them.
+/// Discover 目录的分组构造器：全部使用单列平铺行，移除横向大卡片和特定厂商硬编码专区。
 enum MarketSections {
-  private static let featuredSkills = ["pdf", "docx", "xlsx", "pptx", "skill-creator", "webapp-testing"]
-
-  @MainActor static func of(_ model: MarketplaceModel, tab: MarketTab) -> [MarketSection] {
+  @MainActor static func of(_ model: MarketplaceModel, filter: DiscoverFilter) -> [MarketSection] {
     let query = model.query.trimmingCharacters(in: .whitespaces)
-    if !query.isEmpty { return found(model, tab: tab, query: query) }
-    switch tab {
+    if !query.isEmpty { return found(model, filter: filter, query: query) }
+    switch filter {
     case .all: return all(model)
-    case .plugins: return []
+    case .plugins, .workflows: return []
     case .skills: return skills(model)
     case .mcp: return mcp(model, skip: nil)
-    case .workflows, .installed, .published: return []
     }
   }
 
-  private static func skillFromAnthropic(_ s: CatalogSkill) -> Bool {
-    s.publisher.localizedCaseInsensitiveContains("anthropic") || s.id.hasPrefix("anthropics/skills")
-  }
-
-  /// The lists taken in turn, one item from each, so a group mixes its kinds.
-  private static func interleave(_ lists: [[MarketItem]]) -> [MarketItem] {
-    var out: [MarketItem] = []
-    var index = 0
-    while lists.contains(where: { index < $0.count }) {
-      for list in lists where index < list.count { out.append(list[index]) }
-      index += 1
+  @MainActor private static func matchesMeta(category: String?, publisher: String?, model: MarketplaceModel) -> Bool {
+    if let wantCategory = model.discoverCategory,
+      category?.caseInsensitiveCompare(wantCategory) != .orderedSame
+    {
+      return false
     }
-    return out
+    if let wantPublisher = model.discoverPublisher,
+      publisher?.localizedCaseInsensitiveContains(wantPublisher) != true
+    {
+      return false
+    }
+    return true
   }
 
   private static func sectionTitle(_ id: String) -> String {
     switch id {
-    case "featured": String(localized: "Featured")
+    case "featured": String(localized: "Popular MCP servers")
     case "development": String(localized: "Developer tools")
     case "data": String(localized: "Data")
     case "productivity": String(localized: "Productivity")
@@ -750,35 +776,44 @@ enum MarketSections {
   }
 
   @MainActor private static func mcp(_ model: MarketplaceModel, skip: String?) -> [MarketSection] {
-    (model.catalog?.sections ?? []).filter { $0.id != skip }.map {
-      MarketSection(id: "mcp-\($0.id)", title: sectionTitle($0.id), items: $0.items.map(MarketItem.server))
+    (model.catalog?.sections ?? []).filter { $0.id != skip }.compactMap { section in
+      var items = section.items.filter {
+        matchesMeta(category: $0.category, publisher: $0.publisher, model: model)
+      }
+      if model.discoverSort == .official {
+        items.sort { $0.official && !$1.official }
+      }
+      guard !items.isEmpty else { return nil }
+      return MarketSection(id: "mcp-\(section.id)", title: sectionTitle(section.id), items: items.map(MarketItem.server))
     }
   }
 
   @MainActor private static func all(_ model: MarketplaceModel) -> [MarketSection] {
-    let skills = model.skills?.catalog ?? []
-    let featuredMcp = model.catalog?.sections.first { $0.id == "featured" }?.items ?? []
-    let rank = { (name: String) in featuredSkills.firstIndex(of: name) ?? featuredSkills.count }
-    let featured = interleave([
-      featuredMcp.map(MarketItem.server),
-      skills.filter(\.official).sorted { rank($0.name) < rank($1.name) }.prefix(3).map(MarketItem.skill),
-    ])
-    return [
-      MarketSection(id: "featured", title: String(localized: "Featured"), items: featured, cards: true),
-      MarketSection(
-        id: "anthropic", title: String(localized: "From Anthropic"),
-        items: skills.filter(skillFromAnthropic).map(MarketItem.skill)),
-    ] + mcp(model, skip: "featured")
+    var result: [MarketSection] = []
+    let catalogSkills = (model.skills?.catalog ?? []).filter {
+      matchesMeta(category: $0.category, publisher: $0.publisher, model: model)
+    }
+    if !catalogSkills.isEmpty {
+      let ordered =
+        model.discoverSort == .official
+        ? catalogSkills.sorted { $0.isOfficial && !$1.isOfficial }
+        : catalogSkills
+      result.append(
+        MarketSection(id: "catalog-skills", title: String(localized: "Skills"), items: ordered.map(MarketItem.skill)))
+    }
+    result += mcp(model, skip: nil)
+    return result
   }
 
   @MainActor private static func skills(_ model: MarketplaceModel) -> [MarketSection] {
     var order: [String] = []
     var groups: [String: [CatalogSkill]] = [:]
-    for skill in model.skills?.catalog ?? [] {
+    for skill in model.skills?.catalog ?? []
+    where matchesMeta(category: skill.category, publisher: skill.publisher, model: model) {
       if groups[skill.publisher] == nil { order.append(skill.publisher) }
       groups[skill.publisher, default: []].append(skill)
     }
-    let official = { (publisher: String) in groups[publisher]?.contains(where: \.official) == true }
+    let official = { (publisher: String) in groups[publisher]?.contains(where: \.isOfficial) == true }
     return order.enumerated().sorted { a, b in
       official(a.element) != official(b.element) ? official(a.element) : a.offset < b.offset
     }
@@ -789,32 +824,45 @@ enum MarketSections {
     }
   }
 
-  @MainActor private static func found(_ model: MarketplaceModel, tab: MarketTab, query: String) -> [MarketSection] {
+  @MainActor private static func found(_ model: MarketplaceModel, filter: DiscoverFilter, query: String)
+    -> [MarketSection]
+  {
     let needle = query.lowercased()
     func matches(_ parts: [String?]) -> Bool {
       parts.compactMap(\.self).joined(separator: " ").lowercased().contains(needle)
     }
     var sections: [MarketSection] = []
-    if tab == .all || tab == .skills {
-      sections.append(
-        MarketSection(
-          id: "found-skills", title: String(localized: "Skills"),
-          items: (model.skills?.catalog ?? []).filter { matches([$0.name, $0.publisher, $0.description]) }
-            .map(MarketItem.skill)))
-    }
-    if tab == .all || tab == .mcp {
-      if let search = model.search, query.count >= 3 {
+    if filter == .all || filter == .skills {
+      let items = (model.skills?.catalog ?? []).filter {
+        matchesMeta(category: $0.category, publisher: $0.publisher, model: model)
+          && matches([$0.name, $0.publisher, $0.description, $0.category] + ($0.tags ?? []))
+      }
+      if !items.isEmpty {
         sections.append(
-          MarketSection(
-            id: "found-registry", title: String(localized: "From the MCP Registry"),
-            items: search.items.map(MarketItem.server)))
+          MarketSection(id: "found-skills", title: String(localized: "Skills"), items: items.map(MarketItem.skill)))
+      }
+    }
+    if filter == .all || filter == .mcp {
+      if let search = model.search, query.count >= 3 {
+        let items = search.items.filter { matchesMeta(category: $0.category, publisher: $0.publisher, model: model) }
+        if !items.isEmpty {
+          sections.append(
+            MarketSection(
+              id: "found-registry", title: String(localized: "From the MCP Registry"),
+              items: items.map(MarketItem.server)))
+        }
       } else {
         var seen: Set<String> = []
         let servers = (model.catalog?.sections ?? []).flatMap(\.items).filter { seen.insert($0.id).inserted }
-        sections.append(
-          MarketSection(
-            id: "found-mcp", title: String(localized: "MCP servers"),
-            items: servers.filter { matches([$0.title, $0.publisher, $0.description, $0.id]) }.map(MarketItem.server)))
+        let items = servers.filter {
+          matchesMeta(category: $0.category, publisher: $0.publisher, model: model)
+            && matches([$0.title, $0.publisher, $0.description, $0.id, $0.category] + ($0.tags ?? []))
+        }
+        if !items.isEmpty {
+          sections.append(
+            MarketSection(
+              id: "found-mcp", title: String(localized: "MCP servers"), items: items.map(MarketItem.server)))
+        }
       }
     }
     return sections

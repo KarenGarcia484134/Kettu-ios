@@ -15,6 +15,12 @@ struct ArtifactCard: View {
   var hostName: String?
   /// A tag on its panel, such as This session in a session's panel; Writing wins over it.
   var tag: LocalizedStringResource?
+  /// 是否处于批量多选模式。
+  var selecting: Bool = false
+  /// 多选模式下当前卡片是否已勾选。
+  var selected: Bool = false
+  /// 当前卡片是否允许在多选模式下勾选（离线主机缓存副本不可勾选）。
+  var selectable: Bool = true
 
   private var agentId: String? { host.summaries[artifact.sessionId]?.agentId }
 
@@ -25,6 +31,7 @@ struct ArtifactCard: View {
         .font(Typography.scaled(14.5, .medium, relativeTo: .subheadline))
         .foregroundStyle(Palette.ink)
         .lineLimit(1)
+        .padding(.trailing, selecting && selectable ? 26 : 0)
       HStack(spacing: 5) {
         if let agentId { AgentMark(agentId, size: 13) }
         Text(verbatim: "\(artifact.kind.shortName) · v\(artifact.version)")
@@ -51,11 +58,22 @@ struct ArtifactCard: View {
     }
     .padding(11)
     .raised(.card, in: shape)
+    .overlay {
+      if selecting && selected {
+        shape.strokeBorder(Palette.control, lineWidth: 2)
+      }
+    }
+    .overlay(alignment: .topTrailing) {
+      if selecting && selectable {
+        ArtifactSelectionBadge(selected: selected)
+          .padding(9)
+      }
+    }
     .contentShape(shape)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Text(artifact.title))
     .accessibilityValue(accessibilityStatus)
-    .accessibilityAddTraits(.isButton)
+    .accessibilityAddTraits(selecting && selected ? [.isButton, .isSelected] : .isButton)
   }
 
   private var accessibilityStatus: String {
@@ -77,6 +95,30 @@ extension ArtifactCard {
   static func amount(_ artifact: ArtifactSummary) -> String {
     artifact.kind == .canvas && artifact.pages >= 2
       ? String(localized: "\(artifact.pages) pages") : "v\(artifact.version)"
+  }
+}
+
+/// 产物卡片右上角的多选圆形勾选徽标（独立非泛型视图，保持主卡片修饰符链浅显）。
+private struct ArtifactSelectionBadge: View {
+  let selected: Bool
+
+  var body: some View {
+    ZStack {
+      if selected {
+        Circle()
+          .fill(Palette.control)
+        Image(icon: .check)
+          .font(Typography.icon(12, .bold))
+          .foregroundStyle(.white)
+      } else {
+        Circle()
+          .fill(Palette.card.opacity(0.92))
+        Circle()
+          .strokeBorder(Palette.lineStrong, lineWidth: 1.5)
+      }
+    }
+    .frame(width: 22, height: 22)
+    .accessibilityHidden(true)
   }
 }
 

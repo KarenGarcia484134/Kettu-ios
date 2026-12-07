@@ -16,6 +16,8 @@ struct PublishCard: View {
   private let host: HostModel
   /// Who wrote the notes; nil when no agent asked, as for a folder the user checked.
   private let agentName: String?
+  /// 当前登录账号已有的发布者 `@handle`（若有，确认卡片默认展示）。
+  private let publisherHandle: String?
   private let send: Send
   /// The quiet answer's name where it keeps no draft, such as Cancel for a folder just checked.
   private var laterTitle: String?
@@ -38,12 +40,13 @@ struct PublishCard: View {
   }
 
   init(
-    entry: MarketPublishEntry, host: HostModel, agentName: String?, laterTitle: String? = nil,
-    send: @escaping Send
+    entry: MarketPublishEntry, host: HostModel, agentName: String?, publisherHandle: String? = nil,
+    laterTitle: String? = nil, send: @escaping Send
   ) {
     self.entry = entry
     self.host = host
     self.agentName = agentName
+    self.publisherHandle = publisherHandle
     self.laterTitle = laterTitle
     self.send = send
   }
@@ -208,7 +211,7 @@ struct PublishCard: View {
     PublishField(label: Text("Visible to")) {
       SegmentPicker(
         choices: [
-          .init(value: MarketPublishEntry.Visibility.everyone.rawValue, name: String(localized: "Everyone")),
+          .init(value: MarketPublishEntry.Visibility.everyone.rawValue, name: String(localized: "Public")),
           .init(value: MarketPublishEntry.Visibility.onlyMe.rawValue, name: String(localized: "Only me")),
         ], selected: visibility.rawValue
       ) { value in
@@ -216,10 +219,11 @@ struct PublishCard: View {
       }
       Text(
         visibility == .onlyMe
-          ? "Not listed. Installs on the computers signed in to your account."
-          : "Listed in the Marketplace for anyone signed in to Kettu."
+          ? "Not listed and skips public review. Installs on the computers signed in to your account."
+          : "Submitted for Kettu review before going live in the public Marketplace."
       )
       .threadFont(12.5, relativeTo: .caption).foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
     }
   }
 
@@ -258,6 +262,11 @@ struct PublishCard: View {
   @ViewBuilder private var facts: some View {
     let publish = entry.action == .publish
     PublishFacts {
+      if let handle = publisherHandle, !handle.isEmpty, entry.suggestedPublisher == nil {
+        PublishFact(label: Text("Publisher")) {
+          Text(verbatim: "@\(handle)").font(Typography.mono(13.5, relativeTo: .footnote))
+        }
+      }
       if !entry.isNewListing {
         PublishFact(label: Text("Visible to")) {
           HStack(spacing: 5) {
@@ -438,7 +447,7 @@ private struct PublishListing: View {
 
   var body: some View {
     HStack(spacing: 11) {
-      MarketTile(art: .community(kind: entry.item.kind, slug: entry.item.slug), size: .small)
+      MarketTile(art: .community(kind: entry.item.kind, slug: entry.item.slug, name: entry.item.name), size: .small)
       HStack(spacing: 6) {
         Text(verbatim: entry.item.name).threadFont(15, .medium, relativeTo: .callout).foregroundStyle(Palette.ink)
           .lineLimit(1)
@@ -556,7 +565,7 @@ extension View {
 extension MarketPublishEntry.Visibility {
   var title: String {
     switch self {
-    case .everyone: String(localized: "Everyone")
+    case .everyone: String(localized: "Public")
     case .onlyMe: String(localized: "Only me")
     case .unlisted: String(localized: "Unlisted")
     }

@@ -1,8 +1,8 @@
 import KettuKit
 import SwiftUI
 
-/// The MCP servers tab's own groups, above the catalog, as the desktop's MCP column has them: the
-/// notice of servers found, Your servers, Found elsewhere and Terminal and apps.
+/// Installed › MCP 空间内容：严格置顶 Kettu 内置 MCP 第一行，随后单列全宽展示 Your servers、
+/// Found elsewhere（空且无错时自动隐藏）以及 Terminal and apps。
 struct McpTabSections: View {
   let model: MarketplaceModel
   @Binding var sheet: MarketSheet?
@@ -10,122 +10,100 @@ struct McpTabSections: View {
 
   private var library: McpLibrary { McpLibrary.of(model.host) }
   private var host: HostModel { model.host }
+  private var needle: String { model.query.trimmingCharacters(in: .whitespaces).lowercased() }
 
   var body: some View {
-    notice
     yours
     found
-    McpTerminalGroup(model: model, sheet: $sheet)
-  }
-
-  // MARK: The notice
-
-  @ViewBuilder private var notice: some View {
-    let fresh = library.fresh
-    if library.discovery?.notice != nil, !fresh.isEmpty {
-      let names = McpWords.owners(fresh.flatMap(\.sources), host: host)
-      Section {
-        VStack(alignment: .leading, spacing: 10) {
-          HStack(alignment: .top, spacing: 11) {
-            Tile(icon: .search, tone: .blue, size: .small)
-            VStack(alignment: .leading, spacing: 1) {
-              Text("Found \(fresh.count) servers in \(names.formatted(.list(type: .and)))")
-                .font(Typography.scaled(15, .medium, relativeTo: .callout)).foregroundStyle(Palette.ink)
-              Text("Kettu doesn’t have them yet.").foregroundStyle(Palette.ink2)
-            }
-            .font(Typography.scaled(14, relativeTo: .subheadline))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-              Task { await library.dismissNotice() }
-            } label: {
-              Image(icon: .close).font(Typography.icon(15)).foregroundStyle(Palette.faint)
-                .frame(width: 26, height: 26)
-            }
-            .buttonStyle(.plain)
-            .padding(.trailing, -4)
-            .accessibilityLabel(Text("Dismiss"))
-          }
-          Button("Review and import") { sheet = .importMcp(nil) }
-            .buttonStyle(.secondary(.small))
-            .padding(.leading, 39)
-        }
-        .formRowInsets(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 12))
-      }
+    if needle.isEmpty {
+      McpTerminalGroup(model: model, sheet: $sheet)
     }
   }
 
-  // MARK: Your servers
+  // MARK: Your servers（Kettu 内置 MCP 严格置顶第一行）
 
   @ViewBuilder private var yours: some View {
-    let servers = model.kept?.mcp ?? []
+    let kettu = model.status?.servers.first(where: \.builtIn)
+    let showKettu = kettu != nil && (needle.isEmpty || (kettu?.title.lowercased().contains(needle) ?? false))
+    let servers = (model.kept?.mcp ?? []).filter {
+      needle.isEmpty || [$0.title, $0.name, $0.spec.runs].joined(separator: " ").lowercased().contains(needle)
+    }
     Section {
-      if servers.isEmpty, model.kept != nil {
-        MarketNote(text: Text("No MCP servers yet.")).padding(.vertical, 4)
+      if showKettu, let kettu {
+        KettuBuiltInMcpRow(model: model, kettu: kettu)
+      }
+      if servers.isEmpty, !showKettu, model.kept != nil {
+        MarketNote(
+          text: needle.isEmpty ? Text("No MCP servers yet.") : Text("No installed MCP server matches “\(model.query)”.")
+        )
+        .padding(.vertical, 4)
       }
       ForEach(servers) { server in
         McpLibraryRow(model: model, server: server, sheet: $sheet)
       }
     } header: {
-      CountedHeader(title: Text("Your servers"), count: servers.count)
+      CountedHeader(title: Text("Your servers"), count: servers.count + (showKettu ? 1 : 0))
     }
   }
 
-  // MARK: Found elsewhere
+  // MARK: Found elsewhere（空且无错误时自动隐藏）
 
   @ViewBuilder private var found: some View {
-    let rows = library.found
+    let rows = library.found.filter {
+      needle.isEmpty || [$0.name, $0.spec.runs].joined(separator: " ").lowercased().contains(needle)
+    }
     let shown = foundOpen ? rows : Array(rows.prefix(3))
-    let errors = library.discovery?.errors ?? []
-    Section {
-      if library.discoveryFailed {
-        McpLine(icon: .alertCircle, text: Text("Could not look for MCP servers on this computer.")) {
-          Button("Try again") { Task { await library.loadDiscovery() } }.buttonStyle(.secondary(.small))
+    let errors = needle.isEmpty ? (library.discovery?.errors ?? []) : []
+    if library.discoveryFailed || library.discovery == nil || !rows.isEmpty || !errors.isEmpty {
+      Section {
+        if library.discoveryFailed {
+          McpLine(icon: .alertCircle, text: Text("Could not look for MCP servers on this computer.")) {
+            Button("Try again") { Task { await library.loadDiscovery() } }.buttonStyle(.secondary(.small))
+          }
+        } else if library.discovery == nil {
+          FormLoadingRow().padding(.vertical, 12)
         }
-      } else if library.discovery == nil {
-        FormLoadingRow().padding(.vertical, 12)
-      } else if rows.isEmpty && errors.isEmpty {
-        MarketNote(text: Text("No other MCP servers found.")).padding(.vertical, 4)
-      }
-      ForEach(shown) { row in
-        McpFoundRow(model: model, row: row, sheet: $sheet)
-      }
-      if !foundOpen && rows.count > 3 {
-        let rest = Array(rows.dropFirst(3))
-        MarketFold(
-          tiles: rest.prefix(3).map { McpTileArt.found(name: $0.name, spec: $0.spec) },
-          texts: [Text("Show all \(rows.count)")]
-        ) {
-          withAnimation(.snappy) { foundOpen = true }
+        ForEach(shown) { row in
+          McpFoundRow(model: model, row: row, sheet: $sheet)
         }
-      }
-      ForEach(Array(errors.enumerated()), id: \.offset) { _, error in
-        let owner = McpWords.owner(agentId: error.source.agentId, app: error.source.app, host: host)
-        McpLine(
-          icon: .alertCircle,
-          text: Text(
-            "Could not read \(owner)’s file · \(McpWords.fileReason(error.reason, line: error.line))"),
-          path: error.source.path
-        ) {
-          McpCopyPath(path: error.source.path) { model.show($0) }
-        }
-      }
-    } header: {
-      VStack(alignment: .leading, spacing: 6) {
-        HStack {
-          CountedHeader(title: Text("Found elsewhere"), count: rows.count)
-          Spacer(minLength: 8)
-          if library.discovery != nil, !rows.isEmpty || !errors.isEmpty {
-            Button("Import…") { sheet = .importMcp(nil) }
-              .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
-              .foregroundStyle(Palette.primaryInk)
-              .textCase(nil)
+        if !foundOpen && rows.count > 3 {
+          let rest = Array(rows.dropFirst(3))
+          MarketFold(
+            tiles: rest.prefix(3).map { McpTileArt.found(name: $0.name, spec: $0.spec) },
+            texts: [Text("Show all \(rows.count)")]
+          ) {
+            withAnimation(.snappy) { foundOpen = true }
           }
         }
-        Text("Importing leaves their own config alone.")
-          .font(Typography.scaled(13, relativeTo: .footnote)).fontWeight(.regular).foregroundStyle(Palette.ink3)
+        ForEach(Array(errors.enumerated()), id: \.offset) { _, error in
+          let owner = McpWords.owner(agentId: error.source.agentId, app: error.source.app, host: host)
+          McpLine(
+            icon: .alertCircle,
+            text: Text(
+              "Could not read \(owner)’s file · \(McpWords.fileReason(error.reason, line: error.line))"),
+            path: error.source.path
+          ) {
+            McpCopyPath(path: error.source.path) { model.show($0) }
+          }
+        }
+      } header: {
+        VStack(alignment: .leading, spacing: 6) {
+          HStack {
+            CountedHeader(title: Text("Found elsewhere"), count: rows.count)
+            Spacer(minLength: 8)
+            if library.discovery != nil, !rows.isEmpty || !errors.isEmpty {
+              Button("Import…") { sheet = .importMcp(nil) }
+                .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
+                .foregroundStyle(Palette.primaryInk)
+                .textCase(nil)
+            }
+          }
+          Text("Importing leaves their own config alone.")
+            .font(Typography.scaled(13, relativeTo: .footnote)).fontWeight(.regular).foregroundStyle(Palette.ink3)
+        }
       }
+      .id("mcp-found")
     }
-    .id("mcp-found")
   }
 }
 

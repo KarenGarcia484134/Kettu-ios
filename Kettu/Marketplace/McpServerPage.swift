@@ -25,7 +25,7 @@ struct McpServerRoute: View {
       if model.kept != nil {
         McpServerPage(model: model, serverId: serverId)
       } else {
-        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        DotMatrix(phase: .chase, size: 22, tint: Palette.ink3).frame(maxWidth: .infinity, maxHeight: .infinity)
           .formPage(Text("MCP server"), computer: host)
       }
     }
@@ -185,6 +185,8 @@ struct McpServerPage: View {
       ) {
         Label("On", image: .power)
       }
+      // 恢复系统菜单原生的勾选样式，避免继承根视图 `.toggleStyle(.soft)` 导致拆分与禁用。
+      .toggleStyle(.automatic)
       if !server.spec.inputs.isEmpty {
         Button {
           sheet = .keys(server)

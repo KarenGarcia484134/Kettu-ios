@@ -69,6 +69,8 @@ public struct ThreadOutlineBarLayout: Equatable, Sendable {
   public static let minimumHitHeight: Double = 56
 
   public let containerHeight: Double
+  /// 顶部悬浮控件（例如全宽 FindBar）占用的避让高度，确保刻度与触控热区不与顶部悬浮条重叠。
+  public let topClearance: Double
   public let top: Double
   public let step: Double
   public let count: Int
@@ -77,23 +79,28 @@ public struct ThreadOutlineBarLayout: Equatable, Sendable {
     height: Double,
     count: Int,
     roomTop: Double = defaultRoomTop,
+    topClearance: Double = 0,
     maxStep: Double = defaultMaxStep
   ) {
     let safeHeight = GeometrySafety.nonNegativeFinite(height)
     let safeRoomTop = GeometrySafety.nonNegativeFinite(roomTop, fallback: Self.defaultRoomTop)
+    let rawTopClearance = GeometrySafety.nonNegativeFinite(topClearance)
+    let safeTopClearance = safeHeight > 0 ? min(rawTopClearance, safeHeight) : rawTopClearance
     let safeMaxStep = max(1, GeometrySafety.nonNegativeFinite(maxStep, fallback: Self.defaultMaxStep))
-    let room = max(40, safeHeight - safeRoomTop * 2)
+    let availableHeight = max(0, safeHeight - safeTopClearance)
+    let room = max(40, availableHeight - safeRoomTop * 2)
     let clampedCount = max(1, count)
     self.containerHeight = safeHeight
+    self.topClearance = safeTopClearance
     self.count = clampedCount
     if clampedCount > 1 {
       let intervals = Double(clampedCount - 1)
       let step = min(room / intervals, safeMaxStep)
       self.step = step
-      self.top = safeRoomTop + (room - step * intervals) / 2
+      self.top = safeTopClearance + safeRoomTop + (room - step * intervals) / 2
     } else {
       self.step = 0
-      self.top = safeRoomTop + room / 2
+      self.top = safeTopClearance + safeRoomTop + room / 2
     }
   }
 
@@ -107,20 +114,21 @@ public struct ThreadOutlineBarLayout: Equatable, Sendable {
     top + span
   }
 
-  /// Top edge of the interactive touch strip covering the full track with generous vertical padding.
+  /// 触控条顶部边界，始终不越过 `topClearance` 以避免抢占顶部悬浮条按钮点击。
   public var hitFrameTop: Double {
-    let desiredHeight = max(Self.minimumHitHeight, span + Self.defaultHitPadding * 2)
-    let clampedHeight = containerHeight > 0 ? min(containerHeight, desiredHeight) : desiredHeight
+    let minTop = topClearance
+    let clampedHeight = hitFrameHeight
     let center = top + span / 2
     let idealTop = center - clampedHeight / 2
-    let maxTop = max(0, containerHeight - clampedHeight)
-    return min(max(0, idealTop), maxTop)
+    let maxTop = max(minTop, containerHeight - clampedHeight)
+    return min(max(minTop, idealTop), maxTop)
   }
 
-  /// Height of the interactive touch strip covering the full track.
+  /// 触控条有效高度，封顶在扣除 `topClearance` 后的剩余容器高度内。
   public var hitFrameHeight: Double {
     let desiredHeight = max(Self.minimumHitHeight, span + Self.defaultHitPadding * 2)
-    return containerHeight > 0 ? min(containerHeight, desiredHeight) : desiredHeight
+    let available = max(0, containerHeight - topClearance)
+    return containerHeight > 0 ? min(available, desiredHeight) : desiredHeight
   }
 
   /// Vertical coordinate for the tick at `index`.

@@ -133,35 +133,49 @@ private struct OverviewButton: View {
   }
 }
 
-/// The computer scope (`.scope`): a glass capsule with every computer, or the chosen one with its
-/// system's logo and state, which opens the menu of computers. It filters every tab. A tap opens
-/// the menu; a press that slides onto a row chooses that row when the finger lifts.
+/// The computer scope (`.scope`): a glass capsule that says All, or the chosen computer's mark,
+/// name and state. It filters every tab. A tap opens the sheet of
+/// computers; a long press opens the system menu, where a finger slides onto a computer.
 struct ComputerScope: View {
   @Environment(AppModel.self) private var app
-  @State private var touching = false
-  /// Whether the menu was open when the touch began, so a tap closes what it found open.
-  @State private var wasOpen = false
-  /// Set once the touch has moved off the spot, so its release chooses instead of toggling.
-  @State private var sliding = false
-  /// Tracks whether the pill's drag gesture is still live, resetting automatically if cancelled.
-  @GestureState private var pillGestureActive = false
+  @State private var picking = false
 
   var body: some View {
-    let menu = app.computerMenu
-    HStack(spacing: 7) {
-      if let host = chosen {
+    Menu {
+      ComputerMenuItems()
+    } label: {
+      label
+    } primaryAction: {
+      picking = true
+    }
+    .menuOrder(.fixed)
+    .menuIndicator(.hidden)
+    .buttonStyle(.plain)
+    .tint(Palette.ink)
+    .sheet(isPresented: $picking) { ComputerPickerSheet() }
+    .accessibilityLabel(Text("Computers"))
+    .accessibilityValue(shown.map { Text(verbatim: $0.displayName) } ?? Text("All computers"))
+  }
+
+  /// The computer the capsule names: the chosen one, nil while All is.
+  private var shown: HostModel? { app.hostFilter.flatMap(app.host) }
+
+  private var label: some View {
+    let host = shown
+    return HStack(spacing: 7) {
+      if let host {
         HostIcon(host.info, size: 15, relativeTo: .subheadline)
           .opacity(host.signal == .offline ? 0.45 : 1)
         // A flexible frame alone would stretch to its maximum; fixed, the name keeps its own width
         // and truncates only past it, so the capsule hugs a short name.
         Text(verbatim: host.displayName).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
           .fixedSize(horizontal: true, vertical: false)
-        ConnectionMark(signal: host.signal, size: 8).padding(.horizontal, 3)
+        ComputerDot(host: host, size: 8).padding(.horizontal, 3)
       } else {
         Image(icon: .layers).font(Typography.icon(17))
-        Text("All computers").lineLimit(1)
+        Text("All")
       }
-      Image(icon: menu.open ? .chevronUp : .chevronDown).font(Typography.icon(14)).foregroundStyle(Palette.ink3)
+      Image(icon: .chevronDown).font(Typography.icon(14)).foregroundStyle(Palette.ink3)
     }
     .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
     .foregroundStyle(Palette.ink)
@@ -170,66 +184,6 @@ struct ComputerScope: View {
     .frame(height: 38)
     .contentShape(Capsule())
     .kettuGlass(in: Capsule(), interactive: true)
-    .onGeometryChange(for: CGRect.self) {
-      $0.frame(in: .global)
-    } action: { frame in
-      if GeometrySafety.rectChangedMeaningfully(from: menu.anchor, to: frame) {
-        menu.anchor = frame
-      }
-    }
-    .gesture(press)
-    .onChange(of: pillGestureActive) { _, active in
-      if !active && touching {
-        touching = false
-        sliding = false
-        app.computerMenu.cancelPillPress()
-      }
-    }
-    .onDisappear {
-      touching = false
-      sliding = false
-      app.computerMenu.close()
-    }
-    .sensoryFeedback(.selection, trigger: app.hostFilter)
-    .sensoryFeedback(.selection, trigger: menu.pressed) { _, now in now != nil }
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text("Computers"))
-    .accessibilityValue(chosen.map { Text(verbatim: $0.displayName) } ?? Text("All computers"))
-    .accessibilityAddTraits(.isButton)
-    .accessibilityAction { toggle() }
-  }
-
-  private var chosen: HostModel? { app.hostFilter.flatMap(app.host) }
-
-  private var press: some Gesture {
-    DragGesture(minimumDistance: 0, coordinateSpace: .global)
-      .updating($pillGestureActive) { _, active, _ in
-        active = true
-      }
-      .onChanged { drag in
-        let menu = app.computerMenu
-        if !touching {
-          touching = true
-          sliding = false
-          wasOpen = menu.beginPillPress()
-        }
-        if !sliding && hypot(drag.translation.width, drag.translation.height) > 10 { sliding = true }
-        if sliding { menu.pressed = menu.row(at: drag.location) }
-      }
-      .onEnded { drag in
-        let menu = app.computerMenu
-        touching = false
-        if sliding, let row = menu.row(at: drag.location) {
-          menu.pick(row, in: app)
-        } else {
-          menu.endPillPress(sliding: sliding, wasOpen: wasOpen)
-        }
-        sliding = false
-      }
-  }
-
-  private func toggle() {
-    app.computerMenu.toggle()
   }
 }
 

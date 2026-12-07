@@ -18,6 +18,7 @@ struct JumpButton: View {
   var body: some View {
     Button(action: action) {
       inside
+        .allowsHitTesting(false)
         .frame(width: 40, height: 40)
         .raised(.popover, in: Circle())
         .overlay {

@@ -21,4 +21,16 @@ extension Image {
       self.init(decorative: name, bundle: nil)
     }
   }
+
+  /// A kit icon in one color, for a system menu that would otherwise tint it with the accent.
+  init(icon: ImageResource, tint: UIColor) {
+    let config = UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)
+    guard let name = ImageResource.iconNames[icon],
+      let image = UIImage(named: name, in: nil, with: config)?.withTintColor(tint, renderingMode: .alwaysOriginal)
+    else {
+      self.init(icon: icon)
+      return
+    }
+    self.init(uiImage: image)
+  }
 }

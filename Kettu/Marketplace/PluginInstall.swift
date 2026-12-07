@@ -192,7 +192,7 @@ struct PluginConsentSheet: View {
         }
         ToolbarItem(placement: .confirmationAction) {
           if busy {
-            ProgressView()
+            DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
           } else if case .ready(let plan) = phase {
             Button {
               Task { await install(plan) }
@@ -217,7 +217,9 @@ struct PluginConsentSheet: View {
     let contents = plan.contents
     Section {
       MarketRow(
-        tile: MarketTile(art: .kettuPlugin(name: contents.name, icon: contents.icon), size: .list),
+        tile: MarketTile(
+          art: .kettuPlugin(name: contents.name, title: contents.shownTitle(locale: WorkflowLocale.code), icon: contents.icon),
+          size: .list),
         title: contents.shownTitle(locale: WorkflowLocale.code), tight: true
       ) {
         MarketFacts(
@@ -354,7 +356,7 @@ struct PluginUpdateSheet: View {
         }
         ToolbarItem(placement: .confirmationAction) {
           if busy {
-            ProgressView()
+            DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
           } else {
             Button {
               Task { await apply() }

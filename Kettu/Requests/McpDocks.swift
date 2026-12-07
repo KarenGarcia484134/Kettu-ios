@@ -284,7 +284,7 @@ struct McpTargetWords: View {
     switch target {
     case .server: Text("Whole server")
     case .agent(let id): Text("For \(host.agentName(id))")
-    case .project(let path): Text("In \(URL(fileURLWithPath: path).lastPathComponent)")
+    case .project(let path): Text("In \(SessionLocationInfo.lastPathComponent(path))")
     case .tool(let tool): Text("Tool \(tool)")
     }
   }
