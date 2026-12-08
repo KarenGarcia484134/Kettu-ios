@@ -179,4 +179,61 @@ struct HomeDisplayTests {
     let emptyResult = HomeTreeSessionLimiter.limit([StubItem](), keepInSight: \.active)
     #expect(emptyResult.isEmpty)
   }
+
+  @Test("SessionSummary lastExecutedAt and hasBackgroundWork reflect turnStartedAt, lastTurn, and stillRunning")
+  func sessionSummaryExecutionTimeAndBackgroundWork() throws {
+    let json = """
+      [
+        {
+          "id": "s-cancelled",
+          "agentId": "codex",
+          "projectPath": "/proj/a",
+          "scratch": false,
+          "status": "ready",
+          "attention": "none",
+          "permissionCount": 0,
+          "createdAt": 10,
+          "updatedAt": 100,
+          "origin": "user",
+          "missing": false,
+          "lastTurn": { "reason": "cancelled", "endedAt": 350 }
+        },
+        {
+          "id": "s-running",
+          "agentId": "codex",
+          "projectPath": "/proj/a",
+          "scratch": false,
+          "status": "running",
+          "attention": "none",
+          "permissionCount": 0,
+          "createdAt": 10,
+          "updatedAt": 120,
+          "turnStartedAt": 500,
+          "origin": "user",
+          "missing": false
+        },
+        {
+          "id": "s-bg",
+          "agentId": "codex",
+          "projectPath": "/proj/a",
+          "scratch": false,
+          "status": "ready",
+          "attention": "none",
+          "permissionCount": 0,
+          "createdAt": 10,
+          "updatedAt": 150,
+          "origin": "user",
+          "missing": false,
+          "stillRunning": { "commands": 1, "subagents": 0, "reportsBack": false }
+        }
+      ]
+      """
+    let decoded = try JSONDecoder().decode([SessionSummary].self, from: Data(json.utf8))
+    #expect(decoded[0].lastExecutedAt == 350)
+    #expect(decoded[0].hasBackgroundWork == false)
+    #expect(decoded[1].lastExecutedAt == 500)
+    #expect(decoded[1].hasBackgroundWork == false)
+    #expect(decoded[2].lastExecutedAt == 150)
+    #expect(decoded[2].hasBackgroundWork == true)
+  }
 }

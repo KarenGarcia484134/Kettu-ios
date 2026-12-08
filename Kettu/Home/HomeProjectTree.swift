@@ -1,6 +1,80 @@
 import KettuKit
 import SwiftUI
 
+/// 首页顶部「正在运行」分类的条目：绑定所属项目展示名，用于跨项目聚合展示。
+struct HomeRunningItem: Identifiable, Equatable {
+  let id: String
+  let projectName: String
+  let node: HomeNode
+
+  static func collect(from hosts: [HostModel]) -> [HomeRunningItem] {
+    var out: [HomeRunningItem] = []
+    for host in hosts where host.state.isConnected {
+      for projectItem in HomeProject.rows(for: host) {
+        let projectTitle = projectItem.project?.name ?? String(localized: "No project")
+        for node in projectItem.nodes where node.isActiveRunning {
+          out.append(HomeRunningItem(id: node.id, projectName: projectTitle, node: node))
+        }
+      }
+    }
+    return out.sorted { a, b in
+      a.node.updatedAt != b.node.updatedAt ? a.node.updatedAt > b.node.updatedAt : a.id < b.id
+    }
+  }
+}
+
+/// 首页顶部「正在运行」可折叠分类：展示所有运行中、启动中、等待审批与后台运行中的会话和任务，
+/// 按最后执行时间降序排列，同时保留各条目在原项目列表中的位置。
+struct HomeRunningSection: View {
+  let items: [HomeRunningItem]
+  let isOpen: Bool
+  let several: Bool
+  let runs: RunLines
+  let onToggle: () -> Void
+
+  var body: some View {
+    Button(action: onToggle) {
+      HStack(spacing: 6) {
+        Text("Running")
+          .foregroundStyle(Palette.ink2)
+        Text(items.count, format: .number)
+          .foregroundStyle(Palette.faint)
+          .fontWeight(.regular)
+          .monospacedDigit()
+        Image(icon: isOpen ? .chevronDown : .chevronRight)
+          .font(Typography.icon(13, .medium))
+          .foregroundStyle(Palette.faint)
+        Spacer(minLength: 8)
+      }
+      .font(Typography.section)
+      .padding(.horizontal, 20)
+      .padding(.top, 10)
+      .padding(.bottom, 4)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(.isHeader)
+    .accessibilityHint(isOpen ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
+    .plainRow()
+
+    if isOpen {
+      ForEach(items) { item in
+        let subtitle =
+          several
+          ? "\(item.projectName) · \(item.node.host.displayName)"
+          : item.projectName
+        HomeTreeSessionRow(
+          node: item.node,
+          run: item.node.session.flatMap { runs.line(item.node.host, $0) },
+          subtitle: subtitle,
+          leadingPadding: 20
+        )
+        .plainRow()
+      }
+    }
+  }
+}
+
 /// 展开树模式下（方案 B2）的单个项目展开块：项目标题行 + 展开后的紧凑子会话行 + 底部内联脚标行。
 /// 使用轻量独立子视图拆分层级，避免 Release 编译下过深 SwiftUI 泛型修饰链。
 struct HomeTreeProjectSection: View {
@@ -210,6 +284,8 @@ struct HomeTreeProjectRow: View {
 struct HomeTreeSessionRow: View {
   let node: HomeNode
   let run: RunLine?
+  var subtitle: String? = nil
+  var leadingPadding: CGFloat = 50
 
   private var host: HostModel { node.host }
 
@@ -217,13 +293,13 @@ struct HomeTreeSessionRow: View {
     switch node.kind {
     case .session(let summary):
       HomeSessionRow(host: host, summary: summary, hasKids: !node.children.isEmpty) {
-        HomeTreeSessionRowLabel(node: node, run: run)
+        HomeTreeSessionRowLabel(node: node, run: run, subtitle: subtitle, leadingPadding: leadingPadding)
       }
       .opacity(host.isOffline ? 0.5 : 1)
       .dustAnchor(key: DustKey.session(hostId: host.id, sessionId: summary.id), background: Palette.app)
     case .task(let task):
       HomeTaskRow(host: host, task: task) {
-        HomeTreeSessionRowLabel(node: node, run: run)
+        HomeTreeSessionRowLabel(node: node, run: run, subtitle: subtitle, leadingPadding: leadingPadding)
       }
       .opacity(host.isOffline ? 0.5 : 1)
       .dustAnchor(key: DustKey.task(hostId: host.id, taskId: task.id), background: Palette.app)
@@ -231,10 +307,12 @@ struct HomeTreeSessionRow: View {
   }
 }
 
-/// 展开树子会话行内部纯内容视图：精确左缩进 50pt 对齐项目名首字母。
+/// 展开树子会话行内部纯内容视图：默认左缩进 50pt 对齐项目名首字母，复用于顶部「正在运行」分类时可自定义缩进并显示项目副标题。
 private struct HomeTreeSessionRowLabel: View {
   let node: HomeNode
   let run: RunLine?
+  let subtitle: String?
+  let leadingPadding: CGFloat
 
   private var host: HostModel { node.host }
   private var live: Bool { host.state.isConnected }
@@ -245,18 +323,29 @@ private struct HomeTreeSessionRowLabel: View {
       leadingMark
         .frame(width: 20, height: 20)
 
-      Text(verbatim: node.title)
-        .font(Typography.scaled(15, isUnread ? .semibold : .regular, relativeTo: .subheadline))
-        .foregroundStyle(Palette.ink)
-        .lineLimit(1)
-        .truncationMode(.tail)
+      VStack(alignment: .leading, spacing: 1.5) {
+        Text(verbatim: node.title)
+          .font(Typography.scaled(15, isUnread ? .semibold : .regular, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+          .truncationMode(.tail)
+
+        if let subtitle, !subtitle.isEmpty {
+          Text(verbatim: subtitle)
+            .font(Typography.scaled(12, relativeTo: .caption))
+            .foregroundStyle(Palette.faint)
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
+      }
 
       Spacer(minLength: 6)
 
       HomeTreeSessionTrailing(node: node, run: run, live: live)
     }
-    .padding(.leading, 50)
+    .padding(.leading, leadingPadding)
     .padding(.trailing, 20)
+    .padding(.vertical, subtitle == nil ? 0 : 3)
     .frame(minHeight: 40)
     .contentShape(Rectangle())
   }
@@ -303,20 +392,20 @@ private struct HomeTreeSessionTrailing: View {
         Text("Failed")
           .fontWeight(.medium)
           .foregroundStyle(Palette.danger)
-      } else if group == .running {
-        if live, let plan = run?.plan {
+      } else if group == .running || node.hasBackgroundWork {
+        if group == .running, live, let plan = run?.plan {
           HStack(spacing: 3.5) {
             PlanProgressRing(done: plan.done, total: plan.total, currentStep: plan.number, size: 13, width: 2)
             Text(verbatim: "\(plan.number)/\(plan.total)")
           }
           .font(Typography.scaled(12, relativeTo: .caption))
           .foregroundStyle(Palette.ink3)
-        } else if let task = node.task, let at = task.at {
+        } else if group == .running, let task = node.task, let at = task.at {
           Text(verbatim: "\(at)/\(task.steps.count)")
             .font(Typography.scaled(12, relativeTo: .caption))
             .foregroundStyle(Palette.ink3)
         }
-        DotMatrix(phase: .chase, size: 13, tint: Palette.fox, live: live)
+        DotMatrix(phase: .chase, size: 13, tint: group == .running ? Palette.fox : Palette.ink3, live: live)
       } else if case .limit? = ending {
         HStack(spacing: 4) {
           LimitRing(percent: 100, size: 12, width: 2)

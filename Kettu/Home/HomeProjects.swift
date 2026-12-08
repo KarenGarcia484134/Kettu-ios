@@ -17,16 +17,33 @@ struct HomeProject: Identifiable, Equatable {
 
   /// 生成单台主机的项目行：若有无项目会话则将 `No project` 放在该机首位，随后按主机保存的顺序排列项目。
   static func rows(for host: HostModel) -> [HomeProject] {
+    let activeProjects = host.projects.filter { $0.archivedAt == nil }
+    let activePaths = Set(activeProjects.map(\.path))
+    var folderToOwner: [String: String] = [:]
+    for project in activeProjects {
+      if folderToOwner[project.path] == nil { folderToOwner[project.path] = project.path }
+      for folder in project.folders ?? [] where folderToOwner[folder] == nil {
+        folderToOwner[folder] = project.path
+      }
+    }
     var byPath: [String: [HomeNode]] = [:]
     var scratch: [HomeNode] = []
     for node in host.homeTree {
-      if node.scratch { scratch.append(node) } else { byPath[node.projectPath, default: []].append(node) }
+      if node.scratch {
+        scratch.append(node)
+      } else {
+        let owner =
+          folderToOwner[node.projectPath]
+          ?? (node.session?.projectOwner.flatMap { activePaths.contains($0) ? $0 : nil })
+          ?? node.projectPath
+        byPath[owner, default: []].append(node)
+      }
     }
     var out: [HomeProject] = []
     if !scratch.isEmpty {
       out.append(HomeProject(host: host, project: nil, nodes: scratch.sorted(by: latestFirst)))
     }
-    for project in host.projects where project.archivedAt == nil {
+    for project in activeProjects {
       let nodes = (byPath[project.path] ?? []).sorted(by: latestFirst)
       out.append(HomeProject(host: host, project: project, nodes: nodes))
     }

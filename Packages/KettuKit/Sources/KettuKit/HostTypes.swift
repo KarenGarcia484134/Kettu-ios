@@ -33,10 +33,38 @@ public struct SessionPullRequest: Codable, Hashable, Sendable, Identifiable {
   public var id: String { url }
 }
 
+/// Background work currently running for a session (commands, sub-agents, monitors, or schedules).
+public struct StillRunning: Codable, Hashable, Sendable {
+  public var commands: Int = 0
+  public var subagents: Int = 0
+  public var monitors: Int? = nil
+  public var scheduled: Int? = nil
+  public var reportsBack: Bool = false
+  public var unnamed: Bool? = nil
+
+  public init(
+    commands: Int = 0,
+    subagents: Int = 0,
+    monitors: Int? = nil,
+    scheduled: Int? = nil,
+    reportsBack: Bool = false,
+    unnamed: Bool? = nil
+  ) {
+    self.commands = commands
+    self.subagents = subagents
+    self.monitors = monitors
+    self.scheduled = scheduled
+    self.reportsBack = reportsBack
+    self.unnamed = unnamed
+  }
+}
+
 public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var agentId: String
   public var projectPath: String
+  /// Primary path of the owning project when `projectPath` is one of its additional source folders.
+  public var projectOwner: String? = nil
   public var scratch: Bool
   public var title: String?
   public var status: SessionStatus
@@ -77,6 +105,18 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var lastTurn: LastTurn?
   /// Main thread's prompt cache snapshot as its last turn or request left it; nil on older hosts.
   public var cache: PromptCache? = nil
+  /// Background work currently running for this session; nil when idle or on older hosts.
+  public var stillRunning: StillRunning? = nil
+
+  /// Most recent execution timestamp across `updatedAt`, active `turnStartedAt`, and `lastTurn.endedAt`.
+  public var lastExecutedAt: Double {
+    max(updatedAt, turnStartedAt ?? 0, lastTurn?.endedAt ?? 0)
+  }
+
+  /// True when background commands, sub-agents, monitors, schedules, or background-wait runs are active.
+  public var hasBackgroundWork: Bool {
+    stillRunning != nil || (status == .running && phase == "waiting_background")
+  }
 
   /// The folder it works in: its worktree's when it has one, else its project's, which it stays
   /// grouped and named by.

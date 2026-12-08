@@ -22,6 +22,7 @@ struct HomeView: View {
   private struct Covered {
     let groups: HomeGroups
     let snapshot: HomeProjectsSnapshot
+    let runningItems: [HomeRunningItem]
     let empty: Bool
   }
 
@@ -71,6 +72,8 @@ struct HomeView: View {
         flatOrder: app.homeFlatProjectOrder
       )
     let empty = isEmpty
+    let runningItems = covered?.runningItems ?? HomeRunningItem.collect(from: hosts)
+    let runningOpen = app.folds.isOpen(key: "running", defaultOpen: true)
     let treeStates: [String: Bool] =
       isTreeStyle
       ? HomeTreeExpansion.resolve(
@@ -106,6 +109,22 @@ struct HomeView: View {
           several: several,
           onEditOrder: { enterEditOrder(snapshot: snapshot) }
         )
+      }
+      .plainRow()
+      if !empty && !editing && !runningItems.isEmpty {
+        HomeRunningSection(
+          items: runningItems,
+          isOpen: runningOpen,
+          several: several,
+          runs: runs,
+          onToggle: {
+            withAnimation(.snappy(duration: 0.22)) {
+              app.folds.set(key: "running", open: !runningOpen)
+            }
+          }
+        )
+      }
+      Group {
         if empty {
           HomeEmpty()
         } else {
@@ -169,10 +188,26 @@ struct HomeView: View {
     .onDisappear {
       onScreen = false
       editing = false
-      covered = Covered(groups: groups, snapshot: snapshot, empty: empty)
+      covered = Covered(groups: groups, snapshot: snapshot, runningItems: runningItems, empty: empty)
     }
-    .task(id: onScreen ? runs.key(followed(snapshot.allDisplayedItems, treeStates: treeStates)) : nil) {
-      if onScreen { await runs.follow(followed(snapshot.allDisplayedItems, treeStates: treeStates)) }
+    .task(
+      id: onScreen
+        ? runs.key(
+          followed(
+            snapshot.allDisplayedItems,
+            treeStates: treeStates,
+            runningItems: runningOpen ? runningItems : []
+          ))
+        : nil
+    ) {
+      if onScreen {
+        await runs.follow(
+          followed(
+            snapshot.allDisplayedItems,
+            treeStates: treeStates,
+            runningItems: runningOpen ? runningItems : []
+          ))
+      }
     }
     .task(id: onScreen ? missingSteps(nodes) : nil) {
       if onScreen { await loadSteps(nodes) }
@@ -429,23 +464,38 @@ struct HomeView: View {
   // MARK: What the rows read
 
   /// The sessions whose running turn Home displays: each project's summary session in drilldown,
-  /// or every visible running session under expanded projects in tree mode.
-  private func followed(_ projects: [HomeProject], treeStates: [String: Bool]) -> [HomeSession] {
+  /// or every visible running session under expanded projects in tree mode, plus visible top Running rows.
+  private func followed(
+    _ projects: [HomeProject],
+    treeStates: [String: Bool],
+    runningItems: [HomeRunningItem] = []
+  ) -> [HomeSession] {
+    var result: [HomeSession] = []
+    var seen = Set<String>()
+    for item in runningItems {
+      if let summary = item.node.session, summary.status.isRunning {
+        let key = "\(item.node.host.id)/\(summary.id)"
+        if seen.insert(key).inserted { result.append((item.node.host, summary)) }
+      }
+    }
     if isTreeStyle {
-      var result: [HomeSession] = []
       for item in projects where treeStates[item.foldKey] == true {
         for node in item.visibleTreeNodes {
           if let summary = node.session, summary.status.isRunning {
-            result.append((item.host, summary))
+            let key = "\(item.host.id)/\(summary.id)"
+            if seen.insert(key).inserted { result.append((item.host, summary)) }
           }
         }
       }
       return result
     }
-    return projects.compactMap { item -> HomeSession? in
-      guard let summary = item.runningSession, summary.status.isRunning else { return nil }
-      return (item.host, summary)
+    for item in projects {
+      if let summary = item.runningSession, summary.status.isRunning {
+        let key = "\(item.host.id)/\(summary.id)"
+        if seen.insert(key).inserted { result.append((item.host, summary)) }
+      }
     }
+    return result
   }
 
   /// The step sessions of the tasks shown that the lists do not have yet.

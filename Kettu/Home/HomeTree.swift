@@ -17,6 +17,12 @@ struct HomeChild: Identifiable, Equatable {
   var subagents: [SessionSummary] = []
   /// The conversation whose suggestion card started the task, which hangs first under it.
   var startedHere = false
+  /// Latest execution time across all nested sub-agents beneath this child.
+  var nestedSubagentLastExecutedAt: Double = 0
+  /// Whether any nested sub-agent beneath this child has active background work.
+  var nestedSubagentBackground = false
+  /// IDs of nested sub-agents beneath this child so incremental updates rebuild the parent node.
+  var nestedSubagentIds: [String] = []
 
   var id: String {
     switch kind {
@@ -59,6 +65,22 @@ struct HomeChild: Identifiable, Equatable {
     return own || subagents.contains(where: \.working)
   }
 
+  /// Background work is active on this child or any of its sub-agents.
+  var hasBackgroundWork: Bool {
+    (session?.hasBackgroundWork == true) || nestedSubagentBackground
+      || subagents.contains(where: \.hasBackgroundWork)
+  }
+
+  /// Latest execution timestamp across this child, its step start, and its sub-agents.
+  var lastExecutedAt: Double {
+    let own: Double =
+      switch kind {
+      case .session(let summary): summary.lastExecutedAt
+      case .step(let step, let session): max(session?.lastExecutedAt ?? 0, step.startedAt ?? 0)
+      }
+    return max(own, max(nestedSubagentLastExecutedAt, subagents.map(\.lastExecutedAt).max() ?? 0))
+  }
+
   var agentId: String? {
     switch kind {
     case .session(let summary): summary.agentId
@@ -81,11 +103,20 @@ struct HomeNode: Identifiable, Equatable {
   let children: [HomeChild]
   /// A session's own sub-agents, oldest first; a task has none of its own.
   var subagents: [SessionSummary] = []
+  /// Latest execution time across all nested sub-agents beneath this node.
+  var nestedSubagentLastExecutedAt: Double = 0
+  /// Whether any nested sub-agent beneath this node has active background work.
+  var nestedSubagentBackground = false
+  /// IDs of nested sub-agents beneath this node so incremental updates rebuild this node.
+  var nestedSubagentIds: [String] = []
 
   var id: String { "\(host.id)/\(parentId)" }
 
   static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.host === rhs.host && lhs.kind == rhs.kind && lhs.children == rhs.children && lhs.subagents == rhs.subagents
+    lhs.host === rhs.host && lhs.kind == rhs.kind && lhs.children == rhs.children
+      && lhs.subagents == rhs.subagents
+      && lhs.nestedSubagentLastExecutedAt == rhs.nestedSubagentLastExecutedAt
+      && lhs.nestedSubagentBackground == rhs.nestedSubagentBackground
   }
 
   var parentId: String {
@@ -96,10 +127,14 @@ struct HomeNode: Identifiable, Equatable {
   }
 
   var updatedAt: Double {
-    switch kind {
-    case .session(let summary): summary.updatedAt
-    case .task(let task): max(task.updatedAt, children.first(where: \.startedHere)?.session?.updatedAt ?? 0)
-    }
+    let own: Double =
+      switch kind {
+      case .session(let summary): summary.lastExecutedAt
+      case .task(let task): task.updatedAt
+      }
+    let subMax = max(nestedSubagentLastExecutedAt, subagents.map(\.lastExecutedAt).max() ?? 0)
+    let childMax = children.map(\.lastExecutedAt).max() ?? 0
+    return max(own, max(subMax, childMax))
   }
 
   var pinnedAt: Double? {
@@ -150,6 +185,18 @@ struct HomeNode: Identifiable, Equatable {
   /// It runs, or something under it does: a sub-agent can run on after its session's turn ended.
   var running: Bool {
     ownRuns || subagents.contains(where: \.working) || children.contains(where: \.running)
+  }
+
+  /// Background work is active on this node, its sub-agents, or its sub-sessions.
+  var hasBackgroundWork: Bool {
+    (session?.hasBackgroundWork == true) || nestedSubagentBackground
+      || subagents.contains(where: \.hasBackgroundWork)
+      || children.contains(where: \.hasBackgroundWork)
+  }
+
+  /// Whether this node belongs in Home's top Running section (running, starting, waiting, or background work).
+  var isActiveRunning: Bool {
+    needsYou || running || task?.status == .running || hasBackgroundWork
   }
 
   /// The requests waiting here and below, each session that asks counting one; a task counts
@@ -452,7 +499,16 @@ extension HostModel {
   private func sessionNode(_ summary: SessionSummary, _ index: HomeTreeIndex) -> HomeNode {
     var seen: Set<String> = [summary.id]
     let children = homeRows(under: summary.id, level: 1, &seen, index)
-    return HomeNode(host: self, kind: .session(summary), children: children, subagents: subagents(summary.id, index))
+    let nested = nestedSubagentStats(summary.id, index)
+    return HomeNode(
+      host: self,
+      kind: .session(summary),
+      children: children,
+      subagents: subagents(summary.id, index),
+      nestedSubagentLastExecutedAt: nested.latest,
+      nestedSubagentBackground: nested.background,
+      nestedSubagentIds: nested.ids
+    )
   }
 
   private func taskNode(_ task: TaskSummary, _ index: HomeTreeIndex) -> HomeNode {
@@ -460,14 +516,31 @@ extension HostModel {
     var children: [HomeChild] = []
     if let id = index.origins[task.id], let origin = summaries[id] {
       seen.insert(id)
+      let nested = nestedSubagentStats(id, index)
       children.append(
-        HomeChild(kind: .session(origin), level: 1, subagents: subagents(id, index), startedHere: true))
+        HomeChild(
+          kind: .session(origin),
+          level: 1,
+          subagents: subagents(id, index),
+          startedHere: true,
+          nestedSubagentLastExecutedAt: nested.latest,
+          nestedSubagentBackground: nested.background,
+          nestedSubagentIds: nested.ids
+        ))
       children += homeRows(under: id, level: 2, &seen, index)
     }
     children += task.startedSteps.flatMap { step -> [HomeChild] in
       let session = step.sessionId.flatMap { summaries[$0] }
       let stepSubagents = step.sessionId.map { self.subagents($0, index) } ?? []
-      let row = HomeChild(kind: .step(step, session: session), level: 1, subagents: stepSubagents)
+      let nested = step.sessionId.map { self.nestedSubagentStats($0, index) } ?? (0, false, [])
+      let row = HomeChild(
+        kind: .step(step, session: session),
+        level: 1,
+        subagents: stepSubagents,
+        nestedSubagentLastExecutedAt: nested.latest,
+        nestedSubagentBackground: nested.background,
+        nestedSubagentIds: nested.ids
+      )
       guard let sessionId = step.sessionId, seen.insert(sessionId).inserted else { return [row] }
       return [row] + homeRows(under: sessionId, level: 2, &seen, index)
     }
@@ -482,7 +555,16 @@ extension HostModel {
     var out: [HomeChild] = []
     for kidId in index.kids[id] ?? [] {
       guard let kid = summaries[kidId], seen.insert(kidId).inserted else { continue }
-      out.append(HomeChild(kind: .session(kid), level: level, subagents: subagents(kidId, index)))
+      let nested = nestedSubagentStats(kidId, index)
+      out.append(
+        HomeChild(
+          kind: .session(kid),
+          level: level,
+          subagents: subagents(kidId, index),
+          nestedSubagentLastExecutedAt: nested.latest,
+          nestedSubagentBackground: nested.background,
+          nestedSubagentIds: nested.ids
+        ))
       out += homeRows(under: kidId, level: 2, &seen, index)
     }
     for agentId in index.agents[id] ?? [] {
@@ -495,16 +577,37 @@ extension HostModel {
   private func subagents(_ id: String, _ index: HomeTreeIndex) -> [SessionSummary] {
     (index.agents[id] ?? []).compactMap { summaries[$0] }
   }
+
+  private func nestedSubagentStats(_ id: String, _ index: HomeTreeIndex)
+    -> (latest: Double, background: Bool, ids: [String])
+  {
+    var seen: Set<String> = []
+    var latest: Double = 0
+    var background = false
+    var ids: [String] = []
+    func walk(_ parentId: String) {
+      for agentId in index.agents[parentId] ?? [] {
+        guard seen.insert(agentId).inserted, let summary = summaries[agentId] else { continue }
+        ids.append(agentId)
+        latest = max(latest, summary.lastExecutedAt)
+        if summary.hasBackgroundWork { background = true }
+        walk(agentId)
+      }
+    }
+    walk(id)
+    return (latest, background, ids)
+  }
 }
 
 extension HomeNode {
   /// The sessions its row and the rows under it show, which a change to builds it again.
   fileprivate var sessionIds: [String] {
-    var ids = subagents.map(\.id)
+    var ids = subagents.map(\.id) + nestedSubagentIds
     if let session { ids.append(session.id) }
     for child in children {
       if let id = child.session?.id ?? child.sessionId { ids.append(id) }
       ids += child.subagents.map(\.id)
+      ids += child.nestedSubagentIds
     }
     return ids
   }
