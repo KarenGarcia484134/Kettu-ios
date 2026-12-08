@@ -117,6 +117,11 @@ extension HostClient {
       ])
   }
 
+  /// Turns a workflow on or off in the workflow menu without deleting its file.
+  public func setWorkflowEnabled(_ workflowId: String, enabled: Bool) async throws -> WorkflowEntry {
+    try await call("workflows.setEnabled", ["workflowId": .string(workflowId), "enabled": .bool(enabled)])
+  }
+
   public func workflowSettings() async throws -> WorkflowSettings { try await call("workflows.settings") }
 
   /// `autoPick` by agent; a nil value goes back to the default, subscriptions on and API keys off.

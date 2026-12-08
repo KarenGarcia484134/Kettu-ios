@@ -38,52 +38,103 @@ struct AskSource {
   let changedAt: Double
 }
 
-/// The requests waiting on Home, read for each waiting session, since the session list says only
-/// how many there are.
+/// The requests waiting on Home and Overview Inbox, read for each waiting session, since the
+/// session list says only how many there are.
 @Observable
 final class PendingAsks {
-  /// 每个会话当前所有待用户处理（非 calm）的请求列表，按线程顺序排列，支持同一 Bot 对话并发多条上报请求。
+  /// Every waiting (non-calm) request of a session in thread order.
   private var allAsks: [SessionRef: [OpenRequest]] = [:]
-  /// When each session's request began to wait, and its workflow suggestion, from hosts that say.
+  /// Per-entry waiting start timestamps (ms) from hosts that report `askedAt`.
+  private var entryTimes: [SessionRef: [String: Double]] = [:]
+  /// Latest waiting start timestamp per session, for fallback when an entry has none.
   private var times: [SessionRef: Double] = [:]
-  private var suggestions: [SessionRef: KettuKit.WorkflowSuggestion] = [:]
+  /// Workflow suggestions waiting in each session.
+  private var allSuggestions: [SessionRef: [KettuKit.WorkflowSuggestion]] = [:]
+  /// Last agent message per session, populated from `sessions.requests` or `sessions.outputs`.
+  private var lastMessages: [SessionRef: String] = [:]
   /// What each waiting session was last read at, so only the sessions that changed since are read
-  /// again, coming back to Home too.
+  /// again, coming back to Home or Overview too.
   @ObservationIgnored private var readKeys: [SessionRef: String] = [:]
+  @ObservationIgnored private var messageReadKeys: [SessionRef: String] = [:]
   /// How many sessions' requests are read at once.
   private static let parallelReads = 4
   /// What a card hid as it was answered, until the requests are read again, to put back if the
-  /// answer fails. Observed, so the request bar drops a request the moment it is answered.
-  private var hidden: [SessionRef: (asks: [OpenRequest], suggestion: KettuKit.WorkflowSuggestion?)] = [:]
-  /// 按条目 ID 乐观隐藏的单条请求（同一 Bot 对话并发多条 `bot_work_request` 时互不影响）。
+  /// answer fails. Observed, so the request bar and Inbox drop a request the moment it is answered.
+  private var hidden: [SessionRef: (asks: [OpenRequest], suggestions: [KettuKit.WorkflowSuggestion])] = [:]
+  /// Per-entry optimistic hides so answering one request keeps sibling requests in the same session.
   private var hiddenEntries: [SessionRef: Set<String>] = [:]
-  /// Why the last answer on a session's card failed, keyed by session and request entry id.
+  /// Why the last answer on a session's card or Inbox row failed, keyed by session and entry id.
   private var failures: [SessionRef: [String: String]] = [:]
 
   /// What is picked and written so far for the questions and plans on the card.
   @ObservationIgnored let drafts = RequestDrafts()
 
-  /// 返回会话当前待审批请求；指定 `entryId` 时精确匹配该条目，避免同一 Bot 对话多并发上报时串台。
-  func ask(_ host: HostModel, _ sessionId: String, entryId: String? = nil) -> OpenRequest? {
-    guard host.state.isConnected else { return nil }
+  /// All visible waiting requests for a session, excluding optimistically hidden entries.
+  func asks(for host: HostModel, _ sessionId: String) -> [OpenRequest] {
+    guard host.state.isConnected else { return [] }
     let ref = SessionRef(hostId: host.id, sessionId: sessionId)
     let hiddenIds = hiddenEntries[ref] ?? []
-    let visible = (allAsks[ref] ?? []).filter { !hiddenIds.contains($0.id) }
+    return (allAsks[ref] ?? []).filter { !hiddenIds.contains($0.id) }
+  }
+
+  /// Returns one waiting request for a session; matches `entryId` when specified.
+  func ask(_ host: HostModel, _ sessionId: String, entryId: String? = nil) -> OpenRequest? {
+    let visible = asks(for: host, sessionId)
     if let entryId {
       return visible.first { $0.id == entryId }
     }
     return visible.first
   }
 
-  /// When the session's open request began to wait, from hosts that say.
-  func askedAt(_ host: HostModel, _ sessionId: String) -> Double? {
-    times[SessionRef(hostId: host.id, sessionId: sessionId)]
+  /// When a session or a specific request entry began to wait, from hosts that say.
+  func askedAt(_ host: HostModel, _ sessionId: String, entryId: String? = nil) -> Double? {
+    let ref = SessionRef(hostId: host.id, sessionId: sessionId)
+    if let entryId, let map = entryTimes[ref] {
+      if let exact = map[entryId] { return exact }
+      // `sshExec` / `sshRollout` append `:exec` / `:rollout` to the underlying entry id.
+      if let base = entryId.split(separator: ":", maxSplits: 1).first.map(String.init), let time = map[base] {
+        return time
+      }
+    }
+    return times[ref]
+  }
+
+  /// All waiting workflow suggestions in a session.
+  func suggestions(for host: HostModel, _ sessionId: String) -> [KettuKit.WorkflowSuggestion] {
+    guard host.state.isConnected else { return [] }
+    let ref = SessionRef(hostId: host.id, sessionId: sessionId)
+    let hiddenIds = hiddenEntries[ref] ?? []
+    return (allSuggestions[ref] ?? []).filter { !hiddenIds.contains($0.id) }
   }
 
   /// A workflow suggestion that waits in the session, from hosts that list them.
-  func suggestion(_ host: HostModel, _ sessionId: String) -> KettuKit.WorkflowSuggestion? {
-    guard host.state.isConnected else { return nil }
-    return suggestions[SessionRef(hostId: host.id, sessionId: sessionId)]
+  func suggestion(_ host: HostModel, _ sessionId: String, id: String? = nil) -> KettuKit.WorkflowSuggestion? {
+    let list = suggestions(for: host, sessionId)
+    if let id { return list.first { $0.id == id } }
+    return list.last
+  }
+
+  /// The session's last agent message if already in memory or fetched from the host.
+  func lastAgentMessage(_ host: HostModel, _ sessionId: String) -> String? {
+    if let live = host.lastAgentMessage(in: sessionId) { return live }
+    return lastMessages[SessionRef(hostId: host.id, sessionId: sessionId)]
+  }
+
+  /// Fetches and caches the session's last agent message via `sessions.outputs` when not yet known.
+  func loadLastAgentMessage(for host: HostModel, sessionId: String, changedAt: Double) async {
+    guard host.state.isConnected else { return }
+    if host.lastAgentMessage(in: sessionId) != nil { return }
+    let ref = SessionRef(hostId: host.id, sessionId: sessionId)
+    let key = "\(changedAt)/\(host.state.isConnected)"
+    guard messageReadKeys[ref] != key else { return }
+    messageReadKeys[ref] = key
+    guard let outputs = try? await host.client.sessionOutputs(sessionId) else {
+      messageReadKeys[ref] = nil
+      return
+    }
+    let text = outputs.reply?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let next = (text?.isEmpty == false) ? text : nil
+    if lastMessages[ref] != next { lastMessages[ref] = next }
   }
 
   /// Changes whenever a waiting session or its host does, so the requests are read again.
@@ -134,8 +185,17 @@ final class PendingAsks {
     let list = read.map { OpenRequest.waiting(in: $0.entries).filter { !$0.calm } } ?? []
     let next: [OpenRequest]? = list.isEmpty ? nil : list
     if allAsks[ref] != next { allAsks[ref] = next }
+    let nextEntryTimes = read?.entryTimes.isEmpty == false ? read?.entryTimes : nil
+    if entryTimes[ref] != nextEntryTimes { entryTimes[ref] = nextEntryTimes }
     if times[ref] != read?.askedAt { times[ref] = read?.askedAt }
-    if suggestions[ref] != read?.suggestion { suggestions[ref] = read?.suggestion }
+    let nextSuggestions = read?.suggestions.isEmpty == false ? read?.suggestions : nil
+    if allSuggestions[ref] != nextSuggestions { allSuggestions[ref] = nextSuggestions }
+    if let message = read?.lastAgentMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+      if lastMessages[ref] != message { lastMessages[ref] = message }
+    } else if read == nil {
+      lastMessages[ref] = nil
+      messageReadKeys[ref] = nil
+    }
     readKeys[ref] = key
     if hidden[ref] != nil { hidden[ref] = nil }
     if hiddenEntries[ref] != nil { hiddenEntries[ref] = nil }
@@ -146,7 +206,7 @@ final class PendingAsks {
     }
   }
 
-  /// The session's request was answered here and stays hidden until its session is read again.
+  /// The session or entry was answered here and stays hidden until its session is read again.
   func answeredHere(_ host: HostModel, _ sessionId: String, entryId: String? = nil) -> Bool {
     let ref = SessionRef(hostId: host.id, sessionId: sessionId)
     if let entryId {
@@ -163,19 +223,20 @@ final class PendingAsks {
       ids.insert(entryId)
       hiddenEntries[ref] = ids
       failures[ref]?.removeValue(forKey: entryId)
-      let remaining = (allAsks[ref] ?? []).filter { !ids.contains($0.id) }
-      if remaining.isEmpty && suggestions[ref] == nil {
-        hidden[ref] = (allAsks[ref] ?? [], suggestions[ref])
+      let remainingAsks = (allAsks[ref] ?? []).filter { !ids.contains($0.id) }
+      let remainingSuggestions = (allSuggestions[ref] ?? []).filter { !ids.contains($0.id) }
+      if remainingAsks.isEmpty && remainingSuggestions.isEmpty {
+        hidden[ref] = (allAsks[ref] ?? [], allSuggestions[ref] ?? [])
       }
       return
     }
-    hidden[ref] = (allAsks[ref] ?? [], suggestions[ref])
+    hidden[ref] = (allAsks[ref] ?? [], allSuggestions[ref] ?? [])
     failures[ref] = nil
     allAsks[ref] = nil
-    suggestions[ref] = nil
+    allSuggestions[ref] = nil
   }
 
-  /// The answer did not go: the request it hid comes back at once, with why on its card.
+  /// The answer did not go: the request it hid comes back at once, with why on its card or row.
   func answerFailed(_ host: HostModel, _ sessionId: String, entryId: String? = nil, _ words: String?) {
     let ref = SessionRef(hostId: host.id, sessionId: sessionId)
     if let entryId {
@@ -183,11 +244,13 @@ final class PendingAsks {
         ids.remove(entryId)
         hiddenEntries[ref] = ids.isEmpty ? nil : ids
       }
-      if let kept = hidden.removeValue(forKey: ref), (allAsks[ref] ?? []).isEmpty, suggestions[ref] == nil {
+      if let kept = hidden.removeValue(forKey: ref), (allAsks[ref] ?? []).isEmpty,
+        (allSuggestions[ref] ?? []).isEmpty
+      {
         if !kept.asks.isEmpty { allAsks[ref] = kept.asks }
-        suggestions[ref] = kept.suggestion
+        if !kept.suggestions.isEmpty { allSuggestions[ref] = kept.suggestions }
       }
-      if let words, let id = ask(host, sessionId, entryId: entryId)?.id {
+      if let words, let id = ask(host, sessionId, entryId: entryId)?.id ?? (entryId.isEmpty ? nil : entryId) {
         var map = failures[ref] ?? [:]
         map[id] = words
         failures[ref] = map
@@ -195,9 +258,11 @@ final class PendingAsks {
       return
     }
     // Requests read again meanwhile say what waits better than what was hidden.
-    if let kept = hidden.removeValue(forKey: ref), (allAsks[ref] ?? []).isEmpty, suggestions[ref] == nil {
+    if let kept = hidden.removeValue(forKey: ref), (allAsks[ref] ?? []).isEmpty,
+      (allSuggestions[ref] ?? []).isEmpty
+    {
       if !kept.asks.isEmpty { allAsks[ref] = kept.asks }
-      suggestions[ref] = kept.suggestion
+      if !kept.suggestions.isEmpty { allSuggestions[ref] = kept.suggestions }
     }
     if let words, let id = ask(host, sessionId)?.id {
       var map = failures[ref] ?? [:]
@@ -206,7 +271,7 @@ final class PendingAsks {
     }
   }
 
-  /// Why answering the request the session's card shows failed, until it is answered again.
+  /// Why answering the request the session's card or Inbox row shows failed, until answered again.
   func failure(_ host: HostModel, _ sessionId: String, entryId: String? = nil) -> String? {
     let ref = SessionRef(hostId: host.id, sessionId: sessionId)
     guard let id = ask(host, sessionId, entryId: entryId)?.id else { return nil }
@@ -227,23 +292,40 @@ final class PendingAsks {
       })
   }
 
-  private typealias Waiting = (entries: [ThreadEntry], askedAt: Double?, suggestion: KettuKit.WorkflowSuggestion?)
+  private typealias Waiting = (
+    entries: [ThreadEntry],
+    entryTimes: [String: Double],
+    askedAt: Double?,
+    suggestions: [KettuKit.WorkflowSuggestion],
+    lastAgentMessage: String?
+  )
 
-  /// The session's entries that wait for an answer, when the latest of them began to wait and a
-  /// waiting workflow suggestion; or its latest page on a host without a call for them.
+  /// The session's entries that wait for an answer, when each began to wait and any waiting
+  /// workflow suggestions; or its latest page on a host without a call for them.
   private static func waiting(_ host: HostModel, _ sessionId: String) async -> Waiting? {
     if host.reportsRunState {
       guard let read = try? await host.client.requests(sessionId) else { return nil }
       let entries: [ThreadEntry] = read.entries.map { ThreadEntry(json: $0) }
-      let waiting: KettuKit.WorkflowSuggestion? = read.suggestions?.last
-      var times: [Double] = entries.compactMap { entry in read.askedAt?[entry.id] }
-      if let waiting { times.append(waiting.createdAt) }
-      return (entries, times.max(), waiting)
+      let suggestions = read.suggestions ?? []
+      let entryTimes = read.askedAt ?? [:]
+      var times: [Double] = entries.compactMap { entry in entryTimes[entry.id] }
+      times += suggestions.map(\.createdAt)
+      return (entries, entryTimes, times.max(), suggestions, read.lastAgentMessage)
     }
     guard let snapshot = try? await host.client.snapshot(sessionId),
       let thread = try? await ThreadState.reading(snapshot)
     else { return nil }
-    return (thread.entries, nil, nil)
+    var lastReply: String?
+    for entry in thread.entries.reversed() {
+      if case .agent(let message) = entry {
+        let trimmed = message.markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+          lastReply = trimmed
+          break
+        }
+      }
+    }
+    return (thread.entries, [:], nil, [], lastReply)
   }
 }
 

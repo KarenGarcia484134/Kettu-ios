@@ -5,12 +5,23 @@ public enum RelayDialResult: Sendable {
   case joined(any RelaySocket, relay: String)
   /// Every relay that answered said the host is not signed in to it.
   case offline
-  /// A relay refused this device's account: it is not the host's, or the sign-in is not valid.
+  /// An official Kettu relay refused this device's account (`4403`): it is not the host's, or the
+  /// sign-in is not valid.
   case forbidden
-  /// A relay refused for another reason, such as too many connections.
+  /// An official Kettu relay refused this device's token (`4401`), which should be refreshed once.
+  case unauthorized
+  /// A relay refused for another reason, such as too many connections, or an owner-run relay's refusal.
   case refused(RelayRefusal)
   /// No relay answered.
   case unreachable
+
+  /// Whether an official Kettu relay rejected the caller's token (`4401` or `4403`).
+  var isOfficialAuthRefusal: Bool {
+    switch self {
+    case .forbidden, .unauthorized: true
+    default: false
+    }
+  }
 }
 
 /// How one relay's try ended, for the day's report.
@@ -38,10 +49,15 @@ extension Relay {
     open: @escaping @Sendable (URL, _ pin: String?) throws -> any RelaySocket,
     attempted: @escaping @Sendable (String, RelayAttempt) -> Void = { _, _ in }
   ) async throws -> RelayDialResult {
+    struct SettledRefusal: Sendable {
+      let refusal: RelayRefusal
+      let sendsToken: Bool
+    }
+
     enum Event: Sendable {
       case joined(any RelaySocket, String)
-      /// A relay that did not join, with its refusal when it answered.
-      case settled(RelayRefusal?)
+      /// A relay that did not join, with its refusal and whether it was an official tokened endpoint.
+      case settled(SettledRefusal?)
       /// The wait after the `started`th relay ran out.
       case stagger(Int)
       case timeout
@@ -72,8 +88,7 @@ extension Relay {
         if !Task.isCancelled { attempted(relay, .answered) }
         // A relay that closed without a reason answered, but said nothing of the host.
         let refusal = closed.code.flatMap(RelayRefusal.init(closeCode:)) ?? .offline
-        // Owner-run relays must never trigger Kettu account errors in mixed dials.
-        return .settled(!endpoint.sendsToken && refusal == .forbidden ? .unauthorized : refusal)
+        return .settled(SettledRefusal(refusal: refusal, sendsToken: endpoint.sendsToken))
       } catch {
         socket.close()
         return .settled(nil)
@@ -84,7 +99,7 @@ extension Relay {
     let result = await withTaskGroup(of: Event.self) { group -> RelayDialResult in
       var next = 0
       var unsettled = relays.count
-      var refusals: [RelayRefusal] = []
+      var refusals: [SettledRefusal] = []
 
       func startNext() {
         guard next < relays.count else { return }
@@ -100,9 +115,16 @@ extension Relay {
         }
       }
       func verdict() -> RelayDialResult {
-        if refusals.contains(.forbidden) { return .forbidden }
         if refusals.isEmpty { return .unreachable }
-        if let other = refusals.first(where: { $0 != .offline }) { return .refused(other) }
+        let official = refusals.filter(\.sendsToken).map(\.refusal)
+        let own = refusals.filter { !$0.sendsToken }.map(\.refusal)
+        // Official auth refusals (4403/4401) are strictly scoped to tokened official endpoints.
+        if official.contains(.forbidden) { return .forbidden }
+        if official.contains(.unauthorized) { return .unauthorized }
+        if let other = official.first(where: { $0 != .offline }) { return .refused(other) }
+        // Never let an owner-hosted refusal (such as 4401/4403) mask an official host-offline answer.
+        if official.contains(.offline) { return .offline }
+        if let other = own.first(where: { $0 != .offline }) { return .refused(other) }
         return .offline
       }
       /// Ends the try with `result`: the rest are given up, and a relay that joined meanwhile closed.

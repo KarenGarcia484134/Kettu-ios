@@ -521,6 +521,8 @@ final class NotificationsModel {
       UNNotificationCategory(
         identifier: PushNotice.allowOnlyCategory, actions: allows, intentIdentifiers: [], options: []),
       UNNotificationCategory(
+        identifier: PushNotice.denyOnlyCategory, actions: [open, deny], intentIdentifiers: [], options: []),
+      UNNotificationCategory(
         identifier: PushNotice.question2Category, actions: [choice1, choice2, open], intentIdentifiers: [], options: []),
       UNNotificationCategory(
         identifier: PushNotice.question3Category, actions: [choice1, choice2, choice3, open], intentIdentifiers: [],

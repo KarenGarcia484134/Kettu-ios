@@ -74,12 +74,15 @@ struct ConfirmOnComputerView: View {
   /// How the code reaches its computer: its addresses on this network, the relay, or either.
   private func reach(_ code: PairingCode) -> Text {
     guard let relay = code.relay else { return Text("This network") }
-    let main = CloudServices.current.relay
-    if relay.isOwn(main: main), let own = relay.ownEndpoint(main: main) {
+    let main = model.app.account.services.relay
+    let officialOrigins = model.app.account.regionStatus.snapshot.officialOrigins
+    if relay.isOwn(main: main, officialOrigins: officialOrigins),
+      let own = relay.ownEndpoint(main: main, officialOrigins: officialOrigins)
+    {
       let name = OwnRelay.name(own.url)
       return code.addresses.isEmpty ? Text("Its own relay, \(name)") : Text("This network or \(name)")
     }
-    if let own = relay.ownEndpoint(main: main), code.addresses.isEmpty {
+    if let own = relay.ownEndpoint(main: main, officialOrigins: officialOrigins), code.addresses.isEmpty {
       return Text("Kettu relay and \(OwnRelay.name(own.url))")
     }
     return code.addresses.isEmpty ? Text("Kettu relay") : Text("This network or Kettu relay")

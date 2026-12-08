@@ -48,12 +48,15 @@ struct CardRule: View {
 /// blue-tint primary that does the thing; 36 points tall, 48 from a height of 44.
 struct RequestButtonStyle: ButtonStyle {
   var primary = false
+  var kind: KettuButtonStyle.Kind?
   var height: CGFloat = 36
   var fill = false
 
   func makeBody(configuration: Configuration) -> some View {
-    KettuButtonStyle(kind: primary ? .primary : .secondary, size: height >= 44 ? .large : .regular, fill: fill)
-      .makeBody(configuration: configuration)
+    KettuButtonStyle(
+      kind: kind ?? (primary ? .primary : .secondary), size: height >= 44 ? .large : .regular, fill: fill
+    )
+    .makeBody(configuration: configuration)
   }
 }
 
@@ -157,7 +160,7 @@ struct QuietRequestLine: View {
 /// answer, such as Edit… or Not now, has its icon in gray.
 struct AnswerButtons: View {
   struct Answer: Identifiable {
-    enum Look { case deny, allow, always, quiet }
+    enum Look { case deny, allow, destructiveAllow, always, quiet }
     let id: String
     let title: String
     let look: Look
@@ -194,11 +197,15 @@ struct AnswerButtons: View {
           case .always:
             AnswerLabel(title: Text(item.title), icon: item.icon ?? .checkDouble, color: Palette.ok)
           case .allow: AnswerLabel(title: Text(item.title), icon: item.icon ?? .check)
+          case .destructiveAllow: AnswerLabel(title: Text(item.title), icon: item.icon ?? .check, color: Palette.danger)
           case .quiet: AnswerLabel(title: Text(item.title), icon: item.icon ?? .more, color: .secondary)
           }
         }
       }
-      .buttonStyle(RequestButtonStyle(primary: item.look == .allow, fill: true))
+      .buttonStyle(
+        RequestButtonStyle(
+          kind: item.look == .allow ? .primary : item.look == .destructiveAllow ? .destructiveOutline : .secondary,
+          fill: true))
     }
   }
 }

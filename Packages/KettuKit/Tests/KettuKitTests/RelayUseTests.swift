@@ -16,7 +16,7 @@ import Testing
       isSignedIn: true,
       kettuRelayOn: true,
       hosts: [
-        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownA, region: nil), ownRelay: ownA)
+        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownA, region: nil, own: true), ownRelay: ownA)
       ],
       main: main)
 
@@ -33,7 +33,7 @@ import Testing
       isSignedIn: true,
       kettuRelayOn: false,
       hosts: [
-        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownA, region: nil), ownRelay: ownA)
+        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownA, region: nil, own: true), ownRelay: ownA)
       ],
       main: main)
 
@@ -47,7 +47,7 @@ import Testing
       isSignedIn: false,
       kettuRelayOn: false,
       hosts: [
-        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownB, region: nil), ownRelay: ownB)
+        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownB, region: nil, own: true), ownRelay: ownB)
       ],
       main: main)
 
@@ -62,10 +62,11 @@ import Testing
       isSignedIn: true,
       kettuRelayOn: true,
       hosts: [
-        RelayHostSnapshot(state: .connected, reach: .relay(origin: main, region: nil), ownRelay: nil),
-        RelayHostSnapshot(state: .connected, reach: .relay(origin: hk, region: "Hong Kong"), ownRelay: nil),
-        // 中国大陆等裸 IP 官方区域节点携带非空 region，不应被误判为自建中继。
-        RelayHostSnapshot(state: .connected, reach: .relay(origin: shanghaiIP, region: "Shanghai"), ownRelay: nil),
+        RelayHostSnapshot(state: .connected, reach: .relay(origin: main, region: nil, own: false), ownRelay: nil),
+        RelayHostSnapshot(state: .connected, reach: .relay(origin: hk, region: "Hong Kong", own: false), ownRelay: nil),
+        // Bare-IP official regional nodes must never be misclassified as owner-hosted relays.
+        RelayHostSnapshot(
+          state: .connected, reach: .relay(origin: shanghaiIP, region: "Shanghai", own: false), ownRelay: nil),
       ],
       main: main)
 
@@ -76,8 +77,28 @@ import Testing
     #expect(use.summary == .kettu([shanghaiIP, hk, main].sorted()))
   }
 
+  @Test func unnamedBareIPOfficialRegionIsNeverMisclassifiedAsOwnRelay() {
+    let unnamedOfficialIP = HostReach.relay(origin: shanghaiIP, region: nil, regionNames: [:], own: false)
+    #expect(!RelayUse.isOwnReach(unnamedOfficialIP))
+
+    let use = RelayUse(
+      isSignedIn: true,
+      kettuRelayOn: true,
+      hosts: [
+        RelayHostSnapshot(state: .connected, reach: unnamedOfficialIP, ownRelay: nil)
+      ],
+      main: main)
+
+    #expect(use.isConnected)
+    #expect(use.kettuOrigins == [shanghaiIP])
+    #expect(use.ownOrigins.isEmpty)
+    #expect(!use.hasOwnRelay)
+    #expect(use.ownRelays.isEmpty)
+    #expect(use.summary == .kettu([shanghaiIP]))
+  }
+
   @Test func directOnLANWithAndWithoutOwnRelayConfigured() {
-    // 已登录 + 官方开 + 直连（配置了自建中继）：中继确实未在使用。
+    // Signed in + official on + direct (with own relay configured): no relay in use.
     let directWithOwnSignedIn = RelayUse(
       isSignedIn: true,
       kettuRelayOn: true,
@@ -88,7 +109,7 @@ import Testing
     #expect(directWithOwnSignedIn.summary == .standby)
     #expect(directWithOwnSignedIn.ownRelays == [OwnRelayStatus(origin: ownA, state: .standby)])
 
-    // 未登录 + 直连（配置了自建中继）：不需要账号，处于未在中继状态。
+    // Signed out + direct (with own relay configured): no account required, stays standby.
     let directWithOwnSignedOut = RelayUse(
       isSignedIn: false,
       kettuRelayOn: true,
@@ -96,7 +117,7 @@ import Testing
       main: main)
     #expect(directWithOwnSignedOut.summary == .standby)
 
-    // 已登录 + 官方关 + 直连（配置了自建中继）：自建中继仍待命，而非全部关闭。
+    // Signed in + official off + direct (with own relay configured): own relay stays standby.
     let directWithOwnToggleOff = RelayUse(
       isSignedIn: true,
       kettuRelayOn: false,
@@ -104,7 +125,7 @@ import Testing
       main: main)
     #expect(directWithOwnToggleOff.summary == .standby)
 
-    // 未配置自建中继 + 直连：按登录和开关状态准确反映 standby / off / signedOut。
+    // Without own relay + direct: reflects standby / off / signedOut accurately.
     let directOfficialOn = RelayUse(
       isSignedIn: true,
       kettuRelayOn: true,
@@ -128,17 +149,17 @@ import Testing
   }
 
   @Test func offlineNoHostsAndReconnectingStates() {
-    // 无主机
+    // No hosts.
     #expect(RelayUse(isSignedIn: true, kettuRelayOn: true, hosts: [], main: main).summary == .standby)
     #expect(RelayUse(isSignedIn: true, kettuRelayOn: false, hosts: [], main: main).summary == .off)
     #expect(RelayUse(isSignedIn: false, kettuRelayOn: true, hosts: [], main: main).summary == .signedOut)
 
-    // 仅自建中继主机处于重连/离线状态时，不应误判为正在使用。
+    // Reconnecting or offline own-relay hosts must not count as in-use.
     let reconnectingOwn = RelayUse(
       isSignedIn: true,
       kettuRelayOn: true,
       hosts: [
-        RelayHostSnapshot(state: .reconnecting, reach: .relay(origin: ownA, region: nil), ownRelay: ownA),
+        RelayHostSnapshot(state: .reconnecting, reach: .relay(origin: ownA, region: nil, own: true), ownRelay: ownA),
         RelayHostSnapshot(state: .hostOffline(since: nil), reach: .missed(relay: .hostOffline), ownRelay: ownB),
       ],
       main: main)
@@ -153,7 +174,7 @@ import Testing
   }
 
   @Test func unreachableSeparatesOwnAndKettuRelays() {
-    // 自建中继不可达，不应污染官方中继的 kettuUnreachable 标记。
+    // Unreachable own relay must not mark official relay unreachable.
     let ownUnreachable = RelayUse(
       isSignedIn: true,
       kettuRelayOn: true,
@@ -164,7 +185,7 @@ import Testing
     #expect(ownUnreachable.summary == .unreachable)
     #expect(ownUnreachable.ownRelays == [OwnRelayStatus(origin: ownA, state: .unreachable)])
 
-    // 未登录且官方开关关闭时，自建中继不可达仍应报告 unreachable。
+    // Own relay unreachable still reports unreachable even when signed out and official relay is off.
     let ownUnreachableSignedOut = RelayUse(
       isSignedIn: false,
       kettuRelayOn: false,
@@ -172,7 +193,7 @@ import Testing
       main: main)
     #expect(ownUnreachableSignedOut.summary == .unreachable)
 
-    // 官方中继不可达且开关开启 -> unreachable。
+    // Official relay unreachable while enabled -> unreachable.
     let kettuUnreachable = RelayUse(
       isSignedIn: true,
       kettuRelayOn: true,
@@ -182,7 +203,7 @@ import Testing
     #expect(!kettuUnreachable.ownUnreachable)
     #expect(kettuUnreachable.summary == .unreachable)
 
-    // 官方开关关闭时，官方不可达不应覆盖 off 状态。
+    // Official relay unreachable while official toggle is off must not override off.
     let kettuUnreachableWhileOff = RelayUse(
       isSignedIn: true,
       kettuRelayOn: false,
@@ -192,44 +213,46 @@ import Testing
   }
 
   @Test func multiHostCombinationsAndDeduplication() {
-    // 1 台走自建中继 + 1 台直连 + 1 台离线 -> 依然显示自建中继在用。
+    // One host on own relay + one direct + one offline -> still reports own relay in use.
     let ownPlusDirectAndOffline = RelayUse(
       isSignedIn: true,
       kettuRelayOn: true,
       hosts: [
-        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownA, region: nil), ownRelay: ownA),
+        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownA, region: nil, own: true), ownRelay: ownA),
         RelayHostSnapshot(state: .connected, reach: .direct(lan), ownRelay: nil),
         RelayHostSnapshot(state: .hostOffline(since: nil), reach: nil, ownRelay: nil),
       ],
       main: main)
     #expect(ownPlusDirectAndOffline.summary == .own([ownA]))
 
-    // 2 台走同一个自建中继（带不同尾斜杠写法）-> 自动规范化去重。
+    // Two hosts on the same own relay with different trailing slashes -> normalized and deduplicated.
     let duplicateOwn = RelayUse(
       isSignedIn: true,
       kettuRelayOn: true,
       hosts: [
-        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownA, region: nil), ownRelay: ownA + "/"),
-        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownA + "/", region: nil), ownRelay: ownA),
+        RelayHostSnapshot(
+          state: .connected, reach: .relay(origin: ownA, region: nil, own: true), ownRelay: ownA + "/"),
+        RelayHostSnapshot(
+          state: .connected, reach: .relay(origin: ownA + "/", region: nil, own: true), ownRelay: ownA),
       ],
       main: main)
     #expect(duplicateOwn.summary == .own([ownA]))
     #expect(duplicateOwn.ownRelays == [OwnRelayStatus(origin: ownA, state: .inUse)])
 
-    // 1 台走官方区域 + 1 台走自建中继 -> both，且不互相污染集合。
+    // One host on official region + one on own relay -> both, without cross-contamination.
     let mixed = RelayUse(
       isSignedIn: true,
       kettuRelayOn: true,
       hosts: [
-        RelayHostSnapshot(state: .connected, reach: .relay(origin: hk, region: "Hong Kong"), ownRelay: nil),
-        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownA, region: nil), ownRelay: ownA),
+        RelayHostSnapshot(state: .connected, reach: .relay(origin: hk, region: "Hong Kong", own: false), ownRelay: nil),
+        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownA, region: nil, own: true), ownRelay: ownA),
       ],
       main: main)
     #expect(mixed.kettuOrigins == [hk])
     #expect(mixed.ownOrigins == [ownA])
     #expect(mixed.summary == .both(kettu: [hk], own: [ownA]))
 
-    // 多个自建中继状态排序：在用 > 不可达 > 待命。
+    // Multiple own relays sorted by inUse > unreachable > standby.
     let ownC = "https://z-relay.example.com"
     let orderedOwn = RelayUse(
       isSignedIn: true,
@@ -237,7 +260,7 @@ import Testing
       hosts: [
         RelayHostSnapshot(state: .connected, reach: .direct(lan), ownRelay: ownB),
         RelayHostSnapshot(state: .unreachable, reach: .missed(relay: .unreachable), ownRelay: ownA),
-        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownC, region: nil), ownRelay: ownC),
+        RelayHostSnapshot(state: .connected, reach: .relay(origin: ownC, region: nil, own: true), ownRelay: ownC),
       ],
       main: main)
     #expect(orderedOwn.summary == .own([ownC]))
@@ -250,6 +273,15 @@ import Testing
   }
 
   @Test func recognizesOwnReachWithoutMisclassifyingOfficialIPOrGalleryRegions() {
+    #expect(!RelayUse.isOwnReach(.relay(origin: main, region: nil, own: false)))
+    #expect(!RelayUse.isOwnReach(.relay(origin: hk, region: "Hong Kong", own: false)))
+    #expect(!RelayUse.isOwnReach(.relay(origin: shanghaiIP, region: nil, own: false)))
+    #expect(!RelayUse.isOwnReach(.relay(origin: shanghaiIP, region: "Shanghai", own: false)))
+    #expect(RelayUse.isOwnReach(.relay(origin: ownA, region: nil, own: true)))
+    #expect(RelayUse.isOwnReach(.relay(origin: ownB, region: nil, own: true)))
+    #expect(!RelayUse.isOwnReach(.direct(lan)))
+
+    // Legacy helper compatibility.
     #expect(!RelayUse.isOwnReach(origin: main, region: nil, main: main))
     #expect(!RelayUse.isOwnReach(origin: hk, region: "Hong Kong", main: main))
     #expect(!RelayUse.isOwnReach(origin: shanghaiIP, region: "Shanghai", main: main))
@@ -257,11 +289,12 @@ import Testing
     #expect(RelayUse.isOwnReach(origin: ownA, region: nil, main: main))
     #expect(RelayUse.isOwnReach(origin: ownB, region: nil, main: main))
     #expect(RelayUse.isOwnReach(origin: "http://127.0.0.1:8799", region: nil, main: "http://127.0.0.1:8798"))
-    // 即使 HostInfo.ownRelay 尚未同步，仅凭 reach 仍可识别自建中继连接。
+
+    // Even before HostInfo.ownRelay is synced, an explicit own: true reach identifies an own relay.
     let fallbackOwn = RelayUse(
       isSignedIn: true,
       kettuRelayOn: true,
-      hosts: [RelayHostSnapshot(state: .connected, reach: .relay(origin: ownA, region: nil), ownRelay: nil)],
+      hosts: [RelayHostSnapshot(state: .connected, reach: .relay(origin: ownA, region: nil, own: true), ownRelay: nil)],
       main: main)
     #expect(fallbackOwn.summary == .own([ownA]))
     #expect(fallbackOwn.ownRelays == [OwnRelayStatus(origin: ownA, state: .inUse)])
@@ -273,7 +306,8 @@ import Testing
       kettuRelayOn: true,
       hosts: [
         RelayHostSnapshot(
-          state: .connected, reach: .relay(origin: hk, region: "Hong Kong"), ownRelay: ownA, usesKettuRelay: true)
+          state: .connected, reach: .relay(origin: hk, region: "Hong Kong", own: false), ownRelay: ownA,
+          usesKettuRelay: true)
       ],
       main: main)
     #expect(viaOfficial.summary == .kettu([hk]))
@@ -285,7 +319,7 @@ import Testing
       kettuRelayOn: true,
       hosts: [
         RelayHostSnapshot(
-          state: .connected, reach: .relay(origin: ownA, region: nil), ownRelay: ownA, usesKettuRelay: true)
+          state: .connected, reach: .relay(origin: ownA, region: nil, own: true), ownRelay: ownA, usesKettuRelay: true)
       ],
       main: main)
     #expect(viaOwn.summary == .own([ownA]))

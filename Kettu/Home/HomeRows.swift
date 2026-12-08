@@ -274,6 +274,8 @@ struct HomeHostFact: View {
   var compact = false
   /// Leading gap applied only when the pill is actually rendered.
   var leadingSpacing: CGFloat = 0
+  /// Always show when multiple hosts are paired, used on screens that never filter by host.
+  var ignoreFilter = false
   @Environment(AppModel.self) private var app
   @ScaledMetric(relativeTo: .caption2) private var compactMaxWidth: CGFloat = 92
   @ScaledMetric(relativeTo: .caption2) private var regularMaxWidth: CGFloat = 132
@@ -283,7 +285,7 @@ struct HomeHostFact: View {
   }
 
   var body: some View {
-    if app.hosts.count > 1 && app.hostFilter == nil {
+    if app.hosts.count > 1 && (ignoreFilter || app.hostFilter == nil) {
       HostPillMaxWidthLayout(maxWidth: maxPillWidth) {
         HStack(spacing: 3) {
           HostIcon(host.info, size: 10.5, relativeTo: .caption2)

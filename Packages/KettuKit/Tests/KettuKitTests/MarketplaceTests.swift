@@ -187,11 +187,77 @@ private func j(_ value: JSONValue) -> JSONValue { value }
       "own": [],
       "error": nil,
       "stale": true,
-      "builtIn": [["name": "kettu-sessions", "description": "Hand work", "enabled": false]],
+      "builtIn": [
+        ["name": "kettu-sessions", "description": "Hand work", "enabled": false],
+        [
+          "name": "kettu-browser", "description": "Browse pages", "enabled": true, "group": "browser",
+          "disabledByGroup": true,
+        ],
+      ],
     ]).decode()
     #expect(skills.stale == true)
     #expect(skills.catalog.first?.isOfficial == true && skills.catalog.first?.license == "MIT")
     #expect(skills.builtIn?.first?.isEnabled == false)
+    #expect(skills.builtIn?.last?.group == "browser" && skills.builtIn?.last?.disabledByGroup == true)
+    #expect(skills.builtIn?.last?.isEnabled == false)
+  }
+
+  @Test func readsSkillFilesUpdatesExternalImportsAndBuiltins() throws {
+    let files: SkillFilesResult = try j([
+      "name": "pdf", "description": "Work with PDF files", "skillMd": "# PDF\nRead and split PDFs.",
+      "files": [["path": "SKILL.md", "size": 120], ["path": "scripts/split.py", "size": 540]], "truncated": false,
+    ]).decode()
+    #expect(files.name == "pdf" && files.files.count == 2 && files.truncated == false)
+
+    let updates: SkillUpdatesResult = try j([
+      "updates": [
+        "anthropics/skills:pdf": [
+          "id": "anthropics/skills:pdf", "current": "1.0.0", "latest": "1.1.0", "hasUpdate": true, "error": nil,
+        ]
+      ]
+    ]).decode()
+    #expect(updates.updates["anthropics/skills:pdf"]?.hasUpdate == true)
+    #expect(updates.updates["anthropics/skills:pdf"]?.latest == "1.1.0")
+
+    let imported: ExternalSkillImportResult = try j([
+      "status": "imported",
+      "skill": [
+        "id": "local:release-notes", "name": "release-notes", "description": "Write notes", "source": "local",
+        "origin": "/u/.claude/skills/release-notes", "version": nil, "agents": "all", "on": true,
+      ],
+      "replacedId": nil,
+    ]).decode()
+    if case .imported(let skill, let replacedId) = imported {
+      #expect(skill.name == "release-notes" && replacedId == nil)
+    } else {
+      Issue.record("Expected imported result")
+    }
+
+    let conflict: ExternalSkillImportResult = try j([
+      "status": "conflict",
+      "existing": [
+        "id": "local:release-notes", "name": "release-notes", "description": "Old", "origin": "/a", "skillMd": "# Old",
+      ],
+      "incoming": [
+        "name": "release-notes", "description": "New", "path": "/b", "skillMd": "# New",
+      ],
+    ]).decode()
+    if case .conflict(let existing, let incoming) = conflict {
+      #expect(existing.id == "local:release-notes" && incoming.path == "/b")
+    } else {
+      Issue.record("Expected conflict result")
+    }
+
+    let builtins: BuiltinSkillsResult = try j([
+      "skills": [
+        [
+          "name": "kettu-sessions", "description": "Hand work to another session", "enabled": true,
+          "group": "sessions", "disabledByGroup": false, "skillMd": "# Sessions",
+          "files": [["path": "SKILL.md", "size": 42]],
+        ]
+      ]
+    ]).decode()
+    #expect(builtins.skills.count == 1 && builtins.skills.first?.skillMd == "# Sessions")
   }
 }
 
@@ -259,5 +325,43 @@ private func j(_ value: JSONValue) -> JSONValue { value }
     #expect(updated.disabledBuiltinSkills == ["kettu-browser"])
     #expect(channel.requests.last?.method == "settings.update")
     #expect(channel.requests.last?.params == ["patch": ["marketplace": ["disabledBuiltinSkills": ["kettu-browser"]]]])
+  }
+
+  @Test func callsSkillInspectionUpdateImportBuiltinAndLocalBundleMethods() async throws {
+    let skillJson: JSONValue = [
+      "id": "local:pdf", "name": "pdf", "description": "PDF", "source": "local", "origin": "/tmp/pdf",
+      "version": nil, "agents": "all", "on": true,
+    ]
+    let channel = RecordingChannel([
+      "market.skillFiles": ["name": "pdf", "description": "PDF", "skillMd": "# PDF", "files": []],
+      "market.reloadSkill": skillJson,
+      "market.checkSkillUpdates": ["updates": [:]],
+      "market.importExternalSkill": ["status": "imported", "skill": skillJson, "replacedId": nil],
+      "market.builtinSkills": ["skills": []],
+      "market.bundlePrepareLocal": [
+        "token": "tok-1", "name": "Demo", "version": "1.0.0", "type": "node", "runs": "server/index.js",
+        "inputs": [], "blocked": nil, "previous": nil,
+      ],
+    ])
+    let client = HostClient(channel: channel)
+    _ = try await client.skillFiles(id: "local:pdf", kind: "installed")
+    _ = try await client.reloadSkill("local:pdf")
+    _ = try await client.checkSkillUpdates(ids: ["local:pdf"])
+    _ = try await client.importExternalSkill(path: "/u/.claude/skills/pdf", agents: .all, conflict: .check)
+    _ = try await client.builtinSkills()
+    _ = try await client.bundlePrepareLocal(path: "/tmp/demo.mcpb")
+
+    let asked = channel.requests
+    #expect(
+      asked.map(\.method) == [
+        "market.skillFiles", "market.reloadSkill", "market.checkSkillUpdates", "market.importExternalSkill",
+        "market.builtinSkills", "market.bundlePrepareLocal",
+      ])
+    #expect(asked[0].params == ["id": "local:pdf", "kind": "installed"])
+    #expect(asked[1].params == ["id": "local:pdf"])
+    #expect(asked[2].params == ["ids": ["local:pdf"]])
+    #expect(asked[3].params == ["path": "/u/.claude/skills/pdf", "agents": "all", "conflict": "check"])
+    #expect(asked[4].params == .null)
+    #expect(asked[5].params == ["path": "/tmp/demo.mcpb"])
   }
 }

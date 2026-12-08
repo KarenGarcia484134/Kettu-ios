@@ -80,6 +80,14 @@ final class WorkflowLibrary {
   }
 
   func drop(_ id: String) { entries.removeAll { $0.id == id } }
+
+  /// Turns a workflow on or off in the workflow menu on this host.
+  @discardableResult
+  func setEnabled(_ id: String, enabled: Bool) async throws -> WorkflowEntry {
+    let updated = try await host.client.setWorkflowEnabled(id, enabled: enabled)
+    keep(updated)
+    return updated
+  }
 }
 
 /// The language a workflow's own locales are keyed by, as the host's interface names them.

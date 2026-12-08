@@ -271,5 +271,8 @@ private func row(
     let calls = try await HostClient(channel: channel).mcpCalls(serverId: "manual:1", failed: false, since: 0)
     #expect(calls.count == 1)
     #expect(calls.first?.sessionId == nil && calls.first?.folder == "/u/habit-tracker" && calls.first?.ms == 0)
+
+    _ = try await HostClient(channel: channel).mcpCalls(serverId: "manual:1", limit: 1)
+    #expect(channel.requests.last?.params == ["serverId": "manual:1", "limit": 1])
   }
 }

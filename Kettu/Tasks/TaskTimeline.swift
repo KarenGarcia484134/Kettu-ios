@@ -8,6 +8,8 @@ struct TaskTimeline: View {
   let view: TaskView
   let model: TaskPageModel
   let actions: TaskActions
+  /// 外部宿主页面的键盘观察器，用于在主动拖拽时间线时立即收起底部输入键盘。
+  var keyboard: KeyboardInsetObserver? = nil
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   /// Rounds the timeline shows: those at work and those that ended, not those queued or waiting
@@ -62,6 +64,7 @@ struct TaskTimeline: View {
         .padding(.horizontal, 16)
         .padding(.top, 2)
         .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.3), value: items.map(\.id))
       } else {
         TaskEndedSummary(view: view, model: model, actions: actions)
@@ -71,7 +74,16 @@ struct TaskTimeline: View {
     .contentMargins(.top, 2, for: .scrollContent)
     .defaultScrollAnchor(view.status == .running ? .bottom : .top, for: .initialOffset)
     .defaultScrollAnchor(.top, for: .alignment)
-    .scrollDismissesKeyboard(.interactively)
+    // 与会话正文保持一致：底部采用自管键盘垫高底栏，需滚动即收起键盘并在拖拽开始时释放焦点。
+    .scrollDismissesKeyboard(.immediately)
+    .onScrollPhaseChange { oldPhase, phase in
+      if oldPhase != .interacting && phase == .interacting {
+        keyboard?.dismissKeyboard()
+      }
+      if phase == .idle {
+        keyboard?.reconcileIfNeeded()
+      }
+    }
   }
 }
 
@@ -100,6 +112,7 @@ private struct TaskOrigin: View {
       Text(TaskTime.clock(view.createdAt))
         .font(.system(size: 12.5))
         .monospacedDigit()
+        .lineLimit(1)
         .frame(maxHeight: .infinity, alignment: .top)
     }
     .font(.system(size: 13.5))
@@ -363,13 +376,14 @@ private struct TaskEndedSummary: View {
         .padding(.horizontal, 16)
       }
       SectionTitle(text: Text("Steps"), count: view.workflow.steps.count) {
-        if let total { Text(total).fontWeight(.regular) }
+        if let total { Text(total).fontWeight(.regular).lineLimit(1) }
       }
       .padding(.top, delivered.isEmpty && view.branch == nil ? -16 : 0)
       ForEach(view.workflow.steps) { step in
         stepRow(step)
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   /// From its start to its end, "48 min".
@@ -412,9 +426,10 @@ private struct TaskEndedSummary: View {
         .foregroundStyle(Palette.ink3)
         .monospacedDigit()
         .lineLimit(1)
+        .truncationMode(.tail)
       }
       .padding(.horizontal, 20)
-      .frame(height: 40)
+      .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

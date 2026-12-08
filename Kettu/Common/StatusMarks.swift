@@ -315,20 +315,45 @@ struct DoneCheck: View {
   }
 }
 
-/// How many things wait for the user: white figures on the fox orange (`.badge`), or on the
-/// control blue for an unread count.
+/// How many things wait for the user: white figures on the fox orange (`.badge`), on the
+/// control blue for an unread count, or muted gray for ready-to-deliver fallback counts.
 struct CountBadge: View {
+  enum Style { case attention, blue, muted }
+
   let count: Int
-  var blue = false
+  var style: Style = .attention
+
+  init(count: Int, blue: Bool = false) {
+    self.count = count
+    self.style = blue ? .blue : .attention
+  }
+
+  init(count: Int, style: Style) {
+    self.count = count
+    self.style = style
+  }
 
   var body: some View {
-    Text(count, format: .number)
+    Text(verbatim: OverviewBadgeState.formattedCount(count))
       .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2))
       .monospacedDigit()
-      .foregroundStyle(.white)
+      .foregroundStyle(style == .muted ? Palette.ink2 : .white)
       .padding(.horizontal, 5)
       .frame(minWidth: 18, minHeight: 18)
-      .background(blue ? Palette.control : Palette.attDot, in: Capsule())
+      .background(fill, in: Capsule())
+      .overlay {
+        if style == .muted {
+          Capsule().strokeBorder(Palette.lineStrong, lineWidth: 0.5)
+        }
+      }
+  }
+
+  private var fill: Color {
+    switch style {
+    case .attention: Palette.attDot
+    case .blue: Palette.control
+    case .muted: Palette.subtle
+    }
   }
 }
 

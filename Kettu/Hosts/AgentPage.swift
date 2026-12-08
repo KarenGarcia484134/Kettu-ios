@@ -24,9 +24,9 @@ struct AgentPage: View {
   @State private var choosingMode = false
   @State private var renaming = false
   @State private var readAt: Date?
-  // 邮箱复制提示状态与触发计数，连续点击时自动刷新停留时间
-  @State private var showCopyToast = false
-  @State private var copyToastTick = 0
+  // 页面轻提示状态与触发计数（覆盖复制邮箱、重命名完成等反馈，连续触发时自动重置停留时间）
+  @State private var toastMessage: String?
+  @State private var toastTick = 0
 
   private var agent: AgentStatus? { host.agents.first { $0.id == agentId } }
   private var admin: HostAdminModel { host.admin }
@@ -79,9 +79,12 @@ struct AgentPage: View {
       NavigationStack {
         NameEditPage(
           title: String(localized: "Rename"), initial: agent?.name ?? "",
-          note: String(localized: "The name its sessions and menus show, on every device.")
+          note: String(localized: "The name its sessions and menus show, on every device."),
+          maxLength: maxAgentName
         ) { name in
           try await host.client.renameAgent(agentId, name: name)
+          await host.refreshAgents()
+          showToast(String(localized: "Renamed"))
         }
       }
     }
@@ -156,19 +159,25 @@ struct AgentPage: View {
       }
     }
     .overlay(alignment: .bottom) {
-      if showCopyToast {
-        ToastPill(icon: .check, text: Text("Copied"))
+      if let toastMessage {
+        ToastPill(icon: .check, text: Text(verbatim: toastMessage))
           .padding(.bottom, 24)
           .transition(.move(edge: .bottom).combined(with: .opacity))
-          .task(id: copyToastTick) {
-            AccessibilityNotification.Announcement(String(localized: "Copied")).post()
+          .task(id: toastTick) {
+            AccessibilityNotification.Announcement(toastMessage).post()
             try? await Task.sleep(for: .seconds(1.8))
             guard !Task.isCancelled else { return }
-            withAnimation(.snappy) { showCopyToast = false }
+            withAnimation(.snappy) { self.toastMessage = nil }
           }
       }
     }
-    .animation(.snappy, value: showCopyToast)
+    .animation(.snappy, value: toastMessage)
+  }
+
+  /// 展示底部轻提示胶囊并在短时间后自动收起。
+  private func showToast(_ message: String) {
+    toastMessage = message
+    toastTick += 1
   }
 
   // MARK: Install
@@ -188,8 +197,7 @@ struct AgentPage: View {
       }
       if let email = agent.account?.email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
         CopyableEmailRow(email: email) {
-          copyToastTick += 1
-          withAnimation(.snappy) { showCopyToast = true }
+          withAnimation(.snappy) { showToast(String(localized: "Copied")) }
         }
       }
       if let plan = agent.account?.plan {

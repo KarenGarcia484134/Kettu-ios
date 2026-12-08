@@ -528,11 +528,105 @@ public struct BuiltInSkill: Hashable, Sendable, Codable, Identifiable {
   public var id: String { name }
   public var name: String
   public var description: String
-  /// 宿主若返回显式启停状态则直接读取，否则结合 `MarketSettings.disabledBuiltinSkills` 判定。
   public var enabled: Bool?
   public var on: Bool?
+  /// Built-in MCP capability group that owns this skill, if any.
+  public var group: String?
+  /// True when the owning built-in MCP capability group is turned off.
+  public var disabledByGroup: Bool?
 
-  public var isEnabled: Bool { enabled ?? on ?? true }
+  public var isEnabled: Bool { (disabledByGroup != true) && (enabled ?? on ?? true) }
+}
+
+/// A single file entry inside a skill folder.
+public struct SkillFileEntry: Hashable, Sendable, Codable, Identifiable {
+  public var id: String { path }
+  public var path: String
+  public var size: Int
+}
+
+/// A skill's `SKILL.md` contents and file list returned by `market.skillFiles`.
+public struct SkillFilesResult: Hashable, Sendable, Codable {
+  public var name: String
+  public var description: String
+  public var skillMd: String
+  public var files: [SkillFileEntry]
+  public var truncated: Bool?
+}
+
+/// Upstream update status for one installed skill.
+public struct SkillUpdateInfo: Hashable, Sendable, Codable, Identifiable {
+  public var id: String
+  public var current: String?
+  public var latest: String?
+  public var hasUpdate: Bool
+  public var error: String?
+}
+
+/// Batch update check response for installed skills.
+public struct SkillUpdatesResult: Hashable, Sendable, Codable {
+  public var updates: [String: SkillUpdateInfo]
+}
+
+/// Conflict resolution strategy when importing an external agent skill into Kettu.
+public enum ExternalSkillConflictStrategy: String, Hashable, Sendable, Codable {
+  case check, replace, rename
+}
+
+/// Existing managed skill summary returned when an external import collides by name.
+public struct ExternalSkillExisting: Hashable, Sendable, Codable {
+  public var id: String
+  public var name: String
+  public var description: String
+  public var origin: String
+  public var skillMd: String
+}
+
+/// Incoming external skill summary returned when an import collides by name.
+public struct ExternalSkillIncoming: Hashable, Sendable, Codable {
+  public var name: String
+  public var description: String
+  public var path: String
+  public var skillMd: String
+}
+
+/// Result of importing an external agent skill via `market.importExternalSkill`.
+public enum ExternalSkillImportResult: Hashable, Sendable, Decodable {
+  case imported(skill: MarketSkill, replacedId: String?)
+  case conflict(existing: ExternalSkillExisting, incoming: ExternalSkillIncoming)
+
+  private enum Keys: String, CodingKey { case status, skill, replacedId, existing, incoming }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: Keys.self)
+    switch try c.decode(String.self, forKey: .status) {
+    case "conflict":
+      self = .conflict(
+        existing: try c.decode(ExternalSkillExisting.self, forKey: .existing),
+        incoming: try c.decode(ExternalSkillIncoming.self, forKey: .incoming))
+    default:
+      self = .imported(
+        skill: try c.decode(MarketSkill.self, forKey: .skill),
+        replacedId: try c.decodeIfPresent(String.self, forKey: .replacedId))
+    }
+  }
+}
+
+/// Full built-in skill record including `SKILL.md` contents and file list.
+public struct BuiltinSkillInfo: Hashable, Sendable, Codable, Identifiable {
+  public var id: String { name }
+  public var name: String
+  public var description: String
+  public var enabled: Bool
+  public var group: String?
+  public var disabledByGroup: Bool?
+  public var skillMd: String
+  public var files: [SkillFileEntry]
+}
+
+/// Response from `market.builtinSkills`.
+public struct BuiltinSkillsResult: Hashable, Sendable, Codable {
+  public var skills: [BuiltinSkillInfo]
 }
 
 /// Where a skill to add comes from.

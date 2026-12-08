@@ -48,13 +48,16 @@ extension HostClient {
     try await call("market.mcpInstances", ["serverId": .string(serverId)])
   }
 
-  /// A server's calls since `since` (Unix milliseconds), newest first.
-  public func mcpCalls(serverId: String, failed: Bool, since: Double, query: String? = nil) async throws
-    -> [McpCallRecord]
-  {
-    // A whole number of milliseconds: the host refuses a fraction.
-    var params: JSONObject = ["serverId": .string(serverId), "failed": .bool(failed), "since": .int(Int(since))]
+  /// A server's calls, newest first; optional filters scope by failure, start time, query and count.
+  public func mcpCalls(
+    serverId: String, failed: Bool? = nil, since: Double? = nil, query: String? = nil, limit: Int? = nil
+  ) async throws -> [McpCallRecord] {
+    // Whole milliseconds: the host rejects fractional timestamps.
+    var params: JSONObject = ["serverId": .string(serverId)]
+    if let failed { params["failed"] = .bool(failed) }
+    if let since { params["since"] = .int(Int(since)) }
     if let query, !query.isEmpty { params["query"] = .string(query) }
+    if let limit { params["limit"] = .int(limit) }
     let answer = try await channel.request("market.mcpCalls", .object(params))
     return try (answer["calls"] ?? .array([])).decode()
   }

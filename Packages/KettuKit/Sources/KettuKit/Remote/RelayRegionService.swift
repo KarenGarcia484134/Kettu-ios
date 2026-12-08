@@ -52,6 +52,10 @@ public actor RelayRegionService {
     public var localizedNames: [String: [String: String]] = [:]
     /// Known official region origins keyed by region id, including regions forwarded by hosts.
     public var originsById: [String: String] = [:]
+    /// Known official region ids keyed by origin, including regions forwarded by hosts.
+    public var idsByOrigin: [String: String] = [:]
+    /// All known verified official relay origins, always including `main`.
+    public var officialOrigins: Set<String> = []
     /// The serial of this device's list, nil before it has one.
     public var serial: Int?
     /// Current user-selected relay node preference.
@@ -60,14 +64,46 @@ public actor RelayRegionService {
     public init() {}
   }
 
+  /// A verified official region remembered alongside the serial of the signed list it came from.
+  private struct KnownRegion: Hashable {
+    var region: ListedRegion
+    var serial: Int
+  }
+
+  /// A host-forwarded signed region list that passed Ed25519 verification.
+  private struct VerifiedForwarded {
+    var signed: SignedRegionList
+    var list: RegionList
+  }
+
+  /// Maximum number of verified forwarded region envelopes kept in memory and persisted to disk.
+  private static let maxForwardedLists = 8
+
   /// What is kept between launches.
   private struct Saved: Codable {
     var version = 1
     var signed: SignedRegionList?
+    var forwarded: [SignedRegionList]?
     var etag: String?
     /// The newest serial seen, of any list.
     var serial = -1
     var stats = RelayStats()
+
+    enum CodingKeys: String, CodingKey {
+      case version, signed, forwarded, etag, serial, stats
+    }
+
+    init() {}
+
+    init(from decoder: any Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+      signed = try container.decodeIfPresent(SignedRegionList.self, forKey: .signed)
+      forwarded = try container.decodeIfPresent([SignedRegionList].self, forKey: .forwarded)
+      etag = try container.decodeIfPresent(String.self, forKey: .etag)
+      serial = try container.decodeIfPresent(Int.self, forKey: .serial) ?? -1
+      stats = try container.decodeIfPresent(RelayStats.self, forKey: .stats) ?? RelayStats()
+    }
   }
 
   public let main: String
@@ -104,8 +140,10 @@ public actor RelayRegionService {
   /// Each host's active own relay and its host-to-relay RTT reported over `relay.own`.
   private var hostOwn: [String: (endpoint: OwnRelayEndpoint, hostRtt: Int?)] = [:]
   private var drainedUntil: [String: Date] = [:]
-  /// Every region's id and name by its origin, from every list this device verified.
-  private var known: [String: ListedRegion] = [:]
+  /// Every verified region by its origin alongside the newest serial it came from.
+  private var known: [String: KnownRegion] = [:]
+  /// Bounded list of verified host-forwarded signed lists ordered newest serial first.
+  private var verifiedForwarded: [VerifiedForwarded] = []
   private var preference: RelayPreference = .automatic
   private var active = false
   private var foreground = false
@@ -142,14 +180,58 @@ public actor RelayRegionService {
       do {
         let kept = try JSONDecoder().decode(Saved.self, from: data)
         saved = kept
-        if let signed = kept.signed, let list = RelayRegions.verify(signed, main: main, keys: keys),
-          list.serial >= kept.serial
-        {
-          self.list = list
-          for region in list.regions { known[region.origin] = region }
+        var maxSerial = kept.serial
+        var loadedSignedList: RegionList?
+        if let signed = kept.signed, let verified = RelayRegions.verify(signed, main: main, keys: keys) {
+          self.list = verified
+          loadedSignedList = verified
+          maxSerial = max(maxSerial, verified.serial)
+          // Keep the verified local list as a fallback even when a forwarded list advanced
+          // `kept.serial`; clear the ETag so the next refresh fetches a newer local list promptly.
+          if verified.serial < kept.serial {
+            saved.etag = nil
+          }
         } else {
           saved.signed = nil
           saved.etag = nil
+        }
+
+        var loadedForwarded: [VerifiedForwarded] = []
+        for envelope in kept.forwarded ?? [] {
+          guard let verified = RelayRegions.verify(envelope, main: main, keys: keys) else { continue }
+          maxSerial = max(maxSerial, verified.serial)
+          loadedForwarded.removeAll { $0.signed == envelope }
+          loadedForwarded.append(VerifiedForwarded(signed: envelope, list: verified))
+        }
+        loadedForwarded.sort { $0.list.serial > $1.list.serial }
+        if loadedForwarded.count > Self.maxForwardedLists {
+          loadedForwarded = Array(loadedForwarded.prefix(Self.maxForwardedLists))
+        }
+        verifiedForwarded = loadedForwarded
+        saved.forwarded = loadedForwarded.isEmpty ? nil : loadedForwarded.map(\.signed)
+        saved.serial = maxSerial
+
+        // Merge verified lists in ascending serial order; within the same serial, newer forwarded
+        // envelopes overwrite older ones and the device's own list overrides forwarded lists.
+        var ordered: [(list: RegionList, priority: Int, order: Int)] = []
+        for (idx, item) in loadedForwarded.reversed().enumerated() {
+          ordered.append((item.list, 0, idx))
+        }
+        if let loadedSignedList {
+          ordered.append((loadedSignedList, 1, loadedForwarded.count))
+        }
+        ordered.sort { lhs, rhs in
+          if lhs.list.serial != rhs.list.serial { return lhs.list.serial < rhs.list.serial }
+          if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
+          return lhs.order < rhs.order
+        }
+        for entry in ordered {
+          for region in entry.list.regions {
+            if let existing = known[region.origin], existing.serial > entry.list.serial {
+              continue
+            }
+            known[region.origin] = KnownRegion(region: region, serial: entry.list.serial)
+          }
         }
       } catch {
         Logger.remote.error("The relay regions file is invalid: \(error.localizedDescription)")
@@ -216,9 +298,11 @@ public actor RelayRegionService {
     var next: [String: OwnRelayEndpoint] = [:]
     for endpoint in endpoints {
       let origin = Relay.origin(of: endpoint.url) ?? endpoint.url
+      guard !isOfficialOrigin(origin) else { continue }
       next[origin] = OwnRelayEndpoint(url: origin, pin: endpoint.pin)
     }
     for (_, entry) in hostOwn where next[entry.endpoint.url] == nil {
+      guard !isOfficialOrigin(entry.endpoint.url) else { continue }
       next[entry.endpoint.url] = entry.endpoint
     }
     let before = ownRelays
@@ -243,7 +327,11 @@ public actor RelayRegionService {
     guard foreground else { return }
     if active {
       await readFeatures()
-      if features?.contains(Relay.regionsFeature) == true || (features == nil && list != nil) { await read() }
+      if features?.contains(Relay.regionsFeature) == true
+        || (features == nil && (list != nil || !verifiedForwarded.isEmpty))
+      {
+        await read()
+      }
       await measure(ownRegions, all: true)
     }
     let own = Array(ownRelays.values)
@@ -272,7 +360,11 @@ public actor RelayRegionService {
     await readFeatures()
     // Held while in front, so hosts reached directly hear of this device's regions too.
     _ = await relayTokenNow()
-    if features?.contains(Relay.regionsFeature) == true || (features == nil && list != nil) { await read() }
+    if features?.contains(Relay.regionsFeature) == true
+      || (features == nil && (list != nil || !verifiedForwarded.isEmpty))
+    {
+      await read()
+    }
     await measure(ownRegions)
     if reporting { await report() }
   }
@@ -292,7 +384,8 @@ public actor RelayRegionService {
   /// The relay token, renewed once under `renew` is left of it; nil where the main relay takes
   /// none, or when none can be had.
   private func relayTokenNow() async -> String? {
-    let supportsRelayTokens = features?.contains(Relay.relayTokensFeature) ?? (list != nil)
+    let supportsRelayTokens =
+      features?.contains(Relay.relayTokensFeature) ?? (list != nil || !verifiedForwarded.isEmpty)
     guard active, supportsRelayTokens else { return nil }
     if let relay, relay.expiresAt.timeIntervalSince(now()) > timing.renew { return relay.token }
     return await renewRelayToken()?.token
@@ -418,9 +511,9 @@ public actor RelayRegionService {
       list = verified
       saved.signed = signed
       saved.etag = useETag ? response.value(forHTTPHeaderField: "ETag") : nil
-      for region in verified.regions { known[region.origin] = region }
+      let knownChanged = rememberRegions(from: verified)
       save()
-      guard !same else { return true }
+      guard !same || knownChanged else { return true }
       Logger.remote.info(
         "Relay regions \(verified.regions.map(\.id).joined(separator: ", "), privacy: .public), serial \(verified.serial)"
       )
@@ -491,36 +584,107 @@ public actor RelayRegionService {
     return true
   }
 
-  /// A list a host forwarded, verified, and refused below the newest serial. A newer serial than
-  /// this device's own list means the main relay has a newer one for here too, which is read now.
-  private func verify(_ signed: SignedRegionList) -> RegionList? {
+  /// Merges all regions from a verified list into `known`, keeping the highest serial per origin
+  /// (breaking equal-serial ties in favor of the latest list) and purging any verified official
+  /// origin that may have been misclassified as an owner-hosted relay before the list arrived.
+  @discardableResult
+  private func rememberRegions(from verified: RegionList) -> Bool {
+    var updated = false
+    for region in verified.regions {
+      if let existing = known[region.origin], existing.serial > verified.serial {
+        continue
+      }
+      let next = KnownRegion(region: region, serial: verified.serial)
+      if known[region.origin] != next {
+        known[region.origin] = next
+        updated = true
+      }
+      if ownRelays.removeValue(forKey: region.origin) != nil { updated = true }
+      if ownTimes.removeValue(forKey: region.origin) != nil { updated = true }
+      let staleHostOwnIds = hostOwn.compactMap { $0.value.endpoint.url == region.origin ? $0.key : nil }
+      for hostId in staleHostOwnIds {
+        hostOwn.removeValue(forKey: hostId)
+        updated = true
+      }
+    }
+    return updated
+  }
+
+  /// Keeps a bounded cache of verified forwarded signed lists ordered newest serial first.
+  private func keepForwarded(_ signed: SignedRegionList, _ verified: RegionList) {
+    verifiedForwarded.removeAll { $0.signed == signed }
+    verifiedForwarded.insert(VerifiedForwarded(signed: signed, list: verified), at: 0)
+    verifiedForwarded.sort { $0.list.serial > $1.list.serial }
+    if verifiedForwarded.count > Self.maxForwardedLists {
+      verifiedForwarded = Array(verifiedForwarded.prefix(Self.maxForwardedLists))
+    }
+    saved.forwarded = verifiedForwarded.map(\.signed)
+  }
+
+  /// A list a host forwarded, verified, and refused below the newest serial. All regions in a
+  /// verified forwarded list are merged into `known` and persisted so cross-region bare-IP nodes
+  /// remain recognized across restarts. A missing local list or a newer serial than this device's
+  /// own list triggers a local refresh.
+  private func verify(_ signed: SignedRegionList) -> (list: RegionList, knownChanged: Bool)? {
     guard let forwarded = RelayRegions.verify(signed, main: main, keys: keys), take(forwarded.serial) else {
       return nil
     }
-    if let list, forwarded.serial > list.serial { failed() }
+    let knownChanged = rememberRegions(from: forwarded)
+    keepForwarded(signed, forwarded)
+    if list == nil || forwarded.serial > list!.serial {
+      if list != nil && forwarded.serial > list!.serial {
+        saved.etag = nil
+      }
+      failed()
+    }
     save()
-    return forwarded
+    return (forwarded, knownChanged)
   }
 
   // MARK: Hosts
 
-  /// A host's `relay.regions`: its list verified, each region resolved through that list or this
-  /// device's own, those it cannot use left out, and the new ones timed.
+  /// A host's `relay.regions`: its list verified, each region resolved through that list, any
+  /// cached verified forwarded lists (newest serial first), or this device's own list; unusable
+  /// regions are skipped and newly discovered ones are timed.
   public func hostRegions(_ hostId: String, message json: JSONValue) async {
     guard active, let message = RelayRegionsMessage(json: json) else { return }
-    let forwarded = verify(message.list)
-    let lists = [forwarded, list].compactMap(\.self)
+    let verified = verify(message.list)
+    let forwarded = verified?.list
+    var knownChanged = verified?.knownChanged ?? false
+    var lists: [RegionList] = []
+    if let forwarded { lists.append(forwarded) }
+    for item in verifiedForwarded {
+      if lists.first != item.list { lists.append(item.list) }
+    }
+    if let list { lists.append(list) }
     var resolved: [HostLegRegion] = []
     for (id, rtt) in message.regions {
-      guard let region = lists.lazy.compactMap({ $0.region(id: id) }).first, region.state == .active else { continue }
-      resolved.append(HostLegRegion(region: region, hostRtt: rtt))
-      known[region.origin] = region
+      var matched: (region: ListedRegion, serial: Int)?
+      for candidate in lists {
+        if let found = candidate.region(id: id) {
+          matched = (found, candidate.serial)
+          break
+        }
+      }
+      guard let matched, matched.region.state == .active else { continue }
+      resolved.append(HostLegRegion(region: matched.region, hostRtt: rtt))
+      if let existing = known[matched.region.origin], existing.serial > matched.serial {
+        continue
+      }
+      let next = KnownRegion(region: matched.region, serial: matched.serial)
+      if known[matched.region.origin] != next {
+        known[matched.region.origin] = next
+        knownChanged = true
+      }
     }
     // A list that did not verify leaves what the host said before, unless this one resolved.
-    guard !resolved.isEmpty || forwarded != nil else { return }
+    guard !resolved.isEmpty || forwarded != nil else {
+      if knownChanged { changed() }
+      return
+    }
     let before = hosts[hostId]
     hosts[hostId] = resolved
-    if before != resolved { changed() }
+    if before != resolved || knownChanged { changed() }
     await measure(resolved.map(\.region))
   }
 
@@ -535,13 +699,23 @@ public actor RelayRegionService {
   }
 
   /// Updates a host's own relay metadata and host-side leg RTT pushed via `relay.own`.
+  /// Defends against verified official relay origins ever being admitted as owner-hosted relays.
   public func hostOwnRelay(_ hostId: String, message: RelayOwnMessage) async {
     if let own = message.own {
+      let origin = Relay.origin(of: own.url) ?? own.url
+      guard !isOfficialOrigin(origin) else {
+        let removedHost = hostOwn.removeValue(forKey: hostId) != nil
+        let removedOwn = ownRelays.removeValue(forKey: origin) != nil
+        let removedTime = ownTimes.removeValue(forKey: origin) != nil
+        if removedHost || removedOwn || removedTime { changed() }
+        return
+      }
+      let normalized = OwnRelayEndpoint(url: origin, pin: own.pin)
       let current = hostOwn[hostId]
-      hostOwn[hostId] = (own, message.hostRtt)
-      ownRelays[own.url] = own
-      if current?.endpoint != own || current?.hostRtt != message.hostRtt { changed() }
-      await measureOwn([own])
+      hostOwn[hostId] = (normalized, message.hostRtt)
+      ownRelays[origin] = normalized
+      if current?.endpoint != normalized || current?.hostRtt != message.hostRtt { changed() }
+      await measureOwn([normalized])
     } else if hostOwn.removeValue(forKey: hostId) != nil {
       changed()
     }
@@ -576,7 +750,7 @@ public actor RelayRegionService {
     var added = false
     for endpoint in endpoints {
       let origin = Relay.origin(of: endpoint.origin) ?? endpoint.origin
-      let verified = list?.region(origin: origin) ?? known[origin]
+      let verified = verifiedRegion(origin: origin)
       guard let region = verified, region.state == .active else { continue }
       if let pin = endpoint.pin, region.pin != pin { continue }
       if !existing.contains(where: { $0.region.origin == region.origin }) {
@@ -603,9 +777,10 @@ public actor RelayRegionService {
   ) -> [RelayEndpoint] {
     let at = now()
     let isDrained = { (origin: String) in (self.drainedUntil[origin] ?? .distantPast) > at }
+    let knownOfficial = officialOrigins()
 
     var official: [RelayEndpoint] = []
-    if includeOfficial && !hostRelay.isOwn(main: main) {
+    if includeOfficial && !hostRelay.isOwn(main: main, officialOrigins: knownOfficial) {
       let rankedOfficial = (self.ranked(hostId) ?? []).filter { $0.origin != excluding }
       official = rankedOfficial.map(\.endpoint)
       if forPairing {
@@ -619,13 +794,22 @@ public actor RelayRegionService {
           }
         }
       }
+      if hasRelayToken {
+        for origin in hostRelay.officialURLs(main: main, officialOrigins: knownOfficial)
+        where origin != excluding && !Relay.isTrusted(origin, main: main) {
+          guard let region = verifiedRegion(origin: origin), region.state == .active, region.pin != nil,
+            !official.contains(where: { $0.origin == region.origin })
+          else { continue }
+          official.append(region.endpoint)
+        }
+      }
       let named = Relay.relays(for: hostRelay, main: main, last: nil).filter { $0 != excluding }
       for origin in allowed(named) where !official.contains(where: { $0.origin == origin }) {
         official.append(RelayEndpoint(origin: origin))
       }
     }
 
-    let ownInfo = hostRelay.ownEndpoint(main: main)
+    let ownInfo = hostRelay.ownEndpoint(main: main, officialOrigins: knownOfficial)
     let ownEndpoint =
       ownInfo.flatMap { info -> RelayEndpoint? in
         guard info.url != excluding else { return nil }
@@ -733,8 +917,9 @@ public actor RelayRegionService {
     routePreference: RelayRoutePreference = .auto
   ) -> String? {
     guard let hostRelay else { return nil }
+    let knownOfficial = officialOrigins()
     if routePreference == .own {
-      return hostRelay.ownEndpoint(main: main)?.url
+      return hostRelay.ownEndpoint(main: main, officialOrigins: knownOfficial)?.url
     }
     let endpoints = rankedEndpoints(
       for: hostId, hostRelay: hostRelay, includeOfficial: includeOfficial, routePreference: routePreference)
@@ -742,7 +927,7 @@ public actor RelayRegionService {
 
     switch routePreference {
     case .own:
-      return hostRelay.ownEndpoint(main: main)?.url
+      return hostRelay.ownEndpoint(main: main, officialOrigins: knownOfficial)?.url
     case .official:
       guard case .official(let targetId) = preference else { return nil }
       return matchingOfficialOrigin(targetId: targetId, in: endpoints)
@@ -772,26 +957,38 @@ public actor RelayRegionService {
     })?.origin
   }
 
-  /// Resolves a region id (`"main"` or region id) to its official relay origin when known.
+  /// Resolves a region id (`"main"` or region id) to its official relay origin when known,
+  /// preferring the highest verified serial (and this device's own list on ties).
   public func officialOrigin(forId id: String) -> String? {
     if id == "main" { return main }
-    if let origin = list?.region(id: id)?.origin { return origin }
-    return known.values.first(where: { $0.id == id })?.origin
+    let bestKnown = known.values
+      .filter { $0.region.id == id }
+      .max { lhs, rhs in
+        if lhs.serial != rhs.serial { return lhs.serial < rhs.serial }
+        return lhs.region.origin < rhs.region.origin
+      }
+    if let list, let listed = list.region(id: id) {
+      if let bestKnown, bestKnown.serial > list.serial {
+        return bestKnown.region.origin
+      }
+      return listed.origin
+    }
+    return bestKnown?.region.origin
   }
 
   /// Whether `reach` satisfies the user's explicit node selection (`false` under automatic mode).
   public func matchesPreference(_ reach: HostReach, hostRelay: HostRelay?) -> Bool {
-    guard case .relay(let origin, let region) = reach else { return false }
-    let isOwn = RelayUse.isOwnReach(origin: origin, region: region, main: main)
+    guard case .relay(let origin, _, _, let isOwn) = reach else { return false }
     switch preference {
     case .automatic:
       return false
     case .own(let targetOrigin):
-      return isOwn && origin == targetOrigin && hostRelay?.ownEndpoint(main: main)?.url == targetOrigin
+      return isOwn && origin == targetOrigin
+        && hostRelay?.ownEndpoint(main: main, officialOrigins: officialOrigins())?.url == targetOrigin
     case .official(let targetId):
       guard !isOwn else { return false }
       if targetId == "main" { return origin == main }
-      if known[origin]?.id == targetId || list?.region(id: targetId)?.origin == origin { return true }
+      if known[origin]?.region.id == targetId || list?.region(id: targetId)?.origin == origin { return true }
       return Relay.region(of: origin, main: main) == targetId
     }
   }
@@ -838,9 +1035,52 @@ public actor RelayRegionService {
     failed()
   }
 
+  /// Verified region entry for `origin` (including `main`), preferring the highest serial.
+  private func verifiedRegion(origin: String) -> ListedRegion? {
+    let normalized = Relay.origin(of: origin) ?? origin
+    if let knownEntry = known[normalized] {
+      if let list, let listed = list.region(origin: normalized), list.serial >= knownEntry.serial {
+        return listed
+      }
+      return knownEntry.region
+    }
+    return list?.region(origin: normalized)
+  }
+
+  /// Returns verified metadata for a non-main official region origin, or `nil` for the main relay
+  /// or an origin not yet seen in any verified signed list.
+  public func regionInfo(_ origin: String) -> ListedRegion? {
+    let normalized = Relay.origin(of: origin) ?? origin
+    let normalizedMain = Relay.origin(of: main) ?? main
+    guard normalized != normalizedMain else { return nil }
+    return verifiedRegion(origin: normalized)
+  }
+
+  /// Returns all verified official relay origins currently known to this service, including `main`.
+  public func officialOrigins() -> Set<String> {
+    var origins: Set<String> = [Relay.origin(of: main) ?? main]
+    for origin in known.keys {
+      origins.insert(origin)
+    }
+    if let list {
+      for region in list.regions {
+        origins.insert(region.origin)
+      }
+    }
+    return origins
+  }
+
+  /// Whether `origin` is a verified official Kettu relay (under `main`'s trusted domain or listed
+  /// in a verified signed region list).
+  public func isOfficialOrigin(_ origin: String) -> Bool {
+    let normalized = Relay.origin(of: origin) ?? origin
+    if Relay.isTrusted(normalized, main: main) { return true }
+    return officialOrigins().contains(normalized)
+  }
+
   /// The name of a region by its origin, from the lists; nil for the main relay or one unlisted.
   public func name(_ origin: String) -> String? {
-    origin == main ? nil : known[origin]?.name
+    regionInfo(origin)?.name
   }
 
   public var snapshot: Snapshot {
@@ -850,10 +1090,43 @@ public actor RelayRegionService {
     snapshot.preference = preference
     for (origin, time) in times { if let rtt = time.rtt { snapshot.roundTrips[origin] = rtt } }
     for (origin, time) in ownTimes { if let rtt = time.rtt { snapshot.ownRoundTrips[origin] = rtt } }
-    for (origin, region) in known where origin != main {
-      snapshot.names[origin] = region.name
-      snapshot.originsById[region.id] = origin
-      if !region.names.isEmpty { snapshot.localizedNames[origin] = region.names }
+    snapshot.officialOrigins = officialOrigins()
+
+    let normalizedMain = Relay.origin(of: main) ?? main
+    var idSerial: [String: Int] = [:]
+    var originSerial: [String: Int] = [:]
+
+    func apply(_ region: ListedRegion, serial: Int) {
+      let origin = region.origin
+      if (idSerial[region.id] ?? Int.min) <= serial {
+        snapshot.originsById[region.id] = origin
+        idSerial[region.id] = serial
+      }
+      if (originSerial[origin] ?? Int.min) <= serial {
+        snapshot.idsByOrigin[origin] = region.id
+        originSerial[origin] = serial
+        if origin != normalizedMain {
+          snapshot.names[origin] = region.name
+          if !region.names.isEmpty {
+            snapshot.localizedNames[origin] = region.names
+          } else {
+            snapshot.localizedNames.removeValue(forKey: origin)
+          }
+        }
+      }
+    }
+
+    let orderedKnown = known.values.sorted { lhs, rhs in
+      if lhs.serial != rhs.serial { return lhs.serial < rhs.serial }
+      return lhs.region.origin < rhs.region.origin
+    }
+    for entry in orderedKnown {
+      apply(entry.region, serial: entry.serial)
+    }
+    if let list {
+      for region in list.regions {
+        apply(region, serial: list.serial)
+      }
     }
     return snapshot
   }
@@ -974,7 +1247,7 @@ public actor RelayRegionService {
 
   /// Counts for the day under the region's id; a region this device knows nothing of is not.
   private func count(_ origin: String, _ change: (inout RelayStats, String, Date) -> Void) {
-    guard let id = origin == main ? (known[origin]?.id ?? "main") : known[origin]?.id else { return }
+    guard let id = origin == main ? (known[origin]?.region.id ?? "main") : known[origin]?.region.id else { return }
     change(&saved.stats, id, now())
     save()
   }

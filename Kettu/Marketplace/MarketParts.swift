@@ -5,10 +5,9 @@ import SwiftUI
 // lines of description, the installed mark at a row's end, a group's count and its folded rest,
 // and the sheets' parts.
 
-/// The tile's sizes: the folded row's 20, a sheet head's 28, the suggestion card's 32, a row's 40,
-/// a page's 56 and a listing head's 64.
+/// The tile's sizes: folded 20, sheet head 28, suggestion 32, row 40, discover 44, page 56, listing 64, hero 72.
 enum MarketTileSize {
-  case tiny, small, row, list, large, xlarge
+  case tiny, small, row, list, discover, large, xlarge, hero
 
   var side: CGFloat {
     switch self {
@@ -16,8 +15,10 @@ enum MarketTileSize {
     case .small: 28
     case .row: 32
     case .list: 40
+    case .discover: 44
     case .large: 56
     case .xlarge: 64
+    case .hero: 72
     }
   }
 
@@ -25,9 +26,10 @@ enum MarketTileSize {
     switch self {
     case .tiny: 6
     case .small, .row: 8
-    case .list: 11
+    case .list, .discover: 11
     case .large: 15
     case .xlarge: 17
+    case .hero: 18
     }
   }
 
@@ -36,9 +38,10 @@ enum MarketTileSize {
     case .tiny: 12
     case .small: 16
     case .row: 18
-    case .list: 22
+    case .list, .discover: 22
     case .large: 30
     case .xlarge: 32
+    case .hero: 36
     }
   }
 }
@@ -589,24 +592,262 @@ struct MarketCheck: View {
   }
 }
 
-/// The toast at the bottom: a check in green, or a warning, and what happened.
+/// Subtle gray pill button with blue text for Discover rows (`Install`, `Update`).
+struct MarketPillButton: View {
+  let title: LocalizedStringKey
+  var busy = false
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      Group {
+        if busy {
+          DotMatrix(phase: .chase, size: 14, tint: Palette.control)
+        } else {
+          Text(title)
+            .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
+            .foregroundStyle(Palette.control)
+        }
+      }
+      .padding(.horizontal, 14)
+      .frame(minWidth: 68, minHeight: 30)
+      .background(Palette.subtle, in: Capsule())
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .disabled(busy)
+  }
+}
+
+/// Quiet `✓ Installed` status text at the trailing end of a Discover row.
+struct MarketInstalledLabel: View {
+  var body: some View {
+    HStack(spacing: 3) {
+      Image(icon: .check)
+        .font(Typography.icon(13, .semibold))
+      Text("Installed")
+        .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+    }
+    .foregroundStyle(Palette.ink3)
+    .fixedSize()
+    .accessibilityLabel(Text("Installed"))
+  }
+}
+
+/// Full-width solid Kettu-blue capsule CTA used on item pages and install sheets.
+struct MarketBlueCapsuleButton: View {
+  let title: Text
+  var icon: ImageResource?
+  var busy = false
+  var disabled = false
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      ZStack {
+        if busy {
+          DotMatrix(phase: .chase, size: 16, tint: .white)
+        } else {
+          HStack(spacing: 6) {
+            if let icon { Image(icon: icon).font(Typography.icon(17, .semibold)) }
+            title
+          }
+          .font(Typography.scaled(16, .semibold, relativeTo: .body))
+          .foregroundStyle(.white)
+        }
+      }
+      .frame(maxWidth: .infinity, minHeight: 50)
+      .background(Palette.control, in: Capsule())
+      .contentShape(Capsule())
+      .opacity(disabled ? 0.45 : 1)
+    }
+    .buttonStyle(.plain)
+    .disabled(busy || disabled)
+  }
+}
+
+/// Full-width secondary capsule button for secondary actions (`Done`, `Cancel install`, `✓ Installed`).
+struct MarketGrayCapsuleButton: View {
+  let title: Text
+  var icon: ImageResource?
+  var tint: Color = Palette.ink
+  var disabled = false
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 6) {
+        if let icon { Image(icon: icon).font(Typography.icon(16, .semibold)) }
+        title
+      }
+      .font(Typography.scaled(16, .medium, relativeTo: .body))
+      .foregroundStyle(tint)
+      .frame(maxWidth: .infinity, minHeight: 48)
+      .background(Palette.subtle, in: Capsule())
+      .contentShape(Capsule())
+      .opacity(disabled ? 0.55 : 1)
+    }
+    .buttonStyle(.plain)
+    .disabled(disabled)
+  }
+}
+
+/// Discover single-column row: 44pt tile, name with at most one trust signal, two-line summary,
+/// `publisher · kind` meta line (kind omitted inside type filters), and one trailing button.
+struct MarketDiscoverRow<Trailing: View>: View {
+  let art: MarketTileArt
+  let title: String
+  var verified = false
+  /// Shown only for non-official community items with installs > 0; mutually exclusive with `verified`.
+  var installsText: String?
+  var description: String?
+  let publisher: String
+  /// Omitted when already inside a single-kind filter view.
+  var kindLabel: String?
+  @ViewBuilder var trailing: Trailing
+
+  var body: some View {
+    HStack(alignment: .center, spacing: 12) {
+      MarketTile(art: art, size: .discover)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 5) {
+          Text(verbatim: title)
+            .font(Typography.scaled(15.5, .semibold, relativeTo: .callout))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+          if verified {
+            MarketVerified(size: 14)
+          }
+        }
+        if let description, !description.isEmpty {
+          Text(verbatim: description)
+            .font(Typography.scaled(13.5, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink2)
+            .lineSpacing(1.5)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        metaLine
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+          .padding(.top, 1)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+      trailing
+    }
+    .padding(.vertical, 2)
+    .contentShape(Rectangle())
+  }
+
+  private var metaLine: Text {
+    var parts: [String] = []
+    if !publisher.isEmpty { parts.append(publisher) }
+    if let kindLabel, !kindLabel.isEmpty { parts.append(kindLabel) }
+    if !verified, let installsText, !installsText.isEmpty { parts.append(installsText) }
+    return Text(verbatim: parts.joined(separator: " · "))
+  }
+}
+
+/// Discover group section header: bold title, quiet count, and optional trailing `See all >` link.
+struct MarketGroupHeader<Trailing: View>: View {
+  let title: Text
+  var count: Int?
+  @ViewBuilder var trailing: Trailing
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 6) {
+      title
+        .font(Typography.scaled(17, .semibold, relativeTo: .headline))
+        .foregroundStyle(Palette.ink)
+        .textCase(nil)
+      if let count {
+        Text(verbatim: "\(count)")
+          .font(Typography.scaled(14, .regular, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink3)
+          .monospacedDigit()
+      }
+      Spacer(minLength: 8)
+      trailing
+    }
+    .padding(.bottom, 2)
+  }
+}
+
+/// The toast at the bottom: a Liquid Glass confirmation bar with an optional `Change` action.
 struct MarketToastView: View {
   let toast: MarketToast
   let close: () -> Void
 
   var body: some View {
-    ToastPill(
-      icon: toast.waiting ? .clock : toast.ok ? .checkCircle : .alert,
-      iconTint: toast.waiting ? Palette.ink3 : toast.ok ? Palette.online : Palette.limitBad,
-      text: Text(toast.text)
-    )
+    Group {
+      if let title = toast.title {
+        glassToast(title: title)
+      } else {
+        ToastPill(
+          icon: toast.waiting ? .clock : toast.ok ? .checkCircle : .alert,
+          iconTint: toast.waiting ? Palette.ink3 : toast.ok ? Palette.online : Palette.limitBad,
+          text: Text(toast.text),
+          actionTitle: toast.actionTitle.map { Text(verbatim: $0) },
+          action: toast.action.map { act in
+            {
+              act(); close()
+            }
+          }
+        )
+      }
+    }
     .accessibilityElement(children: .combine)
-    .onTapGesture(perform: close)
-    .task {
+    .onTapGesture {
+      if toast.action == nil { close() }
+    }
+    .task(id: toast.id) {
       AccessibilityNotification.Announcement(toast.text).post()
-      try? await Task.sleep(for: .seconds(4))
+      try? await Task.sleep(for: .seconds(toast.action != nil ? 5.5 : 4))
       close()
     }
+  }
+
+  private func glassToast(title: String) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+    return HStack(spacing: 10) {
+      Image(icon: .checkCircle)
+        .font(Typography.icon(18, .semibold))
+        .foregroundStyle(Palette.online)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: title)
+          .font(Typography.scaled(14, .semibold, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+        if let subtitle = toast.subtitle, !subtitle.isEmpty {
+          Text(verbatim: subtitle)
+            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink2)
+            .lineLimit(1)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      if let actionTitle = toast.actionTitle, let action = toast.action {
+        Button {
+          action()
+          close()
+        } label: {
+          Text(verbatim: actionTitle)
+            .font(Typography.scaled(14, .semibold, relativeTo: .subheadline))
+            .foregroundStyle(Palette.control)
+            .padding(.horizontal, 8)
+            .frame(minHeight: 34)
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+    .kettuGlass(in: shape, fallback: .tray)
+    .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
+    .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+    .padding(.horizontal, 16)
   }
 }
 

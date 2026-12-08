@@ -199,6 +199,8 @@ struct NeedBody: View {
   var openBelow = false
   /// Every answer the dock gives, laid out as the dock does, in place of the card's two.
   var full = false
+  /// Last agent message displayed above a permission card in the request sheet.
+  var lastAgentMessage: String? = nil
   let open: () -> Void
 
   private var host: HostModel { item.host }
@@ -206,7 +208,7 @@ struct NeedBody: View {
   var body: some View {
     switch item.kind {
     case .session(let summary):
-      if let suggestion = asks.suggestion(host, summary.id) {
+      if let suggestion = item.suggestion(asks) {
         SuggestionBody(suggestion: suggestion, open: openBelow ? nil : open)
       } else {
         request(summary.id, folder: summary.projectPath, openWords: Text("Open session"))
@@ -214,16 +216,21 @@ struct NeedBody: View {
     case .task(let task):
       TaskNeedBody(need: item.taskNeed(view), view: view, task: task, host: host)
     case .run(let need):
-      request(need.sessionId, folder: need.routine.projectPath, openWords: Text("Open run"))
+      if let suggestion = item.suggestion(asks) {
+        SuggestionBody(suggestion: suggestion, open: openBelow ? nil : open)
+      } else {
+        request(need.sessionId, folder: need.routine.projectPath, openWords: Text("Open run"))
+      }
     }
   }
 
   @ViewBuilder private func request(_ sessionId: String, folder: String?, openWords: Text) -> some View {
-    if let ask = asks.ask(host, sessionId) {
+    if let ask = asks.ask(host, sessionId, entryId: item.entryId) {
       RequestCard(
-        request: ask, answerer: asks.answerer(host, sessionId),
+        request: ask, answerer: asks.answerer(host, sessionId, entryId: item.entryId ?? ask.id),
         computer: host.displayName, folder: folder, drafts: asks.drafts,
-        connected: host.state.isConnected, failure: asks.failure(host, sessionId), full: full,
+        connected: host.state.isConnected, failure: asks.failure(host, sessionId, entryId: item.entryId ?? ask.id),
+        lastAgentMessage: lastAgentMessage, full: full,
         openBelow: openBelow, open: open
       )
       .id(ask.id)

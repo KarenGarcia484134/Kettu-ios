@@ -642,6 +642,16 @@
         }
       }
     },
+    "Destructive": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "破坏性"
+          }
+        }
+      }
+    },
     "Details hidden · Tap to open Kettu": {
       "localizations": {
         "zh-Hans": {

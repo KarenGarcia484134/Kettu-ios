@@ -5,15 +5,17 @@ extension HostModel {
   /// How the computer is connected, as Home's menus say it: "Direct", "Official relay · Shanghai",
   /// "Own relay · relay.example", or "Offline since yesterday, 18:02".
   var homeConnection: String {
-    let main = app?.account.services.relay ?? CloudServices.current.relay
     switch signal {
     case .online:
       switch reach {
       case .direct?: return String(localized: "Direct")
-      case .relay(let origin, let region)? where RelayUse.isOwnReach(origin: origin, region: region, main: main):
+      case .relay(let origin, _, _, true)?:
         return String(localized: "Own relay · \(OwnRelay.name(origin))")
-      case .relay(let origin, _)?:
-        return String(localized: "Official relay · \(officialRelayRegionName(for: origin))")
+      case .relay(let origin, let region, let regionNames, false)?:
+        if let label = officialRelayRegionLabel(for: origin, region: region, regionNames: regionNames) {
+          return String(localized: "Official relay · \(label)")
+        }
+        return String(localized: "Official relay")
       default: return String(localized: "Official relay")
       }
     case .connecting: return String(localized: "Connecting…")

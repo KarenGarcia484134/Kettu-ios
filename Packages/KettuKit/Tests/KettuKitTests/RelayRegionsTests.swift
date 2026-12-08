@@ -808,6 +808,263 @@ private final class FakeRegionRelays: Sendable {
       for: hostAId, hostRelay: dualHost, includeOfficial: true, excluding: main, routePreference: .official)
     #expect(compareEndpoints.allSatisfy { $0.sendsToken })
   }
+
+  @Test func coldStartPreservesSignedListWhenForwardedSerialIsAheadAndRestoresForwardedRegions() async throws {
+    let signingKey = Curve25519.Signing.PrivateKey()
+    let wrongKey = Curve25519.Signing.PrivateKey()
+    let keys = ["k1": signingKey.publicKey.rawRepresentation.base64URL]
+    let main = "https://relay.kettu.test"
+    let shOrigin = "https://203.0.113.7:7443"
+    let bjOrigin = "https://198.51.100.8:7443"
+    let pin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
+
+    func signList(
+      serial: Int, regions: [JSONValue], with key: Curve25519.Signing.PrivateKey = signingKey
+    ) throws -> JSONValue {
+      let payloadObj: JSONValue = [
+        "v": 1,
+        "serial": .int(serial),
+        "issuedAt": 1_763_200_000,
+        "regions": .array(regions),
+      ]
+      let payload = try JSONEncoder().encode(payloadObj).base64URL
+      let sig = try key.signature(for: Data((RelayRegions.context + payload).utf8)).base64URL
+      return ["key": "k1", "payload": .string(payload), "signature": .string(sig)]
+    }
+
+    let local42 = try signList(
+      serial: 42,
+      regions: [
+        [
+          "id": "sh-1", "name": "Shanghai", "names": ["zh-CN": "上海"], "url": .string(shOrigin),
+          "pin": .string(pin), "state": "active",
+        ],
+        ["id": "main", "name": "Global", "url": .string(main), "state": "active"],
+      ])
+    let forwarded43 = try signList(
+      serial: 43,
+      regions: [
+        [
+          "id": "bj-1", "name": "Beijing", "names": ["en": "Beijing", "zh-CN": "北京"], "url": .string(bjOrigin),
+          "pin": .string(pin), "state": "active",
+        ],
+        [
+          "id": "sh-1", "name": "Shanghai East", "names": ["zh-CN": "上海东"], "url": .string(shOrigin),
+          "pin": .string(pin), "state": "active",
+        ],
+        ["id": "main", "name": "Global", "url": .string(main), "state": "active"],
+      ])
+    let local42Data = try JSONEncoder().encode(local42)
+
+    let fileURL = FileManager.default.temporaryDirectory.appending(path: "kettu-coldstart-\(UUID()).json")
+    defer { try? FileManager.default.removeItem(at: fileURL) }
+
+    let failRegions = Mutex(false)
+    let seenIfNoneMatch = Mutex<[String?]>([])
+    var timing = RelayRegionService.Timing()
+    timing.retryGap = 0
+
+    let makeService = {
+      RelayRegionService(
+        main: main,
+        keys: keys,
+        file: fileURL,
+        accessToken: { _ in "access" },
+        exchange: { RelayToken(token: "kr1.1", expiresAt: Date().addingTimeInterval(3600)) },
+        fetch: { request in
+          let url = request.url!
+          if url.path == Relay.infoPath {
+            let info = Data(
+              #"{"relay":"kettu","protocol":1,"regions":[],"features":["hosts","regions","relay-tokens"]}"#.utf8)
+            return (info, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+          }
+          if url.path == Relay.regionsPath {
+            seenIfNoneMatch.withLock { $0.append(request.value(forHTTPHeaderField: "If-None-Match")) }
+            if failRegions.withLock({ $0 }) { throw URLError(.cannotConnectToHost) }
+            return (
+              local42Data,
+              HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["ETag": "\"42\""])!
+            )
+          }
+          return (Data(), HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+        },
+        ping: { _ in 20 },
+        timing: timing)
+    }
+
+    // Fetch local list at serial 42 with ETag "42".
+    let initial = makeService()
+    await initial.setActive(true)
+    await initial.setForeground(true)
+    try await waitFor { await initial.snapshot.serial == 42 }
+
+    // Block main refresh and feed a host-forwarded list at serial 43 containing bj-1 and updated sh-1.
+    failRegions.withLock { $0 = true }
+    await initial.hostRegions(
+      "host-cn",
+      message: ["type": "relay.regions", "list": forwarded43, "regions": [["id": "bj-1", "rtt": 12]]])
+
+    // Cold launch: local list (serial 42) must NOT self-destruct even though saved.serial is 43!
+    // Forwarded serial 43 regions must be re-verified and merged with highest serial winning.
+    let cold = makeService()
+    let coldSnap = await cold.snapshot
+    #expect(coldSnap.serial == 42)
+    #expect(coldSnap.regions.map(\.id) == ["sh-1", "main"])
+    #expect(coldSnap.names[bjOrigin] == "Beijing")
+    #expect(coldSnap.localizedNames[bjOrigin] == ["en": "Beijing", "zh-CN": "北京"])
+    #expect(coldSnap.names[shOrigin] == "Shanghai East")
+    #expect(coldSnap.localizedNames[shOrigin] == ["zh-CN": "上海东"])
+    #expect(coldSnap.idsByOrigin[bjOrigin] == "bj-1")
+    #expect(coldSnap.originsById["bj-1"] == bjOrigin)
+    #expect(coldSnap.officialOrigins.contains(bjOrigin))
+    #expect(coldSnap.officialOrigins.contains(shOrigin))
+    #expect(coldSnap.officialOrigins.contains(main))
+    #expect(await cold.regionInfo(bjOrigin)?.name == "Beijing")
+    #expect(await cold.regionInfo(main) == nil)
+    #expect(await cold.isOfficialOrigin(bjOrigin))
+    #expect(await !cold.isOfficialOrigin("https://198.51.100.99:7443"))
+
+    // Lower serial (42) forwarded after cold launch is still rejected because saved.serial stayed 43.
+    await cold.setActive(true)
+    let stale42 = try signList(
+      serial: 42,
+      regions: [
+        ["id": "bj-1", "name": "Stale", "url": .string(bjOrigin), "pin": .string(pin), "state": "active"]
+      ])
+    await cold.hostRegions("host-stale", message: ["type": "relay.regions", "list": stale42, "regions": []])
+    #expect(await cold.regionInfo(bjOrigin)?.name == "Beijing")
+
+    // Because local serial (42) lagged saved.serial (43), ETag was cleared so refresh does not send If-None-Match.
+    seenIfNoneMatch.withLock { $0.removeAll() }
+    await cold.setForeground(true)
+    try await waitFor { seenIfNoneMatch.withLock { !$0.isEmpty } }
+    #expect(seenIfNoneMatch.withLock { $0.first ?? "unexpected" } == nil)
+
+    // Tampered forwarded envelopes persisted on disk are dropped on cold start verification.
+    let tampered44 = try signList(
+      serial: 44,
+      regions: [
+        ["id": "evil-1", "name": "Evil", "url": "https://198.51.100.66:7443", "pin": .string(pin), "state": "active"]
+      ],
+      with: wrongKey)
+    let rawData = try Data(contentsOf: fileURL)
+    var diskJSON = try JSONDecoder().decode(JSONValue.self, from: rawData)
+    if case .object(var obj) = diskJSON, case .array(var fwd) = obj["forwarded"] {
+      fwd.append(tampered44)
+      obj["forwarded"] = .array(fwd)
+      diskJSON = .object(obj)
+      try JSONEncoder().encode(diskJSON).write(to: fileURL)
+    }
+    let afterTamper = makeService()
+    #expect(await afterTamper.regionInfo("https://198.51.100.66:7443") == nil)
+    #expect(await !afterTamper.isOfficialOrigin("https://198.51.100.66:7443"))
+    #expect(await afterTamper.regionInfo(bjOrigin)?.name == "Beijing")
+  }
+
+  @Test func mergesKnownRegionsByHighestSerialBoundsForwardedCacheAndBlocksOfficialOwnRelays() async throws {
+    let signingKey = Curve25519.Signing.PrivateKey()
+    let keys = ["k1": signingKey.publicKey.rawRepresentation.base64URL]
+    let main = "https://relay.kettu.test"
+    let pin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
+
+    func signList(serial: Int, regions: [JSONValue]) throws -> JSONValue {
+      let payloadObj: JSONValue = [
+        "v": 1, "serial": .int(serial), "issuedAt": 1_763_200_000, "regions": .array(regions),
+      ]
+      let payload = try JSONEncoder().encode(payloadObj).base64URL
+      let sig = try signingKey.signature(for: Data((RelayRegions.context + payload).utf8)).base64URL
+      return ["key": "k1", "payload": .string(payload), "signature": .string(sig)]
+    }
+
+    let fileURL = FileManager.default.temporaryDirectory.appending(path: "kettu-bound-\(UUID()).json")
+    defer { try? FileManager.default.removeItem(at: fileURL) }
+
+    let service = RelayRegionService(
+      main: main, keys: keys, file: fileURL,
+      accessToken: { _ in "access" },
+      exchange: { RelayToken(token: "kr1.1", expiresAt: Date().addingTimeInterval(3600)) },
+      fetch: { _ in throw URLError(.cannotConnectToHost) },
+      ping: { _ in 15 })
+    await service.setActive(true)
+    _ = await service.token(refused: nil)
+
+    // Watch changes to ensure known-only updates emit changes even when host region list is empty.
+    let changeCount = Mutex(0)
+    let changes = service.changes()
+    let watcher = Task {
+      for await _ in changes { changeCount.withLock { $0 += 1 } }
+    }
+    defer { watcher.cancel() }
+
+    // Feed 10 distinct forwarded envelopes (serials 10..19) so only the newest 8 persist.
+    for serial in 10..<20 {
+      let origin = "https://198.51.100.\(serial):7443"
+      let env = try signList(
+        serial: serial,
+        regions: [
+          [
+            "id": .string("r-\(serial)"), "name": .string("Node \(serial)"), "url": .string(origin), "pin": .string(pin),
+            "state": "active",
+          ],
+          [
+            "id": "shared", "name": .string("Shared \(serial)"), "url": .string("https://203.0.113.\(serial):7443"),
+            "pin": .string(pin), "state": "active",
+          ],
+        ])
+      await service.hostRegions("h-\(serial)", message: ["type": "relay.regions", "list": env, "regions": []])
+    }
+    try await waitFor { changeCount.withLock { $0 } >= 1 }
+
+    // Highest serial (19) wins for shared region id in originsById and officialOrigin(forId:).
+    let snap = await service.snapshot
+    #expect(snap.originsById["shared"] == "https://203.0.113.19:7443")
+    #expect(snap.idsByOrigin["https://203.0.113.19:7443"] == "shared")
+    #expect(await service.officialOrigin(forId: "shared") == "https://203.0.113.19:7443")
+
+    // Persisted forwarded cache is bounded to 8 envelopes.
+    let savedJSON = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: fileURL))
+    if case .array(let persisted)? = savedJSON["forwarded"] {
+      #expect(persisted.count == 8)
+    } else {
+      Issue.record("Expected persisted forwarded array")
+    }
+
+    // A host sending an old serial envelope still resolves active regions against cached verifiedForwarded.
+    // Now that verifiedForwarded is non-empty, obtaining a token exchanges a relay token even while main is unreachable.
+    #expect(await service.token(refused: nil) == "kr1.1")
+    let staleEnv = try signList(serial: 1, regions: [])
+    await service.hostRegions(
+      "host-old",
+      message: ["type": "relay.regions", "list": staleEnv, "regions": [["id": "r-19", "rtt": 8]]])
+    #expect(await service.ranked("host-old")?.map(\.id) == ["r-19"])
+
+    // Verified official bare-IP origins are blocked from entering ownRelays via hostOwnRelay / registerOwnRelays.
+    let officialBareIP = "https://198.51.100.19:7443"
+    let forgedOwn = try #require(
+      RelayOwnMessage(json: ["type": "relay.own", "own": ["url": .string(officialBareIP), "rtt": 5]], main: main))
+    await service.setForeground(true)
+    await service.hostOwnRelay("host-forged", message: forgedOwn)
+    await service.registerOwnRelays([OwnRelayEndpoint(url: officialBareIP, pin: pin)])
+    #expect(await service.snapshot.ownRoundTrips[officialBareIP] == nil)
+  }
+
+  @Test func matchesPreferenceAcceptsUnnamedBareIPOfficialNodeUsingExplicitOwnFlag() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = try await running(relays)
+    let shOrigin = relays.origin("sh-1")
+    let hostRelay = HostRelay(id: Relay.hostId(publicKey: Data(repeating: 17, count: 32)), urls: [file.regions.main])
+
+    await service.setPreference(.official(id: "sh-1"))
+    // Even with region == nil, explicit own: false must match the official bare-IP region.
+    #expect(
+      await service.matchesPreference(
+        .relay(origin: shOrigin, region: nil, regionNames: [:], own: false), hostRelay: hostRelay))
+    // Explicit own: true must never match an official preference.
+    #expect(
+      await !service.matchesPreference(
+        .relay(origin: shOrigin, region: nil, regionNames: [:], own: true), hostRelay: hostRelay))
+  }
 }
 
 @Suite struct RegionChannels {
@@ -843,7 +1100,7 @@ private final class FakeRegionRelays: Sendable {
       store: setup.store, relay: access, timing: fastTiming)
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
-    #expect(recorder.reaches == [.relay(origin: main, region: nil)])
+    #expect(recorder.reaches == [.relay(origin: main, region: nil, own: false)])
     #expect(
       await setup.host.hellos.first?["features"]
         == ["image-refs", "tool-digests", "tool-output-append", "response-stream", "relay-regions"])
@@ -858,7 +1115,7 @@ private final class FakeRegionRelays: Sendable {
     relays.set(.down, for: main)
     await setup.host.drop()
     try await recorder.until { $0.reaches.count == 2 && $0.states.last == .connected }
-    #expect(recorder.reaches.last == .relay(origin: regions.origin("sh-1"), region: "Shanghai"))
+    #expect(recorder.reaches.last == .relay(origin: regions.origin("sh-1"), region: "Shanghai", own: false))
     let pinned = try #require(relays.opened.last)
     #expect(pinned.absoluteString.hasPrefix("wss://203.0.113.7:7443/"))
     #expect(relays.pins[pinned] == file.regions.list.regions.first { $0.id == "sh-1" }?.pin)
@@ -867,7 +1124,7 @@ private final class FakeRegionRelays: Sendable {
     relays.set(.up, for: main)
     relays.sockets.last?.drain()
     try await recorder.until { $0.reaches.count == 3 && $0.states.last == .connected }
-    #expect(recorder.reaches.last == .relay(origin: main, region: nil))
+    #expect(recorder.reaches.last == .relay(origin: main, region: nil, own: false))
     #expect(try await channel.request("echo", 7) == 7)
     await channel.stop()
   }
@@ -920,7 +1177,8 @@ private final class FakeRegionRelays: Sendable {
     }
     #expect(regions.first?.stringValue == "hk-1")
     #expect(
-      await service.matchesPreference(.relay(origin: relays.origin("hk-1"), region: "Hong Kong"), hostRelay: dualHost))
+      await service.matchesPreference(
+        .relay(origin: relays.origin("hk-1"), region: "Hong Kong", own: false), hostRelay: dualHost))
 
     // Manual own relay prioritizes own on configured host, while unconfigured host falls back to official.
     await service.setPreference(.own(origin: ownOrigin))
@@ -988,7 +1246,7 @@ private final class FakeRegionRelays: Sendable {
     relays.set(.down, for: main)
     relays.set(.down, for: regions.origin("hk-1"))
     await setup.host.drop()
-    try await recorder.until { $0.reaches.last == .relay(origin: shOrigin, region: "Shanghai") }
+    try await recorder.until { $0.reaches.last == .relay(origin: shOrigin, region: "Shanghai", own: false) }
 
     // Verify bare-IP official region connect was counted in daily stats (not skipped as own relay).
     await service.setForeground(false)
@@ -1060,7 +1318,7 @@ private final class FakeRegionRelays: Sendable {
       })
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
-    #expect(recorder.reaches.last == .relay(origin: main, region: nil))
+    #expect(recorder.reaches.last == .relay(origin: main, region: nil, own: false))
 
     // Feed host regions and set an unrelated global own-relay preference belonging to ANOTHER host.
     try await setup.host.send(file.channel.regions.valid[0])
@@ -1071,7 +1329,7 @@ private final class FakeRegionRelays: Sendable {
     // than direct LAN (~1ms); the unrelated host must NOT be frozen and must switch to hk-1.
     relays.latency.withLock { $0 = .milliseconds(20) }
     await channel.comparePaths()
-    try await recorder.until { $0.reaches.last == .relay(origin: hkOrigin, region: "Hong Kong") }
+    try await recorder.until { $0.reaches.last == .relay(origin: hkOrigin, region: "Hong Kong", own: false) }
 
     // Move to direct LAN so hk-1 becomes standby.
     directUp.withLock { $0 = true }
@@ -1249,7 +1507,7 @@ private final class FakeRegionRelays: Sendable {
     #expect(await channel.healDiscoveredRelay(from: discovered, main: main) == true)
 
     try await recorder.until { $0.states.last == .connected }
-    #expect(recorder.reaches.last == .relay(origin: shOrigin, region: "Shanghai"))
+    #expect(recorder.reaches.last == .relay(origin: shOrigin, region: "Shanghai", own: false))
     #expect(setup.store.hosts.first?.relay?.id == relayId)
     let shURL = try #require(relays.opened.first { $0.absoluteString.hasPrefix("wss://203.0.113.7:7443/") })
     #expect(relays.pins[shURL] == shPin)
@@ -1299,17 +1557,251 @@ private final class FakeRegionRelays: Sendable {
       timing: fastTiming)
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
-    #expect(recorder.reaches.last == .relay(origin: main, region: nil))
+    #expect(recorder.reaches.last == .relay(origin: main, region: nil, own: false))
 
     // Switch per-host preference to `.own`: persists and moves session to customOwn.
     await channel.setRelayRoutePreference(.own)
-    try await recorder.until { $0.reaches.last == .relay(origin: customOwn, region: nil) }
+    try await recorder.until { $0.reaches.last == .relay(origin: customOwn, region: nil, own: true) }
     #expect(setup.store.hosts.first?.relayRoutePreference == .own)
 
     // Switch per-host preference to `.official`: persists and moves session back to official relay.
     await channel.setRelayRoutePreference(.official)
-    try await recorder.until { $0.reaches.last == .relay(origin: main, region: nil) }
+    try await recorder.until { $0.reaches.last == .relay(origin: main, region: nil, own: false) }
     #expect(setup.store.hosts.first?.relayRoutePreference == .official)
+    await channel.stop()
+  }
+
+  @Test func hotRefreshesLiveSessionAndStandbyReachMetadataWhenRegionListUpdates() async throws {
+    let signingKey = Curve25519.Signing.PrivateKey()
+    let keys = ["k1": signingKey.publicKey.rawRepresentation.base64URL]
+    let main = "https://relay.kettu.test"
+    let shOrigin = "https://203.0.113.7:7443"
+    let pin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
+
+    func signList(serial: Int, name: String, names: [String: String]) throws -> JSONValue {
+      let payloadObj: JSONValue = [
+        "v": 1,
+        "serial": .int(serial),
+        "issuedAt": 1_763_200_000,
+        "regions": [
+          [
+            "id": "sh-1", "name": .string(name), "names": .object(names.mapValues(JSONValue.string)),
+            "url": .string(shOrigin), "pin": .string(pin), "state": "active",
+          ],
+          ["id": "main", "name": "Global", "url": .string(main), "state": "active"],
+        ],
+      ]
+      let payload = try JSONEncoder().encode(payloadObj).base64URL
+      let sig = try signingKey.signature(for: Data((RelayRegions.context + payload).utf8)).base64URL
+      return ["key": "k1", "payload": .string(payload), "signature": .string(sig)]
+    }
+
+    let list10 = try signList(serial: 10, name: "Shanghai", names: ["en": "Shanghai"])
+    let list11 = try signList(serial: 11, name: "Shanghai CN", names: ["en": "Shanghai CN", "zh-CN": "上海"])
+    let list12 = try signList(serial: 12, name: "Shanghai East", names: ["en": "Shanghai East", "zh-CN": "上海东"])
+    let servedList = Mutex(list10)
+    let servedETag = Mutex("\"10\"")
+
+    var timing = RelayRegionService.Timing()
+    timing.retryGap = 0
+    let service = RelayRegionService(
+      main: main,
+      keys: keys,
+      file: nil,
+      accessToken: { _ in "access" },
+      exchange: { RelayToken(token: "kr1.1", expiresAt: Date().addingTimeInterval(3600)) },
+      fetch: { request in
+        let url = request.url!
+        if url.path == Relay.infoPath {
+          let info = Data(
+            #"{"relay":"kettu","protocol":1,"regions":[],"features":["hosts","regions","relay-tokens"]}"#.utf8)
+          return (info, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        if url.path == Relay.regionsPath {
+          let body = try JSONEncoder().encode(servedList.withLock { $0 })
+          let etag = servedETag.withLock { $0 }
+          return (body, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["ETag": etag])!)
+        }
+        return (Data(), HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+      },
+      ping: { endpoint in endpoint.origin == shOrigin ? 10 : 120 },
+      timing: timing)
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.serial == 10 }
+
+    let loopback = DirectAddress(host: "127.0.0.1", port: 47123)
+    let directUp = Mutex(false)
+    let setup = await Setup(addresses: [loopback])
+    let relayId = Relay.hostId(publicKey: setup.host.key.publicKey)
+    let hostRelay = HostRelay(id: relayId, urls: [main])
+    await setup.host.useRelay(hostRelay)
+    await setup.host.listen(at: [loopback])
+    await setup.host.speak(3)
+    await setup.host.offer(features: [RelayRegions.channelFeature, standbyFeature])
+
+    // Seed host regions so the initial connection lands directly on bare-IP sh-1.
+    await service.hostRegions(
+      setup.known.id,
+      message: ["type": "relay.regions", "list": list10, "regions": [["id": "sh-1", "rtt": 5]]])
+
+    let relays = FakeRelays()
+    relays.latency.withLock { $0 = .milliseconds(30) }
+    relays.online(relayId, host: setup.host)
+    relays.accept("kr1.1")
+    relays.set(.down, for: main)
+
+    var known = setup.known
+    known.relay = hostRelay
+    let access = RemoteChannel.RelayAccess(
+      main: main,
+      token: { await service.token(refused: $0) },
+      regions: service,
+      open: relays.open)
+    let channel = RemoteChannel(
+      host: known,
+      client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [setup] in setup.device },
+      store: setup.store,
+      relay: access,
+      timing: fastTiming,
+      connect: { address in
+        guard address == loopback, directUp.withLock({ $0 }) else { throw TransportError.closed }
+        return await setup.host.connect()
+      })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(
+      recorder.reaches.last
+        == .relay(origin: shOrigin, region: "Shanghai", regionNames: ["en": "Shanghai"], own: false))
+
+    // Pushing list11 over the live channel hot-refreshes session.reach without reconnecting!
+    try await setup.host.send(["type": "relay.regions", "list": list11, "regions": [["id": "sh-1", "rtt": 5]]])
+    try await recorder.until {
+      $0.reaches.last
+        == .relay(
+          origin: shOrigin, region: "Shanghai CN", regionNames: ["en": "Shanghai CN", "zh-CN": "上海"], own: false)
+    }
+    #expect(recorder.states == [.connecting, .connected])
+
+    // Move to direct LAN so sh-1 becomes the standby, then update to list12 and drop direct.
+    directUp.withLock { $0 = true }
+    await channel.comparePaths()
+    try await recorder.until { $0.reaches.last == .direct(loopback) }
+    try await waitFor { await channel.hasStandby }
+
+    servedList.withLock { $0 = list12 }
+    servedETag.withLock { $0 = "\"12\"" }
+    await service.failed()
+    try await waitFor { await service.snapshot.serial == 12 }
+    // Give regionWatch a moment to refresh the standby's reach metadata.
+    try await Task.sleep(for: .milliseconds(60))
+
+    directUp.withLock { $0 = false }
+    await setup.host.drop()
+    try await recorder.until {
+      $0.reaches.last
+        == .relay(
+          origin: shOrigin, region: "Shanghai East", regionNames: ["en": "Shanghai East", "zh-CN": "上海东"], own: false)
+    }
+    await channel.stop()
+  }
+
+  @Test func ownRelayDrainOnlyTriggersLocalFailoverWithoutRefreshingOfficialRegions() async throws {
+    let file = try #require(RegionVectors.file)
+    let regions = FakeRegionRelays(file)
+    let main = file.regions.main
+    let customOwn = "https://198.51.100.9:7443"
+    regions.state.withLock { $0.pings = [main: 120, customOwn: 10] }
+    var serviceTiming = RelayRegionService.Timing()
+    serviceTiming.retryGap = 0
+    let service = regions.service(timing: serviceTiming)
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.serial == 42 }
+    let readsBeforeDrain = regions.state.withLock { $0.listReads }
+
+    let setup = await Setup(addresses: [])
+    let relayId = Relay.hostId(publicKey: setup.host.key.publicKey)
+    let dual = HostRelay(id: relayId, urls: [main], own: OwnRelayEndpoint(url: customOwn, pin: ownPin))
+    await setup.host.useRelay(dual)
+    await setup.host.speak(3)
+
+    let relays = FakeRelays()
+    relays.own(customOwn)
+    relays.online(relayId, host: setup.host)
+    relays.accept("kr1.1")
+
+    var known = setup.known
+    known.relay = dual
+    known.relayRoutePreference = .own
+    let access = RemoteChannel.RelayAccess(
+      main: main,
+      token: { await service.token(refused: $0) },
+      regions: service,
+      open: relays.open)
+    let channel = RemoteChannel(
+      host: known,
+      client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [setup] in setup.device },
+      store: setup.store,
+      relay: access,
+      timing: fastTiming)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches.last == .relay(origin: customOwn, region: nil, own: true))
+
+    // Draining the owner-hosted relay moves locally to main without triggering `/v1/regions` refresh.
+    relays.sockets.last?.drain()
+    try await recorder.until { $0.reaches.last == .relay(origin: main, region: nil, own: false) }
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(regions.state.withLock { $0.listReads } == readsBeforeDrain)
+    await channel.stop()
+  }
+
+  @Test func healDiscoveredRelayDoesNotPreservePureBareIPOfficialNodeAsOwn() async throws {
+    let file = try #require(RegionVectors.file)
+    let regions = FakeRegionRelays(file)
+    let main = file.regions.main
+    let shOrigin = regions.origin("sh-1")
+    let shPin = try #require(file.regions.list.regions.first { $0.id == "sh-1" }?.pin)
+    regions.state.withLock { $0.pings = [shOrigin: 10, main: 200] }
+    let service = regions.service()
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.serial == 42 }
+
+    let setup = await Setup(addresses: [DirectAddress(host: "10.0.0.99", port: 47123)])
+    let relayId = Relay.hostId(publicKey: setup.host.key.publicKey)
+    // Simulate a legacy/bare-IP-only HostRelay stored before officialOrigins was known.
+    var known = setup.known
+    known.relay = HostRelay(id: relayId, urls: [shOrigin], pin: shPin)
+    let relays = FakeRelays()
+    let access = RemoteChannel.RelayAccess(
+      main: main,
+      token: { await service.token(refused: $0) },
+      regions: service,
+      open: relays.open)
+    let channel = RemoteChannel(
+      host: known,
+      client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [setup] in setup.device },
+      store: setup.store,
+      relay: access,
+      timing: fastTiming,
+      connect: { _ in throw TransportError.closed })
+
+    let discovered = AccountHost(
+      relayId: relayId,
+      publicKey: setup.host.key.publicKey,
+      name: "Studio",
+      platform: "darwin",
+      relays: [shOrigin],
+      relayEndpoints: [RelayEndpoint(origin: shOrigin, pin: shPin)])
+    #expect(await channel.healDiscoveredRelay(from: discovered, main: main) == true)
+    let healed = await channel.host.relay
+    #expect(healed?.own == nil)
+    #expect(healed?.urls == [main])
     await channel.stop()
   }
 }

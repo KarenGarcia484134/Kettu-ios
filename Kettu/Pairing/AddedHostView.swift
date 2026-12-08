@@ -207,11 +207,16 @@ private struct AddedHostPage: View {
     if let version = host.info.version { parts.append("Kettu \(version)") }
     let main = app.account.services.relay
     switch host.reach {
-    case .relay(let origin, let region)
-    where RelayUse.isOwnReach(origin: origin, region: region, main: main):
+    case .relay(let origin, _, _, true):
       parts.append(String(localized: "Own relay · \(OwnRelay.name(origin))"))
-    case .relay(let origin, _):
-      parts.append(String(localized: "Official relay · \(app.account.regionStatus.name(origin, main: main))"))
+    case .relay(let origin, let region, let regionNames, false):
+      if let label = app.account.regionStatus.regionLabel(
+        origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
+      {
+        parts.append(String(localized: "Official relay · \(label)"))
+      } else {
+        parts.append(String(localized: "Official relay"))
+      }
     case .direct: parts.append(String(localized: "Direct"))
     case .missed, nil: break
     }

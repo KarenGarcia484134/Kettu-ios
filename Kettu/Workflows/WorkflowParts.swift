@@ -273,34 +273,29 @@ struct WrapLayout: Layout {
     var line: CGFloat = 0
     var widest: CGFloat = 0
     for view in subviews {
-      let raw = view.sizeThatFits(.unspecified)
-      let width = GeometrySafety.nonNegativeFinite(raw.width)
-      let height = GeometrySafety.nonNegativeFinite(raw.height)
-      if x > 0 && x + width > limit {
+      let size = measuredSize(of: view, maxWidth: limit)
+      if x > 0 && x + size.width > limit {
         y += line + rowGap
         x = 0
         line = 0
       }
-      x += width + gap
+      x += size.width + gap
       widest = max(widest, x - gap)
-      line = max(line, height)
+      line = max(line, size.height)
     }
     let resolvedWidth = proposedWidth.map { min(widest, $0) } ?? widest
     return CGSize(width: resolvedWidth, height: y + line)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let limit = GeometrySafety.nonNegativeFinite(bounds.width)
     let gap = GeometrySafety.nonNegativeFinite(spacing)
     let rowGap = GeometrySafety.nonNegativeFinite(lineSpacing)
     var x = bounds.minX
     var y = bounds.minY
     var line: CGFloat = 0
     for view in subviews {
-      let raw = view.sizeThatFits(.unspecified)
-      let size = CGSize(
-        width: GeometrySafety.nonNegativeFinite(raw.width),
-        height: GeometrySafety.nonNegativeFinite(raw.height)
-      )
+      let size = measuredSize(of: view, maxWidth: limit)
       if x > bounds.minX && x + size.width > bounds.maxX {
         y += line + rowGap
         x = bounds.minX
@@ -310,5 +305,19 @@ struct WrapLayout: Layout {
       x += size.width + gap
       line = max(line, size.height)
     }
+  }
+
+  /// 测量子视图尺寸；当单个子视图的自然宽度超出容器上限时，按可用上限重新约束，避免溢出右边界。
+  private func measuredSize(of view: LayoutSubview, maxWidth limit: CGFloat) -> CGSize {
+    let raw = view.sizeThatFits(.unspecified)
+    let rawWidth = GeometrySafety.nonNegativeFinite(raw.width)
+    if limit.isFinite, rawWidth > limit {
+      let constrained = view.sizeThatFits(ProposedViewSize(width: limit, height: nil))
+      return CGSize(
+        width: GeometrySafety.cappedDimension(constrained.width, max: limit),
+        height: GeometrySafety.nonNegativeFinite(constrained.height)
+      )
+    }
+    return CGSize(width: rawWidth, height: GeometrySafety.nonNegativeFinite(raw.height))
   }
 }

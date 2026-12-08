@@ -236,4 +236,25 @@ struct HomeDisplayTests {
     #expect(decoded[2].lastExecutedAt == 150)
     #expect(decoded[2].hasBackgroundWork == true)
   }
+
+  @Test("HomeBotsVisibility follows A1 auto-hide when unset and honors explicit overrides")
+  func homeBotsVisibilityContract() {
+    #expect(HomeDisplayStorageKeys.showBots == "homeShowBots")
+
+    // 默认自动态（未手动切换）：0 个 Bot 时不占位，有 Bot 时默认显示
+    #expect(HomeBotsVisibility.resolve(preference: nil, hasBots: false) == false)
+    #expect(HomeBotsVisibility.shouldShowSection(preference: nil, hasBots: false, hasOnlineHost: true) == false)
+    #expect(HomeBotsVisibility.resolve(preference: nil, hasBots: true) == true)
+    #expect(HomeBotsVisibility.shouldShowSection(preference: nil, hasBots: true, hasOnlineHost: false) == true)
+    #expect(HomeBotsVisibility.shouldShowSection(preference: nil, hasBots: true, hasOnlineHost: true) == true)
+
+    // 显式关闭：无论是否有 Bot 或在线主机，首页一律彻底隐藏
+    #expect(HomeBotsVisibility.resolve(preference: false, hasBots: true) == false)
+    #expect(HomeBotsVisibility.shouldShowSection(preference: false, hasBots: true, hasOnlineHost: true) == false)
+
+    // 显式开启：有在线主机时允许 0 个 Bot 展示新建入口，全离线且无 Bot 时不画空壳
+    #expect(HomeBotsVisibility.resolve(preference: true, hasBots: false) == true)
+    #expect(HomeBotsVisibility.shouldShowSection(preference: true, hasBots: false, hasOnlineHost: true) == true)
+    #expect(HomeBotsVisibility.shouldShowSection(preference: true, hasBots: false, hasOnlineHost: false) == false)
+  }
 }

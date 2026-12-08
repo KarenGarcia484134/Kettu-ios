@@ -136,10 +136,16 @@ private struct HostPageContent: View {
       case .online:
         switch host.reach {
         case .direct?: String(localized: "Online · Direct (LAN)")
-        case .relay(let origin, let region)? where RelayUse.isOwnReach(origin: origin, region: region, main: main):
+        case .relay(let origin, _, _, true)?:
           String(localized: "Online · Own relay · \(OwnRelay.name(origin))")
-        case .relay(let origin, _)?:
-          String(localized: "Online · Official relay · \(app.account.regionStatus.name(origin, main: main))")
+        case .relay(let origin, let region, let regionNames, false)?:
+          if let label = app.account.regionStatus.regionLabel(
+            origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
+          {
+            String(localized: "Online · Official relay · \(label)")
+          } else {
+            String(localized: "Online · Official relay")
+          }
         default: String(localized: "Online · Official relay")
         }
       case .offline:
@@ -291,17 +297,23 @@ private struct HostPageContent: View {
     switch host.reach {
     case .direct?:
       return String(localized: "Direct (LAN)")
-    case .relay(let origin, let region)? where RelayUse.isOwnReach(origin: origin, region: region, main: main):
+    case .relay(let origin, _, _, true)?:
       if let rtt = regions.ownRoundTrip(origin) {
         return String(localized: "Own relay · \(rtt)")
       }
       return String(localized: "Own relay · \(OwnRelay.name(origin))")
-    case .relay(let origin, _)?:
-      let regionName = regions.name(origin, main: main)
+    case .relay(let origin, let region, let regionNames, false)?:
+      let label = regions.regionLabel(origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
       if let rtt = regions.roundTrip(origin) {
-        return String(localized: "Official relay · \(regionName) (\(rtt))")
+        if let label {
+          return String(localized: "Official relay · \(label) (\(rtt))")
+        }
+        return String(localized: "Official relay (\(rtt))")
       }
-      return String(localized: "Official relay · \(regionName)")
+      if let label {
+        return String(localized: "Official relay · \(label)")
+      }
+      return String(localized: "Official relay")
     default:
       return String(localized: "Online")
     }
@@ -781,6 +793,8 @@ struct NameEditPage: View {
   let title: String
   let initial: String
   let note: String
+  /// 可选严格字符上限；设置后按智能体名称规则校验（超长禁用保存并给出提示），缺省沿用设备名截断规则。
+  var maxLength: Int? = nil
   let save: (String) async throws -> Void
   @State private var name = ""
   @State private var saving = false
@@ -788,7 +802,17 @@ struct NameEditPage: View {
   @FocusState private var focused: Bool
   @Environment(\.dismiss) private var dismiss
 
-  private var cleaned: String? { normalizedDeviceName(name) }
+  private var cleaned: String? {
+    if let maxLength {
+      return normalizedAgentName(name, maxLength: maxLength)
+    }
+    return normalizedDeviceName(name)
+  }
+
+  private var tooLong: Bool {
+    guard let maxLength else { return false }
+    return isAgentNameTooLong(name, maxLength: maxLength)
+  }
 
   var body: some View {
     Form {
@@ -799,6 +823,16 @@ struct NameEditPage: View {
           .onSubmit(commit)
       } footer: {
         FormFootnoteMark {
+          if let maxLength, tooLong {
+            Group {
+              if maxLength == maxAgentName {
+                Text("At most 40 characters.")
+              } else {
+                Text("At most \(maxLength) characters.")
+              }
+            }
+            .foregroundStyle(Palette.danger)
+          }
           Text(note)
         }
       }

@@ -19,26 +19,26 @@ public struct RelayHostSnapshot: Hashable, Sendable {
   }
 }
 
-/// 单个自建中继在「连接」页面中的实时状态。
+/// Live status of a single owner-hosted relay on the Connection screen.
 public struct OwnRelayStatus: Hashable, Sendable, Identifiable {
-  /// 自建中继的当前状态。
+  /// Current state of an owner-hosted relay.
   public enum State: Hashable, Sendable {
-    /// 至少有一台主机当前正通过该自建中继连接。
+    /// At least one host is currently connected through this owner-hosted relay.
     case inUse
-    /// 当前无主机通过该自建中继连接，且最近一次尝试不可达。
+    /// No host is connected through this relay, and the latest attempt was unreachable.
     case unreachable
-    /// 当前无主机通过该自建中继连接（如走局域网直连或主机离线）。
+    /// No host is currently connected through this relay (for example, direct LAN or offline).
     case standby
   }
 
-  /// 自建中继的规范化 origin。
+  /// Normalized origin of the owner-hosted relay.
   public var origin: String
-  /// 自建中继的实时状态。
+  /// Current live state of the owner-hosted relay.
   public var state: State
 
   public var id: String { origin }
 
-  /// 页面展示名（主机名，含非默认端口）。
+  /// Display name on screen (hostname, including any non-default port).
   public var name: String { OwnRelay.name(origin) }
 
   public init(origin: String, state: State) {
@@ -47,50 +47,50 @@ public struct OwnRelayStatus: Hashable, Sendable, Identifiable {
   }
 }
 
-/// 设备当前的中继使用汇总：分别追踪官方 Kettu 中继与主机自建中继。
-/// 官方区域列表仅展示 `kettuOrigins`，不会把自建中继混入官方区域；
-/// 同时在自建中继活跃时，即使未登录或本机关闭官方 Kettu 中继开关，也能在设置页准确体现正在使用的中继。
+/// Summary of the device's current relay usage, tracking official Kettu relays separately from
+/// owner-hosted relays so official region lists never mix in owner-hosted relays and active
+/// owner-hosted relays still show accurately while signed out or with the official relay off.
 public struct RelayUse: Hashable, Sendable {
-  /// 设置页「连接」入口行应展示的摘要状态。
+  /// Summary state for the Connection row in Settings.
   public enum Summary: Hashable, Sendable {
-    /// 仅官方 Kettu 中继在用（按 origin 升序）。
+    /// Only official Kettu relays are in use (sorted by origin).
     case kettu([String])
-    /// 仅自建中继在用（按 origin 升序）。
+    /// Only owner-hosted relays are in use (sorted by origin).
     case own([String])
-    /// 官方 Kettu 中继与自建中继同时在用（各自按 origin 升序）。
+    /// Both official Kettu relays and owner-hosted relays are in use (each sorted by origin).
     case both(kettu: [String], own: [String])
-    /// 当前无任何中继在用，且存在官方或自建中继不可达。
+    /// No relay is in use and at least one official or owner-hosted relay is unreachable.
     case unreachable
-    /// 无自建中继活跃或配置，且未登录 Kettu 账号。
+    /// No owner-hosted relay is active or configured and the device is signed out of Kettu.
     case signedOut
-    /// 无自建中继活跃或配置，且已登录但本机关闭了 Kettu 中继开关。
+    /// No owner-hosted relay is active or configured and the official Kettu relay toggle is off.
     case off
-    /// 当前无主机经中继连接（例如全部直连、离线或暂无主机）。
+    /// No host is currently connected through a relay (all direct, offline, or no hosts).
     case standby
   }
 
-  /// 当前是否已登录 Kettu 账号。
+  /// Whether the device is currently signed in to a Kettu account.
   public var isSignedIn: Bool
-  /// 本机是否开启了官方 Kettu 中继开关。
+  /// Whether the official Kettu relay toggle is turned on on this device.
   public var kettuRelayOn: Bool
-  /// 当前正通过官方 Kettu 中继连接的区域 origin 集合。
+  /// Official Kettu relay origins currently in use.
   public var kettuOrigins: Set<String>
-  /// 当前正通过自建中继连接的 origin 集合。
+  /// Owner-hosted relay origins currently in use.
   public var ownOrigins: Set<String>
-  /// 是否存在官方 Kettu 中继主机处于不可达状态。
+  /// Whether any host using official Kettu relays is currently unreachable.
   public var kettuUnreachable: Bool
-  /// 是否存在自建中继主机处于不可达状态。
+  /// Whether any host using an owner-hosted relay is currently unreachable.
   public var ownUnreachable: Bool
-  /// 所有已配置或正在使用的自建中继状态列表（按在用 > 不可达 > 待命，同级按 origin 升序）。
+  /// Configured or active owner-hosted relays ordered by inUse > unreachable > standby, then origin.
   public var ownRelays: [OwnRelayStatus]
 
-  /// 是否至少有一台主机配置了或正在使用自建中继。
+  /// Whether at least one host has configured or is currently using an owner-hosted relay.
   public var hasOwnRelay: Bool { !ownRelays.isEmpty }
 
-  /// 是否有任意主机正在通过官方或自建中继连接。
+  /// Whether any host is currently connected through an official or owner-hosted relay.
   public var isConnected: Bool { !kettuOrigins.isEmpty || !ownOrigins.isEmpty }
 
-  /// 设置页「连接」入口行应展示的摘要状态。
+  /// Summary state for the Connection row in Settings.
   public var summary: Summary {
     let kettu = kettuOrigins.sorted()
     let own = ownOrigins.sorted()
@@ -105,9 +105,14 @@ public struct RelayUse: Hashable, Sendable {
     return .standby
   }
 
-  /// 判断一条 `.relay(origin:region:)` 路由是否属于自建中继。
-  /// 自建中继连接恒以 `region == nil` 建立且不在官方主中继信任域下；
-  /// 官方裸 IP 区域节点携带非空 `region`，不会被误判为自建中继。
+  /// Whether a `HostReach` represents an owner-hosted relay connection, using its explicit `own` flag.
+  public static func isOwnReach(_ reach: HostReach) -> Bool {
+    if case .relay(_, _, _, let own) = reach { return own }
+    return false
+  }
+
+  /// Legacy compatibility helper inferring own-relay status from origin and region alone.
+  /// Prefer `isOwnReach(_:)` or matching the explicit `own` flag on `HostReach.relay`.
   public static func isOwnReach(origin: String, region: String?, main: String = Relay.main) -> Bool {
     if let region, !region.isEmpty { return false }
     return Relay.isOwn(origin, main: main)
@@ -134,9 +139,9 @@ public struct RelayUse: Hashable, Sendable {
       if let hostOwn { configuredOwn.insert(hostOwn) }
 
       switch host.reach {
-      case .relay(let rawOrigin, let region)? where host.state == .connected:
+      case .relay(let rawOrigin, _, _, let own)? where host.state == .connected:
         let origin = Relay.origin(of: rawOrigin) ?? rawOrigin
-        if Self.isOwnReach(origin: origin, region: region, main: main) {
+        if own {
           ownOrigins.insert(origin)
           configuredOwn.insert(origin)
         } else {

@@ -8,21 +8,38 @@ struct OverviewPage: View {
   @State private var layout = OverviewPrefs.layout
   @State private var grouping = OverviewPrefs.grouping
   @State private var filter: OverviewState?
+  @State private var inboxFilter: InboxRequestCategory = .all
+  @State private var selecting = false
+  @State private var selectedIds: Set<String> = []
+  @State private var batchBusy = false
   @State private var bottomInset: CGFloat = 0
 
-  /// iOS 26+ 对齐底部悬浮 TabBar 距屏底 26pt 的位置；iOS 18 贴安全区上方 8pt。
+  /// Aligns with the floating tab bar 26pt from screen bottom on iOS 26+, or 8pt above safe area on iOS 18.
   private var overviewBarBottomPadding: CGFloat {
     if #available(iOS 26.0, *) { 26 - bottomInset } else { 8 }
   }
 
   var body: some View {
     let rows = OverviewRow.rows(app.hosts)
+    let waitingItems = app.requests.items(in: app)
+    let asks = app.requests.asks
+    let filteredWaiting = waitingItems.filter { $0.inboxKind(asks).matches(inboxFilter) }
+    let selectedSafeItems = filteredWaiting.filter { selectedIds.contains($0.id) && $0.isBatchEligible(asks) }
+    let isEmpty = layout == .inbox ? (rows.isEmpty && waitingItems.isEmpty) : rows.isEmpty
+    let showBatchBar = layout == .inbox && selecting && !selectedSafeItems.isEmpty
+
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 0) {
-        if !rows.isEmpty {
+        if !isEmpty {
           switch layout {
           case .inbox:
-            OverviewInbox(rows: rows)
+            OverviewInbox(
+              rows: rows,
+              waitingItems: waitingItems,
+              filter: $inboxFilter,
+              selecting: selecting,
+              selectedIds: $selectedIds
+            )
           case .flow, .timeline:
             OverviewCounts(rows: rows, filter: $filter)
             let shown = rows.filter { filter == nil || $0.state == filter }
@@ -38,17 +55,31 @@ struct OverviewPage: View {
             }
           }
         }
-        Color.clear.frame(height: 96)
+        Color.clear.frame(height: 112)
       }
     }
     .background(Palette.app)
     .overlay {
-      if rows.isEmpty { OverviewEmpty() }
+      if isEmpty { OverviewEmpty() }
     }
     .overlay(alignment: .bottom) {
-      // iOS 26+ 对齐底部悬浮 TabBar 位置；iOS 18 贴合底部安全区上方 8pt，避免紧压 Home 指示条。
-      OverviewViewBar(layout: $layout).padding(.bottom, overviewBarBottomPadding)
+      if showBatchBar {
+        OverviewBatchBar(
+          count: selectedSafeItems.count,
+          busy: batchBusy,
+          onDeny: { runBatch(selectedSafeItems, allow: false) },
+          onAllow: { runBatch(selectedSafeItems, allow: true) }
+        )
+        .padding(.horizontal, 16)
+        .padding(.bottom, max(8, overviewBarBottomPadding))
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      } else {
+        OverviewViewBar(layout: $layout)
+          .padding(.bottom, overviewBarBottomPadding)
+          .transition(.opacity)
+      }
     }
+    .animation(.snappy(duration: 0.22), value: showBatchBar)
     .onGeometryChange(for: CGFloat.self) {
       $0.safeAreaInsets.bottom
     } action: {
@@ -57,7 +88,24 @@ struct OverviewPage: View {
     .navigationTitle("Overview")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      if layout != .inbox {
+      if layout == .inbox {
+        if selecting {
+          ToolbarItem(placement: .topBarTrailing) {
+            Button("Done") { exitSelection() }
+              .fontWeight(.semibold)
+              .disabled(batchBusy)
+          }
+        } else if !waitingItems.isEmpty {
+          ToolbarItem(placement: .topBarTrailing) {
+            Button("Select") {
+              withAnimation(.snappy(duration: 0.22)) {
+                selectedIds.removeAll()
+                selecting = true
+              }
+            }
+          }
+        }
+      } else {
         ToolbarItem(placement: .topBarTrailing) {
           Menu {
             Picker("Group by", selection: $grouping) {
@@ -70,9 +118,78 @@ struct OverviewPage: View {
         }
       }
     }
-    .onChange(of: layout) { _, now in OverviewPrefs.layout = now }
+    .onChange(of: layout) { _, now in
+      OverviewPrefs.layout = now
+      if now != .inbox && selecting { exitSelection() }
+    }
     .onChange(of: grouping) { _, now in OverviewPrefs.grouping = now }
+    .onChange(of: waitingItems.isEmpty) { _, empty in
+      if empty && selecting { exitSelection() }
+    }
     .task(id: OverviewRow.key(rows)) { await app.overview.refresh(rows) }
+    #if DEBUG
+      .task(id: waitingItems.map(\.id)) {
+        guard HomeGallery.startInBatch, !waitingItems.isEmpty else { return }
+        let safe = waitingItems.filter { $0.isBatchEligible(asks) }.map(\.id)
+        guard !safe.isEmpty else { return }
+        selecting = true
+        selectedIds.formUnion(safe)
+      }
+    #endif
+  }
+
+  private func exitSelection() {
+    withAnimation(.snappy(duration: 0.22)) {
+      selecting = false
+      selectedIds.removeAll()
+    }
+  }
+
+  /// Sends Allow once or Deny to every checked safe permission. A single biometric confirmation
+  /// covers an Allow batch when "Verify before allowing" is enabled; failures stay in the list
+  /// with their reason.
+  private func runBatch(_ items: [NeedItem], allow: Bool) {
+    guard !batchBusy, !items.isEmpty else { return }
+    let asks = app.requests.asks
+    let targets:
+      [(id: String, host: HostModel, sessionId: String, entryId: String, requestId: String, optionId: String)] =
+        items.compactMap { item in
+          guard let batch = item.batchPermission(asks), let permission = batch.tool.permission else { return nil }
+          let option: PendingPermission.Option? =
+            allow
+            ? permission.options.first { $0.kind == .allowOnce }
+            : (permission.options.first { $0.kind == .rejectOnce } ?? permission.options.first { !$0.kind.allows })
+          guard let option else { return nil }
+          return (item.id, item.host, batch.sessionId, batch.entryId, permission.requestId, option.id)
+        }
+    guard !targets.isEmpty else { return }
+
+    batchBusy = true
+    Task { @MainActor in
+      defer { batchBusy = false }
+      if allow, !(await AppLock.mayAllow()) { return }
+      for target in targets {
+        asks.answered(target.host, target.sessionId, entryId: target.entryId)
+        selectedIds.remove(target.id)
+      }
+      await withTaskGroup(of: Void.self) { group in
+        for target in targets {
+          group.addTask {
+            do {
+              try await target.host.client.respondToPermission(
+                target.sessionId, requestId: target.requestId, optionId: target.optionId, note: nil)
+            } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
+            } catch {
+              await MainActor.run {
+                asks.answerFailed(
+                  target.host, target.sessionId, entryId: target.entryId, target.host.words(for: error))
+              }
+            }
+          }
+        }
+      }
+      exitSelection()
+    }
   }
 
   /// The rows under their state's heading, or under their project's. Timeline's headings sit
@@ -203,28 +320,91 @@ enum OverviewOpen {
 
 // MARK: Inbox
 
-/// What is ready or waits for the user, with what runs and what stopped folded into a row each; a
-/// row pushes its details.
+/// Waiting requests (one row per request, answering via the request sheet or batch Select),
+/// followed by Ready to deliver (one row per session/task) and folded Running / Stopped groups.
 struct OverviewInbox: View {
   let rows: [OverviewRow]
+  let waitingItems: [NeedItem]
+  @Binding var filter: InboxRequestCategory
+  let selecting: Bool
+  @Binding var selectedIds: Set<String>
+  @Environment(AppModel.self) private var app
   @State private var unfolded: Set<OverviewState> = []
 
   var body: some View {
+    let asks = app.requests.asks
+    let counts = InboxRequestRow.filterCounts(for: waitingItems.map { $0.inboxKind(asks) })
+    let shownWaiting = waitingItems.filter { $0.inboxKind(asks).matches(filter) }
+    let safeIds = shownWaiting.filter { $0.isBatchEligible(asks) }.map(\.id)
+    let readyRows = rows.filter { $0.state == .ready }
+    let hasWaiting = !waitingItems.isEmpty
+
     VStack(alignment: .leading, spacing: 0) {
-      let forYou = rows.filter { $0.state == .ready || $0.state == .you }
-      let first = [OverviewState.ready, .you].first { state in rows.contains { $0.state == state } }
-      ForEach([OverviewState.ready, .you], id: \.self) { state in
-        let list = rows.filter { $0.state == state }
-        if !list.isEmpty {
-          // The page opens on its first heading, right under the bar.
-          OverviewStateHeader(state: state, count: list.count, top: state == first ? 4 : 22)
-          ForEach(list) { OverviewInboxRow(row: $0) }
+      if hasWaiting {
+        OverviewInboxFilters(counts: counts, filter: $filter)
+          .padding(.top, 4)
+        OverviewStateHeader(
+          state: .you,
+          count: filter == .all ? waitingItems.count : shownWaiting.count,
+          top: 14
+        ) {
+          if selecting {
+            Button("Select all safe permissions") {
+              withAnimation(.snappy(duration: 0.18)) {
+                selectedIds.formUnion(safeIds)
+              }
+            }
+            .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+            .foregroundStyle(Palette.primaryInk)
+            .buttonStyle(.plain)
+            .disabled(safeIds.isEmpty)
+          }
+        }
+        if shownWaiting.isEmpty {
+          Text("No matching requests.")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+        } else {
+          ForEach(shownWaiting) { item in
+            OverviewRequestRow(
+              item: item,
+              selecting: selecting,
+              selected: selectedIds.contains(item.id),
+              onTap: {
+                if selecting {
+                  guard item.isBatchEligible(asks) else { return }
+                  withAnimation(.snappy(duration: 0.16)) {
+                    if selectedIds.contains(item.id) {
+                      selectedIds.remove(item.id)
+                    } else {
+                      selectedIds.insert(item.id)
+                    }
+                  }
+                } else {
+                  app.requests.openSheet(on: item.id, filter: filter)
+                }
+              }
+            )
+          }
         }
       }
-      if forYou.isEmpty {
+
+      if !readyRows.isEmpty {
+        OverviewStateHeader(state: .ready, count: readyRows.count, top: hasWaiting ? 22 : 4)
+        ForEach(readyRows) { row in
+          OverviewInboxRow(row: row)
+            .opacity(selecting ? 0.45 : 1)
+            .disabled(selecting)
+        }
+      }
+
+      if !hasWaiting && readyRows.isEmpty {
         Text("Nothing needs you right now.").foregroundStyle(.secondary)
           .padding(.horizontal, 24).padding(.top, 28)
       }
+
       let rest = rows.filter { $0.state == .running || $0.state == .stopped }
       if !rest.isEmpty {
         Rectangle().fill(Palette.line).frame(height: 0.5).padding(.leading, 24).padding(.top, 14)
@@ -233,8 +413,14 @@ struct OverviewInbox: View {
         let list = rows.filter { $0.state == state }
         if !list.isEmpty {
           folded(state, list)
+            .opacity(selecting ? 0.45 : 1)
+            .disabled(selecting)
           if unfolded.contains(state) {
-            ForEach(list) { OverviewInboxRow(row: $0) }
+            ForEach(list) { row in
+              OverviewInboxRow(row: row)
+                .opacity(selecting ? 0.45 : 1)
+                .disabled(selecting)
+            }
           }
         }
       }
@@ -282,6 +468,230 @@ struct OverviewInbox: View {
       }
     }
     .formatted(.list(type: .and).locale(ShownLanguage.locale))
+  }
+}
+
+/// Scrollable Inbox filter chips above Needs you: All, Permissions, Questions, Plans, with counts.
+private struct OverviewInboxFilters: View {
+  let counts: [InboxRequestCategory: Int]
+  @Binding var filter: InboxRequestCategory
+
+  var body: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 6) {
+        chip(.all, Text("All"), counts[.all] ?? 0)
+        chip(.permissions, Text(LocalizedStringResource("Inbox filter: Permissions", defaultValue: "Permissions")), counts[.permissions] ?? 0)
+        chip(.questions, Text(LocalizedStringResource("Inbox filter: Questions", defaultValue: "Questions")), counts[.questions] ?? 0)
+        chip(.plans, Text("Plans"), counts[.plans] ?? 0)
+      }
+      .padding(.horizontal, 20)
+    }
+    .sensoryFeedback(.selection, trigger: filter)
+  }
+
+  private func chip(_ category: InboxRequestCategory, _ title: Text, _ count: Int) -> some View {
+    let on = category == filter
+    return Button {
+      withAnimation(.snappy(duration: 0.2)) { filter = category }
+    } label: {
+      HStack(spacing: 6) {
+        title.fontWeight(.medium)
+        Text(count, format: .number).monospacedDigit().opacity(on ? 0.7 : 1)
+          .foregroundStyle(on ? Palette.onFill : Palette.ink3)
+      }
+      .font(Typography.scaled(14, .medium, relativeTo: .subheadline))
+      .foregroundStyle(on ? Palette.onFill : Palette.ink2)
+      .padding(.horizontal, 12)
+      .frame(height: 32)
+      .background(on ? Palette.inkFill : Palette.subtle, in: Capsule())
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(on ? .isSelected : [])
+  }
+}
+
+/// One waiting request row in Overview Inbox: agent mark, single-line title (mono command for shell
+/// permissions, question text, plan title, or request bar line), kind and session name (with
+/// "Permission / Destructive" in danger color), waiting age on the right, and computer pill when
+/// multiple hosts are shown.
+struct OverviewRequestRow: View {
+  let item: NeedItem
+  let selecting: Bool
+  let selected: Bool
+  let onTap: () -> Void
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    let asks = app.requests.asks
+    let ask = item.ask(asks)
+    let view = app.requests.view(item)
+    let eligible = item.isBatchEligible(asks)
+    let bot = item.bot(in: app)
+    let failure = item.sessionId.flatMap { asks.failure(item.host, $0, entryId: item.entryId) }
+
+    Button(action: onTap) {
+      HStack(alignment: .top, spacing: 12) {
+        if selecting {
+          ChoiceMark(multi: true, on: eligible && selected)
+            .opacity(eligible ? 1 : 0.32)
+            .padding(.top, 6)
+        }
+        NeedMark(item: item, bot: bot, size: 28)
+          .padding(.top, 1)
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
+            titleView(ask: ask, asks: asks, view: view)
+              .lineLimit(1)
+              .truncationMode(.tail)
+            Spacer(minLength: 0)
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+              let ago =
+                item.host.state.isConnected
+                ? RelativeTime.short(item.askedAt, now: context.date)
+                : RelativeTime.clock(item.askedAt)
+              Text(verbatim: ago)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .fixedSize()
+            }
+          }
+          HStack(spacing: 0) {
+            subtitleView(ask: ask)
+              .font(.footnote)
+              .lineLimit(1)
+              .truncationMode(.tail)
+            Spacer(minLength: 0)
+              .layoutPriority(-2)
+            HomeHostFact(host: item.host, compact: true, leadingSpacing: 8, ignoreFilter: true)
+          }
+          if let failure, !failure.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+              Image(icon: .alert).font(Typography.icon(12))
+              Text(verbatim: failure).lineLimit(2)
+            }
+            .font(.footnote)
+            .foregroundStyle(Palette.danger)
+            .padding(.top, 2)
+          }
+        }
+      }
+      .padding(.horizontal, 20)
+      .padding(.vertical, 10)
+      .background(selecting && eligible && selected ? Palette.controlTint : .clear)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(RowPressStyle())
+    .disabled(selecting && !eligible)
+    .opacity(item.host.isOffline ? 0.45 : 1)
+    .accessibilityAddTraits(selecting && eligible && selected ? .isSelected : [])
+  }
+
+  @ViewBuilder private func titleView(ask: OpenRequest?, asks: PendingAsks, view: TaskView?) -> some View {
+    switch ask {
+    case .permission(let tool):
+      if tool.toolKind == .execute {
+        Text(verbatim: InboxRequestFormatter.commandTitle(tool.rawInput ?? tool.title))
+          .font(Typography.mono(14.5, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink)
+      } else {
+        OpenRequest.permission(tool).headline(computer: item.host.displayName, folder: item.folder, mono: 14)
+          .font(Typography.body)
+          .foregroundStyle(Palette.ink)
+      }
+    case .questions(let tool):
+      Text(verbatim: tool.permission?.questions?.first?.question ?? tool.question ?? tool.title)
+        .fontWeight(.medium)
+        .foregroundStyle(Palette.ink)
+    case .plan(let tool):
+      Text(
+        verbatim: InboxRequestFormatter.planTitle(markdown: tool.permission?.plan?.markdown)
+          ?? String(localized: "Plan ready")
+      )
+      .fontWeight(.medium)
+      .foregroundStyle(Palette.ink)
+    default:
+      item.line(asks, view: view, mono: 14)
+        .fontWeight(.medium)
+        .foregroundStyle(Palette.ink)
+    }
+  }
+
+  private func subtitleView(ask: OpenRequest?) -> Text {
+    let sessionName = item.name(in: app)
+    if case .permission(let tool) = ask, tool.effectivePermissionRisk == .destructive {
+      let destructive = (Text("Permission") + Text(verbatim: " · ") + Text("Destructive"))
+        .foregroundStyle(Palette.danger)
+        .fontWeight(.medium)
+      return destructive + Text(verbatim: " · \(sessionName)").foregroundStyle(Palette.ink3)
+    }
+    return (kindLabel(ask) + Text(verbatim: " · \(sessionName)"))
+      .foregroundStyle(Palette.ink3)
+  }
+
+  private func kindLabel(_ ask: OpenRequest?) -> Text {
+    if case .task = item.kind { return Text("Task") }
+    if item.suggestion(app.requests.asks) != nil { return Text("Workflow") }
+    guard let ask else { return Text("Request") }
+    switch ask {
+    case .permission: return Text("Permission")
+    case .questions: return Text(LocalizedStringResource("Inbox request kind: Question", defaultValue: "Question"))
+    case .plan: return Text("Plan")
+    case .settings: return Text("Settings")
+    case .surface(let e): return e.surface == .terminal ? Text("Terminal") : Text("Browser")
+    case .device: return Text("Device")
+    case .projectMcp, .mcpChange, .mcpAsk: return Text(verbatim: "MCP")
+    case .botChange, .botTargetAccess, .botSshAccess: return Text("Bot")
+    case .sshAccess, .sshExec, .sshRollout: return Text(verbatim: "SSH")
+    case .routineChange: return Text("Routine")
+    case .projectHooks: return Text("Hooks")
+    case .memory: return Text("Memory")
+    case .control: return Text("Control")
+    case .hostRequest(let e):
+      switch e.subject {
+      case .site: return Text("Browser")
+      case .app: return Text("App")
+      case .computerSetup: return Text("Computer use")
+      }
+    case .publish: return Text("Marketplace")
+    case .report: return Text("Report")
+    case .suggestion: return Text("Workflow")
+    case .genui: return Text("Request")
+    }
+  }
+}
+
+/// Bottom action bar replacing the view switcher while safe permissions are checked in Inbox.
+private struct OverviewBatchBar: View {
+  let count: Int
+  let busy: Bool
+  let onDeny: () -> Void
+  let onAllow: () -> Void
+
+  var body: some View {
+    CardAnswers {
+      Button(action: onDeny) {
+        Label {
+          Text("Deny all (\(count))").minimumScaleFactor(0.82)
+        } icon: {
+          Image(icon: .close).foregroundStyle(Palette.dangerStrong)
+        }
+      }
+      .buttonStyle(.card(.secondary))
+
+      Button(action: onAllow) {
+        Label {
+          Text("Allow all once (\(count))").minimumScaleFactor(0.82)
+        } icon: {
+          Image(icon: .check)
+        }
+      }
+      .buttonStyle(.card(.primary))
+    }
+    .disabled(busy)
+    .padding(8)
+    .kettuGlass(in: RoundedRectangle(cornerRadius: 28, style: .continuous), fallback: .tray)
   }
 }
 

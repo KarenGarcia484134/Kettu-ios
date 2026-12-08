@@ -11,6 +11,9 @@ struct HostsView: View {
   @State private var discoveryRelay: AccountHosts?
   @State private var discoveryLoading = false
   @State private var discoveryFailed = false
+  /// 自建中继免账号发现结果（免登录且不受官方中继开关限制）。
+  @State private var ownRelayResult: OwnRelayHosts?
+  @State private var ownRelayLoading = false
   @State private var pairingHost: AccountHost?
   @State private var groupPairing: GroupPairingModel?
   @State private var pairingAlert: AccountPairingAlert?
@@ -31,8 +34,16 @@ struct HostsView: View {
     otherAccountComputers.compactMap(\.host)
   }
 
+  private var connectableOwnRelayComputers: [AccountHost] {
+    if case .listed(let hosts) = ownRelayResult { hosts } else { [] }
+  }
+
   private var discoveryRefreshKey: String {
     "\(app.account.isSignedIn):\(app.account.relayOn):\(app.hosts.count)"
+  }
+
+  private var ownRelayRefreshKey: String {
+    "\(app.ownRelayDiscoveryRevision):\(app.hosts.count)"
   }
 
   var body: some View {
@@ -72,6 +83,17 @@ struct HostsView: View {
       if app.account.isSignedIn {
         accountDiscoverySection
       }
+      if let ownSummary = app.ownRelayDiscovery {
+        OwnRelayHomeDiscoverySection(
+          summary: ownSummary,
+          result: ownRelayResult,
+          loading: ownRelayLoading,
+          onRefresh: { Task { await readOwnRelayComputers() } },
+          onManage: { app.open(.ownRelayDiscovery) },
+          onConnect: { pairingHost = $0 },
+          onConnectAll: { groupPairing = GroupPairingModel(hosts: $0, app: app) }
+        )
+      }
       let folded = app.otherAccountHosts
       if !folded.isEmpty {
         Section {
@@ -108,7 +130,7 @@ struct HostsView: View {
     }
     .formPage(Text("Computers"), density: .compact)
     .refreshable {
-      await readAccountComputers()
+      await readAllDiscoverableComputers()
     }
     .toolbar {
       if !online.isEmpty {
@@ -135,21 +157,28 @@ struct HostsView: View {
     .sheet(isPresented: $showFleetUpdates) {
       FleetUpdateSheet()
     }
-    .sheet(item: $pairingHost, onDismiss: { Task { await readAccountComputers() } }) { host in
+    .sheet(item: $pairingHost, onDismiss: { Task { await readAllDiscoverableComputers() } }) { host in
       AccountPairSheet(host: host) { failure in
-        if let failure { pairingAlert = AccountPairingAlert(name: host.name, failure: failure) }
+        if let failure {
+          pairingAlert = AccountPairingAlert(
+            name: host.name, failure: failure, ownRelayOrigin: host.ownRelayOrigin)
+        }
       }
       .presentationDetents([.height(420)])
       .presentationDragIndicator(.visible)
       .presentationBackground(Palette.card)
     }
-    .sheet(item: $groupPairing, onDismiss: { Task { await readAccountComputers() } }) { model in
+    .sheet(item: $groupPairing, onDismiss: { Task { await readAllDiscoverableComputers() } }) { model in
       GroupPairSheet(model: model)
     }
     .accountPairingAlert($pairingAlert) { alert in
       Task {
-        await readAccountComputers()
-        pairingHost = connectableOtherComputers.first { $0.name == alert.name }
+        await readAllDiscoverableComputers()
+        if alert.ownRelayOrigin != nil {
+          pairingHost = connectableOwnRelayComputers.first { $0.name == alert.name }
+        } else {
+          pairingHost = connectableOtherComputers.first { $0.name == alert.name }
+        }
       }
     }
     .task {
@@ -157,6 +186,9 @@ struct HostsView: View {
     }
     .task(id: discoveryRefreshKey) {
       await readAccountComputers()
+    }
+    .task(id: ownRelayRefreshKey) {
+      await readOwnRelayComputers()
     }
   }
 
@@ -235,6 +267,22 @@ struct HostsView: View {
     } else {
       Text("No other computers on your account yet.")
     }
+  }
+
+  private func readAllDiscoverableComputers() async {
+    async let accountRefresh: Void = readAccountComputers()
+    async let ownRelayRefresh: Void = readOwnRelayComputers()
+    _ = await (accountRefresh, ownRelayRefresh)
+  }
+
+  private func readOwnRelayComputers() async {
+    guard app.ownRelayDiscovery != nil else {
+      ownRelayResult = nil
+      return
+    }
+    ownRelayLoading = true
+    defer { ownRelayLoading = false }
+    ownRelayResult = await app.ownRelayHosts()
   }
 
   private func readAccountComputers() async {
@@ -327,13 +375,13 @@ private struct ComputerRow: View {
     switch host.reach {
     case .direct?:
       return (Text("Direct"), .ok)
-    case .relay(let origin, let region)? where RelayUse.isOwnReach(origin: origin, region: region, main: main):
+    case .relay(let origin, _, _, true)?:
       if let rtt = regions.ownRoundTrip(origin) {
         return (Text("Own · \(rtt)"), .blue)
       }
       return (Text("Own relay"), .blue)
-    case .relay(let origin, _)?:
-      let name = regions.name(origin, main: main)
+    case .relay(let origin, let region, let regionNames, false)?:
+      let name = regions.name(origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
       if let rtt = regions.roundTrip(origin) {
         return (Text(verbatim: "\(name) · \(rtt)"), .neutral)
       }
@@ -382,13 +430,15 @@ extension HostModel {
 
   /// How this device reaches the host now, for a row's end; never exposes official relay hostnames.
   var route: (icon: ImageResource, name: Text)? {
-    let main = app?.account.services.relay ?? CloudServices.current.relay
     switch reach {
     case .direct: return (.swap, Text("Direct"))
-    case .relay(let origin, let region) where RelayUse.isOwnReach(origin: origin, region: region, main: main):
+    case .relay(_, _, _, true):
       return (.relay, Text("Own relay"))
-    case .relay(let origin, _):
-      return (.relay, Text("Official relay · \(officialRelayRegionName(for: origin))"))
+    case .relay(let origin, let region, let regionNames, false):
+      if let label = officialRelayRegionLabel(for: origin, region: region, regionNames: regionNames) {
+        return (.relay, Text("Official relay · \(label)"))
+      }
+      return (.relay, Text("Official relay"))
     default: return nil
     }
   }
@@ -546,6 +596,13 @@ struct AddComputerPage: View {
       }
 
       Section {
+        NavigationLink(value: AppRoute.ownRelayDiscovery) {
+          TwoLineLabel(
+            title: Text("Find on your own relay"),
+            note: app.ownRelayDiscovery.map { Text(verbatim: $0.name) } ?? Text("No account needed"),
+            icon: .relay
+          )
+        }
         Button {
           app.pairing = PairingStart()
         } label: {
@@ -604,7 +661,9 @@ struct AddComputerPage: View {
     .onChange(of: app.hosts.count) { Task { await readComputers() } }
     .sheet(item: $pairing) { host in
       AccountPairSheet(host: host) { failure in
-        if let failure { notAdded = AccountPairingAlert(name: host.name, failure: failure) }
+        if let failure {
+          notAdded = AccountPairingAlert(name: host.name, failure: failure, ownRelayOrigin: host.ownRelayOrigin)
+        }
       }
       .presentationDetents([.height(420)])
       .presentationDragIndicator(.visible)

@@ -374,6 +374,9 @@ func helloMessage(
 /// The longest name a device may have on a host, in Unicode scalars.
 public let maxDeviceName = 64
 
+/// 智能体自定义名称最大长度（按 Unicode 标量计数，与宿主 `AGENT_NAME_CHARS` 一致）。
+public let maxAgentName = 40
+
 /// A name the user typed, made one the hosts keep, as their own check does: control characters
 /// dropped, the ends trimmed and cut to `maxDeviceName`; nil when nothing is left.
 public func normalizedDeviceName(_ text: String) -> String? {
@@ -386,6 +389,22 @@ public func normalizedDeviceName(_ text: String) -> String? {
   var name = String.UnicodeScalarView()
   name.append(contentsOf: cut)
   return String(name)
+}
+
+/// 校验并规整智能体名称：剔除控制字符并去除首尾空白；为空或超过上限时返回 nil（不做静默截断）。
+public func normalizedAgentName(_ text: String, maxLength: Int = maxAgentName) -> String? {
+  let kept = text.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7f }
+  let trimmed = trimmingJavaScriptSpace(Array(kept))
+  guard !trimmed.isEmpty, trimmed.count <= maxLength else { return nil }
+  var name = String.UnicodeScalarView()
+  name.append(contentsOf: trimmed)
+  return String(name)
+}
+
+/// 判断智能体名称去除控制字符与首尾空白后是否超出允许的最大字符数。
+public func isAgentNameTooLong(_ text: String, maxLength: Int = maxAgentName) -> Bool {
+  let kept = text.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7f }
+  return trimmingJavaScriptSpace(Array(kept)).count > maxLength
 }
 
 /// What JavaScript's `trim()` removes: its white space and line terminators.

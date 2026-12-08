@@ -88,7 +88,8 @@ extension AppModel {
       if let focused = focusedSession,
         let focusedHost = hosts.first(where: { $0.id == focused.hostId && !$0.wasRemoved && $0.loaded }),
         let summary = focusedHost.summaries[focused.sessionId],
-        summary.archivedAt == nil && summary.prepared == nil && summary.origin != .botWork && summary.permissionCount > 0
+        summary.archivedAt == nil && summary.prepared == nil && summary.origin != .botWork
+          && summary.permissionCount > 0
       {
         seenSessions.insert(focused)
         sources.append(AskSource(host: focusedHost, sessionId: summary.id, changedAt: summary.updatedAt))
@@ -249,7 +250,7 @@ extension SessionsSnapshot.Row {
     let platform = item.host.info.system
     switch item.kind {
     case .session(let summary):
-      let ask = asks.ask(item.host, summary.id)
+      let ask = asks.ask(item.host, summary.id, entryId: item.entryId)
       var isCommand = false
       var isQuestion = false
       var optionsCount: Int?
@@ -262,8 +263,9 @@ extension SessionsSnapshot.Row {
         switch ask {
         case .permission(let tool):
           isCommand = tool.toolKind == .execute
-          // 仅对非删除、单行可看清的短命令或文件编辑/移动开放桌面小组件内联审批，避免误触。
-          if !requireFaceIDToAllow, let perm = tool.permission, tool.toolKind != .delete,
+          // Never expose inline Allow on widgets for destructive or file-delete requests.
+          if !requireFaceIDToAllow, let perm = tool.permission,
+            tool.effectivePermissionRisk != .destructive, tool.toolKind != .delete,
             Self.fitsInlineApproval(tool)
           {
             if let allow = perm.options.first(where: { $0.kind == .allowOnce })

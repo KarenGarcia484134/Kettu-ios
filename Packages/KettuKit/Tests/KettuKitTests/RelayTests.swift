@@ -264,6 +264,8 @@ final class FakeRelays: Sendable {
     var sockets: [FakeRelaySocket] = []
     /// The relays the host's owner runs, which join devices with no token.
     var own: Set<String> = []
+    /// Tokens that the relay rejects with 4401 (unauthorized) instead of 4403 (forbidden).
+    var unauthorizedTokens: Set<String> = []
     /// Each `connect`, by the relay's origin, with the token it carried.
     var connects: [(origin: String, token: String?)] = []
   }
@@ -282,6 +284,8 @@ final class FakeRelays: Sendable {
   var connects: [(origin: String, token: String?)] { state.withLock { $0.connects } }
   /// Takes `token` as a device of `account`, as a relay token.
   func accept(_ token: String, account: String = "account-a") { state.withLock { $0.accounts[token] = account } }
+  /// Rejects `token` with close code 4401 (unauthorized).
+  func rejectUnauthorized(_ token: String) { state.withLock { _ = $0.unauthorizedTokens.insert(token) } }
 
   /// The sockets devices opened, in order.
   var opened: [URL] { state.withLock { $0.opened } }
@@ -310,6 +314,7 @@ final class FakeRelays: Sendable {
         guard let host = state.hosts[id] else { return .failure(RelaySocketClosed(code: 4404)) }
         return .success(host.host)
       }
+      if let token, state.unauthorizedTokens.contains(token) { return .failure(RelaySocketClosed(code: 4401)) }
       guard let token, let account = state.accounts[token] else { return .failure(RelaySocketClosed(code: 4403)) }
       guard let host = state.hosts[id] else { return .failure(RelaySocketClosed(code: 4404)) }
       guard host.account == account else { return .failure(RelaySocketClosed(code: 4403)) }
@@ -513,6 +518,41 @@ private func dial(
     await #expect(throws: CancellationError.self) { try await dialing.value }
     #expect(relays.sockets.allSatisfy { $0.isClosed })
   }
+
+  @Test func separatesOfficialAuthRefusalsFromOwnRelayRefusalsAndPreservesOfficialOffline() async throws {
+    // Official 4401 yields .unauthorized; official 4403 yields .forbidden.
+    let official4401 = FakeRelays()
+    official4401.set(.refusing(4401), for: mainRelay)
+    let res4401 = try await Relay.dial(
+      relays: [RelayEndpoint(origin: mainRelay)], id: relayId, token: "expired",
+      timeout: .seconds(2), stagger: .milliseconds(20), open: official4401.open)
+    guard case .unauthorized = res4401 else { Issue.record("Expected .unauthorized"); return }
+
+    // Own-relay 4401/4403 yields .refused(...) rather than top-level .unauthorized/.forbidden.
+    for code in [4401, 4403] {
+      let ownOnly = FakeRelays()
+      ownOnly.set(.refusing(code), for: ownRelay)
+      let res = try await Relay.dial(
+        relays: [RelayEndpoint(origin: ownRelay, pin: ownPin, sendsToken: false)],
+        id: relayId, token: "token-a", timeout: .seconds(2), stagger: .milliseconds(20), open: ownOnly.open)
+      let expected: RelayRefusal = code == 4401 ? .unauthorized : .forbidden
+      guard case .refused(expected) = res else { Issue.record("Expected .refused(\(expected))"); return }
+    }
+
+    // In a mixed dial, own-relay 4401/4403 must never mask official .offline or trigger official auth refusal.
+    for code in [4401, 4403] {
+      let mixed = FakeRelays()
+      mixed.set(.refusing(code), for: ownRelay)
+      // mainRelay is up with host offline (4404).
+      let res = try await Relay.dial(
+        relays: [
+          RelayEndpoint(origin: ownRelay, pin: ownPin, sendsToken: false),
+          RelayEndpoint(origin: mainRelay, sendsToken: true),
+        ],
+        id: relayId, token: "token-a", timeout: .seconds(2), stagger: .milliseconds(20), open: mixed.open)
+      guard case .offline = res else { Issue.record("Expected .offline in mixed dial with own \(code)"); return }
+    }
+  }
 }
 
 // MARK: Channels through the relay
@@ -551,14 +591,17 @@ private final class RelaySetup: Sendable {
     return access
   }
 
-  func channel(known: KnownHost? = nil, timing: RemoteChannel.Timing = fastTiming) -> RemoteChannel {
+  func channel(
+    known: KnownHost? = nil, timing: RemoteChannel.Timing = fastTiming,
+    account: @escaping @Sendable () -> String? = { nil }
+  ) -> RemoteChannel {
     var host = known ?? base.known
     if known == nil { host.relay = hostRelay }
     let testHost = base.host
     return RemoteChannel(
       host: host, client: ClientInfo(version: "1.2.3", platform: "ios"),
       deviceKey: { [device = base.device] in device },
-      store: base.store, relay: access, timing: timing,
+      store: base.store, relay: access, account: account, timing: timing,
       connect: { [self] address in
         dials.withLock { $0 += 1 }
         guard address.host == "127.0.0.1", directUp.withLock({ $0 }) else { throw TransportError.closed }
@@ -573,7 +616,7 @@ private final class RelaySetup: Sendable {
     let channel = setup.channel()
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
-    #expect(recorder.reaches == [.relay(origin: mainRelay, region: nil)])
+    #expect(recorder.reaches == [.relay(origin: mainRelay, region: nil, own: false)])
     #expect(try await channel.request("echo", "through the relay") == "through the relay")
     #expect(setup.base.store.hosts.first?.lastRelay == mainRelay)
     // The welcome named no relay, so the host is reached directly alone from now on.
@@ -592,7 +635,7 @@ private final class RelaySetup: Sendable {
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
     #expect(setup.relays.opened.first?.host() == "hk.relay.kettu.test")
-    #expect(recorder.reaches == [.relay(origin: regionRelay, region: "hk")])
+    #expect(recorder.reaches == [.relay(origin: regionRelay, region: "hk", own: false)])
     #expect(setup.base.store.hosts.first?.relay == HostRelay(id: named.id, urls: [regionRelay]))
     await channel.stop()
   }
@@ -639,7 +682,7 @@ private final class RelaySetup: Sendable {
     setup.relayOn.withLock { $0 = true }
     await channel.relayChanged()
     try await recorder.until { $0.states.last == .connected }
-    #expect(recorder.reaches.last == .relay(origin: mainRelay, region: nil))
+    #expect(recorder.reaches.last == .relay(origin: mainRelay, region: nil, own: false))
     await channel.stop()
   }
 
@@ -669,10 +712,138 @@ private final class RelaySetup: Sendable {
     await setup.base.host.drop()
     try await recorder.until { $0.states.count == 4 }
     #expect(recorder.states == [.connecting, .connected, .reconnecting, .connected])
-    #expect(recorder.reaches.last == .relay(origin: mainRelay, region: nil))
+    #expect(recorder.reaches.last == .relay(origin: mainRelay, region: nil, own: false))
     #expect(try await channel.request("echo", 1) == 1)
     #expect(setup.base.store.hosts.first?.relay == setup.hostRelay)
     await channel.stop()
+  }
+
+  @Test func refreshesOfficialTokenOnceOn4401AndNeverRefreshesForOwnRelayRefusals() async throws {
+    // Official 4401 refreshes the token once and succeeds on retry.
+    let officialSetup = await RelaySetup()
+    officialSetup.relays.rejectUnauthorized("expired-4401")
+    officialSetup.tokens.withLock { $0 = ["expired-4401", "token-a"] }
+    let officialChannel = officialSetup.channel()
+    let officialRecorder = Recorder(officialChannel.messages())
+    try await officialRecorder.until { $0.states.last == .connected }
+    #expect(officialSetup.refusedTokens.withLock { $0 } == [nil, "expired-4401"])
+    await officialChannel.stop()
+
+    // Own-relay 4401/4403 must never trigger an official token refresh.
+    for code in [4401, 4403] {
+      let ownSetup = await RelaySetup()
+      ownSetup.tokens.withLock { $0 = ["token-a", "token-next"] }
+      let own = HostRelay(id: ownSetup.hostRelay.id, urls: [ownRelay], pin: ownPin)
+      ownSetup.relays.set(.refusing(code), for: ownRelay)
+      var known = ownSetup.base.known
+      known.relay = own
+      let channel = ownSetup.channel(known: known)
+      let recorder = Recorder(channel.messages())
+      try await recorder.until { $0.states.last == .unreachable }
+      #expect(ownSetup.refusedTokens.withLock { $0 }.isEmpty)
+      #expect(recorder.reaches.first == .missed(relay: .unreachable))
+      await channel.stop()
+    }
+  }
+
+  @Test func accountChangedClosesOfficialSessionsAndStandbysButKeepsDirectAndOwnConnections() async throws {
+    // Part A: Official relay session closes immediately on sign-out and on account switch.
+    let currentAccount = Mutex<String?>("acct-a")
+    let officialSetup = await RelaySetup()
+    await officialSetup.base.host.useRelay(officialSetup.hostRelay)
+    let officialChannel = officialSetup.channel(account: { currentAccount.withLock { $0 } })
+    let officialRecorder = Recorder(officialChannel.messages())
+    try await officialRecorder.until { $0.states.last == .connected }
+    #expect(officialRecorder.reaches.last == .relay(origin: mainRelay, region: nil, own: false))
+
+    // Sign out -> official socket closed immediately and next attempt sees signedOut.
+    officialSetup.tokens.withLock { $0 = [nil] }
+    currentAccount.withLock { $0 = nil }
+    await officialChannel.accountChanged()
+    try await officialRecorder.until { $0.reaches.last == .missed(relay: .signedOut) }
+    #expect(officialSetup.relays.sockets.allSatisfy { $0.isClosed })
+    await officialChannel.stop()
+
+    // Part B: Account switch also closes an official relay session even when host.account is nil.
+    let switchAccount = Mutex<String?>("acct-a")
+    let switchSetup = await RelaySetup()
+    await switchSetup.base.host.useRelay(switchSetup.hostRelay)
+    let switchChannel = switchSetup.channel(account: { switchAccount.withLock { $0 } })
+    let switchRecorder = Recorder(switchChannel.messages())
+    try await switchRecorder.until { $0.states.last == .connected }
+    let firstSocket = try #require(switchSetup.relays.sockets.first)
+    switchSetup.tokens.withLock { $0 = ["token-b"] }
+    switchAccount.withLock { $0 = "acct-b" }
+    await switchChannel.accountChanged()
+    try await waitFor { firstSocket.isClosed }
+    await switchChannel.stop()
+
+    // Part C: Direct session with an official standby -> sign-out closes official standby while keeping direct up.
+    let directAccount = Mutex<String?>("acct-a")
+    let directSetup = await RelaySetup(addresses: [MoveSetup.loopback])
+    directSetup.relays.latency.withLock { $0 = .milliseconds(30) }
+    await directSetup.base.host.useRelay(directSetup.hostRelay)
+    await directSetup.base.host.listen(at: [MoveSetup.loopback])
+    await directSetup.base.host.speak(3)
+    await directSetup.base.host.offer(features: [standbyFeature])
+    let directChannel = directSetup.channel(account: { directAccount.withLock { $0 } })
+    let directRecorder = Recorder(directChannel.messages())
+    try await directRecorder.until { $0.states.last == .connected }
+    #expect(directRecorder.reaches.last == .direct(MoveSetup.loopback))
+    try await waitFor { await directChannel.hasStandby }
+    let standbySocket = try #require(directSetup.relays.sockets.first)
+
+    directSetup.tokens.withLock { $0 = [nil] }
+    directAccount.withLock { $0 = nil }
+    await directChannel.accountChanged()
+    try await waitFor { standbySocket.isClosed }
+    #expect(await !directChannel.hasStandby)
+    #expect(try await directChannel.request("echo", "direct-alive") == "direct-alive")
+    await directChannel.stop()
+
+    // Part D: Own-relay session stays connected across sign-out.
+    let ownAccount = Mutex<String?>("acct-a")
+    let ownSetup = await RelaySetup()
+    let own = HostRelay(id: ownSetup.hostRelay.id, urls: [ownRelay], pin: ownPin)
+    ownSetup.relays.own(ownRelay)
+    await ownSetup.base.host.useRelay(own)
+    var ownKnown = ownSetup.base.known
+    ownKnown.relay = own
+    let ownChannel = ownSetup.channel(known: ownKnown, account: { ownAccount.withLock { $0 } })
+    let ownRecorder = Recorder(ownChannel.messages())
+    try await ownRecorder.until { $0.states.last == .connected }
+    #expect(ownRecorder.reaches.last == .relay(origin: ownRelay, region: nil, own: true))
+    let ownSocket = try #require(ownSetup.relays.sockets.first)
+
+    ownAccount.withLock { $0 = nil }
+    await ownChannel.accountChanged()
+    #expect(!ownSocket.isClosed)
+    #expect(try await ownChannel.request("echo", "own-alive") == "own-alive")
+    await ownChannel.stop()
+  }
+
+  @Test func hostRelayRespectsKnownOfficialOriginsForBareIPNodes() {
+    let bareIP = "https://203.0.113.7:7443"
+    let bareHost = HostRelay(id: relayId, urls: [bareIP], pin: ownPin)
+    // Without known official origins, a bare IP looks like a legacy own-only relay.
+    #expect(bareHost.isOwn(main: mainRelay))
+    #expect(bareHost.ownEndpoint(main: mainRelay) == OwnRelayEndpoint(url: bareIP, pin: ownPin))
+    #expect(!bareHost.usesOfficialRelay(main: mainRelay))
+
+    // With verified officialOrigins, the bare IP is classified strictly as official, never own.
+    let official: Set<String> = [mainRelay, bareIP]
+    #expect(!bareHost.isOwn(main: mainRelay, officialOrigins: official))
+    #expect(bareHost.ownEndpoint(main: mainRelay, officialOrigins: official) == nil)
+    #expect(bareHost.officialURLs(main: mainRelay, officialOrigins: official) == [bareIP])
+    #expect(bareHost.usesOfficialRelay(main: mainRelay, officialOrigins: official))
+
+    // Even if `own` accidentally contains a verified official bare IP, ownEndpoint filters it out.
+    let taintedDual = HostRelay(id: relayId, urls: [mainRelay], own: OwnRelayEndpoint(url: bareIP, pin: ownPin))
+    #expect(taintedDual.ownEndpoint(main: mainRelay, officialOrigins: official) == nil)
+
+    // RelayOwnMessage rejects verified official bare-IP origins.
+    let ownMsgJSON: JSONValue = ["type": "relay.own", "own": ["url": .string(bareIP), "pin": .string(ownPin)]]
+    #expect(RelayOwnMessage(json: ownMsgJSON, main: mainRelay, officialOrigins: official) == nil)
   }
 }
 
@@ -680,7 +851,7 @@ private final class RelaySetup: Sendable {
 /// while the host's direct address does not answer. The relay is slower, as a path through one is.
 private struct MoveSetup: Sendable {
   static let loopback = DirectAddress(host: "127.0.0.1", port: 47123)
-  static let relayed = HostReach.relay(origin: mainRelay, region: nil)
+  static let relayed = HostReach.relay(origin: mainRelay, region: nil, own: false)
 
   let setup: RelaySetup
   let channel: RemoteChannel
@@ -917,7 +1088,7 @@ private struct MoveSetup: Sendable {
     setup.directUp.withLock { $0 = false }
     await setup.base.host.drop()
     try await recorder.until { $0.reaches.count == 2 }
-    #expect(recorder.reaches.last == .relay(origin: mainRelay, region: nil))
+    #expect(recorder.reaches.last == .relay(origin: mainRelay, region: nil, own: false))
     #expect(recorder.states == [.connecting, .connected])
     #expect(try await channel.request("echo", 2) == 2)
     await channel.stop()
@@ -1015,7 +1186,7 @@ private struct MoveSetup: Sendable {
     let channel = setup.channel(known: known)
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
-    #expect(recorder.reaches == [.relay(origin: ownRelay, region: nil)])
+    #expect(recorder.reaches == [.relay(origin: ownRelay, region: nil, own: true)])
     #expect(setup.relays.connects.map(\.origin) == [ownRelay])
     #expect(setup.relays.connects.allSatisfy { $0.token == nil })
     #expect(setup.relays.pins.values.allSatisfy { $0 == ownPin })
@@ -1123,7 +1294,7 @@ private struct MoveSetup: Sendable {
     let channel = setup.channel(known: known)
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
-    #expect(recorder.reaches.last == .relay(origin: ownRelay, region: nil))
+    #expect(recorder.reaches.last == .relay(origin: ownRelay, region: nil, own: true))
     #expect(setup.relays.connects.allSatisfy { $0.token == nil })
 
     let nextOwn = "https://other-own.example.com"

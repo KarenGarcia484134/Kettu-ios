@@ -17,11 +17,13 @@ extension AccountComputer {
     }
   }
 
-  /// "Online · macOS", "Added", "Remote access is off", "Offline · last seen 2 days ago".
+  /// "Online · macOS"、"Online · macOS · relay.example.com"、"Added"、"Remote access is off" 等。
   func status(waiting: Bool, now: Date = .now) -> Text {
     switch state {
-    case .connect:
-      return Text(verbatim: [String(localized: "Online"), info.system].compactMap { $0 }.joined(separator: " · "))
+    case .connect(let host):
+      let relayName = host.ownRelayOrigin.map(OwnRelay.name)
+      return Text(
+        verbatim: [String(localized: "Online"), info.system, relayName].compactMap { $0 }.joined(separator: " · "))
     case .added:
       return waiting ? Text("Waiting for you").foregroundStyle(Palette.att) : Text("Added")
     case .remoteOff:
@@ -308,7 +310,8 @@ private struct GroupMemberRow: View {
     case .compare: Text("Waiting to be added there or on another of your devices")
     case .added: Text("Added").foregroundStyle(Palette.success)
     case .failed(let failure):
-      AccountPairingAlert(name: member.host.name, failure: failure).title.foregroundStyle(Palette.danger)
+      AccountPairingAlert(name: member.host.name, failure: failure, ownRelayOrigin: member.host.ownRelayOrigin)
+        .title.foregroundStyle(Palette.danger)
     }
   }
 }

@@ -107,7 +107,7 @@ struct RequestBarButton: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
     Button {
-      app.requests.sheet = true
+      app.requests.openSheet()
     } label: {
       RequestBarLabel(items: items)
         .padding(.leading, 12)
@@ -173,7 +173,7 @@ private struct AccessoryRequestBar: View {
     let items = app.requests.items(in: app)
     let inline = placement == .inline
     Button {
-      app.requests.sheet = true
+      app.requests.openSheet()
     } label: {
       Group {
         if !items.isEmpty { RequestBarLabel(items: items, inline: inline) }

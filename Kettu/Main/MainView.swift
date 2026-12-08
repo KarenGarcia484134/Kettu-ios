@@ -60,6 +60,8 @@ enum AppRoute: Hashable {
   case hosts
   /// Adding a computer: the account's, by a code or a link, or over SSH.
   case addComputer
+  /// 自建中继免账号发现与配对页面。
+  case ownRelayDiscovery
   case host(String)
   /// The computers kept for another account than the one signed in now.
   case otherAccountHosts
@@ -415,6 +417,7 @@ struct RouteView: View {
       if let host = app.host(parent.hostId) { NewSubSessionPage(host: host, parentId: parent.sessionId) }
     case .hosts: HostsView()
     case .addComputer: AddComputerPage()
+    case .ownRelayDiscovery: OwnRelayDiscoveryView()
     case .host(let id):
       // A host of another account opens too, to say so.
       if let host = app.host(id) ?? app.otherAccountHosts.first(where: { $0.id == id }) { HostView(host: host) }

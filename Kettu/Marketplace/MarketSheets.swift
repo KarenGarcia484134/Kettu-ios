@@ -28,12 +28,14 @@ struct MarketSheetView: View {
     case .toolReview(let id, let title):
       McpToolReviewSheet(
         host: model.host, serverId: id, title: title, changes: McpLibrary.of(model.host).toolChanges[id])
-    case .skillFolder: SkillFolderSheet(model: model)
+    case .skillFolder: SkillFolderSheet(model: model, follow: follow)
+    case .importAll: MarketUnifiedImportSheet(model: model)
     case .bundle(let plan, let kept): BundleSheet(model: model, plan: plan, kept: kept)
     case .pluginInstall(let source, let title): PluginConsentSheet(model: model, source: source, title: title)
     case .pluginUpdate(let id): PluginUpdateSheet(model: model, pluginId: id)
     case .publishFolder: PublishFolderSheet(model: model)
     case .publishCheck(let path, let draftId): PublishCheckSheet(model: model, path: path, draftId: draftId)
+    case .publishFlow(let path, let draftId): MarketPublishFlowSheet(model: model, initialPath: path, draftId: draftId)
     case .editListing(let listing): EditListingSheet(model: model, listing: listing)
     case .files(let listing, let version): VersionFilesSheet(model: model, listing: listing, version: version)
     default: EmptyView()
@@ -43,13 +45,16 @@ struct MarketSheetView: View {
   private var short: some View {
     Group {
       switch sheet {
-      case .connect(let server, let kept): ConnectSheet(model: model, server: server, kept: kept)
-      case .install(let server): InstallServerSheet(model: model, server: server)
+      case .connect(let server, let kept):
+        MarketInstallFlowSheet(model: model, server: server, kept: kept, startImmediately: kept != nil)
+      case .install(let server):
+        MarketInstallFlowSheet(model: model, server: server, kept: nil)
       case .installSkill(let skill): InstallSkillSheet(model: model, skill: skill)
       case .serverAgents(let server): AgentsSheet(model: model, kind: .server(server))
       case .skillAgents(let skill): AgentsSheet(model: model, kind: .skill(skill))
       case .keys(let server): KeysSheet(model: model, server: server)
       case .addSkill: AddSkillSheet(model: model)
+      case .addFromGitHub: MarketGitHubAddSheet(model: model, follow: follow)
       case .addPlugin: AddPluginSheet(model: model, follow: follow)
       case .addWorkflow: AddWorkflowSheet(model: model)
       case .added(let added): AddedServerSheet(model: model, added: added)
@@ -227,6 +232,8 @@ private struct ConnectSheet: View {
         }
         SheetButton(title: flow == "device" ? Text("Get a new code") : Text("Try again")) { start() }
         cancel
+      case .ready?:
+        EmptyView()
       case nil:
         choose
       }

@@ -11,11 +11,42 @@
   /// computers with only one request; with `-KettuGallery overview`, on one computer with the
   /// Overview frames' six rows. None is in a Release build.
   enum HomeGallery {
-    static var isOn: Bool { ["home", "home-one", "overview"].contains(page) }
+    private static let modes: Set<String> = [
+      "home", "home-one", "home-ready", "overview", "inbox", "inbox-batch", "inbox-sheet", "inbox-destructive",
+    ]
+    static var isOn: Bool { page.map { modes.contains($0) } ?? false }
     private static var page: String? { UserDefaults.standard.string(forKey: "KettuGallery") }
     private static var overviewOnly: Bool { page == "overview" }
     /// Only the command waits, for the bar with one request.
     private static var oneOnly: Bool { page == "home-one" }
+    /// Zero waiting requests with ready sessions remaining, for the gray Overview badge fallback.
+    private static var readyOnly: Bool { page == "home-ready" }
+    /// Pre-enter Inbox selection with safe permissions checked.
+    static var startInBatch: Bool { page == "inbox-batch" }
+
+    @MainActor static func stage(_ app: AppModel) {
+      let target: String? =
+        switch page {
+        case "inbox-sheet": "gallery-macbook/g-command/t-command"
+        case "inbox-destructive": "gallery-macbook/g-destructive/t-destructive"
+        default: nil
+        }
+      switch page {
+      case "inbox", "inbox-batch", "inbox-sheet", "inbox-destructive":
+        app.open(.overview)
+        if let target {
+          Task { @MainActor in
+            for _ in 0..<120 {
+              if app.requests.items(in: app).contains(where: { $0.id == target }) { break }
+              try? await Task.sleep(for: .milliseconds(100))
+            }
+            app.requests.openSheet(on: target)
+          }
+        }
+      default:
+        break
+      }
+    }
 
     static func hosts() -> [HostModel] {
       let now = Date.now.timeIntervalSince1970 * 1000
@@ -26,12 +57,16 @@
         overviewOnly
         ? overviewSessions
         : macSessions + [botWork] + working(grid: "Paginate GET /notes", sync: "Benchmark the batch writer")
-      let macList = oneOnly ? macAll.filter { $0.entry == nil || $0.id == "g-command" } : macAll
-      let boxList = overviewOnly ? [] : oneOnly ? boxSessions.filter { $0.entry == nil } : boxSessions
+      let macList =
+        readyOnly
+        ? macAll.filter { $0.entry == nil }
+        : oneOnly ? macAll.filter { $0.entry == nil || $0.id == "g-command" } : macAll
+      let boxList =
+        overviewOnly ? [] : (oneOnly || readyOnly) ? boxSessions.filter { $0.entry == nil } : boxSessions
       mac["sessions.list"] = .array(macList.map { $0.summary(now) })
       box["sessions.list"] = .array(boxList.map { $0.summary(now) })
-      mac["tasks.list"] = oneOnly ? [] : .array([.object(taskSummary(now))])
-      let runWaits = !overviewOnly && !oneOnly
+      mac["tasks.list"] = (oneOnly || readyOnly) ? [] : .array([.object(taskSummary(now))])
+      let runWaits = !overviewOnly && !oneOnly && !readyOnly
       mac["routines.list"] = ["routines": runWaits ? [sweepRoutine(now)] : [], "problem": nil]
       box["routines.list"] = ["routines": [], "problem": nil]
       if runWaits { mac["sessions.requests#\(sweep.id)"] = sweep.requests(now) }
@@ -198,9 +233,31 @@
           entry: [
             "kind": "tool", "id": "t-command", "title": "Run pnpm test streak --watch=false", "toolKind": "execute",
             "status": "pending", "content": [], "locations": [],
-            "permission": ["requestId": "r-command", "options": permissionOptions], "permissionResult": nil,
+            "permission": ["requestId": "r-command", "options": permissionOptions, "risk": "safe"],
+            "permissionResult": nil,
             "rawInput": "pnpm test streak --watch=false",
             "description": "Reruns the streak tests with the midnight case.",
+          ],
+          outputs: [
+            "artifacts": [], "references": [],
+            "reply":
+              "I traced the midnight reset bug to a timezone offset check in `streak.ts` when crossing UTC midnight. I updated the day-boundary helper to compare calendar dates in the user's local zone and added a regression test covering the 23:59 to 00:01 rollover. Next I will run the streak test suite to verify the fix.",
+          ]),
+        Session(
+          id: "g-destructive", title: "Clean up merged worktrees", project: tracker, branch: "chore/worktree-cleanup",
+          minutes: 1, turn: 4,
+          entry: [
+            "kind": "tool", "id": "t-destructive", "title": "Run git worktree remove --force ../worktrees/fix-4303",
+            "toolKind": "execute", "status": "pending", "content": [], "locations": [],
+            "permission": ["requestId": "r-destructive", "options": permissionOptions, "risk": "destructive"],
+            "permissionResult": nil,
+            "rawInput": "git worktree remove --force ../worktrees/fix-4303",
+            "description": "Removes the merged worktree folder and frees 2.1 GB on disk.",
+          ],
+          outputs: [
+            "artifacts": [], "references": [],
+            "reply":
+              "The branch for `../worktrees/fix-4303` is already merged, and the directory still holds 2.1 GB of build caches.",
           ]),
         Session(
           id: "g-edit", title: "JSON flag for habits report", project: tracker, branch: "feat/report-json",
@@ -217,7 +274,12 @@
               ]
             ],
             "locations": [["path": .string("\(tracker)/src/report/format.ts"), "line": 41]],
-            "permission": ["requestId": "r-edit", "options": permissionOptions], "permissionResult": nil,
+            "permission": ["requestId": "r-edit", "options": permissionOptions, "risk": "safe"],
+            "permissionResult": nil,
+          ],
+          outputs: [
+            "artifacts": [], "references": [],
+            "reply": "I will add the `--json` branch to `format()` while keeping the existing table output intact.",
           ]),
         Session(
           id: "g-question", title: "Weekly habit grid view", agent: "codex", project: "/Users/me/Dev/habits-web",
@@ -472,7 +534,9 @@
           "avatar": ["kind": "preset", "preset": .string(preset), "palette": .string(palette)],
           "agentId": "claude-code", "model": "claude-opus-4-7", "effort": nil, "targets": [],
           "scope": ["level": "edit", "web": true],
-          "limits": ["maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null, "maxUnattendedRounds": .null],
+          "limits": [
+            "maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null, "maxUnattendedRounds": .null,
+          ],
           "paused": .bool(paused), "mainSessionId": nil, "createdAt": .double(now - age * 3_600_000),
           "updatedAt": .double(now - 60_000), "roleMarkdown": "", "status": .string(status), "unread": .bool(unread),
           "activeCount": .int(active), "needsYouCount": .int(needs), "pendingHostCount": .int(pending),

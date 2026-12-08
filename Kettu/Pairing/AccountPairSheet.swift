@@ -22,10 +22,17 @@ struct AccountPairSheet: View {
         .foregroundStyle(Palette.ink)
         .multilineTextAlignment(.center)
         .padding(.top, 12)
-      Text("\(Text(verbatim: host.info.system ?? host.platform)) · through the Kettu relay")
-        .font(Typography.scaled(14, relativeTo: .subheadline))
-        .foregroundStyle(Palette.ink3)
-        .padding(.top, 3)
+      if let origin = host.ownRelayOrigin {
+        Text("\(Text(verbatim: host.info.system ?? host.platform)) · through \(Text(verbatim: OwnRelay.name(origin)))")
+          .font(Typography.scaled(14, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink3)
+          .padding(.top, 3)
+      } else {
+        Text("\(Text(verbatim: host.info.system ?? host.platform)) · through the Kettu relay")
+          .font(Typography.scaled(14, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink3)
+          .padding(.top, 3)
+      }
 
       code.padding(.top, 18).padding(.horizontal, 20)
 
@@ -181,6 +188,8 @@ extension AccountHost {
 struct AccountPairingAlert {
   let name: String
   let failure: AccountPairingFailure
+  /// 若来源于自建中继，则携带该自建中继源地址以区分弹窗错误文案。
+  var ownRelayOrigin: String? = nil
 
   var title: Text {
     let model = UIDevice.current.model
@@ -203,7 +212,13 @@ struct AccountPairingAlert {
     case .updateHost: Text("Update Kettu on \(name) to pair with this \(model).")
     case .otherAccount: Text("Sign in with that account to use it.")
     case .wrongAccount, .hostOffline, .unreachable:
-      Text("Couldn't reach \(name) through the Kettu relay. Check that it is on and signed in, then try again.")
+      if let origin = ownRelayOrigin {
+        Text(
+          "Couldn't reach \(name) through \(OwnRelay.name(origin)). Check that it is on and connected to your relay, then try again."
+        )
+      } else {
+        Text("Couldn't reach \(name) through the Kettu relay. Check that it is on and signed in, then try again.")
+      }
     }
   }
 }

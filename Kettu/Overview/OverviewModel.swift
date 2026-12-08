@@ -103,9 +103,14 @@ struct OverviewRow: Identifiable {
     }
   }
 
-  /// What is for the user, ready to take or waiting for an answer: the Overview button's badge.
+  /// What is for the user, ready to take or waiting for an answer: legacy aggregate count.
   static func badge(_ hosts: [HostModel]) -> Int {
     hosts.reduce(0) { $0 + $1.cachedOverviewBadge }
+  }
+
+  /// Ready-to-deliver items across all hosts, used for the Overview badge fallback.
+  static func readyCount(_ hosts: [HostModel]) -> Int {
+    hosts.reduce(0) { $0 + $1.cachedReadyCount }
   }
 
   /// A key that changes whenever a row or what it shows does.
@@ -155,6 +160,12 @@ final class OverviewReads {
   func outputs(_ row: OverviewRow) -> SessionOutputs? {
     guard let summary = row.node.session else { return nil }
     return outputs["\(row.host.id)/\(summary.id)"]?.value
+  }
+
+  /// Cached last agent reply for a session when already read by Overview.
+  func reply(hostId: String, sessionId: String) -> String? {
+    let raw = outputs["\(hostId)/\(sessionId)"]?.value.reply?.trimmingCharacters(in: .whitespacesAndNewlines)
+    return raw?.isEmpty == false ? raw : nil
   }
 
   /// 并发拉取缺失或过期的会话输出并一次性合并写入，避免串行请求引发 N 次整页重建，同时限制缓存上限。
@@ -321,7 +332,7 @@ final class OverviewReads {
 /// How the Overview was last looked at on this iPhone.
 enum OverviewPrefs {
   static var layout: OverviewLayout {
-    get { UserDefaults.standard.string(forKey: "overview.view").flatMap(OverviewLayout.init) ?? .flow }
+    get { UserDefaults.standard.string(forKey: "overview.view").flatMap(OverviewLayout.init) ?? .inbox }
     set { UserDefaults.standard.set(newValue.rawValue, forKey: "overview.view") }
   }
 

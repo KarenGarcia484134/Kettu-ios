@@ -292,29 +292,38 @@ public struct HostRelay: Codable, Hashable, Sendable {
     }
   }
 
-  /// Whether this is solely an owner-hosted relay (no trusted Kettu relay URL under `main`).
-  public func isOwn(main: String) -> Bool {
-    if urls.isEmpty { return own != nil }
-    return !urls.contains { Relay.isTrusted($0, main: main) }
+  private static func isOfficialURL(_ url: String, main: String, officialOrigins: Set<String>) -> Bool {
+    if Relay.isTrusted(url, main: main) { return true }
+    let normalized = Relay.origin(of: url) ?? url
+    return officialOrigins.contains(normalized)
   }
 
-  /// Returns the owner's own relay endpoint from either `own` or legacy own-only `urls`.
-  public func ownEndpoint(main: String) -> OwnRelayEndpoint? {
-    if let own { return own }
-    if isOwn(main: main), let first = urls.first {
+  /// Whether this is solely an owner-hosted relay (no trusted or verified official Kettu relay URL).
+  public func isOwn(main: String, officialOrigins: Set<String> = []) -> Bool {
+    if urls.isEmpty { return own != nil }
+    return !urls.contains { Self.isOfficialURL($0, main: main, officialOrigins: officialOrigins) }
+  }
+
+  /// Returns the owner's own relay endpoint from either `own` or legacy own-only `urls`,
+  /// ignoring any endpoint whose origin is a known official Kettu relay.
+  public func ownEndpoint(main: String, officialOrigins: Set<String> = []) -> OwnRelayEndpoint? {
+    if let own {
+      return Self.isOfficialURL(own.url, main: main, officialOrigins: officialOrigins) ? nil : own
+    }
+    if isOwn(main: main, officialOrigins: officialOrigins), let first = urls.first {
       return OwnRelayEndpoint(url: first, pin: pin)
     }
     return nil
   }
 
-  /// Trusted Kettu relay origins advertised by the host.
-  public func officialURLs(main: String) -> [String] {
-    urls.filter { Relay.isTrusted($0, main: main) }
+  /// Trusted or verified official Kettu relay origins advertised by the host.
+  public func officialURLs(main: String, officialOrigins: Set<String> = []) -> [String] {
+    urls.filter { Self.isOfficialURL($0, main: main, officialOrigins: officialOrigins) }
   }
 
-  /// Whether this host advertises at least one trusted official Kettu relay under `main`.
-  public func usesOfficialRelay(main: String) -> Bool {
-    !officialURLs(main: main).isEmpty
+  /// Whether this host advertises at least one trusted or verified official Kettu relay.
+  public func usesOfficialRelay(main: String, officialOrigins: Set<String> = []) -> Bool {
+    !officialURLs(main: main, officialOrigins: officialOrigins).isEmpty
   }
 
   /// Whether `text` is a certificate pin: 32 bytes in base64url without padding.

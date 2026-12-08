@@ -191,8 +191,8 @@ for (const { locale, whatsNew } of notes) {
 if (groupBuilds.has(build.id)) {
   console.log(`${name} is already in ${args.group}`)
 } else {
-  await change(`Add ${name} to ${args.group}`, 'POST', `/v1/betaGroups/${group.id}/relationships/builds`, {
-    data: [{ type: 'builds', id: build.id }],
+  await change(`Add ${name} to ${args.group}`, 'POST', `/v1/builds/${build.id}/relationships/betaGroups`, {
+    data: [{ type: 'betaGroups', id: group.id }],
   })
 }
 

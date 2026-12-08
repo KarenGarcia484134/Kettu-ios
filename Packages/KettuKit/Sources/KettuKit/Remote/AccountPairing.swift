@@ -236,6 +236,17 @@ public struct AccountHost: Hashable, Sendable, Identifiable {
 
   public var id: String { relayId }
 
+  /// 是否仅来自自建中继（所有端点均不发送官方账号令牌）。
+  public var isOwnRelayOnly: Bool {
+    !relayEndpoints.isEmpty && relayEndpoints.allSatisfy { !$0.sendsToken }
+  }
+
+  /// 若该电脑完全通过自建中继发现，返回该自建中继源地址；否则返回 nil。
+  public var ownRelayOrigin: String? {
+    guard isOwnRelayOnly else { return nil }
+    return relayEndpoints.first?.origin
+  }
+
   public init(
     relayId: String, publicKey: Data, name: String, platform: String, relays: [String],
     relayEndpoints: [RelayEndpoint]? = nil, clientId: String? = nil
@@ -257,6 +268,28 @@ public enum AccountHosts: Hashable, Sendable {
   case signedOut
   /// No relay answered.
   case unavailable
+}
+
+/// 查询自建中继 `GET /v1/hosts` 的发现结果。
+public enum OwnRelayHosts: Hashable, Sendable {
+  /// 成功获取可发现电脑列表（已按传入公钥集合过滤已配对电脑）。
+  case listed([AccountHost])
+  /// 自建中继拒绝访问密钥（401/403），或链接未提供有效访问密钥。
+  case keyRefused
+  /// 自建中继不支持发现接口（404/501），通常需要升级 kettu-relay。
+  case unsupported
+  /// 自建中继不可达、链接非法、证书校验失败或响应无效。
+  case unreachable
+}
+
+/// 禁止 HTTP 自动跟随重定向的代理，防止访问密钥或账号令牌随 3xx 响应泄漏到第三方地址。
+private final class DiscoveryNoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest
+  ) async -> URLRequest? {
+    nil
+  }
 }
 
 extension Discovery {
@@ -345,6 +378,48 @@ extension Discovery {
     return .listed(order.compactMap { byId[$0] })
   }
 
+  /// 使用自建中继访问密钥请求 `GET /v1/hosts` 列出可发现电脑（免官方账号）。
+  /// 严格校验地址非 Kettu 官方域名且非明文公网 HTTP，禁止重定向并在存在指纹时强制 SPKI 锁定。
+  public static func ownRelayHosts(
+    link: OwnRelay.Link, paired: Set<Data>,
+    fetch: @escaping EndpointFetch = Discovery.fetchEndpoint
+  ) async -> OwnRelayHosts {
+    guard OwnRelay.problem(link.url) == nil else { return .unreachable }
+    guard let key = link.key, OwnRelay.isAccessKey(key) else { return .keyRefused }
+    if let pin = link.pin, (!link.url.hasPrefix("https:") || !HostRelay.isPin(pin)) {
+      return .unreachable
+    }
+    let endpoint = RelayEndpoint(origin: link.url, pin: link.pin, sendsToken: false)
+    guard let url = URL(string: link.url + hostsPath) else { return .unreachable }
+    let status: Int
+    let body: Data
+    do {
+      (status, body) = try await fetch(endpoint, url, key)
+    } catch {
+      return .unreachable
+    }
+    switch status {
+    case 401, 403:
+      return .keyRefused
+    case 404, 501:
+      return .unsupported
+    case 200:
+      guard let hosts = listed(body) else { return .unreachable }
+      var seenIds = Set<String>()
+      var result: [AccountHost] = []
+      for host in hosts where !paired.contains(host.publicKey) {
+        guard seenIds.insert(host.id).inserted else { continue }
+        result.append(
+          AccountHost(
+            relayId: host.id, publicKey: host.publicKey, name: host.name, platform: host.platform,
+            relays: [link.url], relayEndpoints: [endpoint], clientId: host.clientId))
+      }
+      return .listed(result)
+    default:
+      return .unreachable
+    }
+  }
+
   public static let fetchEndpoint: EndpointFetch = { endpoint, url, token in
     if let pin = endpoint.pin {
       let path = url.path.isEmpty ? hostsPath : url.path
@@ -362,7 +437,8 @@ extension Discovery {
   public static let fetch: @Sendable (URL, String) async throws -> (Int, Data) = { url, token in
     var request = URLRequest(url: url, timeoutInterval: 10)
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-    let (data, response) = try await URLSession.shared.data(for: request)
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    let (data, response) = try await URLSession.shared.data(for: request, delegate: DiscoveryNoRedirects())
     return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
   }
 }
@@ -418,6 +494,7 @@ public actor AccountPairing {
   private let client: ClientInfo
   private let deviceKey: @Sendable () throws -> NoiseKeyPair
   private let store: KnownHostStore?
+  private let mainRelay: String
   private let connect: Connect
   private let continuation: AsyncStream<Step>.Continuation
   private let stream: AsyncStream<Step>
@@ -433,7 +510,8 @@ public actor AccountPairing {
   /// - Parameter group: the computers this one is connected with under one code, its own among them.
   public init(
     host: AccountHost, group: PairGroup? = nil, device: PairingDevice, client: ClientInfo,
-    deviceKey: @escaping @Sendable () throws -> NoiseKeyPair, store: KnownHostStore?, connect: @escaping Connect
+    deviceKey: @escaping @Sendable () throws -> NoiseKeyPair, store: KnownHostStore?,
+    mainRelay: String = Relay.main, connect: @escaping Connect
   ) {
     self.host = host
     self.group = group
@@ -441,6 +519,7 @@ public actor AccountPairing {
     self.client = client
     self.deviceKey = deviceKey
     self.store = store
+    self.mainRelay = mainRelay
     self.connect = connect
     (stream, continuation) = AsyncStream.makeStream()
   }
@@ -454,8 +533,22 @@ public actor AccountPairing {
     timeout: Duration = .seconds(15)
   ) {
     let endpoints = host.relayEndpoints.isEmpty ? host.relays.map { RelayEndpoint(origin: $0) } : host.relayEndpoints
+    let ownOnly = !endpoints.isEmpty && endpoints.allSatisfy { !$0.sendsToken }
     let (relays, id) = (endpoints, host.relayId)
-    self.init(host: host, group: group, device: device, client: client, deviceKey: deviceKey, store: store) {
+    self.init(
+      host: host, group: group, device: device, client: client, deviceKey: deviceKey, store: store,
+      mainRelay: access.main
+    ) {
+      if ownOnly {
+        // 纯自建中继免账号拨号：不受官方中继开关限制，绝不读取或发送官方令牌，且拒绝码不映射为账号错误。
+        let result = try await Relay.dial(
+          relays: relays, id: id, token: nil, timeout: timeout, stagger: access.stagger, open: access.open)
+        switch result {
+        case .joined(let socket, let origin): return (RelayTransport(socket), origin)
+        case .offline: throw Unreached(.hostOffline)
+        case .forbidden, .unauthorized, .refused, .unreachable: throw Unreached(.unreachable)
+        }
+      }
       guard access.allowed() else { throw Unreached(.unreachable) }
       guard let token = await access.token(nil) else { throw Unreached(.signedOut) }
       let dial = { (token: String) in
@@ -463,13 +556,14 @@ public actor AccountPairing {
           relays: relays, id: id, token: token, timeout: timeout, stagger: access.stagger, open: access.open)
       }
       var result = try await dial(token)
-      if case .forbidden = result, let fresh = await access.token(token), fresh != token {
+      if result.isOfficialAuthRefusal, let fresh = await access.token(token), fresh != token {
         result = try await dial(fresh)
       }
       switch result {
       case .joined(let socket, let origin): return (RelayTransport(socket), origin)
       case .offline: throw Unreached(.hostOffline)
       case .forbidden: throw Unreached(.wrongAccount)
+      case .unauthorized: throw Unreached(.signedOut)
       case .refused, .unreachable: throw Unreached(.unreachable)
       }
     }
@@ -590,8 +684,17 @@ public actor AccountPairing {
 
   private func added(_ welcome: Welcome, via origin: String) {
     guard !done else { return }
-    let fallbackUrls = host.relayEndpoints.filter { $0.pin == nil }.map(\.origin)
-    let fallbackRelay = HostRelay(id: host.relayId, urls: fallbackUrls.isEmpty ? [Relay.main] : fallbackUrls)
+    let fallbackRelay: HostRelay
+    if let own = host.relayEndpoints.first(where: { !$0.sendsToken && $0.origin == origin })
+      ?? (host.isOwnRelayOnly ? host.relayEndpoints.first : nil)
+    {
+      // 自建中继兜底：仅保留自建端点与证书指纹，绝不写入官方 mainRelay。
+      fallbackRelay = HostRelay(
+        id: host.relayId, urls: [], pin: nil, own: OwnRelayEndpoint(url: own.origin, pin: own.pin))
+    } else {
+      let fallbackUrls = host.relayEndpoints.filter { $0.sendsToken && $0.pin == nil }.map(\.origin)
+      fallbackRelay = HostRelay(id: host.relayId, urls: fallbackUrls.isEmpty ? [mainRelay] : fallbackUrls)
+    }
     var known = KnownHost(
       name: welcome.name, publicKey: host.publicKey, addresses: welcome.addresses, platform: welcome.platform,
       version: welcome.hostVersion, deviceName: welcome.deviceName,

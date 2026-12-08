@@ -140,18 +140,18 @@ final class AsideConnection: Sendable {
 
   private struct State {
     var channel: NoiseChannel
+    var reach: HostReach
     var standing = false
     var done = false
     var heardAt = ContinuousClock.now
     var pingedAt: ContinuousClock.Instant?
-    /// 切网后一次性短计时验证窗口（2 秒静默发 ping + 3 秒无回放下），收到任何响应后清除。
+    /// One-shot short-timeout verification window after a network change; cleared on any reply.
     var quickQuiet: Duration?
     var quickAnswer: Duration?
     var keepaliveTask: Task<Void, Never>?
   }
 
   let transport: HandoffTransport
-  let reach: HostReach
   private let normalQuiet: Duration
   private let normalAnswer: Duration
   private let state: Mutex<State>
@@ -164,13 +164,20 @@ final class AsideConnection: Sendable {
     events: @escaping @Sendable (AsideConnection, Event) -> Void
   ) {
     self.transport = transport
-    self.reach = reach
     self.normalQuiet = quiet
     self.normalAnswer = answer
-    self.state = Mutex(State(channel: channel))
+    self.state = Mutex(State(channel: channel, reach: reach))
     self.events = events
     Task { await read() }
     scheduleKeepAlive(at: ContinuousClock.now + quiet)
+  }
+
+  /// Current route metadata for this connection, updated under lock when region lists refresh.
+  var reach: HostReach { state.withLock { $0.reach } }
+
+  /// Updates the route metadata for this connection atomically under the state lock.
+  func updateReach(_ next: HostReach) {
+    state.withLock { $0.reach = next }
   }
 
   /// Open, and the host's standby for the session.

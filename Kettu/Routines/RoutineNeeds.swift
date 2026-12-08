@@ -23,15 +23,33 @@ enum RoutineNeeds {
     }
   }
 
-  /// The card's items, the newest wait first; each head opens its run's session.
+  /// The card's items, the newest wait first; expands one row per waiting request.
   static func items(_ waiting: [Waiting], asks: PendingAsks, open: @escaping (RoutineRunRef) -> Void) -> [NeedItem] {
-    waiting.map { item in
+    var out: [NeedItem] = []
+    for item in waiting {
       let ref = RoutineRunRef(host: item.host, routine: item.routine, run: item.run, sessionId: item.sessionId)
       let need = RoutineNeed(routine: item.routine, run: item.run, sessionId: item.sessionId) { open(ref) }
-      let at = asks.askedAt(item.host, item.sessionId) ?? item.since ?? item.run.startedAt ?? 0
-      return NeedItem(host: item.host, node: nil, kind: .run(need), parentTitle: nil, askedAt: at)
+      let fallback = item.since ?? item.run.startedAt ?? 0
+      let openAsks = asks.asks(for: item.host, item.sessionId)
+      let openSuggestions = asks.suggestions(for: item.host, item.sessionId)
+      if !openAsks.isEmpty || !openSuggestions.isEmpty {
+        for ask in openAsks {
+          let at = asks.askedAt(item.host, item.sessionId, entryId: ask.id) ?? fallback
+          out.append(
+            NeedItem(host: item.host, node: nil, kind: .run(need), parentTitle: nil, askedAt: at, entryId: ask.id))
+        }
+        for suggestion in openSuggestions {
+          out.append(
+            NeedItem(
+              host: item.host, node: nil, kind: .run(need), parentTitle: nil, askedAt: suggestion.createdAt,
+              suggestionId: suggestion.id))
+        }
+      } else if !asks.answeredHere(item.host, item.sessionId) {
+        let at = asks.askedAt(item.host, item.sessionId) ?? fallback
+        out.append(NeedItem(host: item.host, node: nil, kind: .run(need), parentTitle: nil, askedAt: at))
+      }
     }
-    .sorted { $0.askedAt > $1.askedAt }
+    return out.sorted { a, b in a.askedAt != b.askedAt ? a.askedAt > b.askedAt : a.id < b.id }
   }
 
   /// The sessions whose requests are read, again whenever a run starts waiting anew.

@@ -131,6 +131,8 @@ struct HomeProjectsSectionBar: View {
   let several: Bool
   let grouped: Bool
   let editing: Bool
+  /// 当前首页 Bots 区块展示开关状态（结合显式偏好与当前是否有 Bot 解析）。
+  let showBots: Bool
   let hiddenEmptyCount: Int
   let allCollapsed: Bool
   let canToggleCollapseAll: Bool
@@ -169,6 +171,7 @@ struct HomeProjectsSectionBar: View {
         several: several,
         grouped: grouped,
         editing: editing,
+        showBots: showBots,
         allCollapsed: allCollapsed,
         canToggleCollapseAll: canToggleCollapseAll,
         hosts: hosts,
@@ -205,6 +208,8 @@ struct HomeProjectsDisplayMenu: View {
   let several: Bool
   let grouped: Bool
   let editing: Bool
+  /// 当前首页 Bots 区块展示开关状态（结合显式偏好与当前是否有 Bot 解析）。
+  let showBots: Bool
   let allCollapsed: Bool
   let canToggleCollapseAll: Bool
   let hosts: [HostModel]
@@ -280,6 +285,16 @@ struct HomeProjectsDisplayMenu: View {
           }
           // App 根节点全局应用了 `.toggleStyle(.soft)`（自定义行内开关）；
           // 系统 Menu 内必须恢复 `.automatic`，否则 SoftToggleStyle 的 HStack 会被拆成两个禁用行与空白勾。
+          .toggleStyle(.automatic)
+
+          Toggle(
+            isOn: Binding(
+              get: { showBots },
+              set: { next in withAnimation(.snappy) { app.homeShowBots = next } }
+            )
+          ) {
+            Label("Show Bots", image: .bot)
+          }
           .toggleStyle(.automatic)
 
           if app.homeProjectStyle == .tree {
@@ -572,10 +587,9 @@ extension HostModel {
     if state != .connected && isRestartingForUpdate { return String(localized: "Updating…") }
     switch signal {
     case .online:
-      let main = app?.account.services.relay ?? CloudServices.current.relay
       switch reach {
       case .direct?: return String(localized: "Same network")
-      case .relay(let origin, let region)? where RelayUse.isOwnReach(origin: origin, region: region, main: main):
+      case .relay(_, _, _, true)?:
         return String(localized: "Your relay")
       case .relay?: return String(localized: "Relay")
       default: return HostSignal.online.name

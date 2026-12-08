@@ -27,13 +27,15 @@ extension HostModel {
     if state != .connected && isRestartingForUpdate { return String(localized: "Restarting to install update…") }
     switch signal {
     case .online:
-      let main = app?.account.services.relay ?? CloudServices.current.relay
       switch reach {
       case .direct?: return String(localized: "Same network")
-      case .relay(let origin, let region)? where RelayUse.isOwnReach(origin: origin, region: region, main: main):
+      case .relay(_, _, _, true)?:
         return String(localized: "Your relay")
-      case .relay(let origin, _)?:
-        return String(localized: "Kettu relay · \(officialRelayRegionName(for: origin))")
+      case .relay(let origin, let region, let regionNames, false)?:
+        if let label = officialRelayRegionLabel(for: origin, region: region, regionNames: regionNames) {
+          return String(localized: "Kettu relay · \(label)")
+        }
+        return String(localized: "Kettu relay")
       default: return HostSignal.online.name
       }
     case .connecting: return String(localized: "Connecting…")

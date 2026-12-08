@@ -21,8 +21,13 @@ struct PermissionCard: View {
             "\(Text(verbatim: model.agentName).fontWeight(.semibold)) wants to \(Text(tool.wantsWhat).fontWeight(.semibold))"
           )
         ) {
-          if risky {
+          switch risk {
+          case .destructive:
+            Pill("Destructive", tone: .bad)
+          case .risky:
             Text("Risky").font(.caption.weight(.semibold)).foregroundStyle(Palette.dangerStrong)
+          case .safe:
+            EmptyView()
           }
         }
         if let diff = firstDiff {
@@ -119,29 +124,28 @@ struct PermissionCard: View {
     return nil
   }
 
-  /// A command that removes or overwrites things is flagged as risky, as the drafts do.
-  private var risky: Bool {
-    guard tool.toolKind == .execute || tool.toolKind == .delete else { return false }
-    if tool.toolKind == .delete { return true }
-    let command = (tool.rawInput ?? "").lowercased()
-    return ["rm -rf", "rm -r ", "git push --force", "git push -f", "git reset --hard", "sudo ", "mkfs", "dd if="]
-      .contains { command.contains($0) }
-  }
+  private var risk: PermissionRisk { tool.effectivePermissionRisk }
 
   /// The agent's options as the three answers; options of other kinds each get their own.
+  /// Destructive permissions drop Always allow and style Allow once as an outlined danger action.
   private var answers: [AnswerButtons.Answer] {
+    let destructive = risk == .destructive
     let options = tool.permission?.options ?? []
     let deny = options.first { !$0.kind.allows }
     let once = options.first { $0.kind == .allowOnce }
-    let always = options.first { $0.kind == .allowAlways }
+    let always = destructive ? nil : options.first { $0.kind == .allowAlways }
     var answers: [AnswerButtons.Answer] = []
     if let deny { answers.append(.init(id: deny.id, title: String(localized: "Deny"), look: .deny)) }
     let shown = Set([deny?.id, once?.id, always?.id].compactMap(\.self))
     for option in options where !shown.contains(option.id) {
+      if destructive && option.kind == .allowAlways { continue }
       answers.append(.init(id: option.id, title: option.name, look: option.kind.allows ? .always : .deny))
     }
     if let always { answers.append(.init(id: always.id, title: String(localized: "Always allow"), look: .always)) }
-    if let once { answers.append(.init(id: once.id, title: String(localized: "Allow once"), look: .allow)) }
+    if let once {
+      answers.append(
+        .init(id: once.id, title: String(localized: "Allow once"), look: destructive ? .destructiveAllow : .allow))
+    }
     return answers
   }
 

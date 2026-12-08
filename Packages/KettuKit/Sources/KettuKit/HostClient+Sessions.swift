@@ -61,6 +61,8 @@ public struct OpenRequests: Decodable, Sendable {
   public var askedAt: [String: Double]?
   /// The workflow suggestions that wait for Start or Do it here; nil from older hosts.
   public var suggestions: [WorkflowSuggestion]?
+  /// The session's last agent message when reported by the host; nil from older hosts.
+  public var lastAgentMessage: String?
 }
 
 /// What ending a session's agent stops: its turn, what waits for the user's answer and what it

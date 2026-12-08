@@ -56,26 +56,28 @@ enum BundleStep {
 /// directory paged by kind, installing and updating what it lists, the bundles of MCP servers,
 /// and what the account published.
 extension MarketplaceModel {
-  /// 根据当前 Discover 筛选胶囊、搜索词、分类、发布者与排序组装云端目录请求作用域。
-  func communityScope() -> CommunityScope {
-    let text = query.trimmingCharacters(in: .whitespaces)
+  /// Builds the cloud directory query scope from the active Discover filter and search text.
+  func communityScope(kind: String? = nil, query overrideQuery: String? = nil, publisher: String? = nil)
+    -> CommunityScope
+  {
+    let text = (overrideQuery ?? query).trimmingCharacters(in: .whitespaces)
     return CommunityScope(
-      kind: discoverFilter.communityKind,
+      kind: kind ?? discoverFilter.communityKind,
       query: text.isEmpty ? nil : String(text.prefix(100)),
-      category: discoverCategory,
-      publisher: discoverPublisher,
-      sort: discoverSort)
+      category: nil,
+      publisher: publisher,
+      sort: .popular)
   }
 
-  /// 兼容旧签名的目录作用域构造方法。
+  /// Compatibility scope builder for legacy tab callers.
   func communityScope(_ tab: MarketTab) -> CommunityScope {
     let text = query.trimmingCharacters(in: .whitespaces)
     return CommunityScope(
       kind: tab.communityKind,
       query: text.isEmpty ? nil : String(text.prefix(100)),
-      category: discoverCategory,
-      publisher: discoverPublisher,
-      sort: discoverSort)
+      category: nil,
+      publisher: nil,
+      sort: .popular)
   }
 
   /// Reads the first page of a scope once.
@@ -207,8 +209,11 @@ extension MarketplaceModel {
 
   /// The host downloads and checks the listing's skill, then Kettu keeps it for `agents`.
   @discardableResult
-  func installCommunitySkill(_ listingId: String, agents: MarketAgents) async -> Bool {
-    let done = await installSkill(.kettu(id: listingId), agents: agents, key: "skill:\(CommunityIds.kept(listingId))")
+  func installCommunitySkill(
+    _ listingId: String, agents: MarketAgents, onChange: (@MainActor () -> Void)? = nil
+  ) async -> Bool {
+    let done = await installSkill(
+      .kettu(id: listingId), agents: agents, key: "skill:\(CommunityIds.kept(listingId))", onChange: onChange)
     if done { await loadCommunityInstalled(refresh: true) }
     return done
   }

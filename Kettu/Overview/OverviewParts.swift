@@ -39,29 +39,43 @@ enum OverviewAgo {
   }
 }
 
-/// A state's heading with its dot and how many rows it holds, in the section labels' type.
-struct OverviewStateHeader: View {
+/// A state's heading with its dot and how many rows it holds, in the section labels' type, with an
+/// optional trailing action such as Inbox's "Select all safe permissions".
+struct OverviewStateHeader<Trail: View>: View {
   let state: OverviewState
   let count: Int
   /// Less for the first heading of a page that opens on it, and in Timeline.
   var top: CGFloat = 22
   var bottom: CGFloat = 4
   var inset: CGFloat = 24
+  @ViewBuilder var trail: Trail
 
   var body: some View {
-    HStack(spacing: 7) {
-      Circle().fill(state.color).frame(width: 7, height: 7)
-      Text("\(Text(state.title))  \(Text(count, format: .number).foregroundStyle(Palette.faint).fontWeight(.regular))")
+    HStack(spacing: 8) {
+      HStack(spacing: 7) {
+        Circle().fill(state.color).frame(width: 7, height: 7)
+        Text(
+          "\(Text(state.title))  \(Text(count, format: .number).foregroundStyle(Palette.faint).fontWeight(.regular))"
+        )
         // The kit's line height, 1.38.
         .padding(.vertical, 1.25)
+      }
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isHeader)
+      Spacer(minLength: 0)
+      trail
     }
     .font(Typography.section)
     .foregroundStyle(Palette.ink3)
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(.isHeader)
     .padding(.horizontal, inset)
     .padding(.top, top)
     .padding(.bottom, bottom)
+  }
+}
+
+extension OverviewStateHeader where Trail == EmptyView {
+  init(state: OverviewState, count: Int, top: CGFloat = 22, bottom: CGFloat = 4, inset: CGFloat = 24) {
+    self.init(state: state, count: count, top: top, bottom: bottom, inset: inset) { EmptyView() }
   }
 }
 

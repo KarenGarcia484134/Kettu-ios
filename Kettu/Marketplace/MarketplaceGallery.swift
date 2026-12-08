@@ -237,6 +237,7 @@
         {"id":"anthropics/skills/pdf","name":"pdf","description":"Reads, fills and makes PDF files.","source":"catalog","origin":"anthropics/skills","version":"4f2c9e1","agents":"all","on":true},
         {"id":"kettu:commitc5gh","name":"commit-coach","description":"Writes commit messages the way the project does.","source":"kettu","origin":"@noor","version":"1.2.0","agents":"all","on":true}]},
       "market.keys":{},
+      "market.skillFiles":{"name":"pdf","description":"Reads, fills and makes PDF files.","skillMd":"# PDF\n\nUse this skill when reading, splitting, merging or filling PDF forms.\n\n## Rules\n- Extract text with layout preserved before summarizing.\n- Keep form fields editable after filling.\n- Report page counts and any password-protected pages.","files":[{"path":"SKILL.md","size":1420},{"path":"scripts/fill_form.py","size":3240},{"path":"references/acroform.md","size":1980}],"truncated":false},
       "market.connections":{"io.github.github/github-mcp-server":{"state":"connected","account":"sam"},"com.figma.mcp/mcp":{"state":"needs-reconnect","reason":"The sign-in expired"}},
       "market.catalog":{"fetchedAt":1795361400000,"error":null,"sections":[
         {"id":"featured","items":[

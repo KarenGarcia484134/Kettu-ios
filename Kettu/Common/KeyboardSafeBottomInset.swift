@@ -138,6 +138,20 @@ final class KeyboardInsetObserver {
     }
   }
 
+  /// 主动收起当前窗口内活跃的可编辑输入焦点（不误伤正文只读选区），用于滚动拖拽开始时兜底收起键盘。
+  func dismissKeyboard() {
+    guard let window = anchorView?.window else { return }
+    let hasTrackedKeyboard =
+      state.isKeyboardVisible
+      || state.bottomInset > KeyboardInsetState.epsilon
+      || publishedVisible
+      || publishedInset > 0
+    guard UIResponder.dismissActiveTextInput(in: window, fallbackWindowEndEditing: hasTrackedKeyboard) else {
+      return
+    }
+    scheduleReconcile(delayMilliseconds: 320)
+  }
+
   /// 供滚动空闲回调调用的轻量对账：既有未归零垫高时防残余空白，也在输入框已聚焦但垫高卡在 0 时补救。
   func reconcileIfNeeded() {
     let hasInset = state.bottomInset > 0 || state.isKeyboardVisible || publishedInset > 0 || publishedVisible
@@ -1000,13 +1014,20 @@ private enum FirstResponderProbe {
 }
 
 private extension UIResponder {
+  /// 判断指定响应者是否归属于当前 `window`（非视图/控制器响应者视为可继续校验）。
+  private static func belongsToWindow(_ responder: UIResponder, window: UIWindow) -> Bool {
+    if let view = responder as? UIView {
+      return view.window === window
+    }
+    if let controller = responder as? UIViewController {
+      return controller.viewIfLoaded?.window === window
+    }
+    return true
+  }
+
   /// 判断指定响应者是否为当前 `window` 内可编辑的文本输入控件（排除只读可选中 `UITextView`）。
   private static func isEditableTextInput(_ responder: UIResponder, in window: UIWindow) -> Bool {
-    if let view = responder as? UIView {
-      guard view.window === window else { return false }
-    } else if let controller = responder as? UIViewController {
-      guard controller.viewIfLoaded?.window === window else { return false }
-    }
+    guard belongsToWindow(responder, window: window) else { return false }
 
     // Read-only selectable UITextView overlays (such as reply text selection) become first
     // responder for the edit menu without showing a keyboard.
@@ -1057,6 +1078,39 @@ private extension UIResponder {
       return nil
     }
     return fallback
+  }
+
+  /// 若当前窗口内存在可编辑文本输入第一响应者，则立即释放其焦点并返回 `true`（不误伤只读选区）。
+  /// 仅当响应者链未命中当前窗口且已观测到停靠键盘时，才回退遍历视图树或调用 `window.endEditing(false)`，
+  /// 兼顾第三方输入法临时借走 `keyWindow` 与无键盘日常滚动的零遍历开销。
+  @discardableResult
+  static func dismissActiveTextInput(in window: UIWindow, fallbackWindowEndEditing: Bool) -> Bool {
+    FirstResponderProbe.current = nil
+    UIApplication.shared.sendAction(
+      #selector(UIResponder.kettu_reportFirstResponder(_:)),
+      to: nil,
+      from: nil,
+      for: nil
+    )
+    let probed = FirstResponderProbe.current
+    FirstResponderProbe.current = nil
+    if let probed, belongsToWindow(probed, window: window) {
+      guard isEditableTextInput(probed, in: window) else { return false }
+      if !probed.resignFirstResponder() {
+        window.endEditing(false)
+      }
+      return true
+    }
+    guard fallbackWindowEndEditing else { return false }
+    if let fallback = findFirstResponderView(in: window) {
+      guard isEditableTextInput(fallback, in: window) else { return false }
+      if !fallback.resignFirstResponder() {
+        window.endEditing(false)
+      }
+      return true
+    }
+    window.endEditing(false)
+    return true
   }
 
   /// Returns true when the current first responder inside `window` is an editable text input that

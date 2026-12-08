@@ -6,6 +6,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
   /// 权限审批通知分类：允许一次 + 打开 + 拒绝，或仅允许一次 + 打开。
   public static let permissionCategory = "permission"
   public static let allowOnlyCategory = "permission.allow"
+  /// Destructive permission notification category: Open and Deny only, never Allow.
+  public static let denyOnlyCategory = "permission.deny"
   /// 单选提问快捷分类（2 项或 3 项，结合正文编号项长按直选）。
   public static let question2Category = "question.2"
   public static let question3Category = "question.3"
@@ -104,10 +106,15 @@ public struct PushNotice: Codable, Hashable, Sendable {
     case .withdraw, .waiting, .running, .limit, .feedback, .activity: return nil
     }
 
+    let isDestructive = content.facts.risk == .destructive
+    let allowId = isDestructive ? nil : actions?.allow.optionId
+    let denyId = actions?.deny?.optionId ?? content.facts.denyOnly?.optionId
+    if isDestructive { quickOptionIds = nil }
+
     self.init(
       host: content.host, hostName: content.hostName, tag: content.tag, kind: kind, sessionId: content.sessionId,
-      agentId: agentId, requestId: requestId, deviceId: deviceId, allow: actions?.allow.optionId,
-      deny: actions?.deny?.optionId, quickOptionIds: quickOptionIds)
+      agentId: agentId, requestId: requestId, deviceId: deviceId, allow: allowId,
+      deny: denyId, quickOptionIds: quickOptionIds)
   }
 
   /// The category whose actions answer or manage the notification, nil when none apply.
@@ -118,8 +125,11 @@ public struct PushNotice: Codable, Hashable, Sendable {
         if ids.count == 2 { return Self.question2Category }
         if ids.count == 3 { return Self.question3Category }
       }
-      guard requestId != nil, sessionId != nil, allow != nil else { return nil }
-      return deny == nil ? Self.allowOnlyCategory : Self.permissionCategory
+      guard requestId != nil, sessionId != nil else { return nil }
+      if allow != nil {
+        return deny == nil ? Self.allowOnlyCategory : Self.permissionCategory
+      }
+      return deny != nil ? Self.denyOnlyCategory : nil
     case .turnEnded, .error, .routineEnded:
       return sessionId != nil ? Self.sessionCategory : nil
     case .planLimit:

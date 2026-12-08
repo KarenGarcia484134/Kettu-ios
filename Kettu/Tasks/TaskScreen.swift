@@ -205,7 +205,7 @@ struct TaskScreen: View {
           }
         }
       } else {
-        TaskTimeline(view: view, model: model, actions: actions)
+        TaskTimeline(view: view, model: model, actions: actions, keyboard: keyboard)
           .safeAreaInset(edge: .bottom, spacing: 0) {
             KeyboardSafeBottomBar(observer: keyboard) {
               Group {

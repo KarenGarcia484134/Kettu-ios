@@ -17,6 +17,8 @@ struct RequestCard: View {
   var connected = true
   /// Why the last answer given here failed.
   var failure: String?
+  /// The session's last agent message shown above a permission in the request sheet.
+  var lastAgentMessage: String?
   /// Every answer the session's dock gives, laid out as the dock does: the main one across and the
   /// others under it, as on the request bar's sheet.
   var full = false
@@ -63,7 +65,11 @@ struct RequestCard: View {
         }
       default:
         VStack(alignment: .leading, spacing: 0) {
-          RequestLead(icon: request.icon, text: lead)
+          if case .permission = request, let lastMessage = trimmedLastMessage {
+            LastAgentMessageBlock(text: lastMessage)
+              .padding(.bottom, 10)
+          }
+          RequestLead(icon: request.icon, text: lead, destructive: isDestructivePermission)
           content
           answers.padding(.top, 12)
         }
@@ -71,6 +77,16 @@ struct RequestCard: View {
     }
     .disabled(!connected)
     .sensoryFeedback(.success, trigger: answered)
+  }
+
+  private var isDestructivePermission: Bool {
+    if case .permission(let tool) = request { return tool.effectivePermissionRisk == .destructive }
+    return false
+  }
+
+  private var trimmedLastMessage: String? {
+    guard let raw = lastAgentMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+    return raw
   }
 
   /// "Wants to run a command", what is asked after the agent's own words.
@@ -393,7 +409,8 @@ struct RequestCard: View {
   }
 
   private func answer(_ item: RequestAnswer, kind: KettuButtonStyle.Kind) -> some View {
-    let resolvedKind: KettuButtonStyle.Kind = item.destructive ? .danger : kind
+    let resolvedKind: KettuButtonStyle.Kind =
+      item.outlineDanger ? .destructiveOutline : item.destructive ? .danger : kind
     return Button {
       answered += 1
       item.action()
@@ -405,7 +422,10 @@ struct RequestCard: View {
       }
     }
     .buttonStyle(full ? .dock(resolvedKind) : .card(resolvedKind))
-    .tint(resolvedKind == .primary ? Palette.primaryInk : resolvedKind == .danger ? Palette.danger : Palette.ink)
+    .tint(
+      resolvedKind == .primary
+        ? Palette.primaryInk
+        : (resolvedKind == .danger || resolvedKind == .destructiveOutline) ? Palette.danger : Palette.ink)
   }
 }
 
@@ -414,17 +434,112 @@ struct RequestCard: View {
 struct RequestLead: View {
   let icon: ImageResource
   let text: Text
+  var destructive = false
 
   var body: some View {
     HStack(spacing: 6) {
       Image(icon: icon).font(Typography.icon(15)).foregroundStyle(Palette.attDot)
       text.foregroundStyle(Palette.ink2).lineLimit(1).truncationMode(.tail)
+      if destructive {
+        Spacer(minLength: 4)
+        Pill("Destructive", tone: .bad)
+      }
     }
     .font(Typography.scaled(14.5, relativeTo: .subheadline))
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(.horizontal, 2)
     .padding(.top, 1)
     .padding(.bottom, 8)
+  }
+}
+
+/// Tinted context block shown above a permission in the request sheet with the session's last
+/// agent message: three lines with a bottom fade, tap to expand.
+struct LastAgentMessageBlock: View {
+  let text: String
+  @State private var expanded = false
+  @State private var clampedHeight: CGFloat = 0
+  @State private var fullHeight: CGFloat = 0
+
+  private var isTruncated: Bool { fullHeight > clampedHeight + 1 }
+
+  private var formatted: AttributedString {
+    let cleaned =
+      text
+      .split(separator: "\n", omittingEmptySubsequences: false)
+      .map { line in line.replacing(/^[#>\s]+(?=\S)/, with: "") }
+      .joined(separator: "\n")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+    return (try? AttributedString(markdown: cleaned, options: options)) ?? AttributedString(cleaned)
+  }
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    Button {
+      guard isTruncated || expanded else { return }
+      withAnimation(.snappy(duration: 0.22)) { expanded.toggle() }
+    } label: {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("It just said")
+          .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
+          .foregroundStyle(Palette.ink3)
+        if expanded {
+          ScrollView {
+            bodyText
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .scrollBounceBehavior(.basedOnSize)
+          .frame(maxHeight: 200)
+          .fixedSize(horizontal: false, vertical: true)
+        } else {
+          bodyText
+            .lineLimit(3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) {
+              $0.size.height
+            } action: {
+              clampedHeight = $0
+            }
+            .background {
+              bodyText
+                .fixedSize(horizontal: false, vertical: true)
+                .hidden()
+                .onGeometryChange(for: CGFloat.self) {
+                  $0.size.height
+                } action: {
+                  fullHeight = $0
+                }
+            }
+            .overlay(alignment: .bottom) {
+              if isTruncated {
+                LinearGradient(
+                  colors: [Palette.subtle.opacity(0), Palette.subtle], startPoint: .top, endPoint: .bottom
+                )
+                .frame(height: 22)
+                .allowsHitTesting(false)
+              }
+            }
+        }
+      }
+      .padding(.horizontal, 11)
+      .padding(.vertical, 9)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Palette.subtle, in: shape)
+      .overlay(shape.strokeBorder(Palette.lineSubtle, lineWidth: 0.5))
+      .contentShape(shape)
+    }
+    .buttonStyle(.plain)
+    .accessibilityValue(
+      isTruncated || expanded ? (expanded ? Text("Expanded") : Text("Collapsed")) : Text(verbatim: ""))
+  }
+
+  private var bodyText: some View {
+    Text(formatted)
+      .font(Typography.scaled(13.5, relativeTo: .footnote))
+      .foregroundStyle(Palette.ink2)
+      .lineSpacing(2)
+      .multilineTextAlignment(.leading)
   }
 }
 

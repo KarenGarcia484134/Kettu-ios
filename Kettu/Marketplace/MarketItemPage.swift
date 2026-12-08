@@ -1,15 +1,17 @@
 import KettuKit
 import SwiftUI
 
-/// An item's page: the head card with its tile, name, publisher, line and facts; which agents get
-/// it once it is here; what it runs and needs; the values it asks for; where it comes from; more
-/// like it; and at the foot the one action, or Installed with its switch and the rest in a menu.
+/// Unified item page for catalog MCP servers and skills: 72pt hero with full-width Install CTA,
+/// three-column facts strip, `Before you install` transparency card, type-specific sections,
+/// publisher links and related items.
 struct MarketItemPage: View {
   let model: MarketplaceModel
   let item: MarketItem
   @State private var sheet: MarketSheet?
-  @State private var values: [String: String] = [:]
   @State private var confirming = false
+  @State private var skillFiles: SkillFilesResult?
+  @State private var insight: McpServerInsight?
+  @State private var openServerManage = false
 
   private var host: HostModel { model.host }
 
@@ -67,23 +69,24 @@ struct MarketItemPage: View {
       }
     }
     .deskForm()
-    .contentMargins(.top, -16, for: .scrollContent)
+    .contentMargins(.top, -10, for: .scrollContent)
     .navigationTitle(Text(verbatim: ""))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      if let link = shareLink {
-        ToolbarItem(placement: .topBarTrailing) {
-          ShareLink(item: link) { Image(icon: .share) }
-            .accessibilityLabel("Share")
-        }
+      ToolbarItem(placement: .topBarTrailing) {
+        moreMenu
       }
     }
-    .safeAreaInset(edge: .bottom, spacing: 0) { bar }
+    .navigationDestination(isPresented: $openServerManage) {
+      if let kept = keptServer {
+        McpServerPage(model: model, serverId: kept.id)
+      }
+    }
     .sheet(item: $sheet) { MarketSheetView(model: model, sheet: $0) }
     .overlay(alignment: .bottom) {
       if let toast = model.toast, sheet == nil {
         MarketToastView(toast: toast) { model.toast = nil }
-          .padding(.bottom, 80)
+          .padding(.bottom, 10)
           .transition(.move(edge: .bottom).combined(with: .opacity))
           .id(toast.id)
       }
@@ -96,31 +99,93 @@ struct MarketItemPage: View {
     }
     .task {
       if let url = model.siteURL(catalogServer.map(MarketItem.server) ?? item) { await SiteIcons.shared.load([url]) }
-    }
-  }
-
-  // MARK: Head
-
-  private func head(kind: MarketKind, by: [Text], facts: [MarketFactGrid.Fact]) -> some View {
-    Section {
-      MarketHeadCard(art: art, title: item.title, kind: kind, line: description) {
-        MarketByLine(parts: by, official: officialItem)
-      } facts: {
-        MarketFactGrid(facts: facts)
+      await loadSkillFilesIfAvailable()
+      if let kept = keptServer, let read = try? await host.client.mcpInsight(serverId: kept.id) {
+        insight = read.first { $0.serverId == kept.id }
       }
     }
   }
 
+  // MARK: Toolbar menu
+
+  private var moreMenu: some View {
+    Menu {
+      if let link = shareLink {
+        ShareLink(item: link) {
+          Label("Share", image: .share)
+        }
+      }
+      if let kept = keptServer {
+        Button {
+          openServerManage = true
+        } label: {
+          Label("Manage on \(host.displayName)", image: .sliders)
+        }
+        Button {
+          sheet = .serverAgents(kept)
+        } label: {
+          Label("Choose agents…", image: .users)
+        }
+        if !kept.spec.inputs.isEmpty {
+          Button {
+            sheet = .keys(kept)
+          } label: {
+            Label("Change keys…", image: .key)
+          }
+        }
+        if kept.spec.oauthFlow != nil {
+          Button {
+            sheet = .connect(nil, kept)
+          } label: {
+            Label("Sign in again…", image: .refresh)
+          }
+          if case .connected? = model.connections[kept.id] {
+            Button {
+              Task { await model.disconnect(kept) }
+            } label: {
+              Label("Sign out", image: .unlink)
+            }
+          }
+        }
+      } else if let kept = keptSkill {
+        Button {
+          sheet = .skillAgents(kept)
+        } label: {
+          Label("Choose agents…", image: .users)
+        }
+      }
+      if let repo = reportURL {
+        Link(destination: repo) {
+          Label("Report a problem", image: .flag)
+        }
+      }
+      if (keptServer != nil || keptSkill != nil), fromPlugin == nil {
+        Divider()
+        Button(role: .destructive) {
+          confirming = true
+        } label: {
+          Label(uninstallVerb, image: .trash)
+        }
+        .destructiveMenuIcon()
+      }
+    } label: {
+      Image(icon: .more)
+    }
+    .menuOrder(.fixed)
+    .accessibilityLabel(Text("More options"))
+  }
+
   private var officialItem: Bool {
     if case .kept = item { return catalogServer?.official == true }
-    if case .keptSkill = item { return catalogSkill?.official == true }
+    if case .keptSkill = item { return catalogSkill?.isOfficial == true }
+    if case .skill(let skill) = item { return skill.isOfficial }
     return item.official
   }
 
   private var description: String? {
     switch item {
-    case .server(let s): s.description
-    case .kept: catalogServer?.description
+    case .server(let s): s.shownDescription(locale: WorkflowLocale.code)
+    case .kept: catalogServer?.shownDescription(locale: WorkflowLocale.code)
     case .skill(let s): s.description
     case .keptSkill(let k): k.description
     }
@@ -135,131 +200,16 @@ struct MarketItemPage: View {
     return link.flatMap(URL.init(string:))
   }
 
-  private func fact(_ name: Text, _ value: some View) -> MarketFactGrid.Fact {
-    MarketFactGrid.Fact(name: name, value: AnyView(value))
+  private var reportURL: URL? {
+    guard let url = shareLink, url.host() == "github.com" else { return nil }
+    return url.appending(path: "issues")
   }
 
-  /// What the item can be handed to; Choose agents says which of them it is.
-  private func worksWith(skills: Bool) -> MarketFactGrid.Fact {
-    fact(
-      Text("Works with"),
-      MarketAgentMarks(agentIds: MarketAgents.all.ids(in: model, skills: skills), text: Text("Every agent")))
-  }
-
-  // MARK: The bar
-
-  @ViewBuilder private var bar: some View {
-    switch item {
-    case .server, .kept: serverBar
-    case .skill, .keptSkill: skillBar
-    }
-  }
-
-  @ViewBuilder private var serverBar: some View {
-    if let kept = keptServer {
-      MarketInstalledBar(
-        note: serverState(kept),
-        on: Binding(get: { kept.on }, set: { on in Task { await model.changeServer(kept.id) { $0.on = on } } }),
-        switchLabel: Text("\(kept.title) on")
-      ) {
-        if !kept.spec.inputs.isEmpty {
-          Button {
-            sheet = .keys(kept)
-          } label: {
-            Label("Change keys…", image: .key)
-          }
-        }
-        Button {
-          sheet = .serverAgents(kept)
-        } label: {
-          Label("Choose agents…", image: .users)
-        }
-        if kept.spec.oauthFlow != nil {
-          Button {
-            sheet = .connect(nil, kept)
-          } label: {
-            Label("Reconnect…", image: .refresh)
-          }
-          if case .connected? = model.connections[kept.id] {
-            Button {
-              Task { await model.disconnect(kept) }
-            } label: {
-              Label("Disconnect", image: .unlink)
-            }
-          }
-        }
-        if fromPlugin == nil {
-          Divider()
-          Button(role: .destructive) {
-            confirming = true
-          } label: {
-            Label("Uninstall…", image: .trash)
-          }
-          .destructiveMenuIcon()
-        }
-      }
-    } else if let server = catalogServer {
-      MarketBar {
-        if server.spec.oauthFlow != nil {
-          MarketBarAction(title: Text("Connect")) { sheet = model.connect(server) }
-        } else if server.spec.inputs.isEmpty {
-          MarketBarAction(title: Text("Install"), busy: model.busy.contains(server.id)) { sheet = .install(server) }
-        } else {
-          MarketBarAction(title: Text("Install"), busy: model.busy.contains(server.id)) {
-            Task {
-              let trimmed = values.mapValues { $0.trimmingCharacters(in: .whitespaces) }
-              await model.installServer(server, agents: .all, values: trimmed)
-            }
-          }
-          .disabled(missing(server))
-        }
-      }
-    }
-  }
-
-  /// "Connected as sam", why it needs reconnecting, or who gets it.
-  private func serverState(_ server: MarketServer) -> Text {
-    if !server.on { return Text("Off") }
-    guard server.spec.oauthFlow != nil else { return marketAgentWords(server.agents, model: model) }
-    switch model.connections[server.id] {
-    case .connected(let account?)?: return Text("Connected as \(account)")
-    case .connected?: return Text("Connected")
-    case .needsReconnect?: return Text("Needs reconnecting")
-    case .error(let message)?: return Text(verbatim: message)
-    default:
-      return server.spec.oauthFlow == "device"
-        ? Text("Not connected") : Text("Finish signing in on \(host.displayName)")
-    }
-  }
-
-  @ViewBuilder private var skillBar: some View {
+  private func loadSkillFilesIfAvailable() async {
     if let kept = keptSkill {
-      MarketInstalledBar(
-        note: marketAgentWords(kept.agents, model: model),
-        on: Binding(get: { kept.on }, set: { on in Task { await model.changeSkill(kept.id) { $0.on = on } } }),
-        switchLabel: Text("\(MarketText.title(kept.name)) on")
-      ) {
-        Button {
-          sheet = .skillAgents(kept)
-        } label: {
-          Label("Choose agents…", image: .users)
-        }
-        if fromPlugin == nil {
-          Divider()
-          Button(role: .destructive) {
-            confirming = true
-          } label: {
-            Label("Remove…", image: .trash)
-          }
-          .destructiveMenuIcon()
-        }
-      }
-    } else if let skill = catalogSkill {
-      MarketBar {
-        MarketBarAction(title: Text("Install"), busy: model.busy.contains("skill:\(skill.id)")) {
-          sheet = .installSkill(skill)
-        }
-      }
+      skillFiles = await model.loadSkillFiles(id: kept.id, kind: "installed")
+    } else if let catalog = catalogSkill {
+      skillFiles = await model.loadSkillFiles(id: catalog.id)
     }
   }
 
@@ -267,59 +217,138 @@ struct MarketItemPage: View {
 
   @ViewBuilder private var serverBody: some View {
     let spec = keptServer?.spec ?? catalogServer?.spec
-    head(
-      kind: MarketKind(text: String(localized: "MCP server"), icon: .mcp),
-      by: catalogServer.map { [Text(verbatim: $0.publisher)] } ?? [Text("Added by you")],
-      facts: [
-        worksWith(skills: false),
-        fact(
-          Text("From"),
-          Text(
-            catalogServer != nil || keptServer?.source == "registry"
-              ? "MCP Registry" : keptServer?.source == "kettu" ? "Kettu Marketplace" : "You")),
-        fact(Text("Version"), Text(verbatim: catalogServer?.version ?? keptServer?.version ?? "—").monospacedDigit()),
-        fact(Text("Updated"), Text(verbatim: MarketDay.text(catalogServer?.updated) ?? "—")),
-      ])
-    if let plugin = fromPlugin { PluginOriginSection(model: model, plugin: plugin) }
-    if let kept = keptServer {
-      MarketChooseAgents(model: model, agents: kept.agents) { next in
-        Task { await model.changeServer(kept.id) { $0.agents = next } }
+    let publisher =
+      catalogServer?.publisher.isEmpty == false
+      ? (catalogServer?.publisher ?? "")
+      : String(localized: "Added by you")
+    let runsText: String = {
+      guard let spec else { return "—" }
+      return spec.isRemote ? String(localized: "Remote") : String(localized: "Local")
+    }()
+    let versionText = catalogServer?.version ?? keptServer?.version ?? "—"
+
+    Section {
+      MarketItemHero(
+        art: art,
+        title: catalogServer?.shownTitle(locale: WorkflowLocale.code) ?? item.title,
+        publisher: publisher,
+        verified: officialItem,
+        kindLabel: String(localized: "MCP server"),
+        description: description,
+        host: host,
+        installed: keptServer != nil
+      ) {
+        serverPrimaryButton
       }
     }
-    if let spec { MarketRunsAndNeeds(host: host, title: item.title, spec: spec) }
-    if keptServer == nil, let server = catalogServer, server.spec.oauthFlow == nil, !server.spec.inputs.isEmpty {
-      setUp(server)
+
+    Section {
+      MarketFactsStrip(columns: [
+        .init(
+          "Works with",
+          value: MarketAgentMarks(
+            agentIds: MarketAgents.all.ids(in: model, skills: false),
+            size: 13,
+            text: Text("All your agents"))),
+        .init("Runs", text: runsText),
+        .init("Version", value: Text(verbatim: versionText).monospacedDigit()),
+      ])
     }
-    links(
-      publisher: catalogServer?.publisher, repository: catalogServer?.repository, website: catalogServer?.website)
-    moreLikeThis(serverNeighbours)
+
+    if let spec {
+      MarketServerBeforeInstallSection(host: host, title: item.title, publisher: publisher, spec: spec)
+    }
+
+    if let plugin = fromPlugin { PluginOriginSection(model: model, plugin: plugin) }
+
+    if let kept = keptServer {
+      installedServerSections(kept)
+    }
+
+    linksSection(
+      publisher: catalogServer?.publisher,
+      repository: catalogServer?.repository,
+      website: catalogServer?.website)
+    oftenInstalledSection(serverNeighbours)
   }
 
-  /// The values a local server needs, in password fields for its secrets; Install in the bar.
-  private func setUp(_ server: CatalogServer) -> some View {
+  @ViewBuilder private var serverPrimaryButton: some View {
+    if let kept = keptServer {
+      if kept.spec.oauthFlow != nil, case .needsReconnect? = model.connections[kept.id] {
+        MarketBlueCapsuleButton(title: Text("Sign in again")) {
+          sheet = .connect(nil, kept)
+        }
+      } else {
+        MarketGrayCapsuleButton(title: Text("Installed"), icon: .check, tint: Palette.ink2) {
+          openServerManage = true
+        }
+      }
+    } else if let server = catalogServer {
+      MarketBlueCapsuleButton(title: Text("Install"), busy: model.busy.contains(server.id)) {
+        if server.spec.oauthFlow != nil || !server.spec.inputs.isEmpty {
+          sheet = .install(server)
+        } else {
+          Task {
+            await model.installServer(server, agents: .all, values: [:]) {
+              if let kept = model.keptServer(matching: server) {
+                sheet = .serverAgents(kept)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func installedServerSections(_ kept: MarketServer) -> some View {
+    if let tools = insight?.tools, !tools.isEmpty {
+      Section {
+        ForEach(tools.prefix(5), id: \.name) { tool in
+          VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: tool.name)
+              .font(Typography.mono(13.5, relativeTo: .footnote, weight: .medium))
+              .foregroundStyle(Palette.ink)
+            if !tool.summary.isEmpty {
+              Text(verbatim: tool.summary)
+                .font(Typography.scaled(13, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink3)
+                .lineLimit(2)
+            }
+          }
+          .padding(.vertical, 2)
+        }
+        if tools.count > 5 {
+          Button {
+            openServerManage = true
+          } label: {
+            Text("See all \(tools.count) tools")
+              .foregroundStyle(Palette.control)
+          }
+        }
+      } header: {
+        Text("What it can do")
+      }
+    }
+
     Section {
-      ForEach(server.spec.inputs, id: \.name) { input in
-        MarketField(input: input, value: binding(input.name))
+      Toggle(
+        isOn: Binding(
+          get: { kept.on },
+          set: { on in Task { await model.changeServer(kept.id) { $0.on = on } } })
+      ) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Turned on")
+          Text("On \(host.displayName)").font(.footnote).foregroundStyle(.secondary)
+        }
+      }
+      NavigationLink {
+        McpServerPage(model: model, serverId: kept.id)
+      } label: {
+        Label("Manage tools, agents & activity", image: .sliders)
       }
     } header: {
-      Text("Set up")
-    } footer: {
-      FormFootnoteMark {
-        Text(
-          "Sent to \(host.displayName) over the encrypted channel and kept in its keychain. Not kept on this iPhone, and not shown again."
-        )
-      }
+      Text("On \(host.displayName)")
     }
-  }
-
-  private func missing(_ server: CatalogServer) -> Bool {
-    server.spec.inputs.contains {
-      $0.required && (values[$0.name] ?? "").trimmingCharacters(in: .whitespaces).isEmpty
-    }
-  }
-
-  private func binding(_ name: String) -> Binding<String> {
-    Binding(get: { values[name] ?? "" }, set: { values[name] = $0 })
   }
 
   /// Others from the same group of the catalog.
@@ -332,48 +361,127 @@ struct MarketItemPage: View {
   // MARK: Skills
 
   @ViewBuilder private var skillBody: some View {
-    head(
-      kind: MarketKind(text: String(localized: "Skill"), icon: .sparkles),
-      by: [Text(verbatim: catalogSkill?.publisher ?? String(localized: "You"))],
-      facts: [
-        worksWith(skills: true),
-        fact(Text("From"), Text(verbatim: sourceName)),
-        fact(
-          Text("Version"),
-          Text(verbatim: String((catalogSkill?.version ?? keptSkill?.version ?? "—").prefix(7))).monospacedDigit()),
-        fact(Text("Publisher"), Text(verbatim: catalogSkill?.publisher ?? String(localized: "You"))),
+    let publisher = catalogSkill?.publisher ?? String(localized: "You")
+    let version = String((catalogSkill?.version ?? keptSkill?.version ?? "—").prefix(7))
+
+    Section {
+      MarketItemHero(
+        art: art,
+        title: item.title,
+        publisher: publisher,
+        verified: officialItem,
+        kindLabel: String(localized: "Skill"),
+        description: description,
+        host: host,
+        installed: keptSkill != nil
+      ) {
+        skillPrimaryButton
+      }
+    }
+
+    Section {
+      MarketFactsStrip(columns: [
+        .init(
+          "Works with",
+          value: MarketAgentMarks(
+            agentIds: MarketAgents.all.ids(in: model, skills: true),
+            size: 13,
+            text: Text("All your agents"))),
+        .init("Runs", text: String(localized: "Instructions")),
+        .init("Version", value: Text(verbatim: version).monospacedDigit()),
       ])
+    }
+
+    Section {
+      MarketBeforeInstallRow(
+        icon: .sparkles,
+        title: Text("Prompt instructions only"),
+        detail: Text("Agents read this skill when a task calls for it; no background process runs.")
+      )
+      MarketBeforeInstallRow(
+        icon: .checkCircle,
+        title: Text("No sign-in needed"),
+        detail: Text("Stored in your Kettu library on \(host.displayName).")
+      )
+      if let tools = catalogSkill?.allowedTools, !tools.isEmpty {
+        MarketBeforeInstallRow(
+          icon: .terminal,
+          title: Text("Uses agent tools"),
+          detail: Text(verbatim: tools.joined(separator: ", ")).font(Typography.mono(12.5, relativeTo: .footnote))
+        )
+      }
+    } header: {
+      Text("Before you install")
+    }
+
     if let plugin = fromPlugin { PluginOriginSection(model: model, plugin: plugin) }
+
     if let kept = keptSkill {
+      Section {
+        Toggle(
+          isOn: Binding(
+            get: { kept.on },
+            set: { on in Task { await model.changeSkill(kept.id) { $0.on = on } } })
+        ) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Turned on")
+            Text("On \(host.displayName)").font(.footnote).foregroundStyle(.secondary)
+          }
+        }
+      } header: {
+        Text("On \(host.displayName)")
+      }
       MarketChooseAgents(model: model, agents: kept.agents, skills: true) { next in
         Task { await model.changeSkill(kept.id) { $0.agents = next } }
       }
     }
-    links(
+
+    Section {
+      Text(
+        "Your agents automatically load \(item.title) whenever your request matches what it helps with, keeping sessions fast when you don't need it."
+      )
+      .font(Typography.scaled(14, relativeTo: .subheadline))
+      .foregroundStyle(Palette.ink2)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.vertical, 2)
+    } header: {
+      Text("When agents use it")
+    }
+
+    if let skillFiles {
+      MarketSkillFilesSection(files: skillFiles)
+    }
+
+    linksSection(
       publisher: catalogSkill?.publisher,
       repository: catalogSkill?.repository ?? keptSkill.flatMap { $0.source == "github" ? $0.origin : nil },
-      website: nil,
-      footnote: Text("An agent reads a skill when a task calls for it, so it costs little until then."))
-    moreLikeThis(
+      website: nil)
+    oftenInstalledSection(
       (model.skills?.catalog ?? []).filter { $0.publisher == catalogSkill?.publisher && $0.id != catalogSkill?.id }
         .prefix(3).map(MarketItem.skill))
   }
 
-  private var sourceName: String {
-    switch keptSkill?.source ?? "catalog" {
-    case "github": String(localized: "GitHub")
-    case "local": String(localized: "A folder")
-    case "kettu": String(localized: "Kettu Marketplace")
-    default: String(localized: "Skills catalog")
+  @ViewBuilder private var skillPrimaryButton: some View {
+    if let kept = keptSkill {
+      MarketGrayCapsuleButton(title: Text("Installed"), icon: .check, tint: Palette.ink2) {
+        sheet = .skillAgents(kept)
+      }
+    } else if let skill = catalogSkill {
+      let key = "skill:\(skill.id)"
+      MarketBlueCapsuleButton(title: Text("Install"), busy: model.busy.contains(key)) {
+        Task {
+          let ok = await model.installSkill(.catalog(id: skill.id), agents: .all, key: key) {
+            if let kept = model.keptSkill(skill.id) { sheet = .skillAgents(kept) }
+          }
+          if ok { await loadSkillFilesIfAvailable() }
+        }
+      }
     }
   }
 
-  // MARK: Parts
+  // MARK: Shared sections
 
-  /// Who publishes it, its source and site, and where to report a problem.
-  @ViewBuilder private func links(publisher: String?, repository: String?, website: String?, footnote: Text? = nil)
-    -> some View
-  {
+  @ViewBuilder private func linksSection(publisher: String?, repository: String?, website: String?) -> some View {
     let source = repository.flatMap(URL.init(string:))
     let site = website.flatMap(URL.init(string:))
     if publisher != nil || source != nil || site != nil {
@@ -383,37 +491,38 @@ struct MarketItemPage: View {
             MarketPublisherPage(model: model, publisher: publisher)
           } label: {
             LabeledContent {
-              Text(verbatim: publisher)
+              HStack(spacing: 4) {
+                Text(verbatim: publisher)
+                if officialItem { MarketVerified(size: 14) }
+              }
             } label: {
               Label("Publisher", image: .user)
             }
           }
         }
-        if let source {
-          OutLink(
-            title: Text("Source"), icon: .sourceCode, value: Text(verbatim: source.lastPathComponent), url: source)
-        }
         if let site {
           OutLink(
             title: Text("Website"), icon: .globe, value: Text(verbatim: site.host() ?? site.absoluteString), url: site)
         }
+        if let source {
+          OutLink(
+            title: Text("Source code"), icon: .sourceCode, value: Text(verbatim: source.lastPathComponent), url: source)
+        }
         if let source, source.host() == "github.com" {
           OutLink(title: Text("Report a problem"), icon: .flag, url: source.appending(path: "issues"))
         }
-      } footer: {
-        FormFootnoteMark {
-          if let footnote { footnote }
-        }
+      } header: {
+        Text("About")
       }
     }
   }
 
-  @ViewBuilder private func moreLikeThis(_ items: [MarketItem]) -> some View {
+  @ViewBuilder private func oftenInstalledSection(_ items: [MarketItem]) -> some View {
     if !items.isEmpty {
       Section {
         ForEach(items) { MarketItemRow(model: model, item: $0, sheet: $sheet) }
       } header: {
-        Text("More like this")
+        Text("Often installed with it")
       }
     }
   }
@@ -445,30 +554,17 @@ struct MarketItemPage: View {
   }
 }
 
-/// What one publisher lists in the catalogs: its servers and skills.
+/// What one publisher lists in the catalogs: delegates to the unified public publisher page.
 struct MarketPublisherPage: View {
   let model: MarketplaceModel
   let publisher: String
-  @State private var sheet: MarketSheet?
 
   var body: some View {
-    let needle = publisher.lowercased()
-    let items: [MarketItem] =
-      (model.catalog?.sections.flatMap(\.items) ?? []).filter { $0.publisher.lowercased() == needle }
-      .reduce(into: [CatalogServer]()) { list, server in
-        if !list.contains(where: { $0.id == server.id }) { list.append(server) }
-      }
-      .map(MarketItem.server)
-      + (model.skills?.catalog ?? []).filter { $0.publisher.lowercased() == needle }.map(MarketItem.skill)
-    Form {
-      Section {
-        ForEach(items) { MarketItemRow(model: model, item: $0, sheet: $sheet) }
-      } header: {
-        MarketCountHeader(title: Text(verbatim: publisher), count: items.count)
-      }
-    }
-    .formPage(Text(verbatim: publisher))
-    .sheet(item: $sheet) { MarketSheetView(model: model, sheet: $0) }
+    MarketPublicPublisherPage(
+      model: model,
+      handle: publisher.hasPrefix("@") ? String(publisher.dropFirst()) : nil,
+      displayName: publisher,
+      verified: true)
   }
 }
 

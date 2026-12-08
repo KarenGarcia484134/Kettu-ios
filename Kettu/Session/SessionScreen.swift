@@ -2335,7 +2335,8 @@ private struct SessionListStyleModifier: ViewModifier {
       // Room for the capsule that floats over the top of the thread; the task's crumb takes its own.
       .contentMargins(.top, topMargin, for: .scrollContent)
       .defaultScrollAnchor(.bottom)
-      .scrollDismissesKeyboard(.interactively)
+      // 底部使用自管键盘垫高底栏，需滚动即收起键盘，避免 .interactively 在上下拖动时无响应。
+      .scrollDismissesKeyboard(.immediately)
       // Persistent container-level probe so the session's UICollectionView stays reachable when sentinels scroll off.
       .background {
         ThreadListContainerProbe(scroller: listScroller)
@@ -2404,12 +2405,16 @@ private struct SessionListScrollModifier: ViewModifier {
           TopBarGround(shown: underBar)
         }
       }
-      .onScrollPhaseChange { _, phase in
+      .onScrollPhaseChange { oldPhase, phase in
         scrollState.dragging = phase == .interacting
         track.setScrolling(phase == .interacting || phase == .decelerating)
         if phase == .interacting {
           followPace.cancel()
           listScroller.cancel()
+          // 用户主动开始拖拽正文时立即释放可编辑输入焦点，确保 iOS 26/27 底栏布局下上下滑动均收起键盘。
+          if oldPhase != .interacting {
+            keyboard.dismissKeyboard()
+          }
         }
         scrollState.phase = phase
         if phase == .idle {

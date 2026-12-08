@@ -393,3 +393,323 @@ enum MarketDay {
     return date.formatted(.dateTime.month(.abbreviated).day())
   }
 }
+
+// MARK: Unified item page hero, facts strip & transparency card
+
+/// Unified top hero on every item page: 72pt tile, 26pt bold title, publisher + kind meta line,
+/// full-width primary action button, computer target line, and full description.
+struct MarketItemHero<Action: View>: View {
+  let art: MarketTileArt
+  let title: String
+  let publisher: String
+  var verified = false
+  let kindLabel: String
+  /// Shown only for non-official community listings when installs > 0.
+  var installsText: String?
+  var description: String?
+  let host: HostModel
+  var installed = false
+  @ViewBuilder var action: Action
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(alignment: .center, spacing: 14) {
+        MarketTile(art: art, size: .hero)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(verbatim: title)
+            .font(Typography.scaled(26, .bold, relativeTo: .title2))
+            .tracking(-0.5)
+            .foregroundStyle(Palette.ink)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+          HStack(spacing: 4) {
+            Text(verbatim: publisher)
+            if verified {
+              MarketVerified(size: 14)
+            }
+            Text(verbatim: "·").foregroundStyle(Palette.faint)
+            Text(verbatim: kindLabel)
+            if !verified, let installsText, !installsText.isEmpty {
+              Text(verbatim: "·").foregroundStyle(Palette.faint)
+              Text(verbatim: installsText)
+            }
+          }
+          .font(Typography.scaled(13.5, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+
+      VStack(spacing: 8) {
+        action
+        HStack(spacing: 5) {
+          HostIcon(host.info, size: 12, relativeTo: .caption)
+          Text(
+            installed
+              ? String(localized: "Installed on \(host.displayName)")
+              : String(localized: "Installs on \(host.displayName)")
+          )
+        }
+        .font(Typography.scaled(12.5, relativeTo: .caption))
+        .foregroundStyle(Palette.ink3)
+      }
+
+      if let description, !description.isEmpty {
+        Text(verbatim: description)
+          .font(Typography.scaled(15, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink2)
+          .lineSpacing(3)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .padding(.horizontal, 16)
+    .padding(.top, 8)
+    .padding(.bottom, 6)
+    .marketEdgeRow()
+  }
+}
+
+/// Three-column facts strip bounded by top and bottom hairlines with vertical column dividers.
+struct MarketFactsStrip: View {
+  struct Column: Identifiable {
+    let id = UUID()
+    let label: Text
+    let value: AnyView
+
+    init(_ label: LocalizedStringKey, value: some View) {
+      self.label = Text(label)
+      self.value = AnyView(value)
+    }
+
+    init(_ label: LocalizedStringKey, text: String) {
+      self.label = Text(label)
+      self.value = AnyView(Text(verbatim: text))
+    }
+  }
+
+  let columns: [Column]
+
+  var body: some View {
+    HStack(spacing: 0) {
+      ForEach(Array(columns.enumerated()), id: \.element.id) { index, column in
+        if index > 0 {
+          Rectangle()
+            .fill(Palette.line)
+            .frame(width: 0.5)
+            .padding(.vertical, 6)
+        }
+        VStack(alignment: .leading, spacing: 5) {
+          column.label
+            .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
+            .tracking(0.4)
+            .textCase(.uppercase)
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+          column.value
+            .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+      }
+    }
+    .overlay(alignment: .top) { Rectangle().fill(Palette.line).frame(height: 0.5) }
+    .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 0.5) }
+    .padding(.horizontal, 16)
+    .marketEdgeRow()
+  }
+}
+
+/// One factual row inside the `Before you install` grouped transparency card.
+struct MarketBeforeInstallRow: View {
+  let icon: ImageResource
+  let title: Text
+  var detail: Text?
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 12) {
+      Image(icon: icon)
+        .font(Typography.icon(17))
+        .foregroundStyle(Palette.ink2)
+        .frame(width: 24, height: 24)
+      VStack(alignment: .leading, spacing: 2) {
+        title
+          .font(Typography.scaled(15, .medium, relativeTo: .callout))
+          .foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+        if let detail {
+          detail
+            .font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink3)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .padding(.vertical, 3)
+  }
+}
+
+/// `Before you install` section for an MCP server spec: sign-in method, where it runs, and required keys.
+struct MarketServerBeforeInstallSection: View {
+  let host: HostModel
+  let title: String
+  let publisher: String
+  let spec: McpSpec
+
+  var body: some View {
+    Section {
+      if let flow = spec.oauthFlow {
+        MarketBeforeInstallRow(
+          icon: .key,
+          title: Text("Signs in with your \(title) account"),
+          detail: flow == "device"
+            ? Text("Enters a short code at \(title). Kettu keeps the sign-in; no agent sees the token.")
+            : Text(
+              "Opens a browser on \(host.displayName) once to sign in. Kettu keeps the sign-in; no agent sees the token."
+            )
+        )
+      } else if !spec.inputs.isEmpty {
+        MarketBeforeInstallRow(
+          icon: .key,
+          title: Text("Asks for \(spec.inputs.map(\.name).joined(separator: ", "))"),
+          detail: Text("Stored in \(host.displayName)'s keychain. Not kept on this iPhone.")
+        )
+      } else {
+        MarketBeforeInstallRow(
+          icon: .checkCircle,
+          title: Text("No sign-in needed"),
+          detail: Text("Works right away for the agents you choose.")
+        )
+      }
+
+      if spec.isRemote {
+        let endpoint = URL(string: spec.runs)?.host() ?? spec.runs
+        MarketBeforeInstallRow(
+          icon: .cloud,
+          title: Text("Runs on \(publisher)'s servers"),
+          detail: Text("Connects to \(endpoint) · runs nothing on \(host.displayName).")
+        )
+      } else {
+        MarketBeforeInstallRow(
+          icon: .terminal,
+          title: Text("Runs on \(host.displayName)"),
+          detail: Text(verbatim: spec.runs).font(Typography.mono(12.5, relativeTo: .footnote))
+        )
+      }
+    } header: {
+      Text("Before you install")
+    }
+  }
+}
+
+/// Read-only `What it tells agents` section for a Skill backed by `market.skillFiles`.
+struct MarketSkillFilesSection: View {
+  let files: SkillFilesResult
+
+  private var previewText: String {
+    let lines = files.skillMd.split(separator: "\n", omittingEmptySubsequences: false)
+    if lines.count <= 10 { return files.skillMd.trimmingCharacters(in: .whitespacesAndNewlines) }
+    return lines.prefix(10).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) + "\n…"
+  }
+
+  private var otherFileCount: Int {
+    max(0, files.files.count - 1)
+  }
+
+  var body: some View {
+    Section {
+      if !previewText.isEmpty {
+        Text(verbatim: previewText)
+          .font(Typography.mono(12.5, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink2)
+          .lineSpacing(3)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.vertical, 4)
+      }
+      NavigationLink {
+        SkillFilesViewerPage(files: files)
+      } label: {
+        Label {
+          if otherFileCount > 0 {
+            Text("Open SKILL.md and ^[\(otherFileCount) other file](inflect: true)")
+          } else {
+            Text("Open SKILL.md")
+          }
+        } icon: {
+          Image(icon: .doc)
+        }
+      }
+    } header: {
+      Text("What it tells agents")
+    }
+  }
+}
+
+/// Full read-only viewer for a skill's `SKILL.md` and bundled file list.
+struct SkillFilesViewerPage: View {
+  let name: String
+  let skillMd: String
+  let files: [SkillFileEntry]
+  var truncated = false
+
+  init(files result: SkillFilesResult) {
+    self.name = result.name
+    self.skillMd = result.skillMd
+    self.files = result.files
+    self.truncated = result.truncated == true
+  }
+
+  init(name: String, skillMd: String, files: [SkillFileEntry], truncated: Bool = false) {
+    self.name = name
+    self.skillMd = skillMd
+    self.files = files
+    self.truncated = truncated
+  }
+
+  var body: some View {
+    Form {
+      if !skillMd.isEmpty {
+        Section {
+          Text(verbatim: skillMd)
+            .font(Typography.mono(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink)
+            .textSelection(.enabled)
+            .lineSpacing(3)
+            .padding(.vertical, 4)
+        } header: {
+          Text("SKILL.md")
+        } footer: {
+          if truncated {
+            Text("Showing the beginning of SKILL.md because the file is large.")
+          }
+        }
+      }
+      if !files.isEmpty {
+        Section {
+          ForEach(files) { entry in
+            HStack {
+              Text(verbatim: entry.path)
+                .font(Typography.mono(13, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink)
+              Spacer(minLength: 8)
+              Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(entry.size), countStyle: .file))
+                .font(Typography.facts)
+                .foregroundStyle(Palette.ink3)
+                .monospacedDigit()
+            }
+          }
+        } header: {
+          MarketCountHeader(title: Text("Files"), count: files.count)
+        }
+      }
+    }
+    .deskForm()
+    .navigationTitle(Text(verbatim: MarketText.title(name)))
+    .navigationBarTitleDisplayMode(.inline)
+  }
+}

@@ -511,7 +511,9 @@ private struct ActivityCard: View {
       }
       HostLine(session: shown.session, hostName: shown.shown.hostName, platform: shown.platform)
         .padding(.top, 6)
-      if shown.shown.facts.requireFaceIDToAllow {
+      if shown.shown.facts.risk == .destructive {
+        DestructiveButtons(answer: shown.shown.answer, height: 39).padding(.top, 11)
+      } else if shown.shown.facts.requireFaceIDToAllow {
         FaceIDLockedButtons(answer: shown.shown.answer, height: 39).padding(.top, 11)
       } else if let quick = shown.shown.facts.quickOptions, let answer = shown.shown.answer {
         QuickOptionsView(answer: answer, quick: quick, compact: false).padding(.top, 10)
@@ -909,10 +911,14 @@ private struct IslandExpandedBottom: View {
               compact: true
             )
           }
-          if quick == nil || (quick?.items.count ?? 0) <= 1 || shown.shown.facts.requireFaceIDToAllow {
+          if quick == nil || (quick?.items.count ?? 0) <= 1 || shown.shown.facts.requireFaceIDToAllow
+            || shown.shown.facts.risk == .destructive
+          {
             HostLine(session: shown.session, hostName: shown.shown.hostName, platform: shown.platform)
           }
-          if shown.shown.facts.requireFaceIDToAllow {
+          if shown.shown.facts.risk == .destructive {
+            DestructiveButtons(answer: shown.shown.answer, height: 35)
+          } else if shown.shown.facts.requireFaceIDToAllow {
             FaceIDLockedButtons(answer: shown.shown.answer, height: 35)
           } else if let quick, let answer = shown.shown.answer {
             QuickOptionsView(answer: answer, quick: quick, compact: true)
@@ -1430,6 +1436,36 @@ private struct OpenInAppBannerButton: View {
     .foregroundStyle(LiveInk.primaryText)
     .frame(maxWidth: .infinity, minHeight: height)
     .background(LiveInk.primaryFill, in: Capsule())
+  }
+}
+
+/// Action row for destructive permissions: offers only Deny and Open, never inline Allow.
+private struct DestructiveButtons: View {
+  let answer: PushNotice?
+  let height: CGFloat
+
+  var body: some View {
+    HStack(spacing: 8) {
+      if let answer, answer.deny != nil {
+        Button(intent: DenyRequestIntent(answer)) {
+          HStack(spacing: 5) {
+            Image(icon: .close).font(.system(size: 14.5)).foregroundStyle(LiveInk.danger)
+            Text("Deny")
+          }
+          .frame(maxWidth: .infinity, minHeight: height)
+          .background(LiveInk.surface, in: Capsule())
+        }
+        .buttonStyle(.plain)
+      }
+      HStack(spacing: 5) {
+        Image(icon: .external).font(.system(size: 13.5))
+        Text("Open")
+      }
+      .foregroundStyle(LiveInk.primaryText)
+      .frame(maxWidth: .infinity, minHeight: height)
+      .background(LiveInk.primaryFill, in: Capsule())
+    }
+    .font(.system(size: 14, weight: .medium))
   }
 }
 

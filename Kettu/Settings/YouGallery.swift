@@ -41,7 +41,7 @@
           info: HostInfo(id: ids[1], name: "build-box", kind: .server, system: "Linux", version: "0.2.4"),
           channel: Channel(
             base: base, answers: answers(star: false), state: signedIn ? .connected : .unreachable,
-            reach: signedIn ? .relay(origin: jp, region: "jp") : .missed(relay: .signedOut))),
+            reach: signedIn ? .relay(origin: jp, region: "jp", own: false) : .missed(relay: .signedOut))),
         HostModel(
           info: HostInfo(id: ids[2], name: "Studio PC", kind: .desktop, system: "Windows", version: "0.2.3"),
           channel: Channel(
@@ -65,6 +65,8 @@
         ListedRegion(id: "main", name: "Main relay", origin: main),
       ]
       snapshot.names = [jp: "Tokyo", hk: "Hong Kong"]
+      snapshot.idsByOrigin = [jp: "jp", hk: "hk", main: "main"]
+      snapshot.officialOrigins = [jp, hk, main]
       snapshot.roundTrips = [jp: 48, hk: 61, main: 142]
       snapshot.serial = 7
       app.account.regionStatus.showGallery(snapshot)

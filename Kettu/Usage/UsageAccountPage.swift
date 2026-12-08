@@ -230,36 +230,60 @@ struct UsageAccountPage: View {
     SectionTitle("Used on", count: card.places.count)
     OptionListCard {
       ForEach(card.places, id: \.self) { place in
-        let host = app.host(place.hostId)
-        HStack(spacing: 11) {
-          if let info = host?.info { HostIcon(info, size: 17) }
-          VStack(alignment: .leading, spacing: 1) {
-            Text(verbatim: place.hostName).font(Typography.scaled(15.5, relativeTo: .callout)).foregroundStyle(
-              Palette.ink)
-            Text("as \(agentNaming(place, host: host))")
-              .font(Typography.scaled(12.5, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink3)
+        let placeHost = app.host(place.hostId)
+        let canOpenAgent = !card.provider && placeHost != nil && placeHost?.info.sharedBy == nil
+        if canOpenAgent {
+          Button {
+            app.open(.manage(place.hostId, .agent(place.agentId)))
+          } label: {
+            placeRow(place, host: placeHost, navigable: true)
           }
-          .lineLimit(1)
-          Spacer(minLength: 8)
-          if let host { ConnectionMark(signal: host.signal, size: 8) }
+          .buttonStyle(.plain)
+        } else {
+          placeRow(place, host: placeHost, navigable: false)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .frame(minHeight: 44)
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(Text(verbatim: host?.signal.name ?? ""))
       }
     }
     .padding(.horizontal, 16)
   }
 
+  /// 单条「用在」主机与智能体归属行；可跳转时在行尾展示右箭头并支持整行点击直达智能体详情页。
+  private func placeRow(_ place: PlanCard.Place, host: HostModel?, navigable: Bool) -> some View {
+    HStack(spacing: 11) {
+      if let info = host?.info { HostIcon(info, size: 17) }
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: place.hostName).font(Typography.scaled(15.5, relativeTo: .callout)).foregroundStyle(
+          Palette.ink)
+        Text("as \(agentNaming(place, host: host))")
+          .font(Typography.scaled(12.5, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink3)
+      }
+      .lineLimit(1)
+      Spacer(minLength: 8)
+      if let host { ConnectionMark(signal: host.signal, size: 8) }
+      if navigable {
+        Image(icon: .chevronRight).font(Typography.icon(16)).foregroundStyle(Palette.faint)
+      }
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 8)
+    .frame(minHeight: 44)
+    .contentShape(Rectangle())
+    .accessibilityElement(children: .combine)
+    .accessibilityValue(Text(verbatim: host?.signal.name ?? ""))
+  }
+
   /// "Claude Code", or "Claude Code · work" for an agent named apart from its harness.
   private func agentNaming(_ place: PlanCard.Place, host: HostModel?) -> String {
-    // A host without the harness's own agent leaves its name to another host that has one.
     let id = AgentMark.harness(place.agentId)
+    // 优先使用该智能体上报的 harnessName，避免默认智能体改名后丢失原 Harness 名称。
+    let candidates = [host].compactMap(\.self) + app.hosts
     let harness =
-      ([host].compactMap(\.self) + app.hosts).lazy.compactMap { $0.agents.first { $0.id == id }?.name }.first
+      host?.agents.first { $0.id == place.agentId }?.harnessName
+      ?? candidates.lazy.compactMap { candidate in
+        candidate.agents.first { ($0.harnessId ?? AgentMark.harness($0.id)) == id }?.harnessName
+      }.first
+      ?? candidates.lazy.compactMap { $0.agents.first { $0.id == id }?.name }.first
       ?? place.agentName
     return harness == place.agentName ? harness : "\(harness) · \(place.agentName)"
   }

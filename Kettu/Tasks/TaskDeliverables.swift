@@ -19,13 +19,15 @@ struct TaskDeliverableRows: View {
         row(item, first: index == 0)
       }
       if let branch {
-        TaskDeliveredRow(icon: .branch, color: Palette.iconInk, line: line(first: deliverables.isEmpty), block: block) {
+        TaskDeliveredRow(
+          icon: .branch, color: Palette.iconInk, line: line(first: deliverables.isEmpty), block: block,
+          titleTruncation: .middle
+        ) {
           Text(verbatim: branch).font(Typography.mono(block ? 14 : 15, relativeTo: .callout))
-        } end: {
-          EmptyView()
         }
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
     .task(id: deliverables) {
       for case .pullRequest(let url) in deliverables {
         if let reference = URL(string: url).flatMap(GitHubReference.init(link:)) { host.references.read(reference) }
@@ -51,8 +53,12 @@ struct TaskDeliverableRows: View {
           color: found.map { PullRequestLook.color($0.state.rawValue) } ?? Palette.iconInk, line: line(first: first),
           block: block
         ) {
-          Text(
-            "\(Text(verbatim: reference.map { "#\($0.number)" } ?? url).fontWeight(.medium)) \(found?.title ?? "")")
+          let label = reference.map { "#\($0.number)" } ?? url
+          if let prTitle = found?.title, !prTitle.isEmpty {
+            Text("\(Text(verbatim: label).fontWeight(.medium)) \(prTitle)")
+          } else {
+            Text(verbatim: label).fontWeight(.medium)
+          }
         } end: {
           if let found { Text(Self.prState(found.state.rawValue)) }
         }
@@ -70,19 +76,21 @@ struct TaskDeliverableRows: View {
       }
       .buttonStyle(.plain)
     case .file(let title, let detail, let path):
-      TaskDeliveredRow(icon: .file, color: Palette.iconInk, line: line(first: first), block: block) {
-        Text(title).fontWeight(.medium)
-      } end: {
-        Text(verbatim: detail ?? (path as NSString).lastPathComponent)
+      let display = TaskDeliverableDisplay.file(title: title, detail: detail, path: path)
+      TaskDeliveredRow(
+        icon: .file, color: Palette.iconInk, line: line(first: first), block: block, subtitle: display.subtitle
+      ) {
+        Text(verbatim: display.title).fontWeight(.medium)
       }
     case .link(let title, let detail, let url):
+      let display = TaskDeliverableDisplay.link(title: title, detail: detail, url: url)
       Button {
         if let link = URL(string: url) { openURL(link) }
       } label: {
-        TaskDeliveredRow(icon: .link, color: Palette.iconInk, line: line(first: first), block: block) {
-          Text(title).fontWeight(.medium)
-        } end: {
-          Text(verbatim: detail ?? URL(string: url)?.host() ?? "")
+        TaskDeliveredRow(
+          icon: .link, color: Palette.iconInk, line: line(first: first), block: block, subtitle: display.subtitle
+        ) {
+          Text(verbatim: display.title).fontWeight(.medium)
         }
       }
       .buttonStyle(.plain)
@@ -99,35 +107,82 @@ struct TaskDeliverableRows: View {
   }
 }
 
-/// A row of what a task delivered, with a hairline above it in `line`'s color.
+/// 单条任务交付物行，支持上方细分割线、右侧短状态标签以及标题下方的可折行副标题。
 private struct TaskDeliveredRow<Title: View, End: View>: View {
   let icon: ImageResource
   let color: Color
   let line: Color?
   let block: Bool
+  /// 置于主标题下方的说明副标题，最多两行自然折行并尾部截断。
+  var subtitle: String? = nil
+  var titleTruncation: Text.TruncationMode = .tail
   @ViewBuilder var title: Title
   @ViewBuilder var end: End
 
+  private var hasSubtitle: Bool { subtitle != nil }
+
   var body: some View {
-    HStack(spacing: block ? 9 : 10) {
-      Image(icon: icon).font(Typography.icon(block ? 17 : 18)).foregroundStyle(color)
-        .frame(width: Typography.iconSpace(18))
-      title
-        .font(.system(size: block ? 14.5 : 15))
-        .foregroundStyle(block ? Palette.threadInk : Palette.ink)
-        .lineLimit(1)
-        .minimumScaleFactor(0.85)
-      Spacer(minLength: 8)
-      end
-        .font(.system(size: block ? 12.5 : 13))
-        .foregroundStyle(block ? Palette.threadMuted : Palette.ink3)
-        .lineLimit(1)
-        .fixedSize()
+    let iconWidth = Typography.iconSpace(18)
+    let spacing: CGFloat = block ? 9 : 10
+    HStack(alignment: hasSubtitle ? .top : .center, spacing: spacing) {
+      Image(icon: icon)
+        .font(Typography.icon(block ? 17 : 18))
+        .foregroundStyle(color)
+        .frame(width: iconWidth, height: hasSubtitle ? Typography.iconSpace(block ? 20 : 21) : nil)
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          title
+            .font(.system(size: block ? 14.5 : 15))
+            .foregroundStyle(block ? Palette.threadInk : Palette.ink)
+            .lineLimit(1)
+            .truncationMode(titleTruncation)
+            .minimumScaleFactor(0.85)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          if End.self != EmptyView.self {
+            // 不再使用 .fixedSize()，确保右侧短标签也严格受限在可用宽度内，不会横向撑出屏幕。
+            end
+              .font(.system(size: block ? 12.5 : 13))
+              .foregroundStyle(block ? Palette.threadMuted : Palette.ink3)
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+        }
+        if let subtitle {
+          // 长说明或路径作为副标题自然折行（最多 2 行）并尾部省略，严格贴合父容器宽度。
+          Text(verbatim: subtitle)
+            .font(.system(size: block ? 12.5 : 13))
+            .foregroundStyle(block ? Palette.threadMuted : Palette.ink3)
+            .lineSpacing(2)
+            .lineLimit(2)
+            .truncationMode(.tail)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .frame(minHeight: block ? 40 : 46)
+    .padding(.vertical, block ? 9 : 11)
+    .frame(maxWidth: .infinity, minHeight: block ? 40 : 46, alignment: .leading)
     .contentShape(Rectangle())
     .overlay(alignment: .top) {
-      if let line { Rectangle().fill(line).frame(height: 0.5).padding(.leading, block ? 0 : 28) }
+      if let line {
+        Rectangle().fill(line).frame(height: 0.5).padding(.leading, block ? 0 : iconWidth + spacing)
+      }
+    }
+  }
+}
+
+extension TaskDeliveredRow where End == EmptyView {
+  init(
+    icon: ImageResource, color: Color, line: Color?, block: Bool, subtitle: String? = nil,
+    titleTruncation: Text.TruncationMode = .tail, @ViewBuilder title: () -> Title
+  ) {
+    self.init(
+      icon: icon, color: color, line: line, block: block, subtitle: subtitle, titleTruncation: titleTruncation,
+      title: title
+    ) {
+      EmptyView()
     }
   }
 }

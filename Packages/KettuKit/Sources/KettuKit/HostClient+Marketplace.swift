@@ -91,6 +91,42 @@ extension HostClient {
     try await call("market.addSkill", ["source": source.json])
   }
 
+  /// Reads a skill's `SKILL.md` and file list from the host.
+  public func skillFiles(id: String, kind: String? = nil, path: String? = nil) async throws -> SkillFilesResult {
+    var params: JSONObject = ["id": .string(id)]
+    if let kind { params["kind"] = .string(kind) }
+    if let path { params["path"] = .string(path) }
+    return try await call("market.skillFiles", .object(params))
+  }
+
+  /// Reloads an installed skill from its local folder or stored copy.
+  public func reloadSkill(_ id: String) async throws -> MarketSkill {
+    try await call("market.reloadSkill", ["id": .string(id)])
+  }
+
+  /// Checks installed skills against their upstream catalog or GitHub sources.
+  public func checkSkillUpdates(ids: [String]? = nil) async throws -> SkillUpdatesResult {
+    var params: JSONObject = [:]
+    if let ids, !ids.isEmpty { params["ids"] = .array(ids.map(JSONValue.string)) }
+    return try await call("market.checkSkillUpdates", .object(params))
+  }
+
+  /// Imports a skill discovered in an external agent directory into Kettu's managed library.
+  public func importExternalSkill(
+    path: String, agents: MarketAgents? = nil, conflict: ExternalSkillConflictStrategy? = nil, newName: String? = nil
+  ) async throws -> ExternalSkillImportResult {
+    var params: JSONObject = ["path": .string(path)]
+    if let agents { params["agents"] = try JSONValue(encoding: agents) }
+    if let conflict { params["conflict"] = .string(conflict.rawValue) }
+    if let newName { params["newName"] = .string(newName) }
+    return try await call("market.importExternalSkill", .object(params))
+  }
+
+  /// Returns all built-in `kettu-*` skills with their `SKILL.md` contents and file lists.
+  public func builtinSkills() async throws -> BuiltinSkillsResult {
+    try await call("market.builtinSkills")
+  }
+
   // MARK: Adding by hand
 
   /// How a URL being added by hand signs in, asked with the headers typed: `browser` or `device`,
@@ -154,6 +190,11 @@ extension HostClient {
   /// Downloads, checks and stages a server listing's bundle; nothing of it runs.
   public func bundlePrepare(_ id: String) async throws -> BundlePlan {
     try await call("market.bundlePrepare", ["id": .string(id)])
+  }
+
+  /// Unpacks, checks and stages a local `.mcpb` file on the host; nothing of it runs.
+  public func bundlePrepareLocal(path: String) async throws -> BundlePlan {
+    try await call("market.bundlePrepareLocal", ["path": .string(path)])
   }
 
   /// Moves a staged bundle into place with its arguments' values; answers with the server to keep.

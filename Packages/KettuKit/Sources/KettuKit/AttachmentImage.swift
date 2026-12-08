@@ -15,6 +15,10 @@ public enum AttachmentLimits {
   public static let thumbSide = 224
   /// A thumbnail's data URL is never longer than this.
   public static let thumbChars = 256 * 1024
+  /// 文本文件内联阈值（256 KB），超过此大小由主机端以文件链接发送，不计入消息内联上限。
+  public static let embedBytes = 256 * 1024
+  /// 单条消息内联正文与附件合计上限（20 MB），与主机端 PROMPT_BYTES 一致。
+  public static let promptBytes = 20 * 1024 * 1024
   /// The image types every model takes as images; others are encoded again first.
   public static let modelImageTypes: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
 }
@@ -27,15 +31,18 @@ public enum AttachmentFile {
     "application/json", "application/xml", "application/yaml", "application/toml", "application/sql",
   ]
 
-  /// The type to send a file's bytes as: a text type when its bytes are UTF-8 text, else the type
-  /// its name gives, never a text one, else `application/octet-stream`.
+  /// 根据文件字节与文件名推导上传 MIME：
+  /// 超过内联阈值（256 KB）的大文件由主机端直接作为文件链接发送，无需整块解码为 UTF-8 字符串，直接保留扩展名 MIME。
   public static func mimeType(_ data: Data, name: String) -> String {
     let named = UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType
+    if data.count > AttachmentLimits.embedBytes {
+      return named ?? "application/octet-stream"
+    }
     let isText = { (type: String) in type.hasPrefix("text/") || textTypes.contains(type) }
     if !data.contains(0), String(validating: data, as: UTF8.self) != nil {
       return named.flatMap { isText($0) ? $0 : nil } ?? "text/plain"
     }
-    // The host would read bytes sent as a text type as text.
+    // 小体积非 UTF-8 文件避免被旧版主机误判为纯文本。
     return named.flatMap { isText($0) ? nil : $0 } ?? "application/octet-stream"
   }
 }

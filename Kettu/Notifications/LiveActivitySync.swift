@@ -144,7 +144,17 @@ enum LiveActivityPicker {
               let diff = diffCounts(in: tool.content)
               if let added = diff.added { fields["diffAdded"] = .int(added) }
               if let removed = diff.removed { fields["diffRemoved"] = .int(removed) }
-              if let perm = tool.permission, fitsInlineApproval(tool) {
+              let risk = tool.effectivePermissionRisk
+              if risk == .destructive {
+                // Destructive permissions only offer Deny and Open on Lock Screen / Dynamic Island.
+                fields["risk"] = .string(PermissionRisk.destructive.rawValue)
+                if let perm = tool.permission {
+                  fields["requestId"] = .string(perm.requestId)
+                  if let deny = denyOptionJSON(from: perm) {
+                    fields["denyOnly"] = deny
+                  }
+                }
+              } else if let perm = tool.permission, fitsInlineApproval(tool) {
                 fields["requestId"] = .string(perm.requestId)
                 if requireFaceIDToAllow {
                   // Face ID approval lock hides Allow while keeping Deny available without unlocking.
@@ -156,7 +166,7 @@ enum LiveActivityPicker {
                   if let actions = pushActionsJSON(from: perm) {
                     fields["actions"] = actions
                   }
-                  if let quick = permissionQuickOptionsJSON(from: perm, risky: tool.toolKind == .delete) {
+                  if let quick = permissionQuickOptionsJSON(from: perm, risky: risk != .safe) {
                     fields["quickOptions"] = quick
                   }
                 }

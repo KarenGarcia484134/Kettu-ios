@@ -1,9 +1,9 @@
 import KettuKit
 import SwiftUI
 
-/// A message another session's agent sent, or one Kettu wrote, as a quoted card on the agent's
-/// side, headed by the sender's mark and title; only the user's own messages are bubbles. A tap on
-/// the head opens the sender's session.
+/// A message another session's agent sent, or one Kettu wrote, as a right-aligned quoted card on
+/// the input side of the thread, headed by the sender's mark and title. Sub-agent instructions pass
+/// `wide: true` to stay full-width. A tap on the head opens the sender's session.
 struct QuotedMessage: View {
   let entry: UserEntry
   let model: SessionModel
@@ -13,11 +13,12 @@ struct QuotedMessage: View {
   var heading: String?
   /// The agent whose mark heads it, when no sender names one.
   var markAgent: String?
+  @Environment(\.sessionUserBubbleLeadingInset) private var bubbleLeadingInset
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
     let text = entry.content.plainText
-    VStack(alignment: .leading, spacing: 6) {
+    let card = VStack(alignment: .leading, spacing: 6) {
       QuotedMessageHead(entry: entry, host: model.host, heading: heading, markAgent: markAgent)
       MarkdownText(markdown: text, font: .system(size: 15.5), projectPath: model.folder, selectsText: false)
         .foregroundStyle(Palette.prose)
@@ -27,7 +28,14 @@ struct QuotedMessage: View {
     .padding(.top, 10)
     .padding(.bottom, 12)
     .frame(maxWidth: wide ? .infinity : nil, alignment: .leading)
-    .raised(.card, in: shape)
+
+    Group {
+      if wide {
+        card.raised(.card, in: shape)
+      } else {
+        card.background(Palette.subtle, in: shape)
+      }
+    }
     .contentShape(.contextMenuPreview, shape)
     .contextMenu {
       Button {
@@ -40,8 +48,8 @@ struct QuotedMessage: View {
         }
       }
     }
-    .padding(.trailing, wide ? 0 : 30)
-    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.leading, wide ? 0 : bubbleLeadingInset)
+    .frame(maxWidth: .infinity, alignment: wide ? .leading : .trailing)
   }
 }
 

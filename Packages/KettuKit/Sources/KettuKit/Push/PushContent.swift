@@ -281,7 +281,9 @@ public struct ActivityFacts: Hashable, Sendable {
   public var activityKind: String?
   /// Number of concurrent running sessions across visible hosts (>1 shows "+N running").
   public var runningCount: Int?
-  /// Deny-only option carried when Face ID approval lock hides Allow while keeping Deny available.
+  /// Permission risk rating when carried by the host push or local Live Activity snapshot.
+  public var risk: PermissionRisk?
+  /// Deny-only option carried when Face ID approval lock or a destructive permission hides Allow.
   public var denyOnly: PushAnswer?
   /// True when Face ID approval lock requires opening Kettu to allow a waiting permission.
   public var requireFaceIDToAllow = false
@@ -302,7 +304,8 @@ public struct ActivityFacts: Hashable, Sendable {
     actions = PushAnswer(json: json["actions"]?["allow"]).map {
       PushActions(allow: $0, deny: PushAnswer(json: json["actions"]?["deny"]))
     }
-    denyOnly = PushAnswer(json: json["denyOnly"])
+    risk = json["risk"]?.stringValue.flatMap(PermissionRisk.init(rawValue:))
+    denyOnly = PushAnswer(json: json["denyOnly"]) ?? (actions == nil ? PushAnswer(json: json["actions"]?["deny"]) : nil)
     if case .bool(let flag) = json["requireFaceIDToAllow"] { requireFaceIDToAllow = flag }
     if case .bool(let flag) = json["redacted"] { redacted = flag }
     feedbackSubnote = json["feedbackSubnote"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }

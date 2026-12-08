@@ -242,7 +242,8 @@ struct CommunitySections: View {
           MarketRow(
             tile: MarketTile(art: .glyph(.user), size: .list),
             title: String(localized: "\(model.host.displayName) isn’t signed in to Kettu"),
-            description: String(localized: "Sign in on \(model.host.displayName) to install community listings or publish your own."),
+            description: String(
+              localized: "Sign in on \(model.host.displayName) to install community listings or publish your own."),
             tight: true
           ) {
             EmptyView()
@@ -282,7 +283,8 @@ struct CommunitySections: View {
       if let error = pages.moreError {
         [Text("Couldn't read more: \(error)")]
       } else {
-        MarketFold.words(rest.prefix(2).map { $0.shownName(locale: WorkflowLocale.code) }, total: rest.count, open: open)
+        MarketFold.words(
+          rest.prefix(2).map { $0.shownName(locale: WorkflowLocale.code) }, total: rest.count, open: open)
       }
     MarketFold(
       tiles: rest.prefix(3).map {
@@ -297,10 +299,9 @@ struct CommunitySections: View {
 
 // MARK: A listing's page
 
-/// A listing of the Kettu Marketplace: the head card with its tile, name, publisher and Community
-/// or Kettu official, its facts; which agents get it once it is here; a workflow's flow; what it
-/// adds or runs; Report a problem; and at the foot Install, Add or Update, or what is installed
-/// with its switch and the rest in a menu.
+/// A listing of the Kettu Marketplace: unified 72pt hero with Install CTA, three-column facts strip,
+/// `Before you install` transparency card, type-specific sections (skill files, workflow steps,
+/// plugin items or MCP tools) and publisher links.
 struct CommunityItemPage: View {
   let model: MarketplaceModel
   let listingId: String
@@ -312,6 +313,8 @@ struct CommunityItemPage: View {
   @State private var blocked: BundlePlan?
   @State private var confirming = false
   @State private var uninstalling = false
+  @State private var skillFiles: SkillFilesResult?
+  @State private var openServerManage = false
 
   private var host: HostModel { model.host }
 
@@ -351,19 +354,26 @@ struct CommunityItemPage: View {
       }
     }
     .deskForm()
-    .contentMargins(.top, -16, for: .scrollContent)
+    .contentMargins(.top, -10, for: .scrollContent)
     .navigationTitle(Text(verbatim: ""))
     .navigationBarTitleDisplayMode(.inline)
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      if case .read(.listed(let listing, let server, let bundle))? = model.listings[listingId] {
-        bar(listing, server: server, bundle: bundle)
+    .toolbar {
+      if case .read(.listed(let listing, _, _))? = model.listings[listingId] {
+        ToolbarItem(placement: .topBarTrailing) {
+          moreMenu(listing)
+        }
+      }
+    }
+    .navigationDestination(isPresented: $openServerManage) {
+      if let kept = model.keptCommunityServer(listingId) {
+        McpServerPage(model: model, serverId: kept.id)
       }
     }
     .sheet(item: $sheet) { MarketSheetView(model: model, sheet: $0) }
     .overlay(alignment: .bottom) {
       if let toast = model.toast, sheet == nil {
         MarketToastView(toast: toast) { model.toast = nil }
-          .padding(.bottom, 80)
+          .padding(.bottom, 10)
           .transition(.move(edge: .bottom).combined(with: .opacity))
           .id(toast.id)
       }
@@ -390,8 +400,64 @@ struct CommunityItemPage: View {
       if case .read(.listed(let listing, _, _))? = model.listings[listingId] {
         if listing.kind == "workflow" { await model.loadListingFlow(listingId) }
         if listing.kind == "agent-plugin" { await model.kettuPlugins.follow() }
+        if listing.kind == "skill", let kept = model.keptCommunitySkill(listing.id) {
+          skillFiles = await model.loadSkillFiles(id: kept.id, kind: "installed")
+        }
       }
     }
+  }
+
+  private func moreMenu(_ listing: MarketListing) -> some View {
+    Menu {
+      if !preview {
+        if let kept = model.keptCommunityServer(listing.id) {
+          Button {
+            openServerManage = true
+          } label: {
+            Label("Manage on \(host.displayName)", image: .sliders)
+          }
+          serverMenu(kept)
+        } else if let kept = model.keptCommunitySkill(listing.id) {
+          Button {
+            sheet = .skillAgents(kept)
+          } label: {
+            Label("Choose agents…", image: .users)
+          }
+          Divider()
+          Button(role: .destructive) {
+            confirming = true
+          } label: {
+            Label("Remove", image: .trash)
+          }
+          .destructiveMenuIcon()
+        } else if let plugin = model.kettuPlugins.plugin(ofListing: listing.id) {
+          Button {
+            Task { await model.checkPluginUpdate(plugin) }
+          } label: {
+            Label("Check for updates", image: .refresh)
+          }
+          Divider()
+          Button(role: .destructive) {
+            uninstalling = true
+          } label: {
+            Label("Uninstall", image: .trash)
+          }
+          .destructiveMenuIcon()
+        }
+      }
+      if !listing.mine || preview {
+        Button {
+          sheet = .report(listingId: listing.id, name: listing.name)
+        } label: {
+          Label("Report a problem", image: .flag)
+        }
+        .disabled(preview)
+      }
+    } label: {
+      Image(icon: .more)
+    }
+    .menuOrder(.fixed)
+    .accessibilityLabel(Text("More options"))
   }
 
   private var keptName: String? {
@@ -434,64 +500,383 @@ struct CommunityItemPage: View {
   // MARK: Listed
 
   @ViewBuilder private func listed(_ listing: MarketListing, server: CatalogServer?, bundle: BundleRef?) -> some View {
-    head(listing, bundle: bundle)
-    if !preview { agents(listing) }
+    head(listing, server: server, bundle: bundle)
+    factsSection(listing, server: server, bundle: bundle)
+    beforeInstallSection(listing, server: server, bundle: bundle)
     if let plan = blocked { blockedSection(plan) }
+    if !preview { installedControls(listing) }
     if listing.kind == "agent-plugin" { pluginBody(listing) }
     if listing.kind == "workflow" { flow(listing) }
-    if listing.kind != "agent-plugin" { adds(listing) }
-    if listing.kind == "mcp-server", let spec = model.keptCommunityServer(listing.id)?.spec ?? server?.spec {
-      MarketRunsAndNeeds(host: host, title: listing.name, spec: spec)
-    }
-    if !listing.mine || preview {
+    if listing.kind == "skill" {
       Section {
+        Text(
+          "Your agents automatically load \(listing.shownName(locale: WorkflowLocale.code)) whenever your request matches what it helps with."
+        )
+        .font(Typography.scaled(14, relativeTo: .subheadline))
+        .foregroundStyle(Palette.ink2)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 2)
+      } header: {
+        Text("When agents use it")
+      }
+      if let skillFiles {
+        MarketSkillFilesSection(files: skillFiles)
+      }
+    }
+    if listing.kind != "agent-plugin" { adds(listing) }
+    aboutAndReportSection(listing)
+  }
+
+  private func head(_ listing: MarketListing, server: CatalogServer?, bundle: BundleRef?) -> some View {
+    let locale = WorkflowLocale.code
+    let title = listing.shownName(locale: locale)
+    let official = listing.official == true
+    let about = listing.about?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedIcon =
+      listing.resolvedIcon
+      ?? model.kettuPlugins.plugin(ofListing: listing.id)?.contents.icon
+      ?? model.communityPages.values.lazy.flatMap(\.items).first(where: { $0.id == listing.id })?.icon
+    let kindLabel: String =
+      if bundle != nil {
+        String(localized: "MCP bundle")
+      } else {
+        switch listing.kind {
+        case "skill": String(localized: "Skill")
+        case "workflow": String(localized: "Workflow")
+        case "agent-plugin", "plugin": String(localized: "Plugin")
+        default: String(localized: "MCP server")
+        }
+      }
+    let installsLabel: String? =
+      if !official, listing.visibility != .onlyMe, listing.installs > 0 {
+        listing.installs < 1000
+          ? String(localized: "\(listing.installs) installs")
+          : String(localized: "\(listing.installs.formatted(.number.notation(.compactName))) installs")
+      } else {
+        nil
+      }
+    return Section {
+      MarketItemHero(
+        art: .community(kind: listing.kind, slug: listing.slug, name: title, icon: resolvedIcon),
+        title: title,
+        publisher: official ? "Kettu" : "@\(listing.handle)",
+        verified: official,
+        kindLabel: kindLabel,
+        installsText: installsLabel,
+        description: about?.isEmpty == false ? about : listing.shownDescription(locale: locale),
+        host: host,
+        installed: !preview && model.installedHere(listing.id, kind: listing.kind)
+      ) {
+        heroPrimaryAction(listing, server: server, bundle: bundle)
+      }
+    }
+  }
+
+  private func factsSection(_ listing: MarketListing, server: CatalogServer?, bundle: BundleRef?) -> some View {
+    Section {
+      if listing.kind == "workflow" {
+        let names = workflowNames(listing)
+        let stepsCount: Int = {
+          if case .flow(let wf, _)? = model.listingFlows[listing.id] { return wf.steps.count }
+          return names.steps.count
+        }()
+        let waitsCount: Int = {
+          if case .flow(let wf, _)? = model.listingFlows[listing.id] { return WorkflowShape(workflow: wf).waits }
+          return names.waits.count
+        }()
+        MarketFactsStrip(columns: [
+          .init("Steps", text: stepsCount > 0 ? "\(stepsCount)" : "—"),
+          .init(
+            "You decide", text: waitsCount > 0 ? String(localized: "\(waitsCount) steps") : String(localized: "Auto")),
+          .init("Version", value: Text(verbatim: listing.version).monospacedDigit()),
+        ])
+      } else {
+        let works = worksWith(listing)
+        let runsText: String = {
+          switch listing.kind {
+          case "skill": return String(localized: "Instructions")
+          case "agent-plugin":
+            return (listing.adds ?? []).contains { $0.label == "script" }
+              ? String(localized: "In Kettu") : String(localized: "Package")
+          default:
+            if bundle != nil { return String(localized: "Local") }
+            if let spec = model.keptCommunityServer(listing.id)?.spec ?? server?.spec {
+              return spec.isRemote ? String(localized: "Remote") : String(localized: "Local")
+            }
+            return String(localized: "Local")
+          }
+        }()
+        MarketFactsStrip(columns: [
+          .init(
+            "Works with",
+            value: MarketAgentMarks(
+              agentIds: works,
+              size: 13,
+              text: listing.harness.map { Text(verbatim: host.harnessName($0)) } ?? Text("All your agents"))),
+          .init("Runs", text: runsText),
+          .init("Version", value: Text(verbatim: listing.version).monospacedDigit()),
+        ])
+      }
+    }
+  }
+
+  @ViewBuilder private func beforeInstallSection(_ listing: MarketListing, server: CatalogServer?, bundle: BundleRef?)
+    -> some View
+  {
+    if listing.kind == "mcp-server", let spec = model.keptCommunityServer(listing.id)?.spec ?? server?.spec {
+      MarketServerBeforeInstallSection(
+        host: host, title: listing.name, publisher: listing.official == true ? "Kettu" : "@\(listing.handle)",
+        spec: spec)
+    } else if listing.kind == "mcp-server", let bundle {
+      Section {
+        MarketBeforeInstallRow(
+          icon: .package,
+          title: Text("Runs locally on \(host.displayName)"),
+          detail: bundleDetail(bundle)
+        )
+      } header: {
+        Text("Before you install")
+      }
+    } else if listing.kind == "skill" {
+      Section {
+        MarketBeforeInstallRow(
+          icon: .sparkles,
+          title: Text("Prompt instructions only"),
+          detail: Text("Agents read this skill when a task calls for it; no background process runs.")
+        )
+        MarketBeforeInstallRow(
+          icon: .checkCircle,
+          title: Text("No sign-in needed"),
+          detail: Text("Stored in your Kettu library on \(host.displayName).")
+        )
+      } header: {
+        Text("Before you install")
+      }
+    } else if listing.kind == "workflow" {
+      let names = workflowNames(listing)
+      Section {
+        MarketBeforeInstallRow(
+          icon: .flow,
+          title: names.waits.isEmpty
+            ? Text("Runs automatically through all steps")
+            : Text("Pauses for your review at \(names.waits.formatted(.list(type: .and)))"),
+          detail: Text("Appears in the Workflow menu when starting a new task on \(host.displayName).")
+        )
+      } header: {
+        Text("Before you install")
+      }
+    } else if listing.kind == "agent-plugin" {
+      let hasScript = (listing.adds ?? []).contains { $0.label == "script" }
+      Section {
+        MarketBeforeInstallRow(
+          icon: hasScript ? .terminal : .puzzle,
+          title: hasScript ? Text("Runs a plugin script on \(host.displayName)") : Text("No background script"),
+          detail: Text("You'll review its exact permissions before anything is installed.")
+        )
+      } header: {
+        Text("Before you install")
+      }
+    }
+  }
+
+  private func bundleDetail(_ bundle: BundleRef) -> Text {
+    switch bundle {
+    case .upload(let size):
+      Text("Package size \(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))")
+    case .url(let url):
+      Text("Downloaded from \(URL(string: url)?.host() ?? url)")
+    }
+  }
+
+  @ViewBuilder private func heroPrimaryAction(_ listing: MarketListing, server: CatalogServer?, bundle: BundleRef?)
+    -> some View
+  {
+    let busy = model.busy.contains("community:\(listing.id)")
+    if preview {
+      MarketBlueCapsuleButton(title: Text("Install"), disabled: true) {}
+    } else {
+      switch listing.kind {
+      case "skill":
+        if let kept = model.keptCommunitySkill(listing.id) {
+          if let version = model.update(forKept: kept.id, version: kept.version) {
+            MarketBlueCapsuleButton(title: Text("Update to \(version)"), busy: busy) {
+              Task { await model.updateCommunitySkill(kept) }
+            }
+          } else {
+            MarketGrayCapsuleButton(title: Text("Installed"), icon: .check, tint: Palette.ink2) {
+              sheet = .skillAgents(kept)
+            }
+          }
+        } else {
+          MarketBlueCapsuleButton(
+            title: Text("Install"), busy: model.busy.contains("skill:\(CommunityIds.kept(listing.id))")
+          ) {
+            Task {
+              let ok = await model.installCommunitySkill(listing.id, agents: .all) {
+                if let kept = model.keptCommunitySkill(listing.id) { sheet = .skillAgents(kept) }
+              }
+              if ok, let kept = model.keptCommunitySkill(listing.id) {
+                skillFiles = await model.loadSkillFiles(id: kept.id, kind: "installed")
+              }
+            }
+          }
+        }
+      case "workflow":
+        if let entry = model.listingWorkflow(listing.id) {
+          let installed: String? = if case .community(_, let version, _, _)? = entry.origin { version } else { nil }
+          if let version = model.communityInstalled?.standings[listing.id]?.update(from: installed) {
+            MarketBlueCapsuleButton(title: Text("Update to \(version)"), busy: busy) {
+              Task { _ = await model.addCommunityWorkflow(listing.id, name: listing.name, update: true, approve: true) }
+            }
+          } else {
+            NavigationLink(value: AppRoute.workflow(hostId: host.id, workflowId: entry.id)) {
+              HStack(spacing: 6) {
+                Image(icon: .check).font(Typography.icon(16, .semibold))
+                Text(entry.usable ? "Installed" : "Open to approve")
+              }
+              .font(Typography.scaled(16, .medium, relativeTo: .body))
+              .foregroundStyle(Palette.ink2)
+              .frame(maxWidth: .infinity, minHeight: 48)
+              .background(Palette.subtle, in: Capsule())
+            }
+            .buttonStyle(.plain)
+          }
+        } else {
+          MarketBlueCapsuleButton(title: Text("Install"), busy: busy) {
+            Task { _ = await model.addCommunityWorkflow(listing.id, name: listing.name, approve: true) }
+          }
+        }
+      case "agent-plugin":
+        if let plugin = model.kettuPlugins.plugin(ofListing: listing.id) {
+          if let newer = model.communityInstalled?.standings[listing.id]?.update(from: plugin.contents.version) {
+            MarketBlueCapsuleButton(title: Text("Update to \(newer)"), busy: busy) {
+              Task { await model.checkPluginUpdate(plugin) }
+            }
+          } else {
+            MarketGrayCapsuleButton(title: Text("Installed"), icon: .check, tint: Palette.ink2) {
+              Task { await model.setPluginOn(plugin, !plugin.enabled) }
+            }
+          }
+        } else {
+          MarketBlueCapsuleButton(title: Text("Install"), busy: model.busy.contains("plugin:\(listing.id)")) {
+            sheet = .pluginInstall(.kettu(id: listing.id), title: listing.name)
+          }
+        }
+      case "plugin":
+        MarketGrayCapsuleButton(title: Text("Managed by its agent"), tint: Palette.ink3, disabled: true) {}
+      default:
+        if let kept = model.keptCommunityServer(listing.id) {
+          if let version = model.update(forKept: kept.id, version: kept.version) {
+            MarketBlueCapsuleButton(title: Text("Update to \(version)"), busy: preparing) {
+              if bundle != nil, server == nil {
+                Task { await prepare(listing, kept: kept) }
+              } else if let server {
+                Task { await model.updateCommunityServer(kept, to: server) }
+              }
+            }
+          } else {
+            MarketGrayCapsuleButton(title: Text("Installed"), icon: .check, tint: Palette.ink2) {
+              openServerManage = true
+            }
+          }
+        } else if bundle != nil, server == nil {
+          MarketBlueCapsuleButton(
+            title: preparing ? Text("Checking") : Text("Install"), busy: preparing, disabled: blocked != nil
+          ) {
+            Task { await prepare(listing, kept: nil) }
+          }
+        } else if let server {
+          MarketBlueCapsuleButton(title: Text("Install"), busy: model.busy.contains(server.id)) {
+            if server.spec.oauthFlow != nil || !server.spec.inputs.isEmpty {
+              sheet = .install(server)
+            } else {
+              Task {
+                let ok = await model.installServer(server, agents: .all, values: [:]) {
+                  if let kept = model.keptCommunityServer(listing.id) { sheet = .serverAgents(kept) }
+                }
+                if ok { await model.loadCommunityInstalled(refresh: true) }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private func installedControls(_ listing: MarketListing) -> some View {
+    if let kept = model.keptCommunitySkill(listing.id) {
+      Section {
+        Toggle(
+          isOn: Binding(
+            get: { kept.on },
+            set: { on in Task { await model.changeSkill(kept.id) { $0.on = on } } })
+        ) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Turned on")
+            Text("On \(host.displayName)").font(.footnote).foregroundStyle(.secondary)
+          }
+        }
+      } header: {
+        Text("On \(host.displayName)")
+      }
+      MarketChooseAgents(model: model, agents: kept.agents, skills: true) { next in
+        Task { await model.changeSkill(kept.id) { $0.agents = next } }
+      }
+    } else if let kept = model.keptCommunityServer(listing.id) {
+      Section {
+        Toggle(
+          isOn: Binding(
+            get: { kept.on },
+            set: { on in Task { await model.changeServer(kept.id) { $0.on = on } } })
+        ) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Turned on")
+            Text("On \(host.displayName)").font(.footnote).foregroundStyle(.secondary)
+          }
+        }
+        NavigationLink {
+          McpServerPage(model: model, serverId: kept.id)
+        } label: {
+          Label("Manage tools, agents & activity", image: .sliders)
+        }
+      } header: {
+        Text("On \(host.displayName)")
+      }
+    }
+  }
+
+  private func aboutAndReportSection(_ listing: MarketListing) -> some View {
+    let publisherTitle = listing.official == true ? "Kettu" : "@\(listing.handle)"
+    return Section {
+      NavigationLink {
+        MarketPublicPublisherPage(
+          model: model,
+          handle: listing.handle,
+          displayName: publisherTitle,
+          verified: listing.official == true)
+      } label: {
+        LabeledContent {
+          HStack(spacing: 4) {
+            Text(verbatim: publisherTitle)
+            if listing.official == true { MarketVerified(size: 14) }
+          }
+        } label: {
+          Label("Publisher", image: .user)
+        }
+      }
+      if let day = MarketDay.text(listing.updatedAt) {
+        LabeledContent("Updated", value: day)
+      }
+      if !listing.mine || preview {
         Button {
           sheet = .report(listingId: listing.id, name: listing.name)
         } label: {
           Label("Report a problem", image: .flag)
         }
         .disabled(preview)
-      } footer: {
-        FormFootnoteMark {
-          Text("Only your message goes to the Kettu Marketplace, with your account.")
-        }
       }
-    }
-  }
-
-  private func head(_ listing: MarketListing, bundle: BundleRef?) -> some View {
-    let locale = WorkflowLocale.code
-    let title = listing.shownName(locale: locale)
-    let official = listing.official == true
-    var by: [Text] = [Text(verbatim: "@\(listing.handle)")]
-    if listing.mine && !preview { by.append(Text("you")) }
-    by.append(official ? Text("Kettu official") : Text("Community"))
-    let about = listing.about?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let resolvedIcon =
-      listing.resolvedIcon
-      ?? model.kettuPlugins.plugin(ofListing: listing.id)?.contents.icon
-      ?? model.communityPages.values.lazy.flatMap(\.items).first(where: { $0.id == listing.id })?.icon
-    return Section {
-      MarketHeadCard(
-        art: .community(kind: listing.kind, slug: listing.slug, name: title, icon: resolvedIcon), title: title,
-        kind: listing.kind == "workflow"
-          ? nil
-          : bundle != nil
-            ? MarketKind(text: String(localized: "MCP bundle"), icon: .package) : MarketKind.page(kind: listing.kind),
-        line: about?.isEmpty == false ? about : listing.shownDescription(locale: locale)
-      ) {
-        if listing.kind == "workflow" {
-          MarketByLine(parts: [Text("Workflow")] + by, markAt: official ? 1 : nil)
-        } else {
-          MarketByLine(parts: by, markAt: official ? 0 : nil)
-        }
-      } facts: {
-        if listing.kind == "workflow" {
-          MarketFactRows(facts: workflowFacts(listing))
-        } else {
-          MarketFactGrid(facts: facts(listing, bundle: bundle))
-        }
-      }
+    } header: {
+      Text("About")
     }
   }
 
@@ -813,7 +1198,7 @@ struct CommunityItemPage: View {
       } header: {
         if case .flow(let workflow, let version) = flow {
           MarketCountHeader(
-            title: Text("Flow"),
+            title: Text("How it runs"),
             trailing: AnyView(
               NavigationLink {
                 MarketWorkflowSteps(workflow: workflow, version: version, title: model.serverTitle) {
@@ -829,7 +1214,7 @@ struct CommunityItemPage: View {
               }
               .buttonStyle(.plain)))
         } else {
-          Text("Flow")
+          Text("How it runs")
         }
       }
     } else {

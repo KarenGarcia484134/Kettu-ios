@@ -83,22 +83,32 @@ struct RequestDock: View {
     }
   }
 
+  private var isDestructivePermission: Bool {
+    if case .permission(let tool) = request { return tool.effectivePermissionRisk == .destructive }
+    return false
+  }
+
   @ViewBuilder private var trail: some View {
-    if let page, page.count > 1 {
-      pager
-    } else if let expiresAt = request.expiresAt {
-      DockCountdown(expiresAt: expiresAt, closes: isSettings)
-    } else if let replyInstead {
-      Button(action: replyInstead) {
-        HStack(spacing: 6) {
-          Image(icon: .keyboard).font(Typography.icon(16))
-          Text("Reply instead")
-        }
-        .foregroundStyle(Palette.ink2)
-        .frame(minHeight: 32)
-        .contentShape(Rectangle())
+    HStack(spacing: 8) {
+      if isDestructivePermission {
+        Pill("Destructive", tone: .bad)
       }
-      .buttonStyle(.plain)
+      if let page, page.count > 1 {
+        pager
+      } else if let expiresAt = request.expiresAt {
+        DockCountdown(expiresAt: expiresAt, closes: isSettings)
+      } else if let replyInstead {
+        Button(action: replyInstead) {
+          HStack(spacing: 6) {
+            Image(icon: .keyboard).font(Typography.icon(16))
+            Text("Reply instead")
+          }
+          .foregroundStyle(Palette.ink2)
+          .frame(minHeight: 32)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
     }
   }
 
@@ -209,7 +219,9 @@ struct RequestDock: View {
   }
 
   private func answer(_ item: RequestAnswer, kind: KettuButtonStyle.Kind = .secondary) -> some View {
-    Button {
+    let resolvedKind: KettuButtonStyle.Kind =
+      item.outlineDanger ? .destructiveOutline : item.destructive ? .danger : kind
+    return Button {
       answered += 1
       item.action()
     } label: {
@@ -219,8 +231,11 @@ struct RequestDock: View {
         Image(icon: item.icon).foregroundStyle(item.tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.tint))
       }
     }
-    .buttonStyle(.dock(kind))
-    .tint(kind == .primary ? Palette.primaryInk : Palette.ink)
+    .buttonStyle(.dock(resolvedKind))
+    .tint(
+      resolvedKind == .primary
+        ? Palette.primaryInk
+        : (resolvedKind == .danger || resolvedKind == .destructiveOutline) ? Palette.danger : Palette.ink)
   }
 }
 

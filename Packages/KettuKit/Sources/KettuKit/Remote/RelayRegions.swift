@@ -161,7 +161,7 @@ public struct RelayOwnMessage: Hashable, Sendable {
   public var own: OwnRelayEndpoint?
   public var hostRtt: Int?
 
-  public init?(json: JSONValue, main: String = Relay.main) {
+  public init?(json: JSONValue, main: String = Relay.main, officialOrigins: Set<String> = []) {
     guard json["type"]?.stringValue == "relay.own", let entry = json["own"] else { return nil }
     if case .null = entry {
       self.own = nil
@@ -169,7 +169,7 @@ public struct RelayOwnMessage: Hashable, Sendable {
       return
     }
     guard let rawUrl = entry["url"]?.stringValue, let origin = Relay.origin(of: rawUrl), origin == rawUrl,
-      Relay.isOwn(origin, main: main)
+      Relay.isOwn(origin, main: main), !officialOrigins.contains(origin)
     else { return nil }
     let pin = entry["pin"]?.stringValue.flatMap {
       origin.hasPrefix("https:") && HostRelay.isPin($0) ? $0 : nil

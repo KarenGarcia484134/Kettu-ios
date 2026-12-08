@@ -144,24 +144,297 @@ struct AddedServerSheet: View {
   }
 }
 
-// MARK: A skill from a folder
+// MARK: From a folder on the computer (skill, plugin, workflow or .mcpb)
 
-/// The folder browser on the computer, its folders with a SKILL.md marked; Choose goes on to the
-/// skill and the agents to give it to.
+/// Unified folder browser on the host: marks folders holding `plugin.json`, `SKILL.md`,
+/// a workflow `.yaml` file, or a `.mcpb` MCP bundle, and routes to the matching add flow.
 struct SkillFolderSheet: View {
   let model: MarketplaceModel
+  var follow: (MarketSheet) -> Void = { _ in }
 
   var body: some View {
     HostFolderBrowser(
-      host: model.host, action: "Choose", verb: "Adds",
+      host: model.host, action: "Choose", verb: "Inspects",
       note: Text(
-        "Kettu copies the folder into its data on \(model.host.displayName) and hands it to the agents you choose. When the folder changes, update it from the skill's page."
+        "Choose a folder with a SKILL.md, plugin.json, workflow .yaml, or .mcpb bundle on \(model.host.displayName)."
       ),
       mark: { listing in
-        listing.entries.contains { $0.kind == "file" && $0.name == "SKILL.md" } ? "SKILL.md" : nil
+        if listing.entries.contains(where: { $0.name == "plugin.json" }) { return "plugin.json" }
+        if listing.entries.contains(where: { $0.kind == "file" && $0.name == "SKILL.md" }) { return "SKILL.md" }
+        if listing.entries.contains(where: { $0.kind == "file" && $0.name.lowercased().hasSuffix(".mcpb") }) {
+          return ".mcpb"
+        }
+        if listing.entries.contains(where: {
+          $0.kind == "file"
+            && ($0.name.lowercased().hasSuffix(".yaml") || $0.name.lowercased().hasSuffix(".yml"))
+        }) {
+          return ".yaml"
+        }
+        return nil
       },
-      next: { path, close in AnyView(FolderSkillPage(model: model, path: path, close: close)) },
+      next: { path, close in
+        AnyView(UnifiedFolderAddPage(model: model, path: path, follow: follow, close: close))
+      },
       choose: { _ in })
+  }
+}
+
+/// Inspects a chosen folder on the host to decide whether it holds a plugin, skill, `.mcpb` bundle or workflow.
+private struct UnifiedFolderAddPage: View {
+  let model: MarketplaceModel
+  let path: String
+  let follow: (MarketSheet) -> Void
+  let close: () -> Void
+
+  enum DetectedKind {
+    case checking
+    case skill
+    case plugin
+    case bundle(filePath: String)
+    case empty(String)
+  }
+
+  @State private var detected: DetectedKind = .checking
+  @State private var bundleError: String?
+  @State private var preparingBundle = false
+
+  var body: some View {
+    Group {
+      switch detected {
+      case .checking:
+        Form {
+          Section {
+            FormLoadingRow().padding(.vertical, 24).formBareRow()
+          }
+        }
+        .formPage(Text("Add from folder"))
+      case .skill:
+        FolderSkillPage(model: model, path: path, close: close)
+      case .plugin:
+        Form {
+          Section {
+            HStack(spacing: 12) {
+              MarketTile(art: .tinted(MarketTileArt.plugin, .violet), size: .discover)
+              VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: (path as NSString).lastPathComponent)
+                  .font(Typography.scaled(16, .semibold, relativeTo: .callout))
+                Text("Kettu plugin folder")
+                  .font(Typography.scaled(13, relativeTo: .footnote))
+                  .foregroundStyle(Palette.ink3)
+              }
+            }
+            .padding(.vertical, 4)
+            LabeledContent("Folder") {
+              Text(verbatim: InstalledList.homeShort(path))
+                .font(Typography.mono(13, relativeTo: .footnote))
+                .lineLimit(1)
+                .truncationMode(.head)
+            }
+          }
+          Section {
+            MarketBlueCapsuleButton(title: Text("Review permissions & install")) {
+              let title = (path as NSString).lastPathComponent
+              follow(.pluginInstall(.local(path: path), title: title))
+              close()
+            }
+            .formBareRow()
+          }
+        }
+        .formPage(Text("Add a plugin"))
+      case .bundle(let filePath):
+        Form {
+          Section {
+            HStack(spacing: 12) {
+              MarketTile(art: .tinted(.package, .blue), size: .discover)
+              VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: (filePath as NSString).lastPathComponent)
+                  .font(Typography.scaled(16, .semibold, relativeTo: .callout))
+                Text("Local MCP bundle (.mcpb)")
+                  .font(Typography.scaled(13, relativeTo: .footnote))
+                  .foregroundStyle(Palette.ink3)
+              }
+            }
+            .padding(.vertical, 4)
+            if let bundleError {
+              Text(verbatim: bundleError)
+                .font(Typography.scaled(13.5, relativeTo: .footnote))
+                .foregroundStyle(Palette.danger)
+            }
+          }
+          Section {
+            MarketBlueCapsuleButton(title: Text("Inspect & install"), busy: preparingBundle) {
+              Task { await prepareLocalBundle(filePath) }
+            }
+            .formBareRow()
+          }
+        }
+        .formPage(Text("Add an MCP bundle"))
+      case .empty(let reason):
+        Form {
+          Section {
+            Label {
+              Text(verbatim: reason)
+                .font(Typography.scaled(14, relativeTo: .subheadline))
+                .foregroundStyle(Palette.ink2)
+            } icon: {
+              Image(icon: .alert).foregroundStyle(Palette.warning)
+            }
+          }
+        }
+        .formPage(Text("Nothing to add"))
+      }
+    }
+    .task { await inspect() }
+  }
+
+  private func inspect() async {
+    if path.lowercased().hasSuffix(".mcpb") {
+      detected = .bundle(filePath: path)
+      return
+    }
+    do {
+      let listing = try await model.host.client.completePath(path + "/")
+      let names = Set(listing.entries.map(\.name))
+      if names.contains("plugin.json") || names.contains(".kettu-plugin") {
+        detected = .plugin
+      } else if names.contains("SKILL.md") {
+        detected = .skill
+      } else if let mcpb = listing.entries.first(where: { $0.kind == "file" && $0.name.lowercased().hasSuffix(".mcpb") }
+      ) {
+        detected = .bundle(filePath: (path as NSString).appendingPathComponent(mcpb.name))
+      } else {
+        detected = .empty(
+          String(
+            localized:
+              "No SKILL.md, plugin.json or .mcpb bundle was found in \(InstalledList.homeShort(path)). Choose the folder that directly contains one."
+          ))
+      }
+    } catch {
+      detected = .skill
+    }
+  }
+
+  private func prepareLocalBundle(_ filePath: String) async {
+    preparingBundle = true
+    bundleError = nil
+    defer { preparingBundle = false }
+    do {
+      let plan = try await model.host.client.bundlePrepareLocal(path: filePath)
+      follow(.bundle(plan, kept: nil))
+      close()
+    } catch {
+      bundleError = error.localizedDescription
+    }
+  }
+}
+
+/// Unified GitHub repository / file URL sheet supporting Skill, Plugin and Workflow.
+struct MarketGitHubAddSheet: View {
+  enum Kind: String, CaseIterable {
+    case skill, plugin, workflow
+
+    var title: LocalizedStringKey {
+      switch self {
+      case .skill: "Skill"
+      case .plugin: "Plugin"
+      case .workflow: "Workflow"
+      }
+    }
+  }
+
+  let model: MarketplaceModel
+  let follow: (MarketSheet) -> Void
+  @State private var kind: Kind = .skill
+  @State private var url = ""
+  @State private var busy = false
+  @State private var failure: String?
+  @Environment(\.dismiss) private var dismiss
+
+  private var trimmed: String { url.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      MarketSheetHead(
+        title: String(localized: "Add from GitHub"),
+        note: String(localized: "Paste a GitHub repository, folder or workflow file URL."))
+
+      Picker(String(localized: "Type"), selection: $kind) {
+        ForEach(Kind.allCases, id: \.self) { option in
+          Text(option.title).tag(option)
+        }
+      }
+      .pickerStyle(.segmented)
+
+      MarketSheetCard {
+        SheetField(prompt: placeholder, text: $url)
+      }
+
+      if let failure {
+        Text(verbatim: failure)
+          .font(Typography.scaled(13, relativeTo: .footnote))
+          .foregroundStyle(Palette.danger)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+
+      MarketBlueCapsuleButton(title: buttonTitle, busy: busy, disabled: trimmed.isEmpty) {
+        submit()
+      }
+    }
+    .onChange(of: url) { _, next in
+      let low = next.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if low.hasSuffix(".yaml") || low.hasSuffix(".yml") {
+        kind = .workflow
+      }
+    }
+  }
+
+  private var placeholder: String {
+    switch kind {
+    case .skill: "https://github.com/owner/repo/tree/main/skills/name"
+    case .plugin: "https://github.com/owner/repo"
+    case .workflow: "https://github.com/owner/repo/blob/main/workflow.yaml"
+    }
+  }
+
+  private var buttonTitle: Text {
+    switch kind {
+    case .plugin: Text("Inspect plugin")
+    case .workflow: Text("Add workflow")
+    case .skill: Text("Install skill")
+    }
+  }
+
+  private func submit() {
+    let link = trimmed
+    guard !link.isEmpty else { return }
+    failure = nil
+    switch kind {
+    case .plugin:
+      let last = URL(string: link)?.lastPathComponent
+      let title = (last?.isEmpty == false ? last : nil) ?? link
+      follow(.pluginInstall(.github(url: link), title: title))
+      dismiss()
+    case .workflow:
+      busy = true
+      Task {
+        defer { busy = false }
+        do {
+          let entry = try await model.host.client.addWorkflow(url: link)
+          WorkflowLibrary.of(model.host).keep(entry)
+          model.show(String(localized: "Added \(entry.shownName). Approve it in Installed to start tasks."))
+          dismiss()
+        } catch {
+          failure = error.localizedDescription
+        }
+      }
+    case .skill:
+      busy = true
+      Task {
+        defer { busy = false }
+        let ok = await model.installSkill(.github(url: link), agents: .all, key: "gh-skill:\(link)")
+        if ok { dismiss() } else { failure = model.toast?.text }
+      }
+    }
   }
 }
 

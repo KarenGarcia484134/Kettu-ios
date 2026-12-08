@@ -137,7 +137,7 @@ extension HostReach {
   var pathKey: String {
     switch self {
     case .direct(let address): "direct \(address.key)"
-    case .relay(let origin, _): "relay \(origin)"
+    case .relay(let origin, _, _, _): "relay \(origin)"
     case .missed: "missed"
     }
   }

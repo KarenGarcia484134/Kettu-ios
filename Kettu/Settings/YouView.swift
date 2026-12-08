@@ -289,17 +289,20 @@ struct YouView: View {
     let main = app.account.services.relay
     switch (host.signal, host.reach) {
     case (.offline, _): return String(localized: "Offline")
-    case (.online, .relay(let origin, let region)?)
-    where RelayUse.isOwnReach(origin: origin, region: region, main: main):
+    case (.online, .relay(let origin, _, _, true)?):
       return String(localized: "Own relay · \(OwnRelay.name(origin))")
-    case (.online, .relay(let origin, _)?):
-      let name = app.account.regionStatus.name(origin, main: main)
-      return String(localized: "Official relay · \(name)")
+    case (.online, .relay(let origin, let region, let regionNames, false)?):
+      if let label = app.account.regionStatus.regionLabel(
+        origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
+      {
+        return String(localized: "Official relay · \(label)")
+      }
+      return String(localized: "Official relay")
     default: return host.homeConnection
     }
   }
 
-  /// 展示当前中继状态：官方区域与延迟、自建中继域名、混合连接，或关闭/需要账号/连不上/没在用。
+  /// Displays current relay usage summary: official region + latency, own relay host, mixed, or inactive states.
   private func relayValue(for use: RelayUse) -> Text {
     let main = app.account.services.relay
     switch use.summary {
@@ -307,7 +310,9 @@ struct YouView: View {
     case .off: return Text("Off")
     case .kettu(let origins):
       guard let origin = origins.first else { return Text("Connected") }
-      let name = app.account.regionStatus.name(origin, main: main)
+      let fallback = RelayRegionStatus.reachFallback(for: origin, in: app.hosts)
+      let name = app.account.regionStatus.name(
+        origin, main: main, fallbackRegion: fallback.region, fallbackNames: fallback.names)
       if let time = app.account.regionStatus.roundTrip(origin) { return Text(verbatim: "\(name) · \(time)") }
       return Text(verbatim: name)
     case .own(let origins):
@@ -317,7 +322,9 @@ struct YouView: View {
       return Text(verbatim: name)
     case .both(let kettu, let own):
       guard let origin = kettu.first else { return Text("Connected") }
-      let name = app.account.regionStatus.name(origin, main: main)
+      let fallback = RelayRegionStatus.reachFallback(for: origin, in: app.hosts)
+      let name = app.account.regionStatus.name(
+        origin, main: main, fallbackRegion: fallback.region, fallbackNames: fallback.names)
       if let ownOrigin = own.first {
         return Text(verbatim: "\(name) + \(OwnRelay.name(ownOrigin))")
       }

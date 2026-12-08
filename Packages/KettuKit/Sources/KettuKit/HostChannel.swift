@@ -16,9 +16,11 @@ public enum ConnectionState: Hashable, Sendable {
 public enum HostReach: Hashable, Sendable {
   /// Connected at one of the host's direct addresses.
   case direct(DirectAddress)
-  /// Connected through the Kettu relay at `origin`; `region` names a relay other than the main
-  /// one by the first label of its host, as `hk`.
-  case relay(origin: String, region: String?)
+  /// Connected through a relay at `origin`. `own` distinguishes an owner-hosted relay (`true`)
+  /// from an official Kettu relay (`false`). For official relays, `region` and `regionNames`
+  /// carry the fallback and localized display names from verified region lists (`nil` / empty for
+  /// the main relay or before region metadata is available).
+  case relay(origin: String, region: String?, regionNames: [String: String] = [:], own: Bool = false)
   /// The last round reached the host by no route; `relay` says why the relay did not, nil for a
   /// host not on the relay.
   case missed(relay: RelayProblem?)

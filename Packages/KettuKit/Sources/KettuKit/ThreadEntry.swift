@@ -266,6 +266,33 @@ extension ToolEntry {
   public var isDigested: Bool {
     (rawInput == nil && rawInputDigest != nil) || content.contains { if case .digest = $0 { true } else { false } }
   }
+
+  /// Local fallback check for older hosts that do not send `permission.risk`.
+  /// Never escalates to `.destructive`.
+  public var localRiskyPermission: Bool {
+    guard toolKind == .execute || toolKind == .delete else { return false }
+    if toolKind == .delete { return true }
+    let command = (rawInput ?? "").lowercased()
+    return ["rm -rf", "rm -r ", "git push --force", "git push -f", "git reset --hard", "sudo ", "mkfs", "dd if="]
+      .contains { command.contains($0) }
+  }
+
+  /// Effective permission risk: host `risk` takes precedence over legacy `risky` and the local check.
+  public var effectivePermissionRisk: PermissionRisk {
+    if let risk = permission?.risk { return risk }
+    if permission?.risky == true || localRiskyPermission { return .risky }
+    return .safe
+  }
+
+  /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny.
+  public var isBatchSafePermission: Bool {
+    guard let permission, permissionResult == nil else { return false }
+    if permission.elicitation != nil || permission.plan != nil || permission.questions?.isEmpty == false {
+      return false
+    }
+    guard effectivePermissionRisk == .safe else { return false }
+    return permission.options.contains { $0.kind == .allowOnce }
+  }
 }
 
 /// What stands for a tool's output or change too long for the host to send with the thread: its
@@ -334,6 +361,17 @@ public enum ToolContent: Codable, Hashable, Sendable {
   }
 }
 
+/// Risk level a host assigns to a pending permission request.
+public enum PermissionRisk: String, Codable, Hashable, Sendable {
+  case safe, risky, destructive
+
+  public init(from decoder: any Decoder) throws {
+    let raw = try decoder.singleValueContainer().decode(String.self)
+    // Treat unknown future risk labels conservatively as risky rather than batch-safe or destructive.
+    self = PermissionRisk(rawValue: raw) ?? .risky
+  }
+}
+
 public struct PendingPermission: Codable, Hashable, Sendable {
   public struct Option: Codable, Hashable, Sendable, Identifiable {
     public var id: String
@@ -345,12 +383,29 @@ public struct PendingPermission: Codable, Hashable, Sendable {
     public var preferred: Bool?
     /// The option goes with a note the user writes, such as what to change in a plan.
     public var note: Bool?
+
+    public init(
+      id: String, name: String, kind: PermissionKind, description: String? = nil, preferred: Bool? = nil,
+      note: Bool? = nil
+    ) {
+      self.id = id
+      self.name = name
+      self.kind = kind
+      self.description = description
+      self.preferred = preferred
+      self.note = note
+    }
   }
 
   /// A plan to approve: the agent's plan, and the one it revises when the user sent that back.
   public struct Plan: Codable, Hashable, Sendable {
     public var markdown: String
     public var previous: String?
+
+    public init(markdown: String, previous: String? = nil) {
+      self.markdown = markdown
+      self.previous = previous
+    }
   }
 
   public var requestId: String
@@ -361,6 +416,23 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   public var plan: Plan?
   /// An MCP server's request: a form to fill in, or a page to open.
   public var elicitation: PendingElicitation?
+  /// Legacy host risk flag; superseded by `risk` when present.
+  public var risky: Bool?
+  /// Host risk classification; preferred over legacy `risky` when present.
+  public var risk: PermissionRisk?
+
+  public init(
+    requestId: String, options: [Option], questions: [PendingQuestion]? = nil, plan: Plan? = nil,
+    elicitation: PendingElicitation? = nil, risky: Bool? = nil, risk: PermissionRisk? = nil
+  ) {
+    self.requestId = requestId
+    self.options = options
+    self.questions = questions
+    self.plan = plan
+    self.elicitation = elicitation
+    self.risky = risky
+    self.risk = risk
+  }
 }
 
 /// One question of an agent's ask.

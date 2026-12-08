@@ -39,14 +39,8 @@ struct McpServerRoute: View {
 struct McpServerPage: View {
   let model: MarketplaceModel
   let serverId: String
-  @State private var tab: McpServerTab = {
-    #if DEBUG
-      McpLaunch.tab ?? .overview
-    #else
-      .overview
-    #endif
-  }()
   @State private var insight: McpServerInsight?
+  @State private var lastCall: McpCallRecord?
   @State private var sheet: MarketSheet?
   @State private var removing = false
   @State private var openSession: SessionRef?
@@ -57,6 +51,14 @@ struct McpServerPage: View {
   private var library: McpLibrary { McpLibrary.of(host) }
   private var server: MarketServer? { model.keptServer(serverId) }
 
+  private var catalogMatch: CatalogServer? {
+    model.catalog?.sections.flatMap(\.items).first { $0.id == serverId }
+  }
+
+  private var fromPlugin: InstalledKettuPlugin? {
+    model.kettuPlugins.plugin(ofItem: serverId)
+  }
+
   var body: some View {
     Group {
       if let server {
@@ -65,7 +67,9 @@ struct McpServerPage: View {
         ContentUnavailableView("This server is no longer in Kettu.", image: .mcp)
       }
     }
-    .formPage(Text("MCP server"), computer: host)
+    .deskForm()
+    .navigationTitle(Text(verbatim: ""))
+    .navigationBarTitleDisplayMode(.inline)
     .sheet(item: $sheet) { MarketSheetView(model: model, sheet: $0) }
     .navigationDestination(item: $openSession) { ref in
       if let host = app.host(ref.hostId) { SessionScreen(model: host.session(ref.sessionId)) }
@@ -73,14 +77,14 @@ struct McpServerPage: View {
     .overlay(alignment: .bottom) {
       if let toast = model.toast, sheet == nil {
         MarketToastView(toast: toast) { model.toast = nil }
-          .padding(.bottom, 24)
+          .padding(.bottom, 16)
           .transition(.move(edge: .bottom).combined(with: .opacity))
           .id(toast.id)
       }
     }
     .animation(.snappy, value: model.toast)
     .task(id: serverId) {
-      // Its tools and what each agent carries change as sessions list them; read them while shown.
+      await loadLastCall()
       while !Task.isCancelled {
         if let read = try? await host.client.mcpInsight(serverId: serverId) {
           insight = read.first { $0.serverId == serverId }
@@ -88,85 +92,72 @@ struct McpServerPage: View {
         try? await Task.sleep(for: .seconds(5))
       }
     }
-    // The page a push covers stops its own tasks, so this one follows the checks while shown.
     .task(id: host.id) { await library.follow() }
   }
 
-  /// Tools with its count, and a raised amber dot while changes are held back.
-  private func toolsLabel(count toolCount: Int?, held: Bool) -> Text {
-    let name =
-      toolCount.map { Text("Tools \(Text($0, format: .number).foregroundStyle(Palette.faint))") } ?? Text("Tools")
-    guard held else { return name }
-    return name + Text(verbatim: " ")
-      + Text(Image(systemName: "circle.fill")).font(.system(size: 6)).baselineOffset(7).foregroundStyle(Palette.warning)
+  private func loadLastCall() async {
+    if let calls = try? await host.client.mcpCalls(serverId: serverId, limit: 1) {
+      lastCall = calls.first
+    }
   }
 
   private func page(_ server: MarketServer) -> some View {
     let check = library.state(of: server, connection: model.connections[server.id])
-    let tabs: [McpServerTab] =
-      server.spec.isRemote ? [.overview, .tools, .calls, .settings] : [.overview, .tools, .calls, .logs, .settings]
-    let toolCount: Int? = {
-      if let tools = insight?.tools { return tools.count }
-      if case .connected(let tools, _, _, _)? = check { return tools }
-      return nil
-    }()
+    let toolChanges = library.toolChanges[server.id]
+
     return Form {
       Section {
-        McpServerHead(model: model, server: server, check: check, tools: toolCount)
+        McpInstalledHero(
+          model: model,
+          server: server,
+          catalog: catalogMatch,
+          check: check,
+          toolChanges: toolChanges,
+          lastCall: lastCall,
+          onFix: { handlePrimaryFix(server: server, check: check, toolChanges: toolChanges) }
+        )
       }
-      if case .error(let reason, _, _, _, _)? = check {
+
+      if let plugin = fromPlugin {
+        PluginOriginSection(model: model, plugin: plugin)
+      }
+
+      whoCanUseSection(server)
+
+      toolsSection(server, changes: toolChanges)
+
+      if server.spec.oauthFlow != nil || !server.spec.inputs.isEmpty {
+        accountOrKeysSection(server, check: check)
+      }
+
+      statusAndSettingsSection(server, check: check)
+
+      if fromPlugin == nil {
         Section {
-          HStack(alignment: .center, spacing: 10) {
-            Image(icon: .alertCircle).font(Typography.icon(17))
-            Text(McpWords.fix(reason)).frame(maxWidth: .infinity, alignment: .leading)
-            Button("Check again") { Task { await recheck(server) } }.buttonStyle(.secondary(.small))
-          }
-          .font(Typography.scaled(14, relativeTo: .subheadline))
-          .foregroundStyle(Palette.danger)
-          .padding(EdgeInsets(top: 11, leading: 13, bottom: 11, trailing: 11))
-          .background(Palette.dangerTint, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-          .formBareRow()
-        }
-        .listSectionSpacing(10)
-      }
-      Section {
-        Segmented(selection: $tab, options: tabs, small: true) { tab in
-          switch tab {
-          case .overview: Text("Overview")
-          case .tools: toolsLabel(count: toolCount, held: library.toolChanges[server.id]?.guardKind == .hold)
-          case .calls: Text("Calls")
-          case .logs: Text("Logs")
-          case .settings: Text("Settings")
+          Button(role: .destructive) {
+            removing = true
+          } label: {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Uninstall")
+                .font(Typography.scaled(16, .medium, relativeTo: .callout))
+                .foregroundStyle(Palette.dangerStrong)
+              Text("Removes it from every agent on \(host.displayName)")
+                .font(Typography.scaled(12.5, relativeTo: .caption))
+                .foregroundStyle(Palette.ink3)
+            }
+            .padding(.vertical, 2)
           }
         }
-        .accessibilityLabel(Text("Server sections"))
-        .formBareRow()
-      }
-      .listSectionSpacing(14)
-      switch tab {
-      case .overview:
-        McpOverviewTab(model: model, server: server, check: check, insight: insight, sheet: $sheet) {
-          openSession = SessionRef(hostId: host.id, sessionId: $0)
-        }
-      case .tools:
-        McpToolsTab(
-          model: model, server: server, insight: insight, changes: library.toolChanges[server.id], sheet: $sheet)
-      case .calls:
-        McpCallsTab(model: model, server: server, sheet: $sheet) {
-          openSession = SessionRef(hostId: host.id, sessionId: $0)
-        }
-      case .logs: McpLogsTab(model: model, server: server)
-      case .settings: McpSettingsTab(model: model, server: server, sheet: $sheet) { removing = true }
       }
     }
-    .contentMargins(.top, 8, for: .scrollContent)
+    .contentMargins(.top, -10, for: .scrollContent)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) { more(server) }
     }
     .confirmationDialog(
-      String(localized: "Remove \(server.title) from Kettu?"), isPresented: $removing, titleVisibility: .visible
+      String(localized: "Uninstall \(server.title)?"), isPresented: $removing, titleVisibility: .visible
     ) {
-      Button("Remove", role: .destructive) {
+      Button("Uninstall", role: .destructive) {
         Task {
           await model.uninstallServer(server)
           dismiss()
@@ -177,16 +168,330 @@ struct McpServerPage: View {
     }
   }
 
-  /// What the Marketplace's page for a kept server offered, kept in •••.
+  // MARK: Who can use it
+
+  private func whoCanUseSection(_ server: MarketServer) -> some View {
+    let isAll: Bool = {
+      if case .all = server.agents { return true }
+      return false
+    }()
+    let costs = insight?.agents ?? model.agents.map { McpAgentCost(agentId: $0.id, carry: "full", tokens: 0) }
+    let known = insight?.tools != nil
+
+    return Section {
+      Toggle(
+        isOn: Binding(
+          get: { isAll },
+          set: { nextAll in
+            let next: MarketAgents = nextAll ? .all : .some(model.agents.map(\.id))
+            Task { await model.changeServer(server.id) { $0.agents = next } }
+          })
+      ) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("All your agents")
+          Text(allAgentsNote)
+            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+        }
+      }
+
+      if !isAll {
+        ForEach(costs, id: \.agentId) { cost in
+          Toggle(
+            isOn: Binding(
+              get: { server.agents.includes(cost.agentId) },
+              set: { on in
+                let next = server.agents.setting(cost.agentId, on, in: model)
+                Task { await model.changeServer(server.id) { $0.agents = next } }
+              })
+          ) {
+            HStack(spacing: 8) {
+              AgentMark(cost.agentId, size: 19)
+              Text(verbatim: host.agentName(cost.agentId))
+              Spacer(minLength: 6)
+              if known, cost.carry != "gateway" {
+                Text(verbatim: "~\(McpWords.toolSize(cost.tokens))")
+                  .font(Typography.scaled(13, relativeTo: .footnote))
+                  .monospacedDigit()
+                  .foregroundStyle(Palette.ink3)
+              }
+            }
+          }
+        }
+        NavigationLink {
+          McpProjectsPage(model: model, serverId: server.id)
+        } label: {
+          LabeledContent("Projects", value: projectsWords(server))
+        }
+      }
+
+      NavigationLink {
+        McpTerminalPage(model: model)
+      } label: {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Also in the terminal")
+            .foregroundStyle(Palette.ink)
+          Text(verbatim: terminalStatusLine)
+            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+        }
+        .padding(.vertical, 2)
+      }
+    } header: {
+      Text("Who can use it")
+    }
+  }
+
+  private var allAgentsNote: String {
+    let names = model.agents.prefix(2).map(\.name)
+    if names.isEmpty { return String(localized: "Current and future agents") }
+    return String(localized: "\(names.joined(separator: ", ")), and future agents")
+  }
+
+  private func projectsWords(_ server: MarketServer) -> String {
+    switch server.projects?.mode {
+    case "only"?: String(localized: "Only selected")
+    case "except"?: String(localized: "All except selected")
+    default: String(localized: "All projects")
+    }
+  }
+
+  private var terminalStatusLine: String {
+    let rows = library.terminal ?? []
+    let active = rows.filter(\.on).map { McpWords.target($0.target, host: host) }
+    if active.isEmpty {
+      return String(localized: "Off · Manage per agent on \(host.displayName)")
+    }
+    return String(localized: "On in \(active.prefix(2).formatted(.list(type: .and)))")
+  }
+
+  // MARK: Tools (first 5 inline + Show N more)
+
+  @ViewBuilder private func toolsSection(_ server: MarketServer, changes: McpToolChanges?) -> some View {
+    let tools = insight?.tools ?? []
+    let offSet = Set(server.toolsOff)
+    let onCount = tools.count { !offSet.contains($0.name) }
+
+    Section {
+      if let changes {
+        HStack(spacing: 10) {
+          Image(icon: .alert)
+            .font(Typography.icon(16, .semibold))
+            .foregroundStyle(Palette.att)
+          Text(verbatim: McpWords.changedBanner(changes))
+            .font(Typography.scaled(13.5, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          MarketPillButton(title: "Review") {
+            sheet = .toolReview(serverId: server.id, title: server.title)
+          }
+        }
+        .padding(.vertical, 4)
+      }
+
+      if tools.isEmpty {
+        Text(
+          insight == nil
+            ? "Loading tools from \(host.displayName)…"
+            : "No tools listed yet. Tools appear once the server connects."
+        )
+        .font(Typography.scaled(13.5, relativeTo: .footnote))
+        .foregroundStyle(Palette.ink3)
+      } else {
+        ForEach(tools.prefix(5)) { tool in
+          Toggle(
+            isOn: Binding(
+              get: { !offSet.contains(tool.name) },
+              set: { on in toggleTool(server: server, name: tool.name, on: on) })
+          ) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(verbatim: tool.name)
+                .font(Typography.mono(13.5, relativeTo: .footnote, weight: .medium))
+                .foregroundStyle(Palette.ink)
+                .lineLimit(1)
+              if !tool.summary.isEmpty {
+                Text(verbatim: tool.summary)
+                  .font(Typography.scaled(12.5, relativeTo: .caption))
+                  .foregroundStyle(Palette.ink3)
+                  .lineLimit(1)
+              }
+            }
+          }
+        }
+        if tools.count > 5 {
+          NavigationLink {
+            McpServerToolsPage(model: model, serverId: server.id, insight: insight, changes: changes)
+          } label: {
+            Text("Show \(tools.count - 5) more")
+              .font(Typography.scaled(14.5, .medium, relativeTo: .subheadline))
+              .foregroundStyle(Palette.control)
+          }
+        }
+      }
+    } header: {
+      HStack(spacing: 6) {
+        Text("Tools")
+        if !tools.isEmpty {
+          Spacer(minLength: 6)
+          Text("\(onCount) of \(tools.count) on")
+            .fontWeight(.regular)
+            .foregroundStyle(Palette.ink3)
+            .monospacedDigit()
+        }
+      }
+    }
+  }
+
+  private func toggleTool(server: MarketServer, name: String, on: Bool) {
+    var off = Set(server.toolsOff)
+    if on { off.remove(name) } else { off.insert(name) }
+    let next = off.sorted()
+    Task { await model.changeServer(server.id) { $0.toolsOff = next } }
+  }
+
+  // MARK: Account / Keys
+
+  @ViewBuilder private func accountOrKeysSection(_ server: MarketServer, check: McpCheck?) -> some View {
+    Section {
+      if server.spec.oauthFlow != nil {
+        let connection = model.connections[server.id]
+        HStack(spacing: 12) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Signed in with \(server.title)")
+              .font(Typography.scaled(15, .medium, relativeTo: .callout))
+              .foregroundStyle(Palette.ink)
+            Text(verbatim: oauthDetail(connection: connection, check: check))
+              .font(Typography.scaled(13, relativeTo: .footnote))
+              .foregroundStyle(oauthIsWarning(connection: connection, check: check) ? Palette.att : Palette.ink3)
+          }
+          Spacer(minLength: 8)
+        }
+        .padding(.vertical, 2)
+
+        Button {
+          sheet = .connect(nil, server)
+        } label: {
+          Label("Sign in again", image: .refresh)
+        }
+
+        if case .connected? = connection {
+          Button(role: .destructive) {
+            Task { await model.disconnect(server) }
+          } label: {
+            Label("Sign out", image: .unlink)
+          }
+        }
+      }
+
+      if !server.spec.inputs.isEmpty {
+        Button {
+          sheet = .keys(server)
+        } label: {
+          LabeledContent {
+            let stored = (model.keys[server.id] ?? []).count
+            Text(stored > 0 ? "\(stored) saved" : "Set up")
+              .foregroundStyle(Palette.ink3)
+          } label: {
+            Label("Keys & environment", image: .key)
+          }
+        }
+      }
+    } header: {
+      Text(server.spec.oauthFlow != nil ? "Account" : "Keys")
+    }
+  }
+
+  private func oauthDetail(connection: MarketConnection?, check: McpCheck?) -> String {
+    switch connection {
+    case .connected(let account?)?:
+      return String(localized: "Connected as \(account)")
+    case .connected?:
+      return String(localized: "Connected")
+    case .needsReconnect(let reason)?:
+      return reason.isEmpty ? String(localized: "Sign in expired") : reason
+    case .error(let message)?:
+      return message
+    default:
+      if check == .needsSignIn { return String(localized: "Not signed in") }
+      return String(localized: "Not connected yet")
+    }
+  }
+
+  private func oauthIsWarning(connection: MarketConnection?, check: McpCheck?) -> Bool {
+    if check == .needsSignIn { return true }
+    if case .needsReconnect? = connection { return true }
+    if case .error? = connection { return true }
+    return false
+  }
+
+  // MARK: Status & settings
+
+  private func statusAndSettingsSection(_ server: MarketServer, check: McpCheck?) -> some View {
+    Section {
+      Toggle(
+        isOn: Binding(get: { server.on }, set: { on in Task { await model.changeServer(server.id) { $0.on = on } } })
+      ) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Turned on")
+          Text("On \(host.displayName)")
+            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+        }
+      }
+
+      NavigationLink {
+        McpServerActivityPage(
+          model: model, serverId: server.id, check: check, insight: insight,
+          openSession: { openSession = SessionRef(hostId: host.id, sessionId: $0) },
+          onRemove: { removing = true })
+      } label: {
+        Label("Activity & settings", image: .sliders)
+      }
+
+      if let version = server.version, !version.isEmpty {
+        LabeledContent("Version") {
+          Text(verbatim: version).monospacedDigit()
+        }
+      }
+
+      if let catalog = catalogMatch {
+        NavigationLink {
+          MarketItemPage(model: model, item: .server(catalog))
+        } label: {
+          Label("View in Discover", image: .globe)
+        }
+      }
+    } header: {
+      Text("Status and settings")
+    }
+  }
+
+  // MARK: Toolbar & actions
+
+  private func handlePrimaryFix(server: MarketServer, check: McpCheck?, toolChanges: McpToolChanges?) {
+    if case .needsSignIn? = check {
+      sheet = .connect(nil, server)
+    } else if toolChanges != nil {
+      sheet = .toolReview(serverId: server.id, title: server.title)
+    } else {
+      Task { await recheck(server) }
+    }
+  }
+
   private func more(_ server: MarketServer) -> some View {
     Menu {
       Toggle(
         isOn: Binding(get: { server.on }, set: { on in Task { await model.changeServer(server.id) { $0.on = on } } })
       ) {
-        Label("On", image: .power)
+        Label("Turned on", image: .power)
       }
-      // 恢复系统菜单原生的勾选样式，避免继承根视图 `.toggleStyle(.soft)` 导致拆分与禁用。
       .toggleStyle(.automatic)
+      Button {
+        Task { await recheck(server) }
+      } label: {
+        Label("Check connection", image: .refresh)
+      }
       if !server.spec.inputs.isEmpty {
         Button {
           sheet = .keys(server)
@@ -203,22 +508,22 @@ struct McpServerPage: View {
         Button {
           sheet = .connect(nil, server)
         } label: {
-          Label("Reconnect…", image: .refresh)
+          Label("Sign in again…", image: .refresh)
         }
         if case .connected? = model.connections[server.id] {
           Button {
             Task { await model.disconnect(server) }
           } label: {
-            Label("Disconnect", image: .unlink)
+            Label("Sign out", image: .unlink)
           }
         }
       }
-      if model.kettuPlugins.plugin(ofItem: server.id) == nil {
+      if fromPlugin == nil {
         Divider()
         Button(role: .destructive) {
           removing = true
         } label: {
-          Label("Remove from Kettu…", image: .trash)
+          Label("Uninstall", image: .trash)
         }
         .destructiveMenuIcon()
       }
@@ -237,41 +542,207 @@ struct McpServerPage: View {
   }
 }
 
-/// The page's head card (`.shead`): the 56-point tile, the name, and state · transport · tools.
-private struct McpServerHead: View {
+/// Top hero of an installed MCP server page: 72pt tile, title, publisher, status pill + real last-used line,
+/// and a prominent primary fix CTA when sign-in expired, tools changed or connection failed.
+private struct McpInstalledHero: View {
   let model: MarketplaceModel
   let server: MarketServer
+  let catalog: CatalogServer?
   let check: McpCheck?
-  let tools: Int?
+  let toolChanges: McpToolChanges?
+  let lastCall: McpCallRecord?
+  let onFix: () -> Void
 
-  var body: some View {
-    HStack(spacing: 14) {
-      McpTiles.kept(server, model: model, size: .large)
-      VStack(alignment: .leading, spacing: 3) {
-        Text(verbatim: MarketText.title(server.title)).font(Typography.scaled(19, .semibold, relativeTo: .title3))
-          .foregroundStyle(Palette.ink).lineLimit(2)
-        ViewThatFits(in: .horizontal) {
-          McpFacts(facts(withState: true)).fixedSize()
-          VStack(alignment: .leading, spacing: 2) {
-            McpStateLabel(check: check, spec: server.spec)
-            McpFacts(facts(withState: false))
-          }
-          .font(Typography.scaled(13, relativeTo: .footnote))
-        }
-        .font(Typography.scaled(13, relativeTo: .footnote))
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
+  private var host: HostModel { model.host }
+
+  private var publisherName: String {
+    if let pub = catalog?.publisher, !pub.isEmpty { return pub }
+    switch server.source {
+    case "manual": return String(localized: "Added by you")
+    case "plugin": return String(localized: "From a plugin")
+    default: return String(localized: "MCP Registry")
     }
-    .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
-    .task { if let url = model.siteURL(.kept(server)) { await SiteIcons.shared.load([url]) } }
   }
 
-  private func facts(withState: Bool) -> [AnyView] {
-    var parts: [AnyView] = []
-    if withState { parts.append(AnyView(McpStateLabel(check: check, spec: server.spec))) }
-    parts.append(AnyView(Text(McpWords.transport(server.spec))))
-    if let tools, case .connected? = check { parts.append(AnyView(Text("\(tools) tools"))) }
-    return parts
+  private var statusInfo: (title: String, tone: Tone, icon: ImageResource?) {
+    if !server.on {
+      return (String(localized: "Off"), .neutral, nil)
+    }
+    switch check {
+    case .needsSignIn?:
+      return (String(localized: "Sign in expired"), .fox, .alert)
+    case .error?:
+      return (String(localized: "Error"), .bad, .alertCircle)
+    case .checking?:
+      return (String(localized: "Checking"), .neutral, nil)
+    case .projectOnly?:
+      return (String(localized: "Project only"), .neutral, nil)
+    case .connected?:
+      if toolChanges != nil {
+        return (String(localized: "Tools changed"), .fox, .alert)
+      }
+      return (String(localized: "Connected"), .ok, .checkCircle)
+    case nil:
+      return (String(localized: "Ready"), .ok, .checkCircle)
+    }
+  }
+
+  private var lastUsedText: String? {
+    guard let lastCall else { return nil }
+    let when = McpTime.ago(lastCall.at)
+    if let agentId = lastCall.agentId {
+      return String(localized: "Last used \(when) by \(host.agentName(agentId))")
+    }
+    if let app = lastCall.app, !app.isEmpty {
+      return String(localized: "Last used \(when) by \(app)")
+    }
+    return String(localized: "Last used \(when)")
+  }
+
+  private var fixCTA: (title: LocalizedStringKey, note: String?)? {
+    if case .needsSignIn? = check {
+      let note =
+        server.spec.oauthFlow == "device"
+        ? String(localized: "Uses a short code at \(server.title) on this iPhone.")
+        : String(localized: "Completes in a browser on \(host.displayName).")
+      return ("Sign in again", note)
+    }
+    if toolChanges != nil {
+      return ("Review tool changes", String(localized: "Some tool definitions changed since you last approved them."))
+    }
+    if case .error(let reason, _, _, _, _)? = check {
+      return ("Check again", McpWords.fix(reason))
+    }
+    return nil
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(alignment: .center, spacing: 14) {
+        McpTiles.kept(server, model: model, size: .hero)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(verbatim: server.title)
+            .font(Typography.scaled(26, .bold, relativeTo: .title2))
+            .tracking(-0.5)
+            .foregroundStyle(Palette.ink)
+            .lineLimit(2)
+          HStack(spacing: 4) {
+            Text(verbatim: publisherName)
+            if catalog?.official == true { MarketVerified(size: 14) }
+            Text(verbatim: "·").foregroundStyle(Palette.faint)
+            Text("MCP server")
+          }
+          .font(Typography.scaled(13.5, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+
+      HStack(spacing: 8) {
+        Pill(Text(verbatim: statusInfo.title), tone: statusInfo.tone, icon: statusInfo.icon)
+        if let lastUsedText {
+          Text(verbatim: lastUsedText)
+            .font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+        }
+      }
+
+      if let fix = fixCTA {
+        VStack(spacing: 6) {
+          MarketBlueCapsuleButton(title: Text(fix.title), action: onFix)
+          if let note = fix.note {
+            Text(verbatim: note)
+              .font(Typography.scaled(12.5, relativeTo: .caption))
+              .foregroundStyle(Palette.ink3)
+              .multilineTextAlignment(.center)
+          }
+        }
+      }
+    }
+    .padding(.horizontal, 16)
+    .padding(.top, 8)
+    .padding(.bottom, 6)
+    .marketEdgeRow()
+    .task { if let url = model.siteURL(.kept(server)) { await SiteIcons.shared.load([url]) } }
+  }
+}
+
+/// Full searchable tools management page pushed from `Show N more` on `McpServerPage`.
+private struct McpServerToolsPage: View {
+  let model: MarketplaceModel
+  let serverId: String
+  let insight: McpServerInsight?
+  let changes: McpToolChanges?
+  @State private var sheet: MarketSheet?
+
+  var body: some View {
+    if let server = model.keptServer(serverId) {
+      Form {
+        McpToolsTab(model: model, server: server, insight: insight, changes: changes, sheet: $sheet)
+      }
+      .deskForm()
+      .navigationTitle(Text("Tools"))
+      .navigationBarTitleDisplayMode(.inline)
+      .sheet(item: $sheet) { MarketSheetView(model: model, sheet: $0) }
+    }
+  }
+}
+
+/// Secondary diagnostics page retaining full Calls history, Running processes, command Logs, and Settings.
+private struct McpServerActivityPage: View {
+  let model: MarketplaceModel
+  let serverId: String
+  let check: McpCheck?
+  let insight: McpServerInsight?
+  let openSession: (String) -> Void
+  let onRemove: () -> Void
+
+  @State private var tab: McpServerTab = .calls
+  @State private var sheet: MarketSheet?
+
+  var body: some View {
+    if let server = model.keptServer(serverId) {
+      let tabs: [McpServerTab] =
+        server.spec.isRemote ? [.calls, .overview, .settings] : [.calls, .logs, .overview, .settings]
+      Form {
+        Section {
+          Picker(String(localized: "Section"), selection: $tab) {
+            ForEach(tabs, id: \.self) { option in
+              switch option {
+              case .calls: Text("Calls").tag(option)
+              case .logs: Text("Logs").tag(option)
+              case .overview: Text("Status").tag(option)
+              case .settings: Text("Settings").tag(option)
+              case .tools: Text("Tools").tag(option)
+              }
+            }
+          }
+          .pickerStyle(.segmented)
+          .formBareRow()
+        }
+
+        switch tab {
+        case .calls:
+          McpCallsTab(model: model, server: server, sheet: $sheet, open: openSession)
+        case .logs:
+          McpLogsTab(model: model, server: server)
+        case .overview:
+          McpOverviewTab(model: model, server: server, check: check, insight: insight, sheet: $sheet, open: openSession)
+        case .settings:
+          McpSettingsTab(model: model, server: server, sheet: $sheet, remove: onRemove)
+        case .tools:
+          McpToolsTab(
+            model: model, server: server, insight: insight, changes: McpLibrary.of(model.host).toolChanges[server.id],
+            sheet: $sheet)
+        }
+      }
+      .deskForm()
+      .navigationTitle(Text("Activity & settings"))
+      .navigationBarTitleDisplayMode(.inline)
+      .sheet(item: $sheet) { MarketSheetView(model: model, sheet: $0) }
+    }
   }
 }
 

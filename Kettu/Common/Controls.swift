@@ -9,7 +9,7 @@ import SwiftUI
 /// `.danger` red on its tint for Stop and destructive confirms; `.ghost` and `.quiet` for the
 /// least; `.ink` only for the composer's Stop and the first run's Continue.
 struct KettuButtonStyle: ButtonStyle {
-  enum Kind { case primary, secondary, danger, ghost, quiet, ink }
+  enum Kind { case primary, secondary, danger, destructiveOutline, ghost, quiet, ink }
   /// `.sm` 30 points high, the default 36, `.lg` 48.
   enum Size { case small, regular, large }
 
@@ -34,17 +34,23 @@ struct KettuButtonStyle: ButtonStyle {
       .foregroundStyle(ink)
       .padding(.horizontal, padding)
       .frame(maxWidth: fill ? .infinity : nil, minHeight: height)
-      .background { ground(shape) }
+      .background { ground(shape, pressed: configuration.isPressed) }
       .contentShape(shape)
-      .opacity(configuration.isPressed ? 0.72 : isEnabled ? 1 : 0.45)
+      .opacity(configuration.isPressed ? (kind == .destructiveOutline ? 1 : 0.72) : isEnabled ? 1 : 0.45)
       .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
   }
 
-  @ViewBuilder private func ground(_ shape: RoundedRectangle) -> some View {
+  @ViewBuilder private func ground(_ shape: RoundedRectangle, pressed: Bool) -> some View {
     switch kind {
     case .primary: shape.fill(Palette.primaryBg)
     case .secondary: Color.clear.raised(.control, in: shape)
     case .danger: shape.fill(Palette.dangerTint).overlay(shape.strokeBorder(Palette.dangerBorder, lineWidth: 0.5))
+    case .destructiveOutline:
+      if pressed {
+        shape.fill(Palette.dangerTint).overlay(shape.strokeBorder(Palette.dangerBorder, lineWidth: 0.5))
+      } else {
+        shape.fill(Palette.card).overlay(shape.strokeBorder(Palette.lineStrong, lineWidth: 0.5))
+      }
     case .ghost: Color.clear
     case .quiet: shape.fill(Palette.subtle)
     case .ink: shape.fill(Palette.inkFill)
@@ -55,7 +61,7 @@ struct KettuButtonStyle: ButtonStyle {
     switch kind {
     case .primary: Palette.primaryInk
     case .secondary, .quiet: Palette.ink
-    case .danger: Palette.danger
+    case .danger, .destructiveOutline: Palette.danger
     case .ghost: Palette.ink2
     case .ink: Palette.onFill
     }

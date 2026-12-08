@@ -13,8 +13,10 @@ struct RequestAnswer: Identifiable {
   let role: Role
   /// The icon's color on an answer that is not the main one.
   var tint: Color?
-  /// 是否以警示红色样式渲染（如高危 SSH 命令确认或试跑失败后强制继续）。
+  /// Danger tint fill style (used for high-risk SSH execution confirmations).
   var destructive: Bool = false
+  /// Card-colored surface with a hairline border and danger text (destructive permission Allow once).
+  var outlineDanger: Bool = false
   let action: () -> Void
 }
 
@@ -35,16 +37,20 @@ extension OpenRequest {
     }
     switch self {
     case .permission(let tool):
+      let isDestructive = tool.effectivePermissionRisk == .destructive
       let options = tool.permission?.options ?? []
       let requestId = tool.permission?.requestId ?? ""
       let deny = options.first { $0.kind == .rejectOnce } ?? options.first { !$0.kind.allows }
       let once = options.first { $0.kind == .allowOnce }
-      let always = options.first { $0.kind == .allowAlways }
+      let always = isDestructive ? nil : options.first { $0.kind == .allowAlways }
       let shown = Set([deny?.id, once?.id, always?.id].compactMap(\.self))
       var out: [RequestAnswer] = []
       if let first = once ?? always {
         out.append(
-          main(first.id, first == once ? Text("Allow once") : Text("Always allow")) {
+          RequestAnswer(
+            id: first.id, title: first == once ? Text("Allow once") : Text("Always allow"), icon: .check,
+            role: .main, outlineDanger: isDestructive
+          ) {
             answerer.permission(requestId, first)
           })
       }
@@ -53,6 +59,7 @@ extension OpenRequest {
         out.append(alwaysAnswer(always.id, Text("Always allow")) { answerer.permission(requestId, always) })
       }
       for option in options where !shown.contains(option.id) {
+        if isDestructive && option.kind == .allowAlways { continue }
         out.append(
           RequestAnswer(
             id: option.id, title: Text(verbatim: option.name), icon: option.kind.allows ? .check : .close,

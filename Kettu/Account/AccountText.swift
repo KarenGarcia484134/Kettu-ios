@@ -55,22 +55,25 @@ extension RelayProblem {
 
 extension HostReach {
   /// Privacy-safe fallback label for a reach value when no `RelayRegionStatus` is in scope;
-  /// never exposes raw official relay hostnames or IP addresses.
+  /// uses the explicit `own` flag and never exposes raw official relay hostnames or IP addresses.
   var label: String? {
     switch self {
-    case .direct(let address): String(localized: "Direct · \(address.host)")
-    case .relay(let origin, let region)
-    where RelayUse.isOwnReach(origin: origin, region: region, main: CloudServices.current.relay):
-      String(localized: "Own relay · \(OwnRelay.name(origin))")
-    case .relay(_, let region?):
-      // Guard against leaking raw hostnames or IP addresses as region text.
-      if region.contains(".") || region.contains(":") || region.hasPrefix("[") {
-        String(localized: "Official relay")
-      } else {
-        String(localized: "Official relay · \(region)")
+    case .direct(let address):
+      return String(localized: "Direct · \(address.host)")
+    case .relay(let origin, _, _, true):
+      return String(localized: "Own relay · \(OwnRelay.name(origin))")
+    case .relay(_, let region?, let regionNames, false):
+      if RelayRegionStatus.isSafeRegionLabel(region) {
+        let safeNames = regionNames.filter { RelayRegionStatus.isSafeRegionLabel($0.value) }
+        let lang = ShownLanguage.code ?? Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first
+        let localized = RelayRegions.localizedName(fallback: region, names: safeNames, language: lang)
+        return String(localized: "Official relay · \(localized)")
       }
-    case .relay(_, nil): String(localized: "Official relay")
-    case .missed: nil
+      return String(localized: "Official relay")
+    case .relay(_, nil, _, false):
+      return String(localized: "Official relay")
+    case .missed:
+      return nil
     }
   }
 }

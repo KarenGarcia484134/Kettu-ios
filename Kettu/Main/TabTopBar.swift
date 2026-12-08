@@ -119,17 +119,27 @@ private struct TabTopBarModifier<Actions: View>: ViewModifier {
   }
 }
 
-/// The Overview's glass button, its number the rows ready to deliver or waiting for an answer.
+/// The Overview's glass button: solid `attDot` pill with waiting requests across all hosts,
+/// falling back to a gray ready count when nothing waits.
 private struct OverviewButton: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    let count = OverviewRow.badge(app.hosts)
+    let badge = OverviewBadgeState.resolve(
+      waitingCount: app.requests.items(in: app).count,
+      readyCount: OverviewRow.readyCount(app.hosts))
     GlassButton(.overview, label: "Overview") { app.open(.overview) }
       .overlay(alignment: .topTrailing) {
-        if count > 0 { CountBadge(count: count).offset(x: 3, y: -3).allowsHitTesting(false) }
+        switch badge {
+        case .waiting(let count):
+          CountBadge(count: count, style: .attention).offset(x: 3, y: -3).allowsHitTesting(false)
+        case .ready(let count):
+          CountBadge(count: count, style: .muted).offset(x: 3, y: -3).allowsHitTesting(false)
+        case .hidden:
+          EmptyView()
+        }
       }
-      .accessibilityValue(count > 0 ? Text(count, format: .number) : Text(verbatim: ""))
+      .accessibilityValue(badge.displayText.map { Text(verbatim: $0) } ?? Text(verbatim: ""))
   }
 }
 

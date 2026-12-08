@@ -269,6 +269,106 @@ struct DiscoveryVectors: Decodable {
     #expect(hosts.map(\.name) == ["Studio", "CN Box"])
     #expect(hosts[0].relayEndpoints == [RelayEndpoint(origin: shOrigin, pin: pin)])
     #expect(hosts[1].relayEndpoints == [RelayEndpoint(origin: shOrigin, pin: pin)])
+    #expect(!hosts[0].isOwnRelayOnly)
+    #expect(hosts[0].ownRelayOrigin == nil)
+  }
+
+  @Test func ownRelayHostsListsUnpairedHostsWithPinAndNoTokenFlag() async {
+    let pin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
+    let origin = "https://203.0.113.9:7443"
+    let accessKey = "krk_own_discovery_secret_9876"
+    let pairedKey = Data(repeating: 9, count: 32)
+    let secondKey = Data(repeating: 5, count: 32)
+    let secondId = Relay.hostId(publicKey: secondKey)
+
+    let seen = Mutex<[(endpoint: RelayEndpoint, url: String, key: String)]>([])
+    let result = await Discovery.ownRelayHosts(
+      link: OwnRelay.Link(url: origin, key: accessKey, pin: pin),
+      paired: [pairedKey]
+    ) { endpoint, url, token in
+      seen.withLock { $0.append((endpoint, url.absoluteString, token)) }
+      return (
+        200,
+        Self.body([
+          Self.host(name: "Studio"),
+          Self.host(name: "Studio Dup"),
+          Self.host(id: Relay.hostId(publicKey: pairedKey), key: pairedKey, name: "Already Paired"),
+          Self.host(id: secondId, key: secondKey, name: "Linux Box"),
+        ])
+      )
+    }
+
+    let requests = seen.withLock { $0 }
+    #expect(requests.count == 1)
+    #expect(requests[0].endpoint == RelayEndpoint(origin: origin, pin: pin, sendsToken: false))
+    #expect(requests[0].url == "\(origin)/v1/hosts")
+    #expect(requests[0].key == accessKey)
+
+    guard case .listed(let hosts) = result else { return #expect(Bool(false)) }
+    #expect(hosts.map(\.name) == ["Studio", "Linux Box"])
+    for host in hosts {
+      #expect(host.isOwnRelayOnly)
+      #expect(host.ownRelayOrigin == origin)
+      #expect(host.relays == [origin])
+      #expect(host.relayEndpoints == [RelayEndpoint(origin: origin, pin: pin, sendsToken: false)])
+    }
+  }
+
+  @Test func ownRelayHostsMapsAuthUnsupportedAndUnreachableStatuses() async {
+    let link = OwnRelay.Link(url: "https://relay.example.com", key: "krk_valid_access_key_1234")
+    #expect(await Discovery.ownRelayHosts(link: link, paired: []) { _, _, _ in (401, Data()) } == .keyRefused)
+    #expect(await Discovery.ownRelayHosts(link: link, paired: []) { _, _, _ in (403, Data()) } == .keyRefused)
+    #expect(await Discovery.ownRelayHosts(link: link, paired: []) { _, _, _ in (404, Data()) } == .unsupported)
+    #expect(await Discovery.ownRelayHosts(link: link, paired: []) { _, _, _ in (501, Data()) } == .unsupported)
+    #expect(await Discovery.ownRelayHosts(link: link, paired: []) { _, _, _ in (302, Data()) } == .unreachable)
+    #expect(await Discovery.ownRelayHosts(link: link, paired: []) { _, _, _ in (503, Data()) } == .unreachable)
+    #expect(
+      await Discovery.ownRelayHosts(link: link, paired: []) { _, _, _ in (200, Data("not-json".utf8)) } == .unreachable)
+    #expect(
+      await Discovery.ownRelayHosts(link: link, paired: []) { _, _, _ in throw URLError(.timedOut) } == .unreachable)
+  }
+
+  @Test func ownRelayHostsRejectsOfficialDomainsPlainHttpMissingKeyAndInvalidPinWithoutFetching() async {
+    let fetchCount = Mutex(0)
+    let spy: Discovery.EndpointFetch = { _, _, _ in
+      fetchCount.withLock { $0 += 1 }
+      return (200, Self.body([]))
+    }
+    let validKey = "krk_valid_access_key_1234"
+    let pin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
+
+    // 严禁把自建中继访问密钥发往 Kettu 官方域名或公网明文 HTTP。
+    #expect(
+      await Discovery.ownRelayHosts(
+        link: OwnRelay.Link(url: "https://relay.kettu.sh", key: validKey), paired: [], fetch: spy)
+        == .unreachable)
+    #expect(
+      await Discovery.ownRelayHosts(
+        link: OwnRelay.Link(url: "https://hk.relay.kettu.sh", key: validKey), paired: [], fetch: spy)
+        == .unreachable)
+    #expect(
+      await Discovery.ownRelayHosts(
+        link: OwnRelay.Link(url: "http://relay.example.com", key: validKey), paired: [], fetch: spy)
+        == .unreachable)
+    #expect(
+      await Discovery.ownRelayHosts(
+        link: OwnRelay.Link(url: "http://127.0.0.1:8080", key: validKey, pin: pin), paired: [], fetch: spy)
+        == .unreachable)
+    #expect(
+      await Discovery.ownRelayHosts(
+        link: OwnRelay.Link(url: "https://relay.example.com", key: nil), paired: [], fetch: spy)
+        == .keyRefused)
+    #expect(
+      await Discovery.ownRelayHosts(
+        link: OwnRelay.Link(url: "https://relay.example.com", key: "short"), paired: [], fetch: spy)
+        == .keyRefused)
+    #expect(fetchCount.withLock { $0 } == 0)
+
+    // 回环地址允许明文 HTTP（无 pin）。
+    let loopback = await Discovery.ownRelayHosts(
+      link: OwnRelay.Link(url: "http://127.0.0.1:8080", key: validKey), paired: [], fetch: spy)
+    #expect(loopback == .listed([]))
+    #expect(fetchCount.withLock { $0 } == 1)
   }
 }
 
@@ -480,6 +580,402 @@ private final class DiscoveringHost: Sendable {
     let dial = try #require(opened.withLock { $0.first })
     #expect(dial.url == "wss://203.0.113.7:7443/v1/hosts/\(relayId)/connect")
     #expect(dial.pin == shPin)
+  }
+
+  @Test func refreshesTokenOnceOn4401AndUsesAccessMainForFallbackRelay() async throws {
+    let customMain = "https://relay.kettu.custom"
+    let shOrigin = "https://203.0.113.7:7443"
+    let shPin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
+    let host = DiscoveringHost()
+    let relayId = Relay.hostId(publicKey: host.key.publicKey)
+
+    let tokens = Mutex<[String]>(["stale-4401", "fresh-ok"])
+    let askedRefused = Mutex<[String?]>([])
+    let served = Mutex<Task<Void, any Error>?>(nil)
+
+    final class OneShotPairingSocket: RelaySocket {
+      let accept: Bool
+      let onJoin: @Sendable () -> MemoryTransport
+      private let state = Mutex<
+        (
+          inbox: [RelaySocketMessage], waiting: CheckedContinuation<RelaySocketMessage, any Error>?, closed: Int??,
+          peer: MemoryTransport?
+        )
+      >(([], nil, nil, nil))
+
+      init(accept: Bool, onJoin: @escaping @Sendable () -> MemoryTransport) {
+        self.accept = accept
+        self.onJoin = onJoin
+      }
+
+      func open() async throws {}
+      func drained(below limit: Int) async {}
+
+      func send(_ message: RelaySocketMessage) {
+        switch message {
+        case .data(let data):
+          try? state.withLock { $0.peer }?.send(data)
+        case .text(let text):
+          guard text.contains("\"connect\"") else { return }
+          if !accept {
+            end(4401)
+            return
+          }
+          let peer = onJoin()
+          state.withLock { $0.peer = peer }
+          deliver(.text(#"{"type":"joined"}"#))
+          Task {
+            while let data = try? await peer.receive() {
+              deliver(.data(data))
+            }
+            end(1000)
+          }
+        }
+      }
+
+      func receive() async throws -> RelaySocketMessage {
+        try await withCheckedThrowingContinuation { cont in
+          let ready: Result<RelaySocketMessage, any Error>? = state.withLock { s in
+            if !s.inbox.isEmpty { return .success(s.inbox.removeFirst()) }
+            if let closed = s.closed { return .failure(RelaySocketClosed(code: closed)) }
+            s.waiting = cont
+            return nil
+          }
+          if let ready { cont.resume(with: ready) }
+        }
+      }
+
+      func close() { end(nil) }
+
+      private func deliver(_ msg: RelaySocketMessage) {
+        let waiting = state.withLock { s -> CheckedContinuation<RelaySocketMessage, any Error>? in
+          guard s.closed == nil else { return nil }
+          if let w = s.waiting { s.waiting = nil; return w }
+          s.inbox.append(msg)
+          return nil
+        }
+        waiting?.resume(returning: msg)
+      }
+
+      private func end(_ code: Int?) {
+        let (waiting, peer) = state.withLock { s in
+          if s.closed == nil { s.closed = .some(code) }
+          defer { s.waiting = nil; s.peer = nil }
+          return (s.waiting, s.peer)
+        }
+        peer?.close()
+        waiting?.resume(throwing: RelaySocketClosed(code: code))
+      }
+    }
+
+    let attemptCount = Mutex(0)
+    let access = RemoteChannel.RelayAccess(
+      main: customMain,
+      token: { refused in
+        askedRefused.withLock { $0.append(refused) }
+        return tokens.withLock { list in
+          if refused != nil && list.count > 1 { list.removeFirst() }
+          return list.first
+        }
+      },
+      open: { _, _ in
+        let n = attemptCount.withLock {
+          $0 += 1; return $0
+        }
+        return OneShotPairingSocket(accept: n >= 2) {
+          let (deviceEnd, hostEnd) = MemoryTransport.pair()
+          served.withLock { $0 = Task { try await host.serve(hostEnd, owner: .add) } }
+          return deviceEnd
+        }
+      })
+
+    let accountHost = AccountHost(
+      relayId: relayId,
+      publicKey: host.key.publicKey,
+      name: "CN Studio",
+      platform: "darwin",
+      relays: [shOrigin],
+      relayEndpoints: [RelayEndpoint(origin: shOrigin, pin: shPin)])
+    let deviceKey = NoiseKeyPair()
+    let pairing = AccountPairing(
+      host: accountHost,
+      device: PairingDevice(name: "iPhone", model: "iPhone"),
+      client: ClientInfo(version: "1.0.0", platform: "ios"),
+      deviceKey: { deviceKey },
+      store: nil,
+      relay: access,
+      timeout: .seconds(3))
+
+    var addedHost: KnownHost?
+    for await step in pairing.steps() {
+      if case .compare(_, false) = step { await pairing.match(true) }
+      if case .added(let known) = step { addedHost = known }
+    }
+    try await served.withLock { $0 }?.value
+    #expect(askedRefused.withLock { $0 } == [nil, "stale-4401"])
+    // Because welcome.relay == nil and the only endpoint was pinned, fallback must use access.main (not Relay.main).
+    #expect(addedHost?.relay?.urls == [customMain])
+  }
+
+  @Test func dialsOwnRelayWithoutAccountOrOfficialAllowedAndKeepsOwnFallbackWithPin() async throws {
+    let ownOrigin = "https://203.0.113.9:7443"
+    let ownPin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
+    let host = DiscoveringHost()
+    let relayId = Relay.hostId(publicKey: host.key.publicKey)
+
+    final class OwnRelayPairingSocket: RelaySocket {
+      let onConnectText: @Sendable (String) -> Void
+      let onJoin: @Sendable () -> MemoryTransport
+      private let state = Mutex<
+        (
+          inbox: [RelaySocketMessage], waiting: CheckedContinuation<RelaySocketMessage, any Error>?, closed: Int??,
+          peer: MemoryTransport?
+        )
+      >(([], nil, nil, nil))
+
+      init(onConnectText: @escaping @Sendable (String) -> Void, onJoin: @escaping @Sendable () -> MemoryTransport) {
+        self.onConnectText = onConnectText
+        self.onJoin = onJoin
+      }
+
+      func open() async throws {}
+      func drained(below limit: Int) async {}
+
+      func send(_ message: RelaySocketMessage) {
+        switch message {
+        case .data(let data):
+          try? state.withLock { $0.peer }?.send(data)
+        case .text(let text):
+          onConnectText(text)
+          guard text.contains("\"connect\"") else { return }
+          let peer = onJoin()
+          state.withLock { $0.peer = peer }
+          deliver(.text(#"{"type":"joined"}"#))
+          Task {
+            while let data = try? await peer.receive() {
+              deliver(.data(data))
+            }
+            end(1000)
+          }
+        }
+      }
+
+      func receive() async throws -> RelaySocketMessage {
+        try await withCheckedThrowingContinuation { cont in
+          let ready: Result<RelaySocketMessage, any Error>? = state.withLock { s in
+            if !s.inbox.isEmpty { return .success(s.inbox.removeFirst()) }
+            if let closed = s.closed { return .failure(RelaySocketClosed(code: closed)) }
+            s.waiting = cont
+            return nil
+          }
+          if let ready { cont.resume(with: ready) }
+        }
+      }
+
+      func close() { end(nil) }
+
+      private func deliver(_ msg: RelaySocketMessage) {
+        let waiting = state.withLock { s -> CheckedContinuation<RelaySocketMessage, any Error>? in
+          guard s.closed == nil else { return nil }
+          if let w = s.waiting { s.waiting = nil; return w }
+          s.inbox.append(msg)
+          return nil
+        }
+        waiting?.resume(returning: msg)
+      }
+
+      private func end(_ code: Int?) {
+        let (waiting, peer) = state.withLock { s in
+          if s.closed == nil { s.closed = .some(code) }
+          defer { s.waiting = nil; s.peer = nil }
+          return (s.waiting, s.peer)
+        }
+        peer?.close()
+        waiting?.resume(throwing: RelaySocketClosed(code: code))
+      }
+    }
+
+    let tokenCalls = Mutex(0)
+    let opened = Mutex<[(url: String, pin: String?)]>([])
+    let connectFrames = Mutex<[String]>([])
+    let served = Mutex<Task<Void, any Error>?>(nil)
+
+    let access = RemoteChannel.RelayAccess(
+      main: "https://relay.kettu.sh",
+      token: { _ in
+        tokenCalls.withLock { $0 += 1 }
+        return nil
+      },
+      allowed: { false },
+      open: { url, pin in
+        opened.withLock { $0.append((url.absoluteString, pin)) }
+        return OwnRelayPairingSocket(
+          onConnectText: { text in connectFrames.withLock { $0.append(text) } },
+          onJoin: {
+            let (deviceEnd, hostEnd) = MemoryTransport.pair()
+            served.withLock { $0 = Task { try await host.serve(hostEnd, owner: .add) } }
+            return deviceEnd
+          })
+      })
+
+    let ownHost = AccountHost(
+      relayId: relayId,
+      publicKey: host.key.publicKey,
+      name: "Home Server",
+      platform: "linux",
+      relays: [ownOrigin],
+      relayEndpoints: [RelayEndpoint(origin: ownOrigin, pin: ownPin, sendsToken: false)])
+    #expect(ownHost.isOwnRelayOnly)
+    #expect(ownHost.ownRelayOrigin == ownOrigin)
+
+    let deviceKey = NoiseKeyPair()
+    let pairing = AccountPairing(
+      host: ownHost,
+      device: PairingDevice(name: "iPhone", model: "iPhone"),
+      client: ClientInfo(version: "1.0.0", platform: "ios", account: nil),
+      deviceKey: { deviceKey },
+      store: nil,
+      relay: access,
+      timeout: .seconds(3))
+
+    var addedHost: KnownHost?
+    for await step in pairing.steps() {
+      if case .compare(_, false) = step { await pairing.match(true) }
+      if case .added(let known) = step { addedHost = known }
+    }
+    try await served.withLock { $0 }?.value
+
+    // 自建中继免账号拨号绝不能索取官方令牌，且 connect 帧不含 token。
+    #expect(tokenCalls.withLock { $0 } == 0)
+    let dial = try #require(opened.withLock { $0.first })
+    #expect(dial.url == "wss://203.0.113.9:7443/v1/hosts/\(relayId)/connect")
+    #expect(dial.pin == ownPin)
+    let firstFrame = try #require(connectFrames.withLock { $0.first })
+    #expect(!firstFrame.contains("\"token\""))
+
+    // welcome 未返回 relay 时，兜底 HostRelay 必须保留 own + pin 且 urls 为空（绝不混入官方 mainRelay）。
+    let known = try #require(addedHost)
+    #expect(
+      known.relay == HostRelay(id: relayId, urls: [], pin: nil, own: OwnRelayEndpoint(url: ownOrigin, pin: ownPin)))
+    #expect(known.lastRelay == ownOrigin)
+    let hello = try #require(host.received.withLock { $0 }.first { $0["type"]?.stringValue == "hello" })
+    #expect(hello["account"] == nil)
+  }
+
+  @Test func ownRelayRefusalCodesNeverMapToSignedOutOrWrongAccount() async {
+    final class ClosingSocket: RelaySocket {
+      let code: Int
+      init(code: Int) { self.code = code }
+      func open() async throws {}
+      func send(_ message: RelaySocketMessage) {}
+      func receive() async throws -> RelaySocketMessage { throw RelaySocketClosed(code: code) }
+      func drained(below limit: Int) async {}
+      func close() {}
+    }
+
+    let hostKey = NoiseKeyPair()
+    let relayId = Relay.hostId(publicKey: hostKey.publicKey)
+    let ownHost = AccountHost(
+      relayId: relayId,
+      publicKey: hostKey.publicKey,
+      name: "Lab Mac",
+      platform: "darwin",
+      relays: ["https://relay.example.com"],
+      relayEndpoints: [RelayEndpoint(origin: "https://relay.example.com", pin: nil, sendsToken: false)])
+
+    let expectations: [(Int, AccountPairingFailure)] = [
+      (4401, .unreachable),
+      (4403, .unreachable),
+      (4429, .unreachable),
+      (4404, .hostOffline),
+    ]
+    for (closeCode, expected) in expectations {
+      let tokenCalls = Mutex(0)
+      let access = RemoteChannel.RelayAccess(
+        main: "https://relay.kettu.sh",
+        token: { _ in
+          tokenCalls.withLock { $0 += 1 }
+          return nil
+        },
+        allowed: { false },
+        open: { _, _ in ClosingSocket(code: closeCode) })
+      let deviceKey = NoiseKeyPair()
+      let pairing = AccountPairing(
+        host: ownHost,
+        device: PairingDevice(name: "iPhone", model: "iPhone"),
+        client: ClientInfo(version: "1.0.0", platform: "ios"),
+        deviceKey: { deviceKey },
+        store: nil,
+        relay: access,
+        timeout: .seconds(2))
+      var last: AccountPairing.Step?
+      for await step in pairing.steps() { last = step }
+      #expect(last == .failed(expected))
+      #expect(tokenCalls.withLock { $0 } == 0)
+    }
+  }
+}
+
+@Suite struct OwnRelayDiscoveryStoreTests {
+  @Test func savesReadsSummarizesAndClearsInSecretStore() throws {
+    let secrets = MemorySecrets()
+    let store = OwnRelayDiscoveryStore(store: secrets)
+    let pin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
+    let link = OwnRelay.Link(url: "https://203.0.113.9:7443", key: "krk_secret_token_abcd", pin: pin)
+
+    #expect(try store.read() == nil)
+    #expect(try store.summary() == nil)
+
+    let saved = try store.save(link)
+    #expect(
+      saved
+        == OwnRelayDiscoverySummary(
+          url: "https://203.0.113.9:7443", pin: pin, keyEnd: "abcd", maskedKey: "krk_••••abcd"))
+    #expect(saved.isPinned)
+    #expect(saved.name == "203.0.113.9:7443")
+    #expect(try store.read() == link)
+    #expect(try store.summary() == saved)
+
+    // 覆盖为无 krk_ 前缀且无 pin 的域名中继。
+    let updated = OwnRelay.Link(url: "https://relay.example.com", key: "custom_access_key_9999", pin: nil)
+    let updatedSummary = try store.save(updated)
+    #expect(updatedSummary.maskedKey == "••••9999")
+    #expect(!updatedSummary.isPinned)
+    #expect(try store.read() == updated)
+
+    try store.clear()
+    #expect(try store.read() == nil)
+    #expect(try store.summary() == nil)
+  }
+
+  @Test func rejectsInvalidOwnRelayLinksBeforeWriting() {
+    let secrets = MemorySecrets()
+    let store = OwnRelayDiscoveryStore(store: secrets)
+    let validKey = "krk_valid_access_key_1234"
+    let pin = "7Qz6PEGkgW7AcobLNBV0C_MRWkTuvLVc_91gw6MpokI"
+
+    #expect(throws: OwnRelayDiscoveryStore.SaveError.invalidAddress(.kettu)) {
+      try store.save(OwnRelay.Link(url: "https://relay.kettu.sh", key: validKey))
+    }
+    #expect(throws: OwnRelayDiscoveryStore.SaveError.invalidAddress(.http)) {
+      try store.save(OwnRelay.Link(url: "http://relay.example.com", key: validKey))
+    }
+    #expect(throws: OwnRelayDiscoveryStore.SaveError.invalidAddress(.address)) {
+      try store.save(OwnRelay.Link(url: "https://relay.example.com/path", key: validKey))
+    }
+    #expect(throws: OwnRelayDiscoveryStore.SaveError.invalidKey) {
+      try store.save(OwnRelay.Link(url: "https://relay.example.com", key: nil))
+    }
+    #expect(throws: OwnRelayDiscoveryStore.SaveError.invalidKey) {
+      try store.save(OwnRelay.Link(url: "https://relay.example.com", key: "short"))
+    }
+    #expect(throws: OwnRelayDiscoveryStore.SaveError.invalidPin) {
+      try store.save(OwnRelay.Link(url: "http://127.0.0.1:8080", key: validKey, pin: pin))
+    }
+    #expect(throws: OwnRelayDiscoveryStore.SaveError.invalidPin) {
+      try store.save(OwnRelay.Link(url: "https://relay.example.com", key: validKey, pin: "not-a-pin"))
+    }
+    #expect(secrets.secrets.withLock { $0.isEmpty })
   }
 }
 

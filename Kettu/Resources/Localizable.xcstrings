@@ -8357,6 +8357,16 @@
         }
       }
     },
+    "Allow all once (%lld)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部允许一次 (%lld)"
+          }
+        }
+      }
+    },
     "API key": {
       "localizations": {
         "zh-Hans": {
@@ -10607,6 +10617,16 @@
         }
       }
     },
+    "App": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用"
+          }
+        }
+      }
+    },
     "App icon": {
       "localizations": {
         "zh-Hans": {
@@ -12267,6 +12287,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "明细"
+          }
+        }
+      }
+    },
+    "Browser": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览器"
           }
         }
       }
@@ -18091,6 +18121,16 @@
         }
       }
     },
+    "Deny all (%lld)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部拒绝 (%lld)"
+          }
+        }
+      }
+    },
     "Deny and send": {
       "localizations": {
         "zh-Hans": {
@@ -18187,6 +18227,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "桌面版视图"
+          }
+        }
+      }
+    },
+    "Destructive": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "破坏性"
           }
         }
       }
@@ -23933,6 +23983,54 @@
         }
       }
     },
+    "Inbox filter: Permissions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permissions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权"
+          }
+        }
+      }
+    },
+    "Inbox filter: Questions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提问"
+          }
+        }
+      }
+    },
+    "Inbox request kind: Question": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Question"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提问"
+          }
+        }
+      }
+    },
     "Include %@ in the commit": {
       "localizations": {
         "zh-Hans": {
@@ -24857,6 +24955,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "它不会发布，%@ 照常在架。"
+          }
+        }
+      }
+    },
+    "It just said": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它刚才说"
           }
         }
       }
@@ -29949,6 +30057,16 @@
         }
       }
     },
+    "No matching requests.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的请求。"
+          }
+        }
+      }
+    },
     "No MCP servers yet.": {
       "localizations": {
         "zh-Hans": {
@@ -34507,6 +34625,26 @@
         }
       }
     },
+    "Permission": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授权"
+          }
+        }
+      }
+    },
+    "Plans": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计划"
+          }
+        }
+      }
+    },
     "PR": {
       "localizations": {
         "zh-Hans": {
@@ -36855,6 +36993,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "质量"
+          }
+        }
+      }
+    },
+    "Question": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "问题"
           }
         }
       }
@@ -40533,6 +40681,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "用 %@ 运行"
+          }
+        }
+      }
+    },
+    "Select all safe permissions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择所有安全的授权"
           }
         }
       }
@@ -66510,6 +66668,16 @@
         }
       }
     },
+    "Show Bots": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示 Bots"
+          }
+        }
+      }
+    },
     "Expand all": {
       "localizations": {
         "zh-Hans": {
@@ -67506,6 +67674,416 @@
           "stringUnit": {
             "state": "translated",
             "value": "在 %lld 台服务器执行 SSH 命令"
+          }
+        }
+      }
+    },
+    "%@ · through %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ · 经 %2$@"
+          }
+        }
+      }
+    },
+    "Cert pinned": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "证书已锁定"
+          }
+        }
+      }
+    },
+    "Certificate": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "证书"
+          }
+        }
+      }
+    },
+    "Change relay or key": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更换中继或密钥"
+          }
+        }
+      }
+    },
+    "Computers on this relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此中继上的电脑"
+          }
+        }
+      }
+    },
+    "Configure": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置"
+          }
+        }
+      }
+    },
+    "Couldn't reach %@ through %@. Check that it is on and connected to your relay, then try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法通过 %2$@ 连接到 %1$@。请确认它已开启并连上你的中继，然后再试。"
+          }
+        }
+      }
+    },
+    "Couldn't reach %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接到 %@。"
+          }
+        }
+      }
+    },
+    "Couldn't reach %@. Check the relay address, certificate, and network connection.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接到 %@。请检查中继地址、证书与网络连接。"
+          }
+        }
+      }
+    },
+    "Couldn't save the access key in this device's Keychain.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将访问密钥保存到此设备的钥匙串。"
+          }
+        }
+      }
+    },
+    "Devices on your account or with your relay's access key can ask to connect. Approve each one on %@ or on a paired phone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你账号下的设备，或持有你自建中继访问密钥的设备，都可以发起连接请求。每台都需要在 %@ 或已配对手机上批准。"
+          }
+        }
+      }
+    },
+    "Devices with your relay's access key can ask to connect. Approve each one on %@ or on a paired phone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "持有你自建中继访问密钥的设备可以发起连接请求。每台都需要在 %@ 或已配对手机上批准。"
+          }
+        }
+      }
+    },
+    "Find computers on your own relay without a Kettu account": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无需登录 Kettu 账号，即可发现自建中继上的电脑"
+          }
+        }
+      }
+    },
+    "Find on your own relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过自建中继发现"
+          }
+        }
+      }
+    },
+    "Invalid certificate pin. Paste the full link the relay printed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "证书指纹无效。请粘贴中继打印的完整链接。"
+          }
+        }
+      }
+    },
+    "Let devices find this computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许设备发现这台电脑"
+          }
+        }
+      }
+    },
+    "Let devices on your relay find this computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许自建中继上的设备发现这台电脑"
+          }
+        }
+      }
+    },
+    "Looking for computers…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查找电脑…"
+          }
+        }
+      }
+    },
+    "No account needed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无需账号"
+          }
+        }
+      }
+    },
+    "No discoverable computers are online on %@ right now.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上目前没有可发现的在线电脑。"
+          }
+        }
+      }
+    },
+    "No unpaired computers online on %@ right now.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上目前没有未配对的在线电脑。"
+          }
+        }
+      }
+    },
+    "Nothing to paste from the clipboard.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剪贴板中没有可粘贴的内容。"
+          }
+        }
+      }
+    },
+    "Paste relay link": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴中继链接"
+          }
+        }
+      }
+    },
+    "Paste the full link printed by kettu-relay to fill the address, access key, and certificate pin automatically.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴 kettu-relay 打印的完整链接，可自动填入地址、访问密钥与证书指纹。"
+          }
+        }
+      }
+    },
+    "Pinned certificate": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "证书已锁定"
+          }
+        }
+      }
+    },
+    "Remove saved relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除已保存的中继"
+          }
+        }
+      }
+    },
+    "Remove saved relay?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除已保存的中继？"
+          }
+        }
+      }
+    },
+    "Save & find computers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存并查找电脑"
+          }
+        }
+      }
+    },
+    "Saved securely in this device's Keychain so you can find computers on your relay without a Kettu account.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全保存在此设备的钥匙串中，无需登录 Kettu 账号也能发现自建中继上的电脑。"
+          }
+        }
+      }
+    },
+    "Saved securely in this device's Keychain. Works without signing in to a Kettu account and even when the official Kettu relay is off.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全保存在此设备的钥匙串中。无需登录 Kettu 账号，即使关闭官方 Kettu 中继也可使用。"
+          }
+        }
+      }
+    },
+    "Saved self-hosted relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的自建中继"
+          }
+        }
+      }
+    },
+    "Self-hosted relay discovery": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建中继发现"
+          }
+        }
+      }
+    },
+    "Stored in this device's Keychain and never sent to Kettu's servers.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅保存在此设备的钥匙串中，绝不会发送给 Kettu 服务器。"
+          }
+        }
+      }
+    },
+    "That's the Kettu relay. Sign in to use official Kettu relay discovery instead.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是官方 Kettu 中继。请登录账号以使用官方中继发现。"
+          }
+        }
+      }
+    },
+    "The access key will be removed from this device's Keychain. Paired computers stay on this device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访问密钥将从此设备的钥匙串中移除。已配对的电脑仍会保留在本机。"
+          }
+        }
+      }
+    },
+    "The relay refused this access key. It may be wrong or reset on the relay server.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中继拒绝了此访问密钥，可能密钥有误或已在服务端重置。"
+          }
+        }
+      }
+    },
+    "This self-hosted relay doesn't support discovery yet. Update kettu-relay to the latest version.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此自建中继暂不支持发现功能。请将 kettu-relay 更新至最新版本。"
+          }
+        }
+      }
+    },
+    "This self-hosted relay doesn't support discovery yet. Update kettu-relay.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此自建中继暂不支持发现功能，请更新 kettu-relay。"
+          }
+        }
+      }
+    },
+    "Turn on a relay on %@ to let devices find it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 %@ 上开启任一中继以允许设备发现它。"
+          }
+        }
+      }
+    },
+    "Update key": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新密钥"
+          }
+        }
+      }
+    },
+    "Use https. Plain http works only for a loopback relay address.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请使用 https。纯 http 仅允许用于本机回环中继地址。"
           }
         }
       }

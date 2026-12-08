@@ -293,8 +293,12 @@ struct NewSessionView: View {
       .padding(.bottom, 24)
     }
     .defaultScrollAnchor(workflow == nil ? .top : .bottom)
-    .scrollDismissesKeyboard(.interactively)
-    .onScrollPhaseChange { _, phase in
+    // 底部使用自管键盘垫高底栏，采用滚动即收起键盘并在拖拽开始时兜底释放焦点。
+    .scrollDismissesKeyboard(.immediately)
+    .onScrollPhaseChange { oldPhase, phase in
+      if oldPhase != .interacting && phase == .interacting {
+        keyboard.dismissKeyboard()
+      }
       if phase == .idle { keyboard.reconcileIfNeeded() }
     }
     .listGround()

@@ -44,7 +44,13 @@ public struct LiveActivityShown: Hashable, Sendable {
       facts = content.facts
       sessionId = content.sessionId
       if let sessionId, let requestId = facts.requestId {
-        if let actions = facts.actions {
+        if facts.risk == .destructive {
+          // Destructive permissions only offer Deny and Open on the Lock Screen and Dynamic Island.
+          let denyId = facts.denyOnly?.optionId ?? facts.actions?.deny?.optionId
+          answer = PushNotice(
+            host: content.host, hostName: content.hostName, tag: content.tag, kind: .permission,
+            sessionId: sessionId, requestId: requestId, allow: nil, deny: denyId)
+        } else if let actions = facts.actions {
           answer = PushNotice(
             host: content.host, hostName: content.hostName, tag: content.tag, kind: .permission,
             sessionId: sessionId, requestId: requestId, allow: actions.allow.optionId, deny: actions.deny?.optionId)

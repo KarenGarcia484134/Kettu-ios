@@ -15,7 +15,7 @@ struct RequestSheet: View {
 
   var body: some View {
     let store = app.requests
-    let items = store.items(in: app)
+    let items = store.sheetItems(in: app)
     let index = items.firstIndex { $0.id == shownId } ?? min(place, max(items.count - 1, 0))
     let item = items.indices.contains(index) ? items[index] : nil
     FittedSheet {
@@ -46,6 +46,14 @@ struct RequestSheet: View {
         store.sheet = false
         return
       }
+      if let target = store.initialItemId {
+        store.initialItemId = nil
+        if let targetIndex = ids.firstIndex(of: target) {
+          shownId = target
+          place = targetIndex
+          return
+        }
+      }
       if let shownId, ids.contains(shownId) {
         place = ids.firstIndex(of: shownId) ?? place
       } else {
@@ -57,9 +65,28 @@ struct RequestSheet: View {
       }
     }
     // A request's own button can open its task or document; the sheet gives way to it.
-    .onChange(of: app.tabRootInFront) { _, front in
-      if !front { store.sheet = false }
+    .onChange(of: app.navigationMarker) { old, now in
+      if old != now { store.sheet = false }
     }
+    .onDisappear {
+      store.initialItemId = nil
+      store.sheetFilter = nil
+    }
+    .task(id: lastMessageKey(item)) {
+      guard let item, let sessionId = item.sessionId, case .permission = item.ask(store.asks) else { return }
+      await store.asks.loadLastAgentMessage(for: item.host, sessionId: sessionId, changedAt: item.changedAt)
+    }
+  }
+
+  private func lastMessageKey(_ item: NeedItem?) -> String? {
+    guard let item, let sessionId = item.sessionId, case .permission = item.ask(app.requests.asks) else { return nil }
+    return "\(item.host.id)/\(sessionId)/\(item.changedAt)/\(item.host.state.isConnected)"
+  }
+
+  private func lastAgentMessage(for item: NeedItem) -> String? {
+    guard let sessionId = item.sessionId, case .permission = item.ask(app.requests.asks) else { return nil }
+    return app.requests.asks.lastAgentMessage(item.host, sessionId)
+      ?? app.overview.reply(hostId: item.host.id, sessionId: sessionId)
   }
 
   private func page(_ item: NeedItem) -> some View {
@@ -69,7 +96,8 @@ struct RequestSheet: View {
     return VStack(alignment: .leading, spacing: 0) {
       NeedHead(item: item, open: true, asks: store.asks, view: view)
       NeedBody(
-        item: item, asks: store.asks, view: view, openBelow: footer != nil, full: true
+        item: item, asks: store.asks, view: view, openBelow: footer != nil, full: true,
+        lastAgentMessage: lastAgentMessage(for: item)
       ) {
         open(item)
       }

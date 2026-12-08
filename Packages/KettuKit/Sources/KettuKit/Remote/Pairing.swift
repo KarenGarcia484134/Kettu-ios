@@ -62,9 +62,10 @@ public struct PairingCode: Sendable, Hashable {
 
   /// Whether the code reaches its host only through the Kettu relay under `main`, which needs a
   /// Kettu sign-in; a relay the host's owner runs (alone or alongside official relays) needs none.
-  public func needsAccount(main: String) -> Bool {
+  public func needsAccount(main: String, officialOrigins: Set<String> = []) -> Bool {
     guard needsRelay, let relay else { return false }
-    return relay.ownEndpoint(main: main) == nil && !relay.isOwn(main: main)
+    return relay.ownEndpoint(main: main, officialOrigins: officialOrigins) == nil
+      && !relay.isOwn(main: main, officialOrigins: officialOrigins)
   }
 
   /// Encodes this pairing code as its unpadded base64url fragment, matching the hosts' binary

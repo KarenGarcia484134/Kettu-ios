@@ -1252,8 +1252,9 @@ struct MineListingPage: View {
 
   private func state(_ listing: MineListing) -> some View {
     let (title, tone): (String, Tone) =
-      if listing.takenDown != nil { (String(localized: "Taken down"), .bad) }
-      else if listing.current == nil, listing.versions.contains(where: { $0.status == .held }) {
+      if listing.takenDown != nil {
+        (String(localized: "Taken down"), .bad)
+      } else if listing.current == nil, listing.versions.contains(where: { $0.status == .held }) {
         (String(localized: "In review"), .warn)
       } else if listing.current == nil, listing.versions.contains(where: { $0.status == .refused }) {
         (String(localized: "Not approved"), .bad)
@@ -1300,7 +1301,7 @@ struct MineListingPage: View {
     }
     if let origin {
       Button {
-        sheet = .publishCheck(path: origin.path, draftId: nil)
+        sheet = .publishFlow(path: origin.path, draftId: nil)
       } label: {
         Label {
           Text("From \(InstalledList.homeShort(origin.path))")
@@ -1311,7 +1312,7 @@ struct MineListingPage: View {
       }
     }
     Button {
-      sheet = .publishFolder
+      sheet = .publishFlow(path: nil, draftId: nil)
     } label: {
       Label {
         Text("From a folder…")
@@ -1367,6 +1368,18 @@ struct MineListingPage: View {
     let isCurrent = version.version == listing.current
     let sessionId = origin?.sessions[version.version]
     return Menu {
+      if version.status == .refused, model.canPublish {
+        Button {
+          let reason = version.refusal?.reason ?? String(localized: "it wasn't approved")
+          let prompt = String(
+            localized:
+              "Fix the review feedback for \(listing.name) \(version.version) (\(reason)) and publish an updated version to the Kettu Marketplace."
+          )
+          model.askToPublish(app, prompt: prompt, folder: origin?.path)
+        } label: {
+          Label("Fix in a session", image: .chat)
+        }
+      }
       Button {
         sheet = .files(listing, version.version)
       } label: {

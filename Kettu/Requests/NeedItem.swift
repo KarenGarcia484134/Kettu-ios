@@ -19,12 +19,22 @@ struct NeedItem: Identifiable {
   let parentTitle: String?
   /// When it began to wait, as the host says, else when its session last changed.
   let askedAt: Double
+  /// The specific request entry id inside a session, nil while loading or for a task.
+  var entryId: String? = nil
+  /// The specific workflow suggestion id inside a session when this item represents a suggestion.
+  var suggestionId: String? = nil
 
   var id: String {
     switch kind {
-    case .session(let summary): "\(host.id)/\(summary.id)"
-    case .task(let task): "\(host.id)/task/\(task.id)"
-    case .run(let need): "\(host.id)/run/\(need.run.id)"
+    case .session(let summary):
+      if let entryId { return "\(host.id)/\(summary.id)/\(entryId)" }
+      if let suggestionId { return "\(host.id)/\(summary.id)/suggestion/\(suggestionId)" }
+      return "\(host.id)/\(summary.id)"
+    case .task(let task): return "\(host.id)/task/\(task.id)"
+    case .run(let need):
+      if let entryId { return "\(host.id)/run/\(need.run.id)/\(entryId)" }
+      if let suggestionId { return "\(host.id)/run/\(need.run.id)/suggestion/\(suggestionId)" }
+      return "\(host.id)/run/\(need.run.id)"
     }
   }
 
@@ -36,39 +46,61 @@ struct NeedItem: Identifiable {
     }
   }
 
-  /// Every request below Needs you's parents plus waiting active Bot work sessions, newest first.
+  /// Every waiting request below Needs you's parents plus waiting Bot sessions, newest first.
+  /// Expands one row per waiting request once `sessions.requests` has loaded for that session.
   static func items(
     _ needsYou: [HomeNode], botWaiting: [(host: HostModel, summary: SessionSummary)] = [], asks: PendingAsks
   ) -> [NeedItem] {
     var out: [NeedItem] = []
-    for node in needsYou {
-      let host = node.host
-      let title = node.session?.shownTitle ?? node.task?.title
-      func add(_ summary: SessionSummary, under parent: String?) {
-        guard !out.contains(where: { $0.id == "\(host.id)/\(summary.id)" }) else { return }
+    var seenSessions: Set<SessionRef> = []
+    var seenTasks: Set<String> = []
+
+    func appendSession(_ host: HostModel, _ summary: SessionSummary, node: HomeNode?, under parent: String?) {
+      let ref = SessionRef(hostId: host.id, sessionId: summary.id)
+      guard seenSessions.insert(ref).inserted else { return }
+      let openAsks = asks.asks(for: host, summary.id)
+      let openSuggestions = asks.suggestions(for: host, summary.id)
+      if !openAsks.isEmpty || !openSuggestions.isEmpty {
+        for ask in openAsks {
+          let at = asks.askedAt(host, summary.id, entryId: ask.id) ?? summary.updatedAt
+          out.append(
+            NeedItem(
+              host: host, node: node, kind: .session(summary), parentTitle: parent, askedAt: at, entryId: ask.id))
+        }
+        for suggestion in openSuggestions {
+          out.append(
+            NeedItem(
+              host: host, node: node, kind: .session(summary), parentTitle: parent, askedAt: suggestion.createdAt,
+              suggestionId: suggestion.id))
+        }
+      } else if !asks.answeredHere(host, summary.id) {
         let at = asks.askedAt(host, summary.id) ?? summary.updatedAt
         out.append(NeedItem(host: host, node: node, kind: .session(summary), parentTitle: parent, askedAt: at))
       }
+    }
+
+    for node in needsYou {
+      let host = node.host
+      let title = node.session?.shownTitle ?? node.task?.title
       switch node.kind {
-      case .session(let summary): if summary.waits { add(summary, under: nil) }
+      case .session(let summary): if summary.waits { appendSession(host, summary, node: node, under: nil) }
       case .task(let task):
-        if node.ownWaits {
+        if node.ownWaits, seenTasks.insert("\(host.id)/\(task.id)").inserted {
           out.append(NeedItem(host: host, node: node, kind: .task(task), parentTitle: nil, askedAt: task.updatedAt))
         }
       }
-      for agent in node.subagents where agent.waits { add(agent, under: title) }
+      for agent in node.subagents where agent.waits { appendSession(host, agent, node: node, under: title) }
       for child in node.children {
         if let asking = child.asking {
-          add(asking, under: child.session?.id == asking.id ? title : child.session?.shownTitle)
+          appendSession(
+            host, asking, node: node, under: child.session?.id == asking.id ? title : child.session?.shownTitle)
         }
       }
     }
     for (host, summary) in botWaiting {
-      guard !out.contains(where: { $0.id == "\(host.id)/\(summary.id)" }) else { continue }
-      let at = asks.askedAt(host, summary.id) ?? summary.updatedAt
-      out.append(NeedItem(host: host, node: nil, kind: .session(summary), parentTitle: nil, askedAt: at))
+      appendSession(host, summary, node: nil, under: nil)
     }
-    return out.sorted { $0.askedAt > $1.askedAt }
+    return out.sorted { a, b in a.askedAt != b.askedAt ? a.askedAt > b.askedAt : a.id < b.id }
   }
 }
 
@@ -109,10 +141,47 @@ extension NeedItem {
     }
   }
 
-  func ask(_ asks: PendingAsks) -> OpenRequest? { sessionId.flatMap { asks.ask(host, $0) } }
+  func ask(_ asks: PendingAsks) -> OpenRequest? {
+    guard suggestionId == nil else { return nil }
+    return sessionId.flatMap { asks.ask(host, $0, entryId: entryId) }
+  }
 
   func suggestion(_ asks: PendingAsks) -> KettuKit.WorkflowSuggestion? {
-    sessionId.flatMap { asks.suggestion(host, $0) }
+    guard entryId == nil else { return nil }
+    return sessionId.flatMap { asks.suggestion(host, $0, id: suggestionId) }
+  }
+
+  /// Session timestamp used to cache `sessions.outputs` lookups for "It just said".
+  var changedAt: Double {
+    switch kind {
+    case .session(let summary): summary.updatedAt
+    case .run(let need): need.run.startedAt ?? askedAt
+    case .task(let task): task.updatedAt
+    }
+  }
+
+  /// Semantic category of this waiting request for Inbox filtering and destructive styling.
+  func inboxKind(_ asks: PendingAsks) -> InboxRequestRowKind {
+    guard let ask = ask(asks) else { return .other }
+    switch ask {
+    case .permission(let tool): return .permission(tool.effectivePermissionRisk)
+    case .questions: return .question
+    case .plan: return .plan
+    default: return .other
+    }
+  }
+
+  /// Non-nil only for connected, unflagged permissions eligible for Inbox batch actions.
+  func batchPermission(_ asks: PendingAsks) -> (sessionId: String, entryId: String, tool: ToolEntry)? {
+    guard host.state.isConnected, let sessionId, case .permission(let tool)? = ask(asks),
+      tool.isBatchSafePermission
+    else { return nil }
+    return (sessionId, entryId ?? tool.id, tool)
+  }
+
+  /// Whether this row can be selected in Inbox batch mode.
+  func isBatchEligible(_ asks: PendingAsks) -> Bool {
+    batchPermission(asks) != nil
   }
 
   /// What a task waits for that a person does: a review, a step of theirs, or a stuck step.

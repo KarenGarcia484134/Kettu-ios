@@ -44,21 +44,19 @@ enum MarketItem: Hashable, Identifiable {
   }
 }
 
-/// Marketplace 顶层三空间（与桌面、Android、HarmonyOS 100% 同构）：
-/// Discover（发现目录）/ Installed（已安装管理）/ Published（我发布的）。
+/// Top-level Marketplace segments: Discover and Installed.
 enum MarketSpace: Hashable, CaseIterable {
-  case discover, installed, published
+  case discover, installed
 
   var name: String {
     switch self {
     case .discover: String(localized: "Discover")
     case .installed: String(localized: "Installed")
-    case .published: String(localized: "Published")
     }
   }
 }
 
-/// Discover 空间下的子品类筛选胶囊。
+/// Type filter pills on Discover.
 enum DiscoverFilter: Hashable, CaseIterable {
   case all, plugins, skills, mcp, workflows
 
@@ -67,12 +65,12 @@ enum DiscoverFilter: Hashable, CaseIterable {
     case .all: String(localized: "All")
     case .plugins: String(localized: "Plugins")
     case .skills: String(localized: "Skills")
-    case .mcp: String(localized: "MCP")
+    case .mcp: String(localized: "MCP servers")
     case .workflows: String(localized: "Workflows")
     }
   }
 
-  /// 对应的云端目录 `kind` 参数；`All` 时为 nil。
+  /// Cloud directory `kind` parameter, or nil for All.
   var communityKind: String? {
     switch self {
     case .plugins: "agent-plugin"
@@ -84,22 +82,22 @@ enum DiscoverFilter: Hashable, CaseIterable {
   }
 }
 
-/// Installed 空间下的子品类筛选胶囊。
+/// Type filter pills on Installed.
 enum InstalledFilter: Hashable, CaseIterable {
-  case overview, plugins, mcp, skills, workflows
+  case overview, plugins, skills, mcp, workflows
 
   var name: String {
     switch self {
-    case .overview: String(localized: "Overview")
+    case .overview: String(localized: "All")
     case .plugins: String(localized: "Plugins")
-    case .mcp: String(localized: "MCP")
     case .skills: String(localized: "Skills")
+    case .mcp: String(localized: "MCP servers")
     case .workflows: String(localized: "Workflows")
     }
   }
 }
 
-/// Installed 空间顶栏克制的待办收敛条条目。
+/// Attention summary item for Installed.
 struct InstalledAttention: Identifiable, Hashable {
   let id: String
   let filter: InstalledFilter
@@ -107,7 +105,7 @@ struct InstalledAttention: Identifiable, Hashable {
   let count: Int
 }
 
-/// 兼容历史外部深链的初始落点枚举，统一映射至三空间 IA。
+/// Deep-link entry target for Marketplace routes across the app.
 enum MarketTab: Hashable, CaseIterable {
   case all, plugins, skills, mcp, workflows, installed, published
 
@@ -116,23 +114,22 @@ enum MarketTab: Hashable, CaseIterable {
     case .all: String(localized: "All")
     case .plugins: String(localized: "Plugins")
     case .skills: String(localized: "Skills")
-    case .mcp: String(localized: "MCP")
+    case .mcp: String(localized: "MCP servers")
     case .workflows: String(localized: "Workflows")
     case .installed: String(localized: "Installed")
-    case .published: String(localized: "Published")
+    case .published: String(localized: "Your page")
     }
   }
 
-  /// 该深链对应的顶层空间（外部 `.mcp` 入口均来自会话/Agent 管理，直落 `Installed › MCP`）。
+  /// Top-level segment for a route; `.mcp` routes from session/agent settings land on Installed.
   var defaultSpace: MarketSpace {
     switch self {
     case .installed, .mcp: .installed
-    case .published: .published
-    case .all, .plugins, .skills, .workflows: .discover
+    case .all, .plugins, .skills, .workflows, .published: .discover
     }
   }
 
-  /// 当落点为 Discover 时的子筛选。
+  /// Initial Discover filter when landing on Discover.
   var defaultDiscoverFilter: DiscoverFilter {
     switch self {
     case .plugins: .plugins
@@ -143,7 +140,7 @@ enum MarketTab: Hashable, CaseIterable {
     }
   }
 
-  /// 当落点为 Installed 时的子筛选。
+  /// Initial Installed filter when landing on Installed.
   var defaultInstalledFilter: InstalledFilter {
     switch self {
     case .mcp: .mcp
@@ -166,14 +163,21 @@ enum MarketTab: Hashable, CaseIterable {
   }
 }
 
-/// A Connect under way or failed, as its sheet shows it.
+/// A Connect under way, completed or failed, as its sheet shows it.
 struct ConnectFlow: Equatable {
-  enum Phase: Equatable { case starting, waiting(ConnectStart), failed(String) }
+  enum Phase: Equatable {
+    case starting
+    case waiting(ConnectStart)
+    case ready(account: String?)
+    case failed(String)
+  }
 
   var serverId: String
   var title: String
   /// Added to the settings by this Connect, so taken out again if it does not finish.
   var fresh: Bool
+  /// Keeps the sheet open in the ready state after sign-in completes.
+  var showReady = true
   var phase: Phase
 }
 
@@ -200,25 +204,22 @@ final class MarketplaceModel {
   /// The latest change, for the page's toast.
   var toast: MarketToast?
   var query = ""
-  /// 顶层三空间状态：Discover / Installed / Published。
+  /// Top-level Marketplace segment: Discover or Installed.
   var space: MarketSpace = .discover
-  /// Discover 子品类筛选胶囊。
+  /// Discover type filter pill.
   var discoverFilter: DiscoverFilter = .all
-  /// Installed 子品类筛选胶囊。
+  /// Installed type filter pill.
   var installedFilter: InstalledFilter = .overview
-  /// Discover 排序方式（popular / recent / official）。
-  var discoverSort: MarketDirectorySort = .popular
-  /// Discover 可选场景分类过滤。
-  var discoverCategory: String?
-  /// Discover 可选发布者过滤（例如 `kettu-labs`）。
-  var discoverPublisher: String?
+  /// Cached `SKILL.md` and file lists read from the host, keyed by skill id or path.
+  var skillFilesCache: [String: SkillFilesResult] = [:]
+  /// Upstream skill update statuses checked on this host, keyed by installed skill id.
+  private(set) var skillUpdates: [String: SkillUpdateInfo] = [:]
 
-  /// 兼容历史深链与视图对 `tab` 的读写。
+  /// Compatibility adapter for legacy callers reading or writing `tab`.
   var tab: MarketTab {
     get {
       switch space {
       case .installed: installedFilter == .mcp ? .mcp : .installed
-      case .published: .published
       case .discover:
         switch discoverFilter {
         case .all: .all
@@ -232,7 +233,7 @@ final class MarketplaceModel {
     set { apply(newValue) }
   }
 
-  /// 按外部路由落点初始化三空间与子筛选。
+  /// Applies an external route tab to the two-segment layout and sub-filter.
   func apply(_ routeTab: MarketTab) {
     space = routeTab.defaultSpace
     if space == .discover {
@@ -280,6 +281,7 @@ final class MarketplaceModel {
     async let h: Void = loadCommunityInstalled()
     async let i: Void = loadAccount()
     _ = await (a, b, c, d, e, f, g, h, i, j)
+    Task { await checkSkillUpdates() }
     for await event in host.events() {
       if let change = MarketConnectionChange(event: event) {
         connections[change.serverId] = change.connection
@@ -406,8 +408,39 @@ final class MarketplaceModel {
   /// Pi starts with fixed arguments, so Kettu has nowhere to hand it a skills folder.
   static func takesSkills(_ agentId: String) -> Bool { AgentMark.harness(agentId) != "pi" }
 
-  /// 顶层三空间始终保留 Discover / Installed / Published，未登录也不隐藏 Published 入口。
+  /// Top-level segments shown in the segmented control.
   var spaces: [MarketSpace] { MarketSpace.allCases }
+
+  /// Number of items on Your page that need attention (drafts or refused/held versions).
+  var youNeedsAttentionCount: Int {
+    guard let published, published.account != nil else { return 0 }
+    let drafts = published.drafts.count
+    let listingIssues = (published.mine?.listings ?? []).count { listing in
+      listing.versions.contains { $0.status == .refused || $0.status == .held }
+    }
+    return drafts + listingIssues
+  }
+
+  /// Checks installed skills for upstream updates on this host.
+  func checkSkillUpdates() async {
+    let ids = (kept?.skills ?? []).map(\.id)
+    guard !ids.isEmpty else {
+      skillUpdates = [:]
+      return
+    }
+    if let result = try? await host.client.checkSkillUpdates(ids: ids) {
+      skillUpdates = result.updates
+    }
+  }
+
+  /// Reads a skill's `SKILL.md` and file list from the host, caching successful reads.
+  func loadSkillFiles(id: String, kind: String? = nil, path: String? = nil) async -> SkillFilesResult? {
+    let cacheKey = "\(kind ?? ""):\(id):\(path ?? "")"
+    if let cached = skillFilesCache[cacheKey] { return cached }
+    guard let read = try? await host.client.skillFiles(id: id, kind: kind, path: path) else { return nil }
+    skillFilesCache[cacheKey] = read
+    return read
+  }
 
   /// How many things Kettu and the agents keep, as the Installed tab counts them.
   var installedCount: Int {
@@ -480,19 +513,18 @@ final class MarketplaceModel {
     return skill.isEnabled
   }
 
-  /// 切换单个 Kettu 内置 Skill 的启停状态，并回写宿主设置与本地列表快照。
-  func setBuiltInSkill(_ skill: BuiltInSkill, on: Bool) async {
+  /// Toggles a built-in Kettu skill by name and updates the host settings and local snapshot.
+  func setBuiltInSkill(name: String, on: Bool) async {
     var off: Set<String>
     if let keptOff = kept?.disabledBuiltinSkills {
       off = Set(keptOff)
     } else {
       off = Set((skills?.builtIn ?? []).filter { !$0.isEnabled }.map(\.name))
     }
-    if on { off.remove(skill.name) } else { off.insert(skill.name) }
+    if on { off.remove(name) } else { off.insert(name) }
     do {
       let updated = try await host.client.setDisabledBuiltinSkills(off.sorted())
       kept = updated
-      // 桌面端在全部开启时会删除 disabledBuiltinSkills 键返回 nil，需同步刷新本地 builtIn 快照防回弹。
       let resolvedOff = Set(updated.disabledBuiltinSkills ?? [])
       if var currentSkills = skills, var builtIn = currentSkills.builtIn {
         for idx in builtIn.indices {
@@ -502,14 +534,130 @@ final class MarketplaceModel {
         skills = currentSkills
       }
     } catch {
-      show(String(localized: "Couldn't change \(skill.name): \(error.localizedDescription)"), ok: false)
+      show(String(localized: "Couldn't change \(name): \(error.localizedDescription)"), ok: false)
+    }
+  }
+
+  /// Toggles a single built-in Kettu skill.
+  func setBuiltInSkill(_ skill: BuiltInSkill, on: Bool) async {
+    await setBuiltInSkill(name: skill.name, on: on)
+  }
+
+  /// External agent skills discovered on disk that are not yet in Kettu's managed skill library.
+  var ownSkillsNotKept: [AgentOwnSkill] {
+    let keptNames = Set((kept?.skills ?? []).map { $0.name.lowercased() })
+    var seenPaths: Set<String> = []
+    return (skills?.own ?? []).filter { skill in
+      guard skill.plugin == nil else { return false }
+      guard !keptNames.contains(skill.name.lowercased()) else { return false }
+      return seenPaths.insert(skill.path).inserted
+    }
+  }
+
+  /// Names of installed items that have an upstream update available on this host.
+  var pendingUpdateNames: [String] {
+    var names: [String] = []
+    for plugin in kettuPlugins.installed {
+      guard plugin.held == nil, case .kettu(let listingId) = plugin.source,
+        communityInstalled?.standings[listingId]?.update(from: plugin.contents.version) != nil
+      else { continue }
+      names.append(pluginName(plugin))
+    }
+    for skill in kept?.skills ?? [] {
+      if update(forKept: skill.id, version: skill.version) != nil || skillUpdates[skill.id]?.hasUpdate == true {
+        names.append(MarketText.title(skill.name))
+      }
+    }
+    for server in kept?.mcp ?? [] {
+      if update(forKept: server.id, version: server.version) != nil {
+        names.append(server.title)
+      }
+    }
+    for entry in WorkflowLibrary.of(host).entries {
+      if case .community(let listingId, let version, _, _)? = entry.origin,
+        communityInstalled?.standings[listingId]?.update(from: version) != nil
+      {
+        names.append(entry.shownName)
+      }
+    }
+    return names
+  }
+
+  /// Updates every installed plugin, skill, MCP server and workflow that has an available update.
+  func updateAll() async {
+    guard !busy.contains("update-all") else { return }
+    busy.insert("update-all")
+    defer { busy.remove("update-all") }
+
+    var updatedCount = 0
+    for plugin in kettuPlugins.installed {
+      guard plugin.held == nil, case .kettu(let listingId) = plugin.source,
+        communityInstalled?.standings[listingId]?.update(from: plugin.contents.version) != nil
+      else { continue }
+      await checkPluginUpdate(plugin)
+      updatedCount += 1
+    }
+    for skill in kept?.skills ?? [] {
+      if update(forKept: skill.id, version: skill.version) != nil {
+        await updateCommunitySkill(skill)
+        updatedCount += 1
+      } else if skillUpdates[skill.id]?.hasUpdate == true {
+        if let reloaded = try? await host.client.reloadSkill(skill.id) {
+          try? await saveSkills((kept?.skills ?? []).map { $0.id == reloaded.id ? reloaded : $0 })
+          updatedCount += 1
+        }
+      }
+    }
+    for entry in WorkflowLibrary.of(host).entries {
+      if case .community(let listingId, let version, _, _)? = entry.origin,
+        communityInstalled?.standings[listingId]?.update(from: version) != nil
+      {
+        if await addCommunityWorkflow(listingId, name: entry.shownName, update: true, approve: true) != nil {
+          updatedCount += 1
+        }
+      }
+    }
+    await checkSkillUpdates()
+    await loadCommunityInstalled(refresh: true)
+    if updatedCount > 0 {
+      show(String(localized: "Updated ^[\(updatedCount) item](inflect: true)."))
+    }
+  }
+
+  /// Imports an external agent skill into Kettu's managed library via `market.importExternalSkill`,
+  /// falling back to `market.addSkill` on older hosts.
+  func importExternalSkill(
+    _ skill: AgentOwnSkill, agents: MarketAgents = .all, conflict: ExternalSkillConflictStrategy = .check,
+    newName: String? = nil
+  ) async -> ExternalSkillImportResult? {
+    let key = "own-skill:\(skill.path)"
+    guard !busy.contains(key) else { return nil }
+    busy.insert(key)
+    defer { busy.remove(key) }
+    do {
+      let result = try await host.client.importExternalSkill(
+        path: skill.path, agents: agents, conflict: conflict, newName: newName)
+      if case .imported = result {
+        await loadKept()
+        await loadSkills()
+      }
+      return result
+    } catch {
+      let ok = await installSkill(.local(path: skill.path), agents: agents, key: "fallback-\(key)")
+      if ok, let keptSkill = kept?.skills.first(where: { $0.name.caseInsensitiveCompare(skill.name) == .orderedSame }) {
+        return .imported(skill: keptSkill, replacedId: nil)
+      }
+      return nil
     }
   }
 
   /// 一键将外部 Agent 目录中发现的 Skill 导入到 Kettu 统一库。
   @discardableResult
   func importOwnSkill(_ skill: AgentOwnSkill) async -> Bool {
-    await installSkill(.local(path: skill.path), agents: .all, key: "own-skill:\(skill.path)")
+    if case .imported? = await importExternalSkill(skill, agents: .all, conflict: .rename) {
+      return true
+    }
+    return false
   }
 
   // MARK: Servers
@@ -522,24 +670,42 @@ final class MarketplaceModel {
     kept = try await host.client.setMarketSkills(skills)
   }
 
-  func show(_ text: String, ok: Bool = true, waiting: Bool = false) {
-    toast = MarketToast(text: text, ok: ok, waiting: waiting)
+  func show(
+    _ text: String, ok: Bool = true, waiting: Bool = false, actionTitle: String? = nil,
+    action: (@MainActor () -> Void)? = nil
+  ) {
+    toast = MarketToast(text: text, ok: ok, waiting: waiting, actionTitle: actionTitle, action: action)
+  }
+
+  /// Glass confirmation toast after one-tap install with an optional Change button.
+  func showInstalled(_ name: String, agents: MarketAgents, onChange: (@MainActor () -> Void)? = nil) {
+    let audience: String =
+      switch agents {
+      case .all: String(localized: "all your agents can use it")
+      case .some(let ids):
+        ids.isEmpty
+          ? String(localized: "no agents selected")
+          : String(localized: "\(ids.map(host.agentName).formatted(.list(type: .and))) can use it")
+      }
+    toast = MarketToast(
+      title: String(localized: "\(name) is installed"),
+      subtitle: audience,
+      text: String(localized: "\(name) is installed · \(audience)"),
+      ok: true,
+      actionTitle: onChange == nil ? nil : String(localized: "Change"),
+      action: onChange)
   }
 
   /// "Notion is ready for every agent", or for the ones chosen.
-  func ready(_ name: String, _ agents: MarketAgents) {
-    switch agents {
-    case .all: show(String(localized: "\(name) is ready for every agent."))
-    case .some(let ids):
-      let names = ids.map(host.agentName).formatted(.list(type: .and))
-      show(String(localized: "\(name) is ready for \(names)."))
-    }
+  func ready(_ name: String, _ agents: MarketAgents, onChange: (@MainActor () -> Void)? = nil) {
+    showInstalled(name, agents: agents, onChange: onChange)
   }
 
   /// Kettu keeps the catalog server for `agents`, then its values go to the host's key store.
   @discardableResult
   func installServer(
-    _ server: CatalogServer, agents: MarketAgents, values: [String: String], announce: Bool = true
+    _ server: CatalogServer, agents: MarketAgents, values: [String: String], announce: Bool = true,
+    onChange: (@MainActor () -> Void)? = nil
   ) async -> Bool {
     guard !busy.contains(server.id) else { return false }
     busy.insert(server.id)
@@ -565,7 +731,7 @@ final class MarketplaceModel {
         return true
       }
     }
-    if announce { ready(server.title, agents) }
+    if announce { ready(server.title, agents, onChange: onChange) }
     return true
   }
 
@@ -593,13 +759,9 @@ final class MarketplaceModel {
     if !addedForComputer.contains(server.id) { addedForComputer.append(server.id) }
   }
 
-  /// Connect on a server not yet added: the code's sheet for a sign-in with a code; one that
-  /// finishes in a browser is added for every agent and finished on the computer, which the
-  /// directory's banner says.
+  /// Opens the install sheet for an OAuth server so the user confirms agents and computer first.
   func connect(_ server: CatalogServer) -> MarketSheet? {
-    if server.spec.oauthFlow == "device" { return .connect(server, nil) }
-    Task { await keepForComputer(server, agents: .all) }
-    return nil
+    .install(server)
   }
 
   /// The servers added here that still wait for their sign-in on the computer.
@@ -639,11 +801,13 @@ final class MarketplaceModel {
 
   /// Connects a server that signs in with OAuth; a catalog server is installed for `agents` first,
   /// since connecting is installing. GitHub's device code needs no callback, so it finishes here;
-  /// a browser sign-in's callback reaches only the computer, so that one waits on it.
-  func connect(_ server: CatalogServer?, kept keptOne: MarketServer?, agents: MarketAgents) async {
+  /// a browser sign-in waits for the computer's loopback callback and updates once signed in.
+  func connect(
+    _ server: CatalogServer?, kept keptOne: MarketServer?, agents: MarketAgents, showReady: Bool = true
+  ) async {
     guard let id = server?.id ?? keptOne?.id, let title = server?.title ?? keptOne?.title else { return }
     if let flow = connecting, flow.serverId == id, flow.phase == .starting { return }
-    connecting = ConnectFlow(serverId: id, title: title, fresh: false, phase: .starting)
+    connecting = ConnectFlow(serverId: id, title: title, fresh: false, showReady: showReady, phase: .starting)
     if let server, keptServer(id) == nil {
       connecting?.fresh = true
       let others = (kept?.mcp ?? []).filter { $0.id != id }
@@ -655,7 +819,8 @@ final class MarketplaceModel {
               version: server.version, spec: server.spec, agents: agents, on: true)
           ])
       } catch {
-        connecting = ConnectFlow(serverId: id, title: title, fresh: false, phase: .failed(error.localizedDescription))
+        connecting = ConnectFlow(
+          serverId: id, title: title, fresh: false, showReady: showReady, phase: .failed(error.localizedDescription))
         return
       }
       // Cancelled while it was saved.
@@ -682,14 +847,14 @@ final class MarketplaceModel {
 
   private func finishConnect(_ change: MarketConnectionChange) {
     guard let flow = connecting, case .waiting(let start) = flow.phase, start.loginId == change.loginId else { return }
-    if case .connected = change.connection {
-      connecting = nil
-      let server = keptServer(flow.serverId)
-      if let server, case .some(let ids) = server.agents {
-        let names = ids.map(host.agentName).formatted(.list(type: .and))
-        show(String(localized: "Connected \(flow.title). \(names) can use it."))
+    if case .connected(let account) = change.connection {
+      if flow.showReady {
+        connecting = ConnectFlow(
+          serverId: flow.serverId, title: flow.title, fresh: false, showReady: true, phase: .ready(account: account))
       } else {
-        show(String(localized: "Connected \(flow.title). Every agent can use it."))
+        connecting = nil
+        let server = keptServer(flow.serverId)
+        ready(flow.title, server?.agents ?? .all)
       }
     } else {
       let why: String =
@@ -705,7 +870,8 @@ final class MarketplaceModel {
   private func fail(_ id: String, _ why: String) async {
     guard let flow = connecting, flow.serverId == id else { return }
     if flow.fresh { await dropFresh(id) }
-    connecting = ConnectFlow(serverId: id, title: flow.title, fresh: false, phase: .failed(why))
+    connecting = ConnectFlow(
+      serverId: id, title: flow.title, fresh: false, showReady: flow.showReady, phase: .failed(why))
   }
 
   private func dropFresh(_ id: String) async {
@@ -733,7 +899,9 @@ final class MarketplaceModel {
   // MARK: Skills
 
   @discardableResult
-  func installSkill(_ source: SkillSource, agents: MarketAgents, key: String) async -> Bool {
+  func installSkill(
+    _ source: SkillSource, agents: MarketAgents, key: String, onChange: (@MainActor () -> Void)? = nil
+  ) async -> Bool {
     guard !busy.contains(key) else { return false }
     busy.insert(key)
     defer { busy.remove(key) }
@@ -742,7 +910,7 @@ final class MarketplaceModel {
       skill.agents = agents
       skill.on = true
       try await saveSkills((kept?.skills ?? []).filter { $0.id != skill.id } + [skill])
-      ready(MarketText.title(skill.name), agents)
+      ready(MarketText.title(skill.name), agents, onChange: onChange)
       return true
     } catch {
       show(String(localized: "Couldn't add the skill: \(error.localizedDescription)"), ok: false)
@@ -808,13 +976,22 @@ extension MarketplaceModel {
   }
 }
 
-/// What the page's toast says, and whether it went well.
+/// What the page's toast says, whether it went well, and an optional quick action such as Change.
 struct MarketToast: Equatable, Identifiable {
   let id = UUID()
+  var title: String?
+  var subtitle: String?
   let text: String
   let ok: Bool
   /// Done on its side, but waiting for something such as a review.
   var waiting = false
+  var actionTitle: String?
+  var action: (@MainActor () -> Void)?
+
+  static func == (lhs: MarketToast, rhs: MarketToast) -> Bool {
+    lhs.id == rhs.id && lhs.title == rhs.title && lhs.subtitle == rhs.subtitle && lhs.text == rhs.text
+      && lhs.ok == rhs.ok && lhs.waiting == rhs.waiting && lhs.actionTitle == rhs.actionTitle
+  }
 }
 
 /// Names as the desktop shows them.

@@ -15,27 +15,48 @@ final class RequestStore {
   let routines = RoutinesStore()
   /// The sheet that answers them is open.
   var sheet = false
+  /// Optional target item id to open the sheet on (e.g. tapped from Overview Inbox).
+  var initialItemId: String?
+  /// Optional Inbox filter applied to the sheet's paging order while opened from Inbox.
+  var sheetFilter: InboxRequestCategory?
   /// How much room the bar takes at the bottom of a tab root, for what sits above it there.
   var barHeight: CGFloat = 0
 
-  /// Every request, newest first: below Home's parents that need the user, the Bots' work sessions
-  /// and the routines' runs that wait, on `hosts` or every computer. One just answered here is left
-  /// out until its session is read again.
+  /// Opens the request sheet, optionally focused on one item and scoped to the active Inbox filter.
+  func openSheet(on itemId: String? = nil, filter: InboxRequestCategory? = nil) {
+    initialItemId = itemId
+    sheetFilter = filter
+    sheet = true
+  }
+
+  /// Every waiting request, newest first: below Home's parents that need the user, waiting Bot
+  /// sessions, and routines' runs that wait, on `hosts` or every computer.
   func items(in app: AppModel, on hosts: [HostModel]? = nil) -> [NeedItem] {
     all(in: app, on: hosts ?? app.hosts).filter { item in
-      guard case .task = item.kind else { return !asks.answeredHere(item.host, item.sessionId ?? "") }
+      guard case .task = item.kind else {
+        return !asks.answeredHere(item.host, item.sessionId ?? "", entryId: item.entryId ?? item.suggestionId)
+      }
       return true
     }
   }
 
+  /// Items shown by `RequestSheet`, preserving Inbox order and active category filter if set.
+  func sheetItems(in app: AppModel) -> [NeedItem] {
+    let list = items(in: app)
+    guard let filter = sheetFilter, filter != .all else { return list }
+    return list.filter { $0.inboxKind(asks).matches(filter) }
+  }
+
   private func all(in app: AppModel, on hosts: [HostModel]) -> [NeedItem] {
     let needsYou = hosts.flatMap(\.homeGroups.needsYou)
-    // Bot 工作会话只读不可直接审批，已升级请求统一通过宿主机上的 bot_main 对话承接与响应。
+    // Bot work sessions are read-only; escalated requests are answered on the host's bot_main chat.
     let botWaiting = hosts.flatMap { host in host.waitingBotMainSessions.map { (host: host, summary: $0) } }
     let runs = RoutineNeeds.items(waitingRuns(on: hosts), asks: asks) { [weak app] ref in
       app?.open(.routineRun(ref))
     }
-    return (NeedItem.items(needsYou, botWaiting: botWaiting, asks: asks) + runs).sorted { $0.askedAt > $1.askedAt }
+    return (NeedItem.items(needsYou, botWaiting: botWaiting, asks: asks) + runs).sorted { a, b in
+      a.askedAt != b.askedAt ? a.askedAt > b.askedAt : a.id < b.id
+    }
   }
 
   private func waitingRuns(on hosts: [HostModel]) -> [RoutineNeeds.Waiting] {
@@ -53,11 +74,30 @@ final class RequestStore {
   /// they still wait.
   func sources(in app: AppModel) -> [AskSource] {
     let hosts = app.hosts
-    let sessions = all(in: app, on: hosts).compactMap { item -> AskSource? in
-      guard case .session(let summary) = item.kind else { return nil }
-      return AskSource(host: item.host, sessionId: summary.id, changedAt: summary.updatedAt)
+    var seen: Set<SessionRef> = []
+    var sessions: [AskSource] = []
+
+    func add(_ host: HostModel, _ summary: SessionSummary) {
+      let ref = SessionRef(hostId: host.id, sessionId: summary.id)
+      guard seen.insert(ref).inserted else { return }
+      sessions.append(AskSource(host: host, sessionId: summary.id, changedAt: summary.updatedAt))
     }
-    return sessions + RoutineNeeds.sources(waitingRuns(on: hosts))
+
+    for node in hosts.flatMap(\.homeGroups.needsYou) {
+      if case .session(let summary) = node.kind, summary.waits { add(node.host, summary) }
+      for agent in node.subagents where agent.waits { add(node.host, agent) }
+      for child in node.children {
+        if let asking = child.asking { add(node.host, asking) }
+      }
+    }
+    for host in hosts {
+      for summary in host.waitingBotMainSessions { add(host, summary) }
+    }
+    for source in RoutineNeeds.sources(waitingRuns(on: hosts)) {
+      let ref = SessionRef(hostId: source.host.id, sessionId: source.sessionId)
+      if seen.insert(ref).inserted { sessions.append(source) }
+    }
+    return sessions
   }
 
   /// Takes the bar's measured room, ignoring the fractions a redraw jitters by.
@@ -78,11 +118,24 @@ extension AppModel {
     if regular { return selection == nil && (paths[.sessions]?.isEmpty ?? true) }
     return paths[section]?.isEmpty ?? true
   }
+
+  /// Overview is currently the top visible page, so waiting requests stay refreshed for Inbox.
+  var isOverviewInFront: Bool {
+    if regular { return selection == nil && paths[.sessions]?.last == .overview }
+    return paths[section]?.last == .overview
+  }
+
+  /// Changes whenever the visible route or split selection changes, used to dismiss RequestSheet on navigation.
+  var navigationMarker: String {
+    let activePath = paths[regular ? .sessions : section] ?? []
+    let sel = selection.map { "\($0.hostId)/\($0.sessionId)" } ?? ""
+    return "\(section)|\(sel)|\(activePath.count)|\(activePath.last.map { "\($0)" } ?? "")"
+  }
 }
 
-/// Reads the waiting requests while the bar or its sheet is on screen, and lets them be while a
-/// session or another page is in front, so they do not hold up what was opened. The routines are
-/// followed while Kettu is in front, since their runs start waiting on their own.
+/// Reads the waiting requests while the bar, Overview, or request sheet is on screen, and lets
+/// them be while a session or another page is in front, so they do not hold up what was opened.
+/// Routines are followed while Kettu is in front, since their runs start waiting on their own.
 struct RequestReads: ViewModifier {
   @Environment(AppModel.self) private var app
   @Environment(\.scenePhase) private var phase
@@ -90,7 +143,7 @@ struct RequestReads: ViewModifier {
   func body(content: Content) -> some View {
     let store = app.requests
     let active = phase == .active
-    let reading = active && (app.tabRootInFront || store.sheet)
+    let reading = active && (app.tabRootInFront || app.isOverviewInFront || store.sheet)
     let sources = reading ? store.sources(in: app) : []
     let tasks = reading ? store.tasks(on: app.hosts) : []
     let connected = active ? app.hosts.filter { $0.state.isConnected } : []

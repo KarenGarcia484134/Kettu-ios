@@ -349,4 +349,17 @@ private func session(origin: String, task: JSONValue? = nil) -> JSONValue {
     #expect(file.entry.approvedAt == 100 && file.entry.changedAt == 200)
     #expect(file.approved?.hash == "old-hash" && file.approved?.text == "format: 1\nname: Release\n")
   }
+
+  @Test func togglesWorkflowEnabledState() async throws {
+    let disabledEntry: JSONValue = [
+      "id": "feature-development", "source": "official", "workflow": workflow, "name": "Feature development",
+      "problems": [], "approval": "official", "hash": "h1", "origin": nil,
+      "file": "/Users/me/.kettu/workflows/feature-development.yaml", "addedAt": 10, "pins": [:], "enabled": false,
+    ]
+    let channel = RecordingChannel(["workflows.setEnabled": disabledEntry])
+    let updated = try await HostClient(channel: channel).setWorkflowEnabled("feature-development", enabled: false)
+    #expect(channel.requests.first?.method == "workflows.setEnabled")
+    #expect(channel.requests.first?.params == ["workflowId": "feature-development", "enabled": false])
+    #expect(updated.enabled == false && !updated.isEnabled && !updated.usable)
+  }
 }

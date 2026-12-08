@@ -42,7 +42,13 @@ struct SideChatSheet: View {
             .padding(.horizontal, 18)
             .padding(.top, 4)
           }
-          .scrollDismissesKeyboard(.interactively)
+          // 侧边问答消息流与主会话保持一致：滚动即收起键盘，并在用户开始拖拽时同步清除焦点。
+          .scrollDismissesKeyboard(.immediately)
+          .onScrollPhaseChange { oldPhase, phase in
+            if oldPhase != .interacting && phase == .interacting && focused {
+              focused = false
+            }
+          }
           .onChange(of: entries.last?.answer) { proxy.scrollTo("end", anchor: .bottom) }
           .onAppear { proxy.scrollTo("end", anchor: .bottom) }
         }

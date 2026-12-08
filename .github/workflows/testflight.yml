@@ -50,7 +50,8 @@ concurrency:
 jobs:
   testflight:
     name: Build & Upload to TestFlight
-    runs-on: macos-26
+    # 使用 GitHub 官方 GA 的 Xcode 27 (macOS 27, arm64) runner，确保链接 iOS 27+ SDK（避免 iPhone Duo 退化为黑边兼容模式）。
+    runs-on: xcode-27
     timeout-minutes: 90
     steps:
       - name: Checkout repository
@@ -81,8 +82,45 @@ jobs:
             exit 1
           fi
 
-      - name: Show the toolchain
-        run: xcodebuild -version && swift --version && node --version
+      - name: Select Xcode 27+ and guard minimum iOS SDK
+        run: |
+          set -euo pipefail
+          # 扫描 runner 预装的所有稳定版 Xcode，优先选择版本号最高的 Xcode（例如 Xcode 27.2）。
+          best_app=""
+          best_ver=""
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app/Contents/Developer" ] || continue
+            # 跳过带 beta 字样的预览包，仅比较正式版目录（若无正式版再回退默认 Xcode）。
+            case "$(basename "$app")" in
+              *[Bb]eta*) continue ;;
+            esac
+            plist="$app/Contents/Info.plist"
+            [ -f "$plist" ] || continue
+            ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist" 2>/dev/null || true)
+            [ -n "$ver" ] || continue
+            if [ -z "$best_ver" ] || { [ "$ver" != "$best_ver" ] && [ "$(printf '%s\n%s\n' "$best_ver" "$ver" | sort -V | tail -n 1)" = "$ver" ]; }; then
+              best_ver="$ver"
+              best_app="$app"
+            fi
+          done
+          if [ -n "$best_app" ]; then
+            echo "Selecting ${best_app} (Xcode ${best_ver})"
+            sudo xcode-select -s "${best_app}/Contents/Developer"
+          fi
+
+          xcodebuild -version
+          sdk_ver=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iPhoneOS SDK: ${sdk_ver}"
+          swift --version
+          node --version
+
+          xcode_ver=$(xcodebuild -version | awk '/^Xcode / { v = $2 } END { print v }')
+          xcode_major=${xcode_ver%%.*}
+          sdk_major=${sdk_ver%%.*}
+          if [ -z "$xcode_major" ] || [ -z "$sdk_major" ] || [ "$xcode_major" -lt 27 ] || [ "$sdk_major" -lt 27 ]; then
+            echo "::error::Refusing to archive with Xcode ${xcode_ver:-unknown} / iPhoneOS SDK ${sdk_ver:-unknown}; require Xcode >= 27 and iPhoneOS SDK >= 27."
+            exit 1
+          fi
 
       - name: Resolve version and build number
         id: meta
@@ -214,6 +252,17 @@ jobs:
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             archive
+
+          # 校验归档产物实际链接的 SDK 版本，防止任何配置异常静默回退到旧 SDK。
+          app_plist="$archive_path/Products/Applications/Kettu.app/Info.plist"
+          built_sdk=$(/usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$app_plist")
+          built_xcode=$(/usr/libexec/PlistBuddy -c 'Print :DTXcode' "$app_plist")
+          echo "Archived Kettu.app with DTSDKName=${built_sdk}, DTXcode=${built_xcode}"
+          built_sdk_major=$(printf '%s' "$built_sdk" | sed -n 's/^iphoneos\([0-9][0-9]*\).*/\1/p')
+          if [ -z "$built_sdk_major" ] || [ "$built_sdk_major" -lt 27 ]; then
+            echo "::error::Archived app linked ${built_sdk:-unknown}; require iphoneos27+ before uploading."
+            exit 1
+          fi
 
           xcodebuild \
             -exportArchive \
