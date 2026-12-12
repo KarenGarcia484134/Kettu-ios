@@ -788,6 +788,23 @@ private struct BotAccessSettingsContent: View {
         )
       }
 
+      Section {
+        Toggle(
+          "Show work sessions under projects",
+          isOn: Binding(
+            get: { bot.showsWorkInProjects },
+            set: { onSave(BotChanges(showWorkInProjects: $0)) }
+          )
+        )
+        .disabled(!online)
+      } header: {
+        Text("Project sidebar")
+      } footer: {
+        Text(
+          "List \(bot.name)'s project work sessions under their projects while running and after completion. Turn off to manage them inside \(bot.name)'s view only."
+        )
+      }
+
       if !mcpToolGrants.isEmpty {
         Section {
           ForEach(mcpToolGrants) { grant in

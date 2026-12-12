@@ -60,6 +60,8 @@ struct NewSessionView: View {
   @State private var roleModel: String?
   @State private var roleEffort: String?
   @State private var values: [String: ConfigValue] = [:]
+  /// Explicit provider selection for this new session draft (nil uses the agent's default).
+  @State private var draftProvider: SessionProviderArg? = nil
   /// What the host's prepared session was opened for; its options show while that is still shown.
   @State private var preparedFor: String?
   /// The picks on their way to the prepared session, which the first message waits for.
@@ -918,36 +920,114 @@ struct NewSessionView: View {
     }
   }
 
+  private var activeNewSessionProvider: SessionProviderView? {
+    if let draftProvider { return draftProvider.view }
+    guard let host, let agent else { return nil }
+    return host.defaultProviderView(for: agent)
+  }
+
+  private func providerName(for view: SessionProviderView?, on host: HostModel) -> String? {
+    view.map { host.provider(id: $0.providerId)?.name ?? $0.providerId }
+  }
+
+  private func providerModelName(for view: SessionProviderView?, on host: HostModel) -> String? {
+    guard let view else { return nil }
+    let entry = host.provider(id: view.providerId)?.models.first { $0.id == view.model }
+    return AgentProviderRouting.displayModelName(modelId: view.model, modelName: entry?.name)
+  }
+
+  private func pickProvider(_ selection: ModelMenuProviderSelection, agent: String, host: HostModel) {
+    let nextArg: SessionProviderArg =
+      if let provider = selection.provider {
+        .provider(
+          SessionProviderView(
+            providerId: provider.id, model: selection.modelId, protocol: selection.protocol))
+      } else {
+        .official
+      }
+    draftProvider = nextArg
+    if let provider = selection.provider {
+      let agentCfg = host.agentProviderConfig(for: agent)
+      if agentCfg.bindings.contains(where: { $0.providerId == provider.id }) {
+        host.rememberAgentModelSelection(
+          agentId: agent, choice: .provider(provider.id, model: selection.modelId))
+      }
+    } else {
+      if let modelOpt = options.first(where: { $0.category == .model }) {
+        pick(modelOpt.id, .string(selection.modelId))
+      }
+      let agentCfg = host.agentProviderConfig(for: agent)
+      if agentCfg.defaultSelection?.kind == .provider || !agentCfg.bindings.isEmpty {
+        host.rememberAgentModelSelection(agentId: agent, choice: .official(model: selection.modelId))
+      }
+    }
+    if let preparedId = preparedSession?.id {
+      let nextView = nextArg.view
+      Task {
+        _ = try? await host.client.setSessionProvider(preparedId, provider: nextView, sameProtocol: false)
+      }
+    }
+  }
+
   private func modelButton(agent: String, host: HostModel) -> some View {
-    Button {
+    let activeProv = activeNewSessionProvider
+    let provName = providerName(for: activeProv, on: host)
+    let provModel = providerModelName(for: activeProv, on: host)
+    return Button {
       if regular {
         choosingModelPopover.toggle()
       } else {
         toggle(.model)
       }
     } label: {
-      ModelChipLabel(agentId: agent, options: options, fallback: host.agentName(agent), role: role?.title)
+      ModelChipLabel(
+        agentId: agent,
+        options: options,
+        fallback: host.agentName(agent),
+        role: role?.title,
+        providerName: provName,
+        modelOverride: provModel
+      )
     }
     .buttonStyle(ComposerChipStyle(open: card == .model || choosingModelPopover, inset: 10))
     .layoutPriority(2)
-    .accessibilityLabel(ComposerOptions.modelLabel(options, fallback: host.agentName(agent)))
+    .accessibilityLabel(
+      ComposerOptions.modelLabel(
+        options,
+        fallback: host.agentName(agent),
+        providerName: provName,
+        modelOverride: provModel
+      ))
     .popover(isPresented: $choosingModelPopover) {
       ModelMenu(
-        agentId: agent, host: host, options: options, running: false, set: pick,
+        agentId: agent,
+        host: host,
+        options: options,
+        running: false,
+        set: pick,
+        activeProvider: activeProv,
+        baseProvider: activeProv,
+        hasTurns: false,
+        onPickProvider: { pickProvider($0, agent: agent, host: host) },
         switchTo: { picked in
           agentId = picked
           values = [:]
+          draftProvider = nil
           role = nil
           agentNeedsChoice = false
           agentSwitchNote = nil
           choosingModelPopover = false
         },
-        agentTitle: "Agent", agentNote: nil, roles: HostPlugins.of(host).roles, activeRole: role?.ref,
+        agentTitle: "Agent",
+        agentNote: nil,
+        roles: HostPlugins.of(host).roles,
+        activeRole: role?.ref,
         pickRole: {
           chooseRole($0)
           choosingModelPopover = false
         },
-        close: { choosingModelPopover = false }, maxHeight: 520
+        close: { choosingModelPopover = false },
+        maxHeight: 520
       )
       .frame(width: 400)
       .padding(8)
@@ -1020,17 +1100,33 @@ struct NewSessionView: View {
           .accessibilityHidden(true)
       }
       if card == .model, let agent, let host {
+        let activeProv = activeNewSessionProvider
         ModelMenu(
-          agentId: agent, host: host, options: options, running: false, set: pick,
+          agentId: agent,
+          host: host,
+          options: options,
+          running: false,
+          set: pick,
+          activeProvider: activeProv,
+          baseProvider: activeProv,
+          hasTurns: false,
+          onPickProvider: { pickProvider($0, agent: agent, host: host) },
           switchTo: { picked in
             agentId = picked
             values = [:]
+            draftProvider = nil
             role = nil
             agentNeedsChoice = false
             agentSwitchNote = nil
             closeCard()
-          }, agentTitle: "Agent", agentNote: nil, roles: HostPlugins.of(host).roles, activeRole: role?.ref,
-          pickRole: chooseRole, close: closeCard, maxHeight: controlRoom
+          },
+          agentTitle: "Agent",
+          agentNote: nil,
+          roles: HostPlugins.of(host).roles,
+          activeRole: role?.ref,
+          pickRole: chooseRole,
+          close: closeCard,
+          maxHeight: controlRoom
         )
         .frame(maxWidth: ModelMenuScrim.cardWidth)
         .padding(.horizontal, 12)
@@ -1101,7 +1197,11 @@ struct NewSessionView: View {
 
   private func openPrepared(on host: HostModel, agent: String, project: String?, key: String) async {
     let sent = values
-    let opening = Task { try? await host.client.prepareSession(agentId: agent, projectPath: project, options: sent) }
+    let providerArg = draftProvider ?? activeNewSessionProvider.map(SessionProviderArg.provider)
+    let opening = Task {
+      try? await host.client.prepareSession(
+        agentId: agent, projectPath: project, options: sent, provider: providerArg)
+    }
     guard let summary = await opening.value else { return }
     guard key == startKey, !Task.isCancelled else {
       if !host.preparedClaimedByOthers(key) { try? await host.client.discardSession(summary.id) }
@@ -1333,9 +1433,10 @@ struct NewSessionView: View {
       defer { starting = false }
       for task in waiting { await task.value }
       do {
+        let providerArg = draftProvider ?? activeNewSessionProvider.map(SessionProviderArg.provider)
         let summary = try await host.client.createSession(
           agentId: agent, projectPath: projectPath, options: options.startValues(picks: values), prompt: content,
-          preparedId: preparedSession?.id, worktree: worktree, role: role?.ref)
+          preparedId: preparedSession?.id, worktree: worktree, role: role?.ref, provider: providerArg)
         if worktree != nil { WorktreeChoice.shared.slug = nil }
         keeping = .sent
         app.draftStore.saveNewSession(SessionDraft(text: ""), on: nil)

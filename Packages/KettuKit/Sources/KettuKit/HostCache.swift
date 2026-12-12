@@ -335,7 +335,9 @@ public struct HostCache: Sendable {
       botMemoryProposals[botId] = proposals
     case .botChannelsChanged(let channels):
       botChannels = channels
-    case .botTargetsChanged, .botHostOnline, .sessionPatches, .sshLeases, .other: break
+    case .botTargetsChanged, .botHostOnline, .agentInboxChanged, .providersChanged, .agentProvidersChanged,
+      .sessionPatches, .sshLeases, .other:
+      break
     }
   }
 

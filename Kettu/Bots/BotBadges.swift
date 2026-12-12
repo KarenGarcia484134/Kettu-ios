@@ -242,16 +242,25 @@ struct BotRequestStatusPill: View {
   }
 }
 
-/// 归档 `bot_work` 行与 NeedsYouCard 中展示的 Bot 归属小标。
+/// Compact Bot origin badge shown on project `bot_work` rows, archived rows, and NeedsYouCard.
 struct BotOriginBadge: View {
   let ref: BotSessionRef
   var bot: BotView? = nil
+  var botHost: HostModel? = nil
   var sourceLabel: String? = nil
+  var compact: Bool = false
 
   var body: some View {
-    HStack(spacing: 4) {
+    HStack(spacing: compact ? 3 : 4) {
       if let bot {
-        BotAvatarView(avatar: bot.avatar, size: 15, fallbackName: bot.name)
+        BotAvatarView(
+          avatar: bot.avatar,
+          size: compact ? 14 : 15,
+          host: botHost,
+          botId: bot.id,
+          fallbackName: bot.name,
+          showStatusDot: false
+        )
       } else {
         Image(icon: .bot)
           .font(Typography.icon(11))
@@ -261,7 +270,9 @@ struct BotOriginBadge: View {
         .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
         .foregroundStyle(Palette.ink2)
         .lineLimit(1)
-      if let source = ref.sourceKind, source.isExternal {
+        .truncationMode(.tail)
+        .frame(maxWidth: compact ? 68 : nil, alignment: .leading)
+      if !compact, let source = ref.sourceKind, source.isExternal {
         BotSourceBadge(kind: source, label: sourceLabel, compact: true)
       }
     }

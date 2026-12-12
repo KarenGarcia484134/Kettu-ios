@@ -72,4 +72,30 @@ extension HostClient {
       return [:]
     }
   }
+
+  public func setAgentDefaultProvider(
+    _ agentId: String, choice: AgentDefaultProviderChoice?
+  ) async throws -> AgentProvidersConfig? {
+    do {
+      return try await call(
+        "agentProviders.setDefault",
+        [
+          "agentId": .string(agentId),
+          "choice": choice?.json ?? .null,
+        ])
+    } catch let error as HostRequestError where error.isMethodUnavailable {
+      return nil
+    }
+  }
+
+  public func setSessionProvider(
+    _ sessionId: String, provider: SessionProviderView?, sameProtocol: Bool = false
+  ) async throws -> SessionProviderSwitchResult {
+    var params: JSONObject = [
+      "sessionId": .string(sessionId),
+      "provider": provider?.json ?? .null,
+    ]
+    if sameProtocol { params["sameProtocol"] = .bool(true) }
+    return try await call("sessions.setProvider", .object(params))
+  }
 }

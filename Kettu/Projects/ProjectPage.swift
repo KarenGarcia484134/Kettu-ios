@@ -58,15 +58,15 @@ struct ProjectPage: View {
   /// 侧边栏常驻展示时已自带全局总览角标与请求条，保持原生返回按钮避免重复提醒。
   private var showsBadgedBackButton: Bool { !splitSidebarDocked && waitingElsewhere > 0 }
 
-  /// 当前项目在 Home 列表对应的聚合项。
+  /// Current project aggregate row matching Home and Sidebar.
   private var item: HomeProject {
-    HomeProject.rows([host]).first { $0.project?.path == activePath }
+    HomeProject.rows([host], hiddenBotIds: app.hiddenProjectBotIds).first { $0.project?.path == activePath }
       ?? HomeProject(host: host, project: project, nodes: [])
   }
 
-  /// 顶栏快捷切换菜单列出的同电脑项目列表，保持与 Home / 桌面侧栏一致的顺序。
+  /// Same-host project switcher choices matching Home and Sidebar ordering.
   private var switcherChoices: [HomeProject] {
-    var rows = HomeProject.rows([host])
+    var rows = HomeProject.rows([host], hiddenBotIds: app.hiddenProjectBotIds)
     if !rows.contains(where: { $0.project?.path == activePath }) {
       rows.insert(item, at: 0)
     }

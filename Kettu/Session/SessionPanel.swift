@@ -156,7 +156,17 @@ final class PanelSummary {
 
   /// Something changed or an artifact came since its part was last opened.
   var hasNew: Bool {
-    (seenChanges != nil && seenChanges != changeKey) || (seenArtifacts != nil && seenArtifacts != artifacts)
+    hasNewChanges || hasNewArtifacts
+  }
+
+  /// Working tree changes updated since the Changes panel was last opened.
+  var hasNewChanges: Bool {
+    seenChanges != nil && seenChanges != changeKey
+  }
+
+  /// Project artifacts updated since the Artifacts panel was last opened.
+  var hasNewArtifacts: Bool {
+    seenArtifacts != nil && seenArtifacts != artifacts
   }
 
   private var changeKey: [Int]? { changedFiles.map { [$0, insertions, deletions] } }

@@ -40,6 +40,8 @@ enum OpenRequest: Identifiable, Hashable {
   case suggestion(KettuKit.WorkflowSuggestion)
   /// A blocking inline GenUI card waiting for user submission or dismissal.
   case genui(GenUiEntry)
+  /// A blocking visual decision card waiting for the user to pick an option.
+  case decision(DecisionEntry)
 
   var id: String {
     switch self {
@@ -64,6 +66,7 @@ enum OpenRequest: Identifiable, Hashable {
     case .hostRequest(let e): e.id
     case .suggestion(let card): card.id
     case .genui(let e): e.id
+    case .decision(let e): e.id
     }
   }
 
@@ -125,6 +128,7 @@ enum OpenRequest: Identifiable, Hashable {
     case .marketPublish(let e) where e.outcome == nil: self = .publish(e)
     case .problemReport(let e) where e.outcome == nil: self = .report(e)
     case .genui(let e) where e.status == .waiting: self = .genui(e)
+    case .decision(let e) where e.isWaiting: self = .decision(e)
     default: return nil
     }
   }
@@ -143,6 +147,7 @@ enum OpenRequest: Identifiable, Hashable {
     switch self {
     case .questions(let tool): tool.permission?.answeredInlineInSession == true
     case .genui: true
+    case .decision: true
     default: false
     }
   }

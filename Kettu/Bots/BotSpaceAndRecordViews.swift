@@ -24,6 +24,7 @@ struct BotSpaceView: View {
   let host: HostModel
   let bot: BotView
   @Binding var importingFile: Bool
+  var onOpenFile: ((BotWorkspaceEntry) -> Void)? = nil
 
   @State private var space: BotSpaceList?
   @State private var query = ""
@@ -244,9 +245,14 @@ struct BotSpaceView: View {
     .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item]) { result in
       handleFileImport(result)
     }
-    .navigationDestination(item: $previewEntry) { entry in
-      BotSpaceFilePreview(host: host, bot: bot, entry: entry)
-    }
+    .modifier(
+      OptionalSpaceFileDestination(
+        enabled: onOpenFile == nil,
+        entry: $previewEntry,
+        host: host,
+        bot: bot
+      )
+    )
     .task(id: "\(host.id)/\(bot.id)/\(online)") {
       await loadSpace()
     }
@@ -268,7 +274,11 @@ struct BotSpaceView: View {
   private func fileRow(_ entry: BotWorkspaceEntry, defaultIcon: ImageResource, defaultTint: Color) -> some View {
     let isNew = BotAVDateHelpers.isToday(ms: entry.updatedAt)
     return Button {
-      previewEntry = entry
+      if let onOpenFile {
+        onOpenFile(entry)
+      } else {
+        previewEntry = entry
+      }
     } label: {
       HStack(spacing: 11) {
         Image(icon: entry.kind == .folder ? .folder : defaultIcon)
@@ -496,12 +506,13 @@ struct BotWorkRecordView: View {
 
   let host: HostModel
   let bot: BotView
+  var onSelectTask: ((String) -> Void)? = nil
 
   @State private var query = ""
   @State private var onlyNotDone = false
   @State private var grouping: Grouping = .byDay
   @State private var sourceFilter: SourceFilter = .all
-  @State private var selectedRequest: BotRequest?
+  @State private var selectedRequestId: String?
 
   private var grouped: (rows: [BotRequest], earlier: [String: [BotRequest]], notDoneCount: Int) {
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -639,15 +650,24 @@ struct BotWorkRecordView: View {
     .deskForm()
     .kettuNavigationTitle(Text("Work record"), subtitle: bot.name)
     .navigationBarTitleDisplayMode(.inline)
-    .navigationDestination(item: $selectedRequest) { req in
-      BotTaskDetailView(host: host, bot: bot, requestId: req.id)
-    }
+    .modifier(
+      OptionalTaskDetailDestination(
+        enabled: onSelectTask == nil,
+        requestId: $selectedRequestId,
+        host: host,
+        bot: bot
+      )
+    )
   }
 
   private func recordRow(_ req: BotRequest, retries: [BotRequest]) -> some View {
     let badge = BotV2Labels.requestStatusLabel(req.status)
     return Button {
-      selectedRequest = req
+      if let onSelectTask {
+        onSelectTask(req.id)
+      } else {
+        selectedRequestId = req.id
+      }
     } label: {
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 6) {

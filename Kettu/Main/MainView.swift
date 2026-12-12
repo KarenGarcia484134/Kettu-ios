@@ -50,10 +50,10 @@ enum AppRoute: Hashable {
   /// The document a task's round handed in, to read and review over the task's page.
   case taskDocument(TaskRef, roundId: String)
   case search
-  /// Every task and session with something to say, on every computer.
+  /// Unified Inbox (blocking requests + non-blocking Agent messages + Running now).
   case overview
-  /// A row of the Overview's Inbox in full.
-  case overviewDetail(hostId: String, parentId: String)
+  /// Pushed reading & answering detail page for an Inbox item.
+  case inboxDetail(InboxDetailRoute)
   case newSession(NewSessionTarget)
   /// Reporting a problem from this iPhone; ticks its crash report when opened from the notice.
   case phoneReport(crash: Bool)
@@ -297,25 +297,24 @@ private struct TabsMain: View {
   @State private var showingShortcuts = false
 
   var body: some View {
-    let inset = !RequestBarPlace.inTabBar
     TabView(selection: $tab) {
       Tab(value: Choice.section(.sessions)) {
-        SectionStack(section: .sessions) { HomeView().requestBarInset(inset) }
+        SectionStack(section: .sessions) { tabRoot { HomeView() } }
       } label: {
         Self.icon(.sessions, "Sessions")
       }
       Tab(value: Choice.section(.artifacts)) {
-        SectionStack(section: .artifacts) { ArtifactsView().requestBarInset(inset) }
+        SectionStack(section: .artifacts) { tabRoot { ArtifactsView() } }
       } label: {
         Self.icon(.artifacts, "Artifacts")
       }
       Tab(value: Choice.section(.routines)) {
-        SectionStack(section: .routines) { RoutinesView(root: true).requestBarInset(inset) }
+        SectionStack(section: .routines) { tabRoot { RoutinesView(root: true) } }
       } label: {
         Self.icon(.routines, "Routines")
       }
       Tab(value: Choice.section(.usage)) {
-        SectionStack(section: .usage) { UsageView().requestBarInset(inset) }
+        SectionStack(section: .usage) { tabRoot { UsageView() } }
       } label: {
         Self.icon(.usage, "Usage")
       }
@@ -376,6 +375,18 @@ private struct TabsMain: View {
       ),
       showingHelp: $showingShortcuts
     )
+  }
+
+  /// Wraps a tab root with the fallback bottom request bar inset only when the system tab bar
+  /// cannot host the request bar accessory directly, avoiding an unused bottom `safeAreaInset`
+  /// wrapper on iOS 26.1+ tab root lists.
+  @ViewBuilder
+  private func tabRoot<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    if RequestBarPlace.inTabBar {
+      content()
+    } else {
+      content().requestBarInset(true)
+    }
   }
 
   /// iOS 27+ 用 `.prominent`、iOS 26 用 `.search` 将新建会话拆成独立悬浮圆钮；
@@ -485,8 +496,7 @@ struct RouteView: View {
       if let host = app.host(ref.hostId) { TaskDocumentScreen(host: host, taskId: ref.taskId, roundId: roundId) }
     case .search: SearchView()
     case .overview: OverviewPage()
-    case .overviewDetail(let hostId, let parentId):
-      if let host = app.host(hostId) { OverviewDetail(host: host, parentId: parentId) }
+    case .inboxDetail(let route): InboxDetailPage(initialRoute: route)
     case .newSession(let target): NewSessionView(target: target, pushed: true)
     case .phoneReport(let crash): PhoneReportPage(crash: crash)
     case .newSubSession(let parent):
@@ -558,7 +568,7 @@ enum SidebarItem: Hashable {
 /// Adaptive 2- and 3-column shell (`g14-tablet`) for iPad and unfolded iPhone Duo:
 /// - Wide landscape (`>= 1100pt`): Sidebar (320pt Home / 360pt You) + Detail + Workbench (402pt) all docked.
 /// - Medium regular (`820..<1100pt`, e.g. unfolded iPhone Duo landscape 951pt / iPad 11" portrait 834pt):
-///   2-column docked layout — Sidebar (296pt / 320pt) + Detail, automatically yielding the sidebar when
+///   2-column docked layout — Sidebar (304pt / 320pt) + Detail, automatically yielding the sidebar when
 ///   Workbench (360pt) docks beside Detail so the center pane stays spacious.
 /// - Compact regular (`< 820pt`, e.g. unfolded iPhone Duo portrait 669pt / iPad half split):
 ///   Collapsible slide-over drawer sidebar + floating trailing Workbench card.
@@ -615,7 +625,7 @@ private struct SplitMain: View {
 
   private var sidebarWidth: CGFloat {
     if splitFrame.width > 0 && splitFrame.width < 1060 {
-      return showingYou ? 320 : 296
+      return showingYou ? 320 : 304
     }
     return showingYou ? 360 : 320
   }
@@ -668,6 +678,7 @@ private struct SplitMain: View {
         if showsDockedSidebar {
           sidebarView
             .frame(width: sidebarWidth)
+            .clipped()
             .environment(\.horizontalSizeClass, .compact)
             .transition(.move(edge: .leading))
           Rectangle().fill(Palette.line).frame(width: 0.5).ignoresSafeArea()
@@ -675,12 +686,14 @@ private struct SplitMain: View {
 
         detailPane
           .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .clipped()
           .environment(\.horizontalSizeClass, detailSizeClass)
 
         if showsDockedColumn3 {
           Rectangle().fill(Palette.line).frame(width: 0.5).ignoresSafeArea()
           TabletWorkbenchColumn(context: column3Context, state: workbench, floating: false)
             .frame(width: workbenchWidth)
+            .clipped()
             .environment(\.horizontalSizeClass, .compact)
             .transition(.move(edge: .trailing))
         }
@@ -696,6 +709,7 @@ private struct SplitMain: View {
           .transition(.opacity)
         sidebarView
           .frame(width: min(sidebarWidth, max(280, splitFrame.width - 64)))
+          .clipped()
           .environment(\.horizontalSizeClass, .compact)
           .background(Palette.app)
           .shadow(color: .black.opacity(0.22), radius: 24, x: 6, y: 0)
@@ -721,11 +735,11 @@ private struct SplitMain: View {
     .environment(\.splitSidebarToggle, isArtifactFullScreen ? nil : sidebarToggle)
     .environment(\.tabletWorkbench, workbench)
     .environment(
-      \.tabletOverviewSelect,
+      \.tabletInboxSelect,
       canDockTwoColumns
-        ? { hostId, parentId in
+        ? TabletInboxSelectAction { route in
           withAnimation(.snappy(duration: 0.22)) {
-            workbench.overviewDetail = OverviewSelection(hostId: hostId, parentId: parentId)
+            workbench.overviewDetail = route
             workbench.isOpen = true
           }
         }

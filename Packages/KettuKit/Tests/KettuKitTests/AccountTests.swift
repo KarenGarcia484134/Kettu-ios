@@ -483,4 +483,17 @@ private struct AccountSetup {
     let again = await account.check()
     #expect(again.account != nil)
   }
+
+  @Test func parsesUnlimitedDevicesPlanFromMe() throws {
+    let payload = """
+    {"account":{"id":"u1","email":"ada@example.com","name":"Ada","avatarUrl":null},
+     "subscription":{"status":"none"},
+     "plan":{"id":"free","name":"Free","maxDevices":null,"storageBytes":104857600},
+     "usage":{"devices":9,"storageBytes":1024}}
+    """
+    let value = try JSONDecoder().decode(JSONValue.self, from: Data(payload.utf8))
+    let reading = try #require(AccountReading(json: value, base: URL(string: "https://www.kettu.test")!))
+    #expect(reading.account.plan == AccountPlan(id: "free", name: "Free", maxDevices: nil, storageBytes: 104_857_600))
+    #expect(reading.account.usage == AccountUsage(devices: 9, storageBytes: 1024))
+  }
 }

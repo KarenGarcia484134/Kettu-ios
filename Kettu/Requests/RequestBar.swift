@@ -148,6 +148,7 @@ private struct RequestBarInset: ViewModifier {
         }
         .animation(.snappy, value: items.isEmpty)
       }
+      .ignoresSafeArea(.keyboard, edges: .bottom)
   }
 }
 

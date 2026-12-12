@@ -99,16 +99,17 @@ struct AccountPairSheet: View {
             .padding(.top, 18)
         }
         Spacer(minLength: 16)
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
           Button("Cancel", action: cancel)
             .buttonStyle(.secondary(.large, fill: true))
+            .frame(minWidth: 100)
           Button {
             Task { await pairing?.match(true) }
           } label: {
             Label("Codes match", image: .check)
+              .minimumScaleFactor(0.85)
           }
           .buttonStyle(.primary(.large, fill: true))
-          .layoutPriority(1.6)
           .disabled(!comparing)
         }
         .padding(.horizontal, 16)

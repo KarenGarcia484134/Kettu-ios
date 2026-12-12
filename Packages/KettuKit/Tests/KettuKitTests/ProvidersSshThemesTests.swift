@@ -188,6 +188,176 @@ private final class StubChannel: HostChannel {
     #expect(sync.missing == ["m0"])
     #expect(channel.requests.map(\.method) == ["providers.setKey", "providers.clearKey", "providers.syncModels"])
   }
+
+  @Test func decodesSessionProviderBindingsAndSwitchRPCs() async throws {
+    let channel = StubChannel([
+      "agentProviders.listAll": [
+        "codex": [
+          "bindings": [["providerId": "prov_magpie", "convert": true]],
+          "defaultSelection": ["kind": "provider", "providerId": "prov_magpie", "model": "gpt-6.3-astra"],
+        ]
+      ],
+      "sessions.setProvider": [
+        "applied": "next-turn",
+        "provider": ["providerId": "prov_magpie", "model": "gpt-6.3-astra", "protocol": "responses"],
+        "pending": false,
+      ],
+      "agentProviders.setDefault": [
+        "bindings": [["providerId": "prov_magpie"]],
+        "defaultSelection": ["kind": "official", "model": "gpt-5.3-codex"],
+      ],
+      "sessions.create": [
+        "id": "s_new",
+        "agentId": "codex",
+        "projectPath": "/tmp/p",
+        "scratch": false,
+        "status": "ready",
+        "attention": "none",
+        "permissionCount": 0,
+        "createdAt": 1,
+        "updatedAt": 1,
+        "origin": "user",
+        "missing": false,
+        "provider": ["providerId": "prov_magpie", "model": "gpt-6.3-astra", "protocol": "responses"],
+      ],
+    ])
+    let client = HostClient(channel: channel)
+
+    let allBindings = try await client.listAllAgentProviders()
+    let codexCfg = try #require(allBindings["codex"])
+    #expect(codexCfg.bindings.count == 1)
+    #expect(codexCfg.bindings[0].providerId == "prov_magpie")
+    #expect(codexCfg.bindings[0].mainModel == "")
+    #expect(codexCfg.bindings[0].convert == true)
+    #expect(codexCfg.defaultSelection?.kind == .provider)
+    #expect(codexCfg.defaultSelection?.model == "gpt-6.3-astra")
+
+    let switchResult = try await client.setSessionProvider(
+      "s1",
+      provider: SessionProviderView(providerId: "prov_magpie", model: "gpt-6.3-astra", protocol: .responses),
+      sameProtocol: true
+    )
+    #expect(switchResult.applied == "next-turn")
+    #expect(switchResult.provider?.providerId == "prov_magpie")
+    #expect(switchResult.provider?.model == "gpt-6.3-astra")
+
+    let updatedDefault = try await client.setAgentDefaultProvider("codex", choice: .official(model: "gpt-5.3-codex"))
+    #expect(updatedDefault?.defaultSelection?.kind == .official)
+
+    let created = try await client.createSession(
+      agentId: "codex",
+      projectPath: "/tmp/p",
+      prompt: [.text("hi")],
+      provider: .official
+    )
+    #expect(created.provider?.providerId == "prov_magpie")
+    let createReq = try #require(channel.requests.first { $0.method == "sessions.create" })
+    #expect(createReq.params["provider"] == .null)
+
+    try await client.switchAgent("s1", agentId: "codex", content: [.text("go")], provider: .official)
+    let switchAgentReq = try #require(channel.requests.first { $0.method == "sessions.switchAgent" })
+    #expect(switchAgentReq.params["provider"] == .null)
+
+    let evt1 = try HostEvent(json: ["type": "providers.changed"])
+    if case .providersChanged = evt1 {} else { Issue.record("Expected providersChanged") }
+    let evt2 = try HostEvent(json: ["type": "agentProviders.changed", "agentId": "codex"])
+    if case .agentProvidersChanged(let aid) = evt2 {
+      #expect(aid == "codex")
+    } else {
+      Issue.record("Expected agentProvidersChanged")
+    }
+  }
+
+  @Test func resolvesRoutingSwitchPolicyAndEffortLevels() throws {
+    let magpie = HostModelProvider(
+      id: "prov_magpie",
+      name: "Magpie",
+      endpoints: ProviderEndpoints(responses: "http://127.0.0.1:8317/v1"),
+      models: [
+        ProviderModel(id: "gpt-6.3-astra", contextWindow: 200_000, enabled: true, source: .synced),
+        ProviderModel(id: "fast-no-think", reasoning: false, enabled: true, source: .custom),
+        ProviderModel(id: "custom-tiers", reasoning: true, reasoningLevels: ["low", "high"], enabled: true),
+      ]
+    )
+    let chatOnly = HostModelProvider(
+      id: "prov_chat",
+      name: "ChatOnly",
+      endpoints: ProviderEndpoints(chat: "https://api.example.com/v1")
+    )
+
+    #expect(AgentProviderRouting.resolveRoute(agentId: "codex", provider: magpie) == .direct(protocol: .responses))
+    #expect(
+      AgentProviderRouting.resolveRoute(agentId: "codex", provider: chatOnly)
+        == .convert(agentProtocol: .responses, upstreamProtocol: .chat)
+    )
+    #expect(
+      AgentProviderRouting.resolveRoute(
+        agentId: "codex", provider: chatOnly, binding: AgentProviderBinding(providerId: "prov_chat", convert: false))
+        == .unavailable(reason: .conversionDisabled)
+    )
+
+    let provTarget = SessionProviderTarget.provider(
+      providerId: "prov_magpie", protocol: .responses, model: "gpt-6.3-astra")
+    let otherProv = SessionProviderTarget.provider(providerId: "prov_chat", protocol: .chat, model: "deepseek-chat")
+    #expect(
+      AgentProviderRouting.classifySwitch(agentId: "codex", hasTurns: false, current: provTarget, next: .official)
+        == .inPlace
+    )
+    #expect(
+      AgentProviderRouting.classifySwitch(agentId: "codex", hasTurns: true, current: provTarget, next: .official)
+        == .handoff(reason: .officialBoundary)
+    )
+    #expect(
+      AgentProviderRouting.classifySwitch(agentId: "opencode", hasTurns: true, current: provTarget, next: .official)
+        == .sameProtocol
+    )
+    #expect(
+      AgentProviderRouting.classifySwitch(agentId: "codex", hasTurns: true, current: .official, next: provTarget)
+        == .sameProtocol
+    )
+    #expect(
+      AgentProviderRouting.classifySwitch(agentId: "codex", hasTurns: true, current: provTarget, next: otherProv)
+        == .sameProtocol
+    )
+
+    #expect(
+      AgentProviderRouting.decideSelection(
+        turnBusy: true,
+        sessionProvider: SessionProviderView(providerId: "prov_magpie", model: "gpt-6.3-astra", protocol: .responses),
+        nextProvider: nil,
+        mode: .handoff(reason: .officialBoundary)
+      ) == .blockHandoff(reason: .officialBoundary)
+    )
+
+    let codexEffort = AgentProviderRouting.resolveEffortOption(
+      agentId: "codex",
+      providerView: SessionProviderView(providerId: "prov_magpie", model: "gpt-6.3-astra", protocol: .responses),
+      providerRecord: magpie
+    )
+    #expect(codexEffort?.id == "reasoning_effort")
+    #expect(codexEffort?.choices?.map(\.value) == ["low", "medium", "high", "xhigh"])
+
+    let customEffort = AgentProviderRouting.resolveEffortOption(
+      agentId: "codex",
+      providerView: SessionProviderView(providerId: "prov_magpie", model: "custom-tiers", protocol: .responses),
+      providerRecord: magpie,
+      pickedValue: "xhigh"
+    )
+    #expect(customEffort?.choices?.map(\.value) == ["low", "high"])
+    #expect(customEffort?.stringValue == "high")
+
+    let noThinkEffort = AgentProviderRouting.resolveEffortOption(
+      agentId: "codex",
+      providerView: SessionProviderView(providerId: "prov_magpie", model: "fast-no-think", protocol: .responses),
+      providerRecord: magpie
+    )
+    #expect(noThinkEffort == nil)
+
+    let encoded = AgentProviderRouting.encodeProviderModelChoice(providerId: "prov/a", modelId: "gpt-6.3-astra")
+    let decoded = AgentProviderRouting.decodeProviderModelChoice(encoded)
+    #expect(decoded?.providerId == "prov/a")
+    #expect(decoded?.modelId == "gpt-6.3-astra")
+  }
 }
 
 @Suite struct SshVaultProtocolTests {

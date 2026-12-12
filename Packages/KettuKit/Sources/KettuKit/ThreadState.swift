@@ -134,6 +134,7 @@ public struct ThreadState: Sendable {
       "createdAt": .double(summary.createdAt), "updatedAt": .double(summary.updatedAt),
       "parentId": summary.parentId.map(JSONValue.string) ?? nil, "origin": .string(summary.origin.rawValue),
       "subagent": nil, "queue": [], "queuePaused": false,
+      "provider": try summary.provider.map { try JSONValue(encoding: $0) } ?? .null,
     ]
     let first: JSONObject = [
       "kind": "user", "id": "started:prompt", "content": try JSONValue(encoding: prompt), "at": now,

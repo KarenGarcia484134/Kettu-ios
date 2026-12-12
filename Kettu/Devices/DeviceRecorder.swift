@@ -86,7 +86,12 @@ nonisolated final class DeviceRecorder: @unchecked Sendable {
 }
 
 /// Saves pictures, device screenshots, and recordings into Photos, asking only to add.
-enum PhotoSaver {
+///
+/// Must remain `nonisolated`: the app builds with `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, and
+/// `PHPhotoLibrary.performChanges(_:)` invokes its change block on PhotoKit's private background
+/// queue. An implicitly `@MainActor`-isolated closure traps in `swift_task_reportUnexpectedExecutor`
+/// and crashes immediately when saving.
+nonisolated enum PhotoSaver {
   enum Failure: LocalizedError {
     case denied
 
@@ -118,12 +123,13 @@ enum PhotoSaver {
   /// for SVG, WebP, or any format Photos declines to ingest directly.
   static func save(imageData: Data, fallback: UIImage, filename: String) async throws {
     try await allowed()
-    if supportsRawPhotoResource(imageData) {
-      let cleanName = filename
+    if let typeIdentifier = rawPhotoTypeIdentifier(imageData) {
+      let cleanName = sanitizedFilename(filename)
       do {
         try await PHPhotoLibrary.shared().performChanges {
           let options = PHAssetResourceCreationOptions()
-          if !cleanName.isEmpty { options.originalFilename = cleanName }
+          options.uniformTypeIdentifier = typeIdentifier
+          if let cleanName { options.originalFilename = cleanName }
           let request = PHAssetCreationRequest.forAsset()
           request.addResource(with: .photo, data: imageData, options: options)
         }
@@ -139,11 +145,20 @@ enum PhotoSaver {
     }
   }
 
-  private static func supportsRawPhotoResource(_ data: Data) -> Bool {
+  private static func rawPhotoTypeIdentifier(_ data: Data) -> String? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-      let typeIdentifier = CGImageSourceGetType(source) as String?
-    else { return false }
-    return nativePhotoTypes.contains(typeIdentifier)
+      let typeIdentifier = CGImageSourceGetType(source) as String?,
+      nativePhotoTypes.contains(typeIdentifier)
+    else { return nil }
+    return typeIdentifier
+  }
+
+  private static func sanitizedFilename(_ raw: String) -> String? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let leaf = (trimmed as NSString).lastPathComponent
+    guard !leaf.isEmpty, leaf != ".", leaf != "..", leaf != "/" else { return nil }
+    return leaf
   }
 
   /// Saves the movie and deletes its file.

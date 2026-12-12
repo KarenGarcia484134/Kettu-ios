@@ -110,24 +110,102 @@ struct BotAVProfileHeader: View {
 
 // MARK: - Bot A·V Segmented Bar (Tasks | Memory | Files)
 
+/// Button style that tracks pressed state without blocking taps or outer list scrolling.
+private struct BotAVSegmentButtonStyle: ButtonStyle {
+  let onPressedChanged: (Bool) -> Void
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .onChange(of: configuration.isPressed) { _, pressed in
+        onPressedChanged(pressed)
+      }
+  }
+}
+
 /// Full-width segmented switcher with fox-orange counts ONLY for items waiting on you
 /// (waiting tasks on `Tasks`, pending memory proposals on `Memory`; never a badge on `Files`).
+///
+/// The sliding thumb animation stays isolated inside this control instead of wrapping `selection`
+/// updates in `withAnimation`, so switching tabs never leaks an animation transaction into parent
+/// `List` cells or preview containers.
 struct BotAVSegmentedBar: View {
+  private enum SlideDirection {
+    case none, left, right
+  }
+
   @Binding var selection: BotPanelRoute.Tab
   let waitingTasksCount: Int
   let memoryProposalCount: Int
 
-  @Namespace private var pillSpace
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.layoutDirection) private var layoutDirection
+  @State private var trackWidth: CGFloat = 0
+  @State private var pillLeading: CGFloat = 0
+  @State private var pillTrailing: CGFloat = 0
+  @State private var pillReady = false
+  @State private var direction: SlideDirection = .none
+  @State private var animateSlide = false
+  @State private var buttonPressed = false
+  @State private var dragPressed = false
+  @State private var suppressButtonTapUntil: Date = .distantPast
+
+  private let trackSpace = "kettu-bot-av-segment-track"
+  private let segmentSpacing: CGFloat = 3
+
+  private var tabs: [BotPanelRoute.Tab] { BotPanelRoute.Tab.allCases }
+
+  private var selectedIndex: Int? {
+    tabs.firstIndex(of: selection)
+  }
+
+  private var isPressed: Bool {
+    buttonPressed || dragPressed
+  }
+
+  private var leadingAnimation: Animation? {
+    guard animateSlide, !reduceMotion else { return nil }
+    let duration: Double =
+      switch direction {
+      case .left: 0.155
+      case .right: 0.225
+      case .none: 0.20
+      }
+    return .timingCurve(0.25, 0.9, 0.3, 1.0, duration: duration)
+  }
+
+  private var trailingAnimation: Animation? {
+    guard animateSlide, !reduceMotion else { return nil }
+    let duration: Double =
+      switch direction {
+      case .right: 0.155
+      case .left: 0.225
+      case .none: 0.20
+      }
+    return .timingCurve(0.25, 0.9, 0.3, 1.0, duration: duration)
+  }
+
+  private var pressAnimation: Animation? {
+    reduceMotion ? nil : .timingCurve(0.25, 0.9, 0.3, 1.0, duration: 0.13)
+  }
+
+  private var thumbPill: some View {
+    RoundedRectangle(cornerRadius: 9, style: .continuous)
+      .fill(Palette.card)
+      .shadow(color: .black.opacity(0.06), radius: 2, y: 1)
+      .overlay {
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+          .strokeBorder(Palette.lineSubtle, lineWidth: 0.5)
+      }
+  }
 
   var body: some View {
-    HStack(spacing: 3) {
-      ForEach(BotPanelRoute.Tab.allCases) { tab in
+    HStack(spacing: segmentSpacing) {
+      ForEach(tabs) { tab in
         let selected = selection == tab
         let badge = badgeCount(for: tab)
         Button {
-          withAnimation(.snappy(duration: 0.22)) {
-            selection = tab
-          }
+          guard Date() >= suppressButtonTapUntil else { return }
+          selection = tab
         } label: {
           HStack(spacing: 5) {
             Text(tab.title)
@@ -147,28 +225,69 @@ struct BotAVSegmentedBar: View {
           .frame(maxWidth: .infinity)
           .frame(height: 32)
           .background {
-            if selected {
-              RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Palette.card)
-                .shadow(color: .black.opacity(0.06), radius: 2, y: 1)
-                .overlay {
-                  RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(Palette.lineSubtle, lineWidth: 0.5)
-                }
-                .matchedGeometryEffect(id: "botAVSegmentThumb", in: pillSpace)
+            if !pillReady, selected {
+              thumbPill
             }
           }
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+          BotAVSegmentButtonStyle { pressed in
+            buttonPressed = pressed
+          }
+        )
+        .accessibilityAddTraits(selected ? .isSelected : [])
       }
     }
+    .onGeometryChange(for: CGFloat.self) { proxy in
+      proxy.size.width
+    } action: { width in
+      guard width > 0, abs(trackWidth - width) > 0.5 else { return }
+      trackWidth = width
+      syncPill(animated: false)
+    }
+    .background {
+      if pillReady, selectedIndex != nil, trackWidth > 0 {
+        thumbPill
+          .scaleEffect(isPressed && !reduceMotion ? 0.965 : 1)
+          .animation(pressAnimation, value: isPressed)
+          .padding(.leading, pillLeading)
+          .animation(leadingAnimation, value: pillLeading)
+          .padding(.trailing, pillTrailing)
+          .animation(trailingAnimation, value: pillTrailing)
+          .allowsHitTesting(false)
+      }
+    }
+    .coordinateSpace(name: trackSpace)
+    .onChange(of: selection) { _, _ in
+      syncPill(animated: true)
+    }
+    .simultaneousGesture(
+      DragGesture(minimumDistance: 8, coordinateSpace: .named(trackSpace))
+        .onChanged { value in
+          // Only claim drags that are primarily horizontal so outer vertical scrolling stays free.
+          guard abs(value.translation.width) >= abs(value.translation.height) else { return }
+          dragPressed = true
+          suppressButtonTapUntil = Date().addingTimeInterval(0.25)
+          if let hit = tabIndex(at: value.location.x), hit < tabs.count, tabs[hit] != selection {
+            selection = tabs[hit]
+          }
+        }
+        .onEnded { _ in
+          if dragPressed {
+            suppressButtonTapUntil = Date().addingTimeInterval(0.25)
+          }
+          dragPressed = false
+        }
+    )
     .padding(3)
     .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
     .overlay {
       RoundedRectangle(cornerRadius: 11, style: .continuous)
         .strokeBorder(Palette.lineSubtle, lineWidth: 0.5)
     }
+    .sensoryFeedback(.selection, trigger: selection)
+    .accessibilityElement(children: .contain)
   }
 
   private func badgeCount(for tab: BotPanelRoute.Tab) -> Int {
@@ -177,6 +296,39 @@ struct BotAVSegmentedBar: View {
     case .memory: memoryProposalCount
     case .space: 0
     }
+  }
+
+  private func tabIndex(at x: CGFloat) -> Int? {
+    guard !tabs.isEmpty, trackWidth > 0 else { return nil }
+    let effectiveX = layoutDirection == .rightToLeft ? (trackWidth - x) : x
+    let clamped = min(max(effectiveX, 0), trackWidth - 0.1)
+    return min(tabs.count - 1, max(0, Int((clamped / trackWidth) * CGFloat(tabs.count))))
+  }
+
+  private func syncPill(animated: Bool) {
+    guard let index = selectedIndex, trackWidth > 0, !tabs.isEmpty else { return }
+    let count = tabs.count
+    let slotWidth = max(0, (trackWidth - segmentSpacing * CGFloat(count - 1)) / CGFloat(count))
+    let targetLeading = (slotWidth + segmentSpacing) * CGFloat(index)
+    let targetTrailing = max(0, trackWidth - targetLeading - slotWidth)
+
+    if !pillReady || !animated || reduceMotion {
+      animateSlide = false
+      direction = .none
+      pillLeading = targetLeading
+      pillTrailing = targetTrailing
+      pillReady = true
+      return
+    }
+
+    if abs(targetLeading - pillLeading) > 0.5 {
+      direction = targetLeading > pillLeading ? .right : .left
+    } else {
+      direction = .none
+    }
+    animateSlide = true
+    pillLeading = targetLeading
+    pillTrailing = targetTrailing
   }
 }
 
@@ -229,11 +381,10 @@ struct BotAVSegmentPreview: View {
     .task {
       await memory.follow()
     }
-    .task(id: "\(host.id)/\(bot.id)/\(tab.rawValue)/\(online)") {
+    .task(id: "\(host.id)/\(bot.id)/\(online)") {
       guard online else { return }
-      if tab == .memory {
-        await memory.want(scope)
-      }
+      // Prefetch bot memory when the preview appears so switching to Memory never flashes a loading state.
+      await memory.want(scope)
     }
   }
 
@@ -1359,11 +1510,8 @@ struct BotColumnSheet: View {
   @AppStorage("botColumnLastSegment") private var storedSegment: String = BotPanelRoute.Tab.tasks.rawValue
   @State private var segment: BotPanelRoute.Tab = .tasks
   @State private var space: BotSpaceList?
-  @State private var selectedTask: BotRequest?
-  @State private var selectedMemoryEntry: MemoryEntry?
-  @State private var selectedFile: BotWorkspaceEntry?
+  @State private var path: [BotSidebarRoute] = []
   @State private var addingMemory = false
-  @State private var showWorkRecord = false
   @State private var showPausedCalls = false
   @State private var failure: String?
 
@@ -1372,7 +1520,7 @@ struct BotColumnSheet: View {
   private var memoryProposalCount: Int { host.botMemoryProposals[botId]?.count ?? 0 }
 
   var body: some View {
-    NavigationStack {
+    NavigationStack(path: $path) {
       Group {
         if let bot {
           ScrollView {
@@ -1402,18 +1550,18 @@ struct BotColumnSheet: View {
                   onOpenPanel(tab)
                 },
                 onOpenTask: { req in
-                  selectedTask = req
+                  path.append(.task(req.id))
                 },
                 onOpenChat: { chatId in
                   dismiss()
                   onOpenChat(chatId)
                 },
                 onOpenMemoryEntry: { entry in
-                  selectedMemoryEntry = entry
+                  path.append(.memoryEntry(entry.id))
                 },
                 onAddMemory: { addingMemory = true },
                 onOpenFile: { entry in
-                  selectedFile = entry
+                  path.append(.spaceFile(entry))
                 },
                 onAddFile: {
                   dismiss()
@@ -1431,7 +1579,7 @@ struct BotColumnSheet: View {
                   .monospacedDigit()
                 Spacer()
                 Button {
-                  showWorkRecord = true
+                  path.append(.workRecord)
                 } label: {
                   HStack(spacing: 2) {
                     Text("Work record")
@@ -1448,8 +1596,12 @@ struct BotColumnSheet: View {
             }
           }
           .background(Palette.app)
+          .navigationTitle(Text(segment.title))
           .navigationBarTitleDisplayMode(.inline)
           .toolbar {
+            ToolbarItem(placement: .principal) {
+              EmptyView()
+            }
             ToolbarItem(placement: .topBarLeading) {
               Button {
                 dismiss()
@@ -1468,18 +1620,6 @@ struct BotColumnSheet: View {
               .accessibilityLabel("Close")
             }
           }
-          .navigationDestination(item: $selectedTask) { req in
-            BotTaskDetailView(host: host, bot: bot, requestId: req.id)
-          }
-          .navigationDestination(item: $selectedMemoryEntry) { entry in
-            BotMemoryEntryView(host: host, bot: bot, entryId: entry.id)
-          }
-          .navigationDestination(item: $selectedFile) { entry in
-            BotSpaceFilePreview(host: host, bot: bot, entry: entry)
-          }
-          .navigationDestination(isPresented: $showWorkRecord) {
-            BotWorkRecordView(host: host, bot: bot)
-          }
           .sheet(isPresented: $addingMemory) {
             NavigationStack {
               MemoryEntryPage(host: host, scope: .bot(bot.id), id: nil)
@@ -1490,6 +1630,26 @@ struct BotColumnSheet: View {
           }
         } else {
           ContentUnavailableView("Bot not found", image: .bot)
+        }
+      }
+      .navigationDestination(for: BotSidebarRoute.self) { route in
+        if let bot {
+          switch route {
+          case .task(let requestId):
+            BotTaskDetailView(host: host, bot: bot, requestId: requestId)
+          case .doneIssues:
+            BotDoneIssuesView(host: host, bot: bot) { requestId in
+              path.append(.task(requestId))
+            }
+          case .workRecord:
+            BotWorkRecordView(host: host, bot: bot) { requestId in
+              path.append(.task(requestId))
+            }
+          case .memoryEntry(let entryId):
+            BotMemoryEntryView(host: host, bot: bot, entryId: entryId)
+          case .spaceFile(let entry):
+            BotSpaceFilePreview(host: host, bot: bot, entry: entry)
+          }
         }
       }
       .failureAlert($failure)

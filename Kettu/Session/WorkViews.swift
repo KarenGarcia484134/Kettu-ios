@@ -85,7 +85,7 @@ struct WorkLine: View {
                   .padding(.leading, 8)
               }
             }
-            .frame(minHeight: 34)
+            .frame(minHeight: 30)
             // 运行中长工具调用默认折叠为精炼摘要，在命令名与耗时下方展示最新 1–2 行纯文本尾行预览
             if !preview.isEmpty {
               ToolOutputTailPreview(lines: preview)
@@ -107,7 +107,6 @@ struct WorkLine: View {
         }
       }
     }
-    .padding(.vertical, -4)
   }
 
   private var tools: [ToolEntry] { steps.compactMap(\.tool) }

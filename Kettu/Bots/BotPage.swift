@@ -28,6 +28,7 @@ struct BotPage: View {
   @State private var renameDraft = ""
   @State private var deleteTarget: BotChat?
   @State private var actionFailure: String?
+  @State private var bottomBarHeight: CGFloat = 56
 
   private var bot: BotView? { host.bot(botId) }
   private var online: Bool { host.state.isConnected }
@@ -120,42 +121,44 @@ struct BotPage: View {
             .padding(.bottom, 10)
         }
 
-        // 3. Full-width segmented control (Tasks | Memory | Files) + preview
-        VStack(spacing: 12) {
-          BotAVSegmentedBar(
-            selection: $segment,
-            waitingTasksCount: waitingTasksCount,
-            memoryProposalCount: memoryProposalCount
-          )
+        // 3. Full-width segmented control (Tasks | Memory | Files) in its own fixed-height row
+        // so preview height changes never re-measure or flash the sliding bar cell.
+        BotAVSegmentedBar(
+          selection: $segment,
+          waitingTasksCount: waitingTasksCount,
+          memoryProposalCount: memoryProposalCount
+        )
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
 
-          BotAVSegmentPreview(
-            host: host,
-            bot: bot,
-            tab: segment,
-            space: space,
-            onOpenPanel: { tab in
-              app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: tab)))
-            },
-            onOpenTask: { req in
-              selectedTask = req
-            },
-            onOpenChat: { chatId in
-              app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: chatId)))
-            },
-            onOpenMemoryEntry: { entry in
-              selectedMemoryEntry = entry
-            },
-            onAddMemory: { addingMemory = true },
-            onOpenFile: { entry in
-              selectedFile = entry
-            },
-            onAddFile: {
-              app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: .space)))
-            },
-            onOpenPausedCalls: { showPausedCalls = true },
-            onFailure: { actionFailure = $0 }
-          )
-        }
+        // 4. Compact preview for the active segment
+        BotAVSegmentPreview(
+          host: host,
+          bot: bot,
+          tab: segment,
+          space: space,
+          onOpenPanel: { tab in
+            app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: tab)))
+          },
+          onOpenTask: { req in
+            selectedTask = req
+          },
+          onOpenChat: { chatId in
+            app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: chatId)))
+          },
+          onOpenMemoryEntry: { entry in
+            selectedMemoryEntry = entry
+          },
+          onAddMemory: { addingMemory = true },
+          onOpenFile: { entry in
+            selectedFile = entry
+          },
+          onAddFile: {
+            app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: .space)))
+          },
+          onOpenPausedCalls: { showPausedCalls = true },
+          onFailure: { actionFailure = $0 }
+        )
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
 
@@ -198,6 +201,7 @@ struct BotPage: View {
         if let defaultChat {
           let dismissable = canDismiss(defaultChat)
           chatRow(defaultChat, bot: bot, isDefault: true, canDismiss: dismissable)
+            .id(defaultChat.id)
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
               if dismissable && online {
                 Button {
@@ -256,10 +260,23 @@ struct BotPage: View {
     }
     .environment(\.defaultMinListRowHeight, 0)
     .plainList()
-    .contentMargins(.bottom, 24, for: .scrollContent)
+    .contentMargins(.bottom, bottomBarHeight + 24, for: .scrollContent)
+    .overlay(alignment: .bottom) {
+      // Anchor the bottom bar via overlay and ignore keyboard safe-area insets on this
+      // input-free page so returning from a chat or closing an alert never leaves it floating.
+      bottomBar(bot)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+          proxy.size.height
+        } action: { height in
+          let measured = ceil(height)
+          if measured > 0, abs(bottomBarHeight - measured) > 0.5 {
+            bottomBarHeight = measured
+          }
+        }
+    }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar { toolbar(bot) }
-    .kettuSafeAreaBar(edge: .bottom) { bottomBar(bot) }
     .navigationDestination(isPresented: $showArchived) {
       BotArchivedChatsView(host: host, botId: bot.id)
     }
@@ -756,7 +773,13 @@ struct BotPage: View {
             String(localized: "Archived “\(title)”")
           }
         app.toast = Toast(message: message) {
-          Task { _ = try? await host.restoreBotChat(botId: bot.id, chatId: chat.id) }
+          Task {
+            do {
+              _ = try await host.restoreBotChat(botId: bot.id, chatId: chat.id)
+            } catch {
+              actionFailure = host.words(for: error)
+            }
+          }
         }
       } catch {
         actionFailure = host.words(for: error)

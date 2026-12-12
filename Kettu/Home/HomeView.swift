@@ -72,7 +72,8 @@ struct HomeView: View {
         layout: app.homeProjectLayout,
         sort: app.homeProjectSort,
         showEmpty: app.homeShowEmptyProjects,
-        flatOrder: app.homeFlatProjectOrder
+        flatOrder: app.homeFlatProjectOrder,
+        hiddenBotIds: app.hiddenProjectBotIds
       )
     let empty = isEmpty
     let treeStates: [String: Bool] =

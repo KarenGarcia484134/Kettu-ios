@@ -50,6 +50,8 @@ struct RequestCard: View {
         CardQuestion(tool: tool, draft: drafts.questions(tool), answerer: answerer, answered: $answered)
       case .plan(let tool):
         CardPlan(tool: tool, drafts: drafts, answerer: answerer, open: open, answered: $answered)
+      case .decision(let entry):
+        CardDecision(entry: entry, drafts: drafts, answerer: answerer, answered: $answered)
       case .mcpAsk, .publish, .report, .suggestion, .genui:
         VStack(alignment: .leading, spacing: 0) {
           RequestLead(icon: request.icon, text: request.headline(computer: computer, folder: folder, mono: 13))
@@ -174,7 +176,7 @@ struct RequestCard: View {
       case .app: return wants(Text("use an app"))
       case .computerSetup: return wants(Text("set up computer use"))
       }
-    case .questions, .plan, .mcpAsk, .publish, .report, .suggestion, .genui:
+    case .questions, .plan, .decision, .mcpAsk, .publish, .report, .suggestion, .genui:
       return Text(verbatim: "")
     }
   }
@@ -372,7 +374,7 @@ struct RequestCard: View {
       case .app(let name): RequestResource(icon: .browser, name: name, note: Text(verbatim: computer))
       case .computerSetup: RequestWhy(text: Text("It is set up on \(computer) itself."))
       }
-    case .questions, .plan, .mcpAsk, .publish, .report, .suggestion, .genui:
+    case .questions, .plan, .decision, .mcpAsk, .publish, .report, .suggestion, .genui:
       EmptyView()
     }
   }
@@ -927,6 +929,133 @@ private struct CardPlan: View {
     guard let mode = drafts.planMode(tool), let requestId = tool.permission?.requestId else { return }
     answered += 1
     answerer.permission(requestId, mode)
+  }
+}
+
+/// Visual decision card inside `RequestSheet` / Home: option preview strip synced with `RequestDrafts`
+/// and immediate `None of these` / `Pick <X>` actions.
+private struct CardDecision: View {
+  let entry: DecisionEntry
+  let drafts: RequestDrafts
+  let answerer: RequestAnswerer
+  @Binding var answered: Int
+
+  private var ordered: [DecisionOption] { entry.orderedOptions }
+  private var selectedId: String { drafts.decisionOption(for: entry) }
+  private var selectedOption: DecisionOption? { ordered.first { $0.id == selectedId } ?? ordered.first }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      RequestLead(
+        icon: .layers,
+        text: Text(verbatim: entry.title.isEmpty ? String(localized: "Decision") : entry.title)
+          .fontWeight(.medium).foregroundStyle(Palette.ink)
+      )
+      if let prompt = entry.prompt, !prompt.isEmpty {
+        Text(verbatim: prompt)
+          .font(Typography.scaled(14.5, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if entry.hasVisualPreviews {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 8) {
+            ForEach(Array(ordered.enumerated()), id: \.element.id) { idx, option in
+              let isOn = option.id == selectedId
+              let letter = entry.optionLetter(for: option.id)
+              let fallback =
+                option.preview == nil && (entry.fallbackImages?.indices.contains(idx) == true)
+                ? entry.fallbackImages?[idx] : nil
+              Button {
+                drafts.decisionSelection[entry.id] = option.id
+              } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                  DecisionPreviewView(
+                    option: option, letter: letter, sessionId: answerer.sessionId, host: answerer.host,
+                    fallbackImage: fallback
+                  )
+                  .frame(width: 112, height: 74)
+                  .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                  .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                      .strokeBorder(isOn ? Palette.control : Palette.line, lineWidth: isOn ? 2 : 0.5)
+                  )
+                  Text(verbatim: option.isCurrent ? String(localized: "Current") : (letter.map { "\($0) · \(option.label)" } ?? option.label))
+                    .font(Typography.scaled(12, isOn ? .semibold : .regular, relativeTo: .caption))
+                    .foregroundStyle(isOn ? Palette.control : Palette.ink2)
+                    .lineLimit(1)
+                    .frame(width: 112, alignment: .leading)
+                }
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+      } else {
+        VStack(spacing: 6) {
+          ForEach(ordered) { option in
+            let isOn = option.id == selectedId
+            Button {
+              drafts.decisionSelection[entry.id] = option.id
+            } label: {
+              HStack(spacing: 10) {
+                ChoiceMark(multi: false, on: isOn)
+                VStack(alignment: .leading, spacing: 2) {
+                  HStack(spacing: 6) {
+                    Text(verbatim: option.label)
+                      .font(Typography.scaled(14.5, .medium, relativeTo: .subheadline))
+                      .foregroundStyle(Palette.ink)
+                    if option.recommended == true {
+                      Text("Recommended")
+                        .font(Typography.scaled(11, .medium, relativeTo: .caption2))
+                        .foregroundStyle(Palette.primaryInk)
+                        .padding(.horizontal, 6)
+                        .frame(height: 18)
+                        .background(Palette.primaryBg, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    }
+                  }
+                  if !option.summary.isEmpty {
+                    Text(verbatim: option.summary)
+                      .font(Typography.scaled(13, relativeTo: .footnote))
+                      .foregroundStyle(Palette.ink3)
+                      .lineLimit(2)
+                  }
+                }
+                Spacer(minLength: 0)
+              }
+              .padding(10)
+              .background(
+                isOn ? Palette.controlTint : Palette.subtle,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                  .strokeBorder(isOn ? Palette.control : Palette.line, lineWidth: isOn ? 1.5 : 0.5)
+              )
+            }
+            .buttonStyle(.plain)
+          }
+        }
+      }
+      CardAnswers {
+        Button("None of these") {
+          answered += 1
+          answerer.decision(entry.id, kind: .none, optionId: nil, note: nil)
+        }
+        .buttonStyle(.card(.secondary))
+        Button {
+          guard let opt = selectedOption else { return }
+          answered += 1
+          answerer.decision(entry.id, kind: .pick, optionId: opt.id, note: nil)
+        } label: {
+          let label = selectedOption.map { entry.shortLabel(for: $0) } ?? ""
+          Text("Pick \(label)")
+        }
+        .buttonStyle(.card(.primary))
+        .disabled(selectedOption == nil)
+      }
+      .padding(.top, 4)
+    }
   }
 }
 

@@ -48,6 +48,7 @@ struct SessionScreen: View {
   /// The host's mobile devices, once the screen has asked what the host can run.
   @State private var devices: MobileDevicesModel?
   @State private var renaming = false
+  @State private var renameAlertOpen = false
   @State private var deleting = false
   @State private var newTitle = ""
   @FocusState private var titleFocused: Bool
@@ -342,6 +343,7 @@ struct SessionScreen: View {
         systemVerticalBarEdge: $systemVerticalBarEdge,
         keyboard: keyboard,
         showsBadgedBackButton: showsBadgedBackButton,
+        showsVerticalBottomBar: showsVerticalRail,
         allowInteractivePop: menu == nil && !planOpen
       )
     )
@@ -371,6 +373,9 @@ struct SessionScreen: View {
         } else if !(tabletWorkbench?.isOpen == true && tabletWorkbench?.isDocked == true) {
           panelButton
         }
+      }
+      if showsVerticalRail {
+        verticalRailToolbarContent
       }
     }
     .navigationBarTitleDisplayMode(.inline)
@@ -501,6 +506,9 @@ struct SessionScreen: View {
         summary: summary,
         mediaZoom: mediaZoom,
         deleting: $deleting,
+        renameAlertOpen: $renameAlertOpen,
+        newTitle: $newTitle,
+        onCommitRename: commitRename,
         onWindowPresence: { inWindow in
           isActiveScreen = inWindow
           if inWindow {
@@ -534,6 +542,7 @@ struct SessionScreen: View {
           offline: offline,
           farFromEnd: farFromEnd,
           docksSession: docks(thread.session),
+          suppressFloatingJumpButton: showsVerticalRail,
           jumpState: jumpState(thread),
           outline: outline,
           finder: finder,
@@ -979,7 +988,7 @@ struct SessionScreen: View {
   /// to do; the other kinds can still be put aside to write a message.
   private func replyAnswers(_ request: OpenRequest) -> Bool {
     switch request {
-    case .questions, .plan, .mcpAsk, .publish, .report, .suggestion, .genui: false
+    case .questions, .plan, .mcpAsk, .publish, .report, .suggestion, .genui, .decision: false
     default: true
     }
   }
@@ -1443,6 +1452,68 @@ struct SessionScreen: View {
     )
   }
 
+  /// True when the compact outer-display side vertical bar is active on a regular session screen.
+  private var showsVerticalRail: Bool {
+    verticalBarEdge != nil && botHeader == nil
+  }
+
+  /// True when the session menu can be presented (excludes sub-agent threads without session actions).
+  private var canShowSessionMenu: Bool {
+    summary != nil && model.session?.origin != .subagent
+  }
+
+  /// Opens a Workbench panel directly from the vertical rail, clearing open menus and keyboard focus.
+  private func openVerticalBarPanel(_ panel: WorkbenchPanel) {
+    planOpen = false
+    menu = nil
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    openWorkbench(panel)
+  }
+
+  /// Vertical-bar-only toolbar controls filling the outer-display side rail with individual circular
+  /// buttons: a session menu trigger (replacing the hidden `.principal` title), direct Changes and
+  /// Artifacts shortcuts, and a thumb-reach jump-to-latest control at the bottom.
+  @ToolbarContentBuilder
+  private var verticalRailToolbarContent: some ToolbarContent {
+    if canShowSessionMenu {
+      KettuToolbarSpacer(placement: .topBarTrailing)
+      ToolbarItem(placement: .topBarTrailing) {
+        Button {
+          toggle(.session)
+        } label: {
+          Image(icon: .info)
+        }
+        .accessibilityLabel("Session menu")
+      }
+    }
+    ToolbarItem(placement: .bottomBar) {
+      Button {
+        openVerticalBarPanel(.changes)
+      } label: {
+        VerticalBarPanelIcon(icon: .gitCompare, dot: panelSummary.hasNewChanges)
+      }
+      .accessibilityLabel("Changes")
+    }
+    KettuToolbarSpacer(placement: .bottomBar)
+    ToolbarItem(placement: .bottomBar) {
+      Button {
+        openVerticalBarPanel(.artifacts)
+      } label: {
+        VerticalBarPanelIcon(icon: .artifacts, dot: panelSummary.hasNewArtifacts)
+      }
+      .accessibilityLabel("Artifacts")
+    }
+    if let thread = model.thread {
+      KettuToolbarSpacer(placement: .bottomBar)
+      ToolbarItem(placement: .bottomBar) {
+        Button(action: jump) {
+          VerticalBarJumpIcon(state: jumpState(thread), highlighted: farFromEnd || newBelow)
+        }
+        .accessibilityLabel("Jump to the latest")
+      }
+    }
+  }
+
   /// Extra trailing clearance keeping the outline scrubber clear of a right-edge vertical bar.
   private var outlineTrailingClearance: CGFloat {
     CGFloat(SessionViewportLayout.outlineTrailingInset(verticalBarEdge: verticalBarEdge))
@@ -1562,7 +1633,12 @@ struct SessionScreen: View {
 
   private func startRename() {
     newTitle = summary?.title ?? model.session?.title ?? ""
-    renaming = true
+    if verticalBarEdge != nil {
+      // The `.principal` title field is hidden in vertical-bar mode, so rename through a modal alert.
+      renameAlertOpen = true
+    } else {
+      renaming = true
+    }
   }
 
   /// Saves the title typed in the bar; an empty one goes back to the agent's own.
@@ -1570,6 +1646,11 @@ struct SessionScreen: View {
     guard renaming else { return }
     renaming = false
     titleFocused = false
+    commitRename()
+  }
+
+  /// Applies `newTitle` to the session when it changed; an empty string restores the agent's own title.
+  private func commitRename() {
     let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed != (summary?.title ?? "") { model.rename(trimmed) }
   }
@@ -2020,6 +2101,7 @@ private struct SessionViewportChromeModifier: ViewModifier {
   @Binding var systemVerticalBarEdge: SessionVerticalBarEdge?
   let keyboard: KeyboardInsetObserver
   let showsBadgedBackButton: Bool
+  let showsVerticalBottomBar: Bool
   let allowInteractivePop: Bool
 
   func body(content: Content) -> some View {
@@ -2052,6 +2134,7 @@ private struct SessionViewportChromeModifier: ViewModifier {
       }
       .toolbarVisibility(.hidden, for: .tabBar)
       .toolbarVisibility(.visible, for: .navigationBar)
+      .toolbarVisibility(showsVerticalBottomBar ? .visible : .hidden, for: .bottomBar)
       .navigationBarBackButtonHidden(showsBadgedBackButton)
       .background {
         InteractivePopEnabler(enabled: showsBadgedBackButton, allowPop: allowInteractivePop)
@@ -2576,6 +2659,9 @@ private struct SessionPresentationAndPresenceModifier: ViewModifier {
   let summary: SessionSummary?
   let mediaZoom: Namespace.ID
   @Binding var deleting: Bool
+  @Binding var renameAlertOpen: Bool
+  @Binding var newTitle: String
+  let onCommitRename: () -> Void
   let onWindowPresence: (Bool) -> Void
   let onDeleted: () -> Void
 
@@ -2600,6 +2686,11 @@ private struct SessionPresentationAndPresenceModifier: ViewModifier {
         app.sessionRefChanged(screen, ref: next)
       }
       .modifier(DeleteFromTitle(isPresented: $deleting, host: model.host, summary: summary, deleted: onDeleted))
+      .alert("Rename session", isPresented: $renameAlertOpen) {
+        TextField("Title", text: $newTitle)
+        Button("Save", action: onCommitRename)
+        Button("Cancel", role: .cancel) {}
+      }
   }
 }
 
@@ -2610,6 +2701,7 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
   let offline: Bool
   let farFromEnd: Bool
   let docksSession: Bool
+  let suppressFloatingJumpButton: Bool
   let jumpState: JumpState
   let outline: SessionOutline
   let finder: SessionFinder
@@ -2660,7 +2752,7 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
             Group {
               if docksSession, (model.dockRequest != nil || hasWaitingDecision), !model.replyingInstead {
                 WaitingBelowChip(agentName: model.agentName) { jump() }
-              } else {
+              } else if !suppressFloatingJumpButton {
                 JumpButton(state: jumpState) { jump() }
               }
             }

@@ -564,12 +564,22 @@ struct PlanLimits {
   }
 
   var storageFraction: Double { Double(usage.storageBytes) / Double(max(plan.storageBytes, 1)) }
-  var devicesFraction: Double { Double(usage.devices) / Double(max(plan.maxDevices, 1)) }
+  var devicesFraction: Double {
+    guard let maxDevices = plan.maxDevices else { return usage.devices > 0 ? 0.12 : 0 }
+    return Double(usage.devices) / Double(max(maxDevices, 1))
+  }
 
-  /// "3 of 5 devices".
-  var devicesLine: LocalizedStringKey { "\(usage.devices) of \(plan.maxDevices) devices" }
-  /// "3 of 5", "3 / 5" in Chinese.
-  var devicesCount: LocalizedStringKey { "\(String(usage.devices)) of \(String(plan.maxDevices))" }
+  /// "3 of 5 devices", or "3 of ∞ devices" when unlimited.
+  var devicesLine: LocalizedStringKey {
+    if let maxDevices = plan.maxDevices {
+      return "\(usage.devices) of \(maxDevices) devices"
+    }
+    return "\(usage.devices) of ∞ devices"
+  }
+  /// "3 of 5", "3 / 5" in Chinese; "3 of ∞" / "3 / ∞" when unlimited.
+  var devicesCount: LocalizedStringKey {
+    "\(String(usage.devices)) of \(plan.maxDevices.map(String.init) ?? "∞")"
+  }
 
   /// "0.2 of 1 GB": what is used in the plan's own unit, as the limit bars say it.
   var storageInPlanUnit: String {

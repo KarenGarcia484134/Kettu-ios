@@ -125,18 +125,20 @@ struct HomeNode: Identifiable, Equatable {
   }
 
   /// The parent itself waits: a session's own request, or what a task waits for besides its
-  /// steps' sessions.
+  /// steps' sessions. Read-only `bot_work` sessions delegate their own permissions to their Bot.
   var ownWaits: Bool {
     switch kind {
-    case .session(let summary): summary.waits
+    case .session(let summary): summary.origin != .botWork && summary.waits
     case .task(let task): task.status == .running && task.needsYou
     }
   }
 
   /// The parent itself runs: a session's turn, or a task with a step at work.
+  /// Bot-handled permissions on `bot_work` sessions display as running in project lists.
   var ownRuns: Bool {
     switch kind {
-    case .session(let summary): summary.working
+    case .session(let summary):
+      summary.working || (summary.origin == .botWork && (summary.waits || summary.status == .awaitingPermission))
     case .task(let task): task.status == .running && task.running
     }
   }
@@ -163,7 +165,7 @@ struct HomeNode: Identifiable, Equatable {
     count += subagents.count(where: \.waits)
     switch kind {
     case .session(let summary):
-      if summary.waits { count += 1 }
+      if summary.origin != .botWork && summary.waits { count += 1 }
     case .task(let task):
       if task.status == .running && task.needsYou {
         count += max(1, task.steps.count { $0.state == .needsYou })
@@ -176,7 +178,7 @@ struct HomeNode: Identifiable, Equatable {
   var requestAgents: [String] {
     var agents: [String] = []
     switch kind {
-    case .session(let summary): if summary.waits { agents.append(summary.agentId) }
+    case .session(let summary): if summary.origin != .botWork && summary.waits { agents.append(summary.agentId) }
     case .task(let task):
       if task.status == .running {
         agents += task.steps.filter { $0.state == .needsYou }.compactMap(\.agentId)
@@ -400,6 +402,20 @@ extension HostModel {
   /// Home's parents on this computer: the top-level sessions the user started and the tasks, each
   /// with what hangs under it. Archived ones and what is under them are left out.
   var homeTree: [HomeNode] { cachedHomeTree }
+
+  /// Non-archived Bot work sessions (`origin == .botWork`) belonging to registered projects,
+  /// immediately visible while running and after completion unless the owning Bot opts out.
+  func projectBotWorkNodes(hiddenBotIds: Set<String> = []) -> [HomeNode] {
+    var nodes: [HomeNode] = []
+    for summary in summaries.values
+    where summary.origin == .botWork && summary.isProjectListed(hiddenBotIds: hiddenBotIds)
+      && !isArchived(summary.id)
+    {
+      if let parent = summary.parentId, summaries[parent] != nil { continue }
+      nodes.append(sessionNode(summary, homeIndex))
+    }
+    return nodes
+  }
 
   /// Builds the tree whole, as `HostModel.publish()` does when a session moved or the tasks
   /// changed, with what lets a later change build again only the parent it touched.

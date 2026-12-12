@@ -7,6 +7,7 @@ public enum ProviderProtocol: String, Codable, Hashable, Sendable, CaseIterable,
   case anthropic
   case chat
   case responses
+  case gemini
 
   public var id: String { rawValue }
 }
@@ -23,9 +24,11 @@ public enum ProviderAuthKind: String, Codable, Hashable, Sendable, CaseIterable 
 }
 
 public enum ProviderPresetCategory: String, Codable, Hashable, Sendable, CaseIterable {
+  case partner
   case official
   case codingPlan = "coding_plan"
   case aggregator
+  case local
 
   public init(from decoder: any Decoder) throws {
     let raw = try decoder.singleValueContainer().decode(String.self)
@@ -92,11 +95,13 @@ public struct ProviderEndpoints: Codable, Hashable, Sendable {
   public var anthropic: String?
   public var chat: String?
   public var responses: String?
+  public var gemini: String?
 
-  public init(anthropic: String? = nil, chat: String? = nil, responses: String? = nil) {
+  public init(anthropic: String? = nil, chat: String? = nil, responses: String? = nil, gemini: String? = nil) {
     self.anthropic = anthropic
     self.chat = chat
     self.responses = responses
+    self.gemini = gemini
   }
 
   public var availableProtocols: [ProviderProtocol] {
@@ -104,6 +109,7 @@ public struct ProviderEndpoints: Codable, Hashable, Sendable {
     if let url = anthropic, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.anthropic) }
     if let url = chat, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.chat) }
     if let url = responses, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.responses) }
+    if let url = gemini, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.gemini) }
     return out
   }
 
@@ -113,6 +119,7 @@ public struct ProviderEndpoints: Codable, Hashable, Sendable {
       case .anthropic: anthropic
       case .chat: chat
       case .responses: responses
+      case .gemini: gemini
       }
     guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
     return trimmed
@@ -132,6 +139,7 @@ public struct ProviderEndpoints: Codable, Hashable, Sendable {
     if let url = url(for: .anthropic) { obj["anthropic"] = .string(url) }
     if let url = url(for: .chat) { obj["chat"] = .string(url) }
     if let url = url(for: .responses) { obj["responses"] = .string(url) }
+    if let url = url(for: .gemini) { obj["gemini"] = .string(url) }
     return .object(obj)
   }
 }
@@ -900,24 +908,153 @@ public struct AgentProviderBinding: Codable, Hashable, Sendable {
   public var fastModel: String?
   public var subagentModel: String?
   public var contextWindow: Int?
+  public var convert: Bool?
 
   public init(
     providerId: String, mainModel: String = "", fastModel: String? = nil, subagentModel: String? = nil,
-    contextWindow: Int? = nil
+    contextWindow: Int? = nil, convert: Bool? = nil
   ) {
     self.providerId = providerId
     self.mainModel = mainModel
     self.fastModel = fastModel
     self.subagentModel = subagentModel
     self.contextWindow = contextWindow
+    self.convert = convert
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case providerId, mainModel, fastModel, subagentModel, contextWindow, convert
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    providerId = try c.decode(String.self, forKey: .providerId)
+    mainModel = try c.decodeIfPresent(String.self, forKey: .mainModel) ?? ""
+    fastModel = try c.decodeIfPresent(String.self, forKey: .fastModel)
+    subagentModel = try c.decodeIfPresent(String.self, forKey: .subagentModel)
+    contextWindow = try c.decodeIfPresent(Int.self, forKey: .contextWindow)
+    convert = try c.decodeIfPresent(Bool.self, forKey: .convert)
+  }
+}
+
+/// Default source remembered for new sessions of a provider-capable agent.
+public struct AgentDefaultProviderChoice: Codable, Hashable, Sendable {
+  public enum Kind: String, Codable, Hashable, Sendable {
+    case official
+    case provider
+  }
+
+  public var kind: Kind
+  public var providerId: String?
+  public var model: String?
+
+  public init(kind: Kind, providerId: String? = nil, model: String? = nil) {
+    self.kind = kind
+    self.providerId = providerId
+    self.model = model
+  }
+
+  public static func official(model: String? = nil) -> AgentDefaultProviderChoice {
+    AgentDefaultProviderChoice(kind: .official, providerId: nil, model: model)
+  }
+
+  public static func provider(_ providerId: String, model: String? = nil) -> AgentDefaultProviderChoice {
+    AgentDefaultProviderChoice(kind: .provider, providerId: providerId, model: model)
+  }
+
+  public var json: JSONValue {
+    var obj: JSONObject = ["kind": .string(kind.rawValue)]
+    if let providerId { obj["providerId"] = .string(providerId) }
+    if let model { obj["model"] = .string(model) }
+    return .object(obj)
   }
 }
 
 public struct AgentProvidersConfig: Codable, Hashable, Sendable {
   public var bindings: [AgentProviderBinding]
+  public var defaultSelection: AgentDefaultProviderChoice?
 
-  public init(bindings: [AgentProviderBinding] = []) {
+  public init(bindings: [AgentProviderBinding] = [], defaultSelection: AgentDefaultProviderChoice? = nil) {
     self.bindings = bindings
+    self.defaultSelection = defaultSelection
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case bindings, defaultSelection
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    bindings = try c.decodeIfPresent([AgentProviderBinding].self, forKey: .bindings) ?? []
+    defaultSelection = try c.decodeIfPresent(AgentDefaultProviderChoice.self, forKey: .defaultSelection)
+  }
+}
+
+/// Active custom model provider bound to a session (`session.provider` / `summary.provider`).
+public struct SessionProviderView: Codable, Hashable, Sendable {
+  public var providerId: String
+  public var model: String
+  public var `protocol`: ProviderProtocol?
+
+  public init(providerId: String, model: String, protocol: ProviderProtocol? = nil) {
+    self.providerId = providerId
+    self.model = model
+    self.`protocol` = `protocol`
+  }
+
+  public var json: JSONValue {
+    var obj: JSONObject = [
+      "providerId": .string(providerId),
+      "model": .string(model),
+    ]
+    if let proto = self.`protocol` {
+      obj["protocol"] = .string(proto.rawValue)
+    }
+    return .object(obj)
+  }
+}
+
+/// Queued provider switch while a turn is running (`session.pendingProvider`).
+public struct PendingSessionProvider: Codable, Hashable, Sendable {
+  public var provider: SessionProviderView?
+  public var sameProtocol: Bool
+
+  public init(provider: SessionProviderView?, sameProtocol: Bool) {
+    self.provider = provider
+    self.sameProtocol = sameProtocol
+  }
+}
+
+/// Result returned by `sessions.setProvider`.
+public struct SessionProviderSwitchResult: Codable, Hashable, Sendable {
+  public var applied: String
+  public var provider: SessionProviderView?
+  public var pending: Bool?
+
+  public init(applied: String, provider: SessionProviderView? = nil, pending: Bool? = nil) {
+    self.applied = applied
+    self.provider = provider
+    self.pending = pending
+  }
+}
+
+/// Explicit provider parameter for session create/prepare/switch RPCs (`null` for official vs provider object).
+public enum SessionProviderArg: Hashable, Sendable {
+  case official
+  case provider(SessionProviderView)
+
+  public var json: JSONValue {
+    switch self {
+    case .official: .null
+    case .provider(let view): view.json
+    }
+  }
+
+  public var view: SessionProviderView? {
+    switch self {
+    case .official: nil
+    case .provider(let view): view
+    }
   }
 }
 

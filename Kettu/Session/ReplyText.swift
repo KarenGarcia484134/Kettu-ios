@@ -388,7 +388,7 @@ private struct ReplyTextBridge: UIViewRepresentable {
     let view = ReplyTextView(coordinator: context.coordinator)
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     view.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    view.text = text
+    view.setText(text, invalidateSize: false)
     drawn.view = view
     return view
   }
@@ -397,11 +397,14 @@ private struct ReplyTextBridge: UIViewRepresentable {
     context.coordinator.onReply = onReply
     context.coordinator.sideChat = context.environment.sideChatPassage
     context.coordinator.openURL = context.environment.openURL
-    view.text = text
+    view.setText(text, invalidateSize: true)
     drawn.view = view
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, uiView: ReplyTextView, context: Context) -> CGSize? {
+    // Sync attributed text before measuring so SwiftUI layout never sizes stale content
+    // when sizeThatFits runs ahead of updateUIView (e.g. after async reference lookups).
+    uiView.setText(text, invalidateSize: false)
     // A stack sizes its children with no width and with a zero one to tell how far each can
     // shrink. The same answer to both made a list item's text look rigid, so the row gave it
     // half its width before the marker.
@@ -504,23 +507,28 @@ final class ReplyTextView: UIView {
   private var overlay: UITextView?
   private static weak var overlaid: ReplyTextView?
 
-  var text = NSAttributedString() {
-    didSet {
-      guard !text.isEqual(to: oldValue) else { return }
-      content.attributedString = text
-      sizes = [:]
-      lines = [:]
-      laidWidth = -1
-      setNeedsLayout()
-      accessibilityLabel = Self.spokenText(in: text)
-      accessibilityCustomActions = linkActions()
-      if let overlay {
-        // A selection made in the text view survives only while its text holds still.
-        if overlay.isFirstResponder && overlay.selectedRange.length > 0 {
-          overlay.attributedText = text
-        } else {
-          retire()
-        }
+  private(set) var text = NSAttributedString()
+
+  func setText(_ newValue: NSAttributedString, invalidateSize: Bool) {
+    guard !newValue.isEqual(to: text) else { return }
+    text = newValue
+    content.attributedString = newValue
+    sizes = [:]
+    lines = [:]
+    laidWidth = -1
+    placedText = nil
+    setNeedsLayout()
+    if invalidateSize {
+      invalidateIntrinsicContentSize()
+    }
+    accessibilityLabel = Self.spokenText(in: newValue)
+    accessibilityCustomActions = linkActions()
+    if let overlay {
+      // A selection made in the text view survives only while its text holds still.
+      if overlay.isFirstResponder && overlay.selectedRange.length > 0 {
+        overlay.attributedText = newValue
+      } else {
+        retire()
       }
     }
   }
@@ -551,6 +559,14 @@ final class ReplyTextView: UIView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  override var intrinsicContentSize: CGSize {
+    let width = bounds.width
+    if width.isFinite, width > 0 {
+      return size(for: width)
+    }
+    return size(for: nil)
+  }
+
   /// The text's size at `width`, or its natural size for nil, kept until the text changes: each
   /// layout asks the same few widths again, and laying out the text is what costs.
   func size(for width: CGFloat?) -> CGSize {
@@ -560,8 +576,27 @@ final class ReplyTextView: UIView {
     if let known = sizes[key] { return known }
     lay(finiteWidth ?? 1_000_000)
     let used = layout.usageBoundsForTextContainer
-    let safeWidth = used.width.isFinite ? ceil(max(0, used.width)) : 0
-    let safeHeight = used.height.isFinite ? ceil(max(0, used.height)) : 0
+    var maxWidth: CGFloat = used.width.isFinite ? max(0, used.width) : 0
+    var maxHeight: CGFloat = used.maxY.isFinite ? max(0, used.maxY) : 0
+    // Enumerate all layout fragments with ensuresLayout because TextKit 2's
+    // usageBoundsForTextContainer can under-report multi-paragraph runs with
+    // paragraphSpacingBefore, inline attachments, or custom renderingSurfaceBounds.
+    layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) {
+      fragment in
+      let frame = fragment.layoutFragmentFrame
+      guard GeometrySafety.isValidRect(frame) else { return true }
+      if finiteWidth == nil, frame.maxX < 999_999 {
+        maxWidth = max(maxWidth, frame.maxX)
+      }
+      maxHeight = max(maxHeight, frame.maxY)
+      let surface = fragment.renderingSurfaceBounds
+      if GeometrySafety.isValidRect(surface) {
+        maxHeight = max(maxHeight, frame.minY + surface.maxY)
+      }
+      return true
+    }
+    let safeWidth = ceil(maxWidth)
+    let safeHeight = ceil(maxHeight)
     let size = CGSize(width: safeWidth, height: safeHeight)
     sizes[key] = size
     return size
@@ -607,6 +642,10 @@ final class ReplyTextView: UIView {
     placedWidth = width
     placedText = text
     place()
+    let requiredHeight = size(for: width).height
+    if bounds.height.isFinite, bounds.height + 1 < requiredHeight {
+      invalidateIntrinsicContentSize()
+    }
   }
 
   /// A layer per paragraph, as a text view does, so no single drawing grows as tall as a long reply.

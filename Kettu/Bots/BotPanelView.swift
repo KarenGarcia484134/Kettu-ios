@@ -1,22 +1,47 @@
 import KettuKit
 import SwiftUI
 
-/// Full Bot panel page (`Tasks` | `Memory` | `Files`) pushed from `BotPage` summary rows or `BotColumnSheet`.
+/// Full Bot panel page (`Tasks` | `Memory` | `Files`) pushed from `BotPage` summary rows,
+/// `BotColumnSheet`, or embedded in the session sidebar.
 struct BotPanelView: View {
   let host: HostModel
   let botId: String
+  var initialTab: BotPanelRoute.Tab = .tasks
+  var embedded: Bool = false
+  var onNavigate: ((BotSidebarRoute) -> Void)? = nil
 
   @State private var tab: BotPanelRoute.Tab
-  @State private var showWorkRecord = false
+  @State private var pushedRoute: BotSidebarRoute?
   @State private var addingMemory = false
   @State private var importingSpaceFile = false
 
   @Environment(AppModel.self) private var app
 
-  init(host: HostModel, botId: String, initialTab: BotPanelRoute.Tab = .tasks) {
+  init(
+    host: HostModel,
+    botId: String,
+    initialTab: BotPanelRoute.Tab = .tasks,
+    embedded: Bool = false,
+    onNavigate: ((BotSidebarRoute) -> Void)? = nil
+  ) {
     self.host = host
     self.botId = botId
+    self.initialTab = initialTab
+    self.embedded = embedded
+    self.onNavigate = onNavigate
     _tab = State(initialValue: initialTab)
+  }
+
+  private var activeTab: BotPanelRoute.Tab {
+    embedded ? initialTab : tab
+  }
+
+  private func navigate(_ route: BotSidebarRoute) {
+    if let onNavigate {
+      onNavigate(route)
+    } else {
+      pushedRoute = route
+    }
   }
 
   private var bot: BotView? { host.bot(botId) }
@@ -46,68 +71,78 @@ struct BotPanelView: View {
     Group {
       if let bot {
         VStack(spacing: 0) {
-          BotAVSegmentedBar(
-            selection: $tab,
-            waitingTasksCount: waitingTasksCount,
-            memoryProposalCount: memoryProposalCount
-          )
-          .padding(.horizontal, 16)
-          .padding(.vertical, 9)
-          .background(Palette.desk)
-          .overlay(alignment: .bottom) {
-            Rectangle().fill(Palette.lineSubtle).frame(height: 0.5)
+          if !embedded {
+            BotAVSegmentedBar(
+              selection: $tab,
+              waitingTasksCount: waitingTasksCount,
+              memoryProposalCount: memoryProposalCount
+            )
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .background(Palette.desk)
+            .overlay(alignment: .bottom) {
+              Rectangle().fill(Palette.lineSubtle).frame(height: 0.5)
+            }
           }
 
           Group {
-            switch tab {
+            switch activeTab {
             case .tasks:
-              BotTasksView(host: host, bot: bot)
+              BotTasksView(host: host, bot: bot, onNavigate: navigate)
             case .memory:
               BotMemoryView(host: host, bot: bot, addingMemory: $addingMemory)
             case .space:
-              BotSpaceView(host: host, bot: bot, importingFile: $importingSpaceFile)
+              BotSpaceView(
+                host: host,
+                bot: bot,
+                importingFile: $importingSpaceFile,
+                onOpenFile: { entry in navigate(.spaceFile(entry)) }
+              )
             }
           }
         }
         .background(Palette.desk.ignoresSafeArea())
+        .navigationTitle(Text(activeTab.title))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-          ToolbarItem(placement: .principal) {
-            HStack(spacing: 7) {
-              BotAvatarView(
-                avatar: bot.avatar,
-                size: 22,
-                status: bot.status,
-                unread: false,
-                isPrivate: bot.isPrivate,
-                offline: !online,
-                host: host,
-                botId: bot.id,
-                fallbackName: bot.name,
-                ground: Palette.desk
-              )
-              VStack(alignment: .leading, spacing: 0.5) {
-                Text(verbatim: bot.name)
-                  .font(Typography.scaled(14.5, .semibold, relativeTo: .headline))
-                  .foregroundStyle(Palette.ink)
-                  .lineLimit(1)
-                Text(
-                  verbatim: BotDisplay.statusSubtitle(
-                    for: bot, host: host, waitingCount: waitingTasksCount, activeCount: activeTasksCount
-                  )
+          if !embedded {
+            ToolbarItem(placement: .principal) {
+              HStack(spacing: 7) {
+                BotAvatarView(
+                  avatar: bot.avatar,
+                  size: 22,
+                  status: bot.status,
+                  unread: false,
+                  isPrivate: bot.isPrivate,
+                  offline: !online,
+                  host: host,
+                  botId: bot.id,
+                  fallbackName: bot.name,
+                  ground: Palette.desk
                 )
-                .font(Typography.scaled(11, relativeTo: .caption2))
-                .foregroundStyle(waitingTasksCount > 0 ? Palette.att : Palette.ink3)
-                .lineLimit(1)
+                VStack(alignment: .leading, spacing: 0.5) {
+                  Text(verbatim: bot.name)
+                    .font(Typography.scaled(14.5, .semibold, relativeTo: .headline))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(1)
+                  Text(
+                    verbatim: BotDisplay.statusSubtitle(
+                      for: bot, host: host, waitingCount: waitingTasksCount, activeCount: activeTasksCount
+                    )
+                  )
+                  .font(Typography.scaled(11, relativeTo: .caption2))
+                  .foregroundStyle(waitingTasksCount > 0 ? Palette.att : Palette.ink3)
+                  .lineLimit(1)
+                }
               }
             }
           }
 
-          switch tab {
+          switch activeTab {
           case .tasks:
             ToolbarItem(placement: .topBarTrailing) {
               Button {
-                showWorkRecord = true
+                navigate(.workRecord)
               } label: {
                 Image(icon: .history)
               }
@@ -135,14 +170,85 @@ struct BotPanelView: View {
             }
           }
         }
-        .navigationDestination(isPresented: $showWorkRecord) {
-          BotWorkRecordView(host: host, bot: bot)
-        }
+        .modifier(
+          StandaloneBotPanelDestination(
+            enabled: onNavigate == nil,
+            route: $pushedRoute,
+            host: host,
+            bot: bot
+          )
+        )
       } else {
         ContentUnavailableView("Bot not found", image: .bot)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .background(Palette.desk.ignoresSafeArea())
       }
+    }
+  }
+}
+
+/// Registers item-based destinations only when `BotPanelView` is pushed standalone onto a
+/// root stack rather than hosted inside a sidebar `NavigationStack(path:)`.
+private struct StandaloneBotPanelDestination: ViewModifier {
+  let enabled: Bool
+  @Binding var route: BotSidebarRoute?
+  let host: HostModel
+  let bot: BotView
+
+  func body(content: Content) -> some View {
+    if enabled {
+      content.navigationDestination(item: $route) { target in
+        switch target {
+        case .task(let requestId):
+          BotTaskDetailView(host: host, bot: bot, requestId: requestId)
+        case .doneIssues:
+          BotDoneIssuesView(host: host, bot: bot)
+        case .workRecord:
+          BotWorkRecordView(host: host, bot: bot)
+        case .memoryEntry(let entryId):
+          BotMemoryEntryView(host: host, bot: bot, entryId: entryId)
+        case .spaceFile(let entry):
+          BotSpaceFilePreview(host: host, bot: bot, entry: entry)
+        }
+      }
+    } else {
+      content
+    }
+  }
+}
+
+/// Registers a fallback task detail destination only when the parent stack does not handle routing.
+struct OptionalTaskDetailDestination: ViewModifier {
+  let enabled: Bool
+  @Binding var requestId: String?
+  let host: HostModel
+  let bot: BotView
+
+  func body(content: Content) -> some View {
+    if enabled {
+      content.navigationDestination(item: $requestId) { id in
+        BotTaskDetailView(host: host, bot: bot, requestId: id)
+      }
+    } else {
+      content
+    }
+  }
+}
+
+/// Registers a fallback workspace file destination only when the parent stack does not handle routing.
+struct OptionalSpaceFileDestination: ViewModifier {
+  let enabled: Bool
+  @Binding var entry: BotWorkspaceEntry?
+  let host: HostModel
+  let bot: BotView
+
+  func body(content: Content) -> some View {
+    if enabled {
+      content.navigationDestination(item: $entry) { item in
+        BotSpaceFilePreview(host: host, bot: bot, entry: item)
+      }
+    } else {
+      content
     }
   }
 }

@@ -306,42 +306,44 @@ struct PhoneReportPage: View {
       }
     }
     Section {
-      if app.account.isSignedIn {
-        Button {
-          send(bundle)
-        } label: {
+      VStack(spacing: 10) {
+        if app.account.isSignedIn {
+          Button {
+            send(bundle)
+          } label: {
+            HStack(spacing: 8) {
+              if sending { ProgressView().controlSize(.small).tint(Palette.primaryInk) }
+              Text("Send to Kettu")
+            }
+            .frame(maxWidth: .infinity)
+          }
+          .buttonStyle(.primary(.large, fill: true))
+          .disabled(sending)
+        }
+
+        ShareLink(item: bundle.zip) {
           HStack(spacing: 8) {
-            if sending { ProgressView().controlSize(.small) }
-            Text("Send to Kettu")
+            Image(icon: .share).font(Typography.icon(15))
+            Text("Export & share")
           }
           .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.primary(.large, fill: true))
+        .buttonStyle(app.account.isSignedIn ? .secondary(.large, fill: true) : .primary(.large, fill: true))
         .disabled(sending)
-        .formBareRow()
-      }
 
-      ShareLink(item: bundle.zip) {
-        HStack(spacing: 8) {
-          Image(icon: .share).font(Typography.icon(15))
-          Text("Export & share")
+        Button("Back") {
+          bundle.discard()
+          self.bundle = nil
+          packed = []
         }
-        .frame(maxWidth: .infinity)
+        .buttonStyle(.ghost(.large, fill: true))
+        .disabled(sending)
       }
-      .buttonStyle(.secondary(.large, fill: true))
-      .disabled(sending)
+      .padding(.vertical, 2)
       .formBareRow()
-
-      Button("Back") {
-        bundle.discard()
-        self.bundle = nil
-        packed = []
-      }
-      .frame(maxWidth: .infinity)
-      .disabled(sending)
     } footer: {
-      FormFootnoteMark {
-        if !app.account.isSignedIn {
+      if !app.account.isSignedIn {
+        FormFootnoteMark {
           Text("Sign in under You to send directly to Kettu, or export and share the diagnostic archive yourself.")
         }
       }

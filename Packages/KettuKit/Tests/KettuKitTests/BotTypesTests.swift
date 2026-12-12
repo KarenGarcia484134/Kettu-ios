@@ -275,13 +275,27 @@ import Testing
     #expect(activeWork.isBotWork)
     #expect(activeWork.bot?.botHandle == "dev")
     #expect(activeWork.bot?.sourceKind == .channel)
-    // D9: active bot_work must stay hidden from normal project lists.
-    #expect(activeWork.isHiddenFromNormalProjectList)
+    // Active bot_work under a registered project is listed by default unless the owning Bot opts out.
+    #expect(!activeWork.isHiddenFromNormalProjectList)
+    #expect(activeWork.isProjectListed())
+    #expect(!activeWork.isProjectListed(hiddenBotIds: ["bot-1"]))
     #expect(!activeWork.isVisibleInArchive)
+
+    var runningTurnOne = activeWork
+    runningTurnOne.status = .running
+    runningTurnOne.attention = .none
+    runningTurnOne.permissionCount = 0
+    runningTurnOne.lastTurn = nil
+    #expect(runningTurnOne.isProjectListed())
+    #expect(!runningTurnOne.isProjectListed(hiddenBotIds: ["bot-1"]))
+
+    var scratchWork = runningTurnOne
+    scratchWork.scratch = true
+    #expect(!scratchWork.isProjectListed())
 
     var archivedWork = activeWork
     archivedWork.archivedAt = 300
-    // D9: archived bot_work stays visible in archived lists.
+    // Archived bot_work stays visible in archived lists.
     #expect(!archivedWork.isHiddenFromNormalProjectList)
     #expect(archivedWork.isVisibleInArchive)
 
@@ -307,12 +321,60 @@ import Testing
     #expect(legacy.origin == .user)
     #expect(legacy.bot == nil)
     #expect(!legacy.isHiddenFromNormalProjectList)
+    #expect(legacy.isProjectListed())
 
     var botMain = legacy
     botMain.origin = .botMain
     botMain.archivedAt = 400
     #expect(botMain.isHiddenFromNormalProjectList)
+    #expect(!botMain.isProjectListed())
     #expect(!botMain.isVisibleInArchive)
+  }
+
+  @Test func decodesAndEncodesShowWorkInProjects() throws {
+    let defaultJSON = #"""
+      {
+        "id": "bot-default",
+        "name": "Builder",
+        "handle": "builder",
+        "agentId": "claude-code"
+      }
+      """#
+    let defaultBot = try JSONDecoder().decode(BotView.self, from: Data(defaultJSON.utf8))
+    #expect(defaultBot.showWorkInProjects == nil)
+    #expect(defaultBot.showsWorkInProjects == true)
+
+    let hiddenJSON = #"""
+      {
+        "id": "bot-hidden",
+        "name": "Hidden",
+        "handle": "hidden",
+        "agentId": "claude-code",
+        "showWorkInProjects": false
+      }
+      """#
+    let hiddenBot = try JSONDecoder().decode(BotView.self, from: Data(hiddenJSON.utf8))
+    #expect(hiddenBot.showWorkInProjects == false)
+    #expect(hiddenBot.showsWorkInProjects == false)
+
+    let disablePatch = BotChanges(showWorkInProjects: false)
+    let disableData = try JSONEncoder().encode(disablePatch)
+    let decodedDisable = try JSONDecoder().decode(BotChanges.self, from: disableData)
+    #expect(decodedDisable.showWorkInProjects == false)
+
+    let enablePatch = BotChanges(showWorkInProjects: true)
+    let enableData = try JSONEncoder().encode(enablePatch)
+    let decodedEnable = try JSONDecoder().decode(BotChanges.self, from: enableData)
+    #expect(decodedEnable.showWorkInProjects == true)
+
+    let emptyPatch = BotChanges()
+    let emptyObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(emptyPatch)) as? [String: Any]
+    #expect(emptyObject?["showWorkInProjects"] == nil)
+
+    let draft = BotDraft(name: "Quiet Bot", showWorkInProjects: false)
+    let draftData = try JSONEncoder().encode(draft)
+    let decodedDraft = try JSONDecoder().decode(BotDraft.self, from: draftData)
+    #expect(decodedDraft.showWorkInProjects == false)
   }
 
   @Test func decodesBotThreadEntriesWithOptionalAndUnknownFields() throws {

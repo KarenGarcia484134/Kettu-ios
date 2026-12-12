@@ -950,9 +950,11 @@ private struct AddModelProviderSheet: View {
           }
         }
       } else {
+        presetCategorySection(.partner, title: Text("Partners"))
         presetCategorySection(.official, title: Text("Official vendor APIs"))
         presetCategorySection(.codingPlan, title: Text("Coding plans"))
         presetCategorySection(.aggregator, title: Text("Aggregators"))
+        presetCategorySection(.local, title: Text("Run locally"))
       }
 
       Section {
@@ -1013,26 +1015,11 @@ private struct AddModelProviderSheet: View {
     Form {
       Section {
         TextField("Provider name", text: $name)
-        if selectedPreset == nil {
-          TextField("Anthropic base URL (optional)", text: $anthropicUrl)
-            .font(Typography.mono(14))
-            .keyboardType(.URL)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-          TextField("OpenAI Chat base URL (optional)", text: $chatUrl)
-            .font(Typography.mono(14))
-            .keyboardType(.URL)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-          TextField("OpenAI Responses base URL (optional)", text: $responsesUrl)
-            .font(Typography.mono(14))
-            .keyboardType(.URL)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-          Picker("Authentication", selection: $authKind) {
-            Text("Bearer token").tag(ProviderAuthKind.bearer)
-            Text("x-api-key header").tag(ProviderAuthKind.xApiKey)
-            Text("None (local)").tag(ProviderAuthKind.none)
+        if selectedPreset == nil || selectedPreset?.category == .local {
+          endpointAndAuthFields
+        } else {
+          DisclosureGroup("Endpoints & authentication") {
+            endpointAndAuthFields
           }
         }
       } header: {
@@ -1135,6 +1122,34 @@ private struct AddModelProviderSheet: View {
         .formBareRow()
       }
     }
+  }
+
+  @ViewBuilder
+  private var endpointAndAuthFields: some View {
+    TextField("Anthropic base URL (optional)", text: $anthropicUrl)
+      .font(Typography.mono(14))
+      .keyboardType(.URL)
+      .textInputAutocapitalization(.never)
+      .autocorrectionDisabled()
+      .onChange(of: anthropicUrl) { testResult = nil }
+    TextField("OpenAI Chat base URL (optional)", text: $chatUrl)
+      .font(Typography.mono(14))
+      .keyboardType(.URL)
+      .textInputAutocapitalization(.never)
+      .autocorrectionDisabled()
+      .onChange(of: chatUrl) { testResult = nil }
+    TextField("OpenAI Responses base URL (optional)", text: $responsesUrl)
+      .font(Typography.mono(14))
+      .keyboardType(.URL)
+      .textInputAutocapitalization(.never)
+      .autocorrectionDisabled()
+      .onChange(of: responsesUrl) { testResult = nil }
+    Picker("Authentication", selection: $authKind) {
+      Text("Bearer token").tag(ProviderAuthKind.bearer)
+      Text("x-api-key header").tag(ProviderAuthKind.xApiKey)
+      Text("None (local)").tag(ProviderAuthKind.none)
+    }
+    .onChange(of: authKind) { testResult = nil }
   }
 
   // Step 3: Pick models & Create
@@ -1716,6 +1731,7 @@ extension ProviderProtocol {
     case .anthropic: String(localized: "Anthropic")
     case .chat: String(localized: "OpenAI Chat")
     case .responses: String(localized: "Responses")
+    case .gemini: String(localized: "Gemini")
     }
   }
 }

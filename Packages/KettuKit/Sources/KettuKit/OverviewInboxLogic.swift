@@ -1,15 +1,19 @@
 import Foundation
 
-/// Top-bar badge state for Overview: waiting requests take priority over ready items.
+/// Top-bar badge state for the Home Inbox button: counts ONLY blocking requests (`Needs you`)
+/// across all paired computers. Non-blocking agent messages and ready sessions never increment it,
+/// and zero blocking items hides the badge completely.
 public enum OverviewBadgeState: Equatable, Sendable {
   case waiting(Int)
-  case ready(Int)
   case hidden
 
-  public static func resolve(waitingCount: Int, readyCount: Int) -> OverviewBadgeState {
-    if waitingCount > 0 { return .waiting(waitingCount) }
-    if readyCount > 0 { return .ready(readyCount) }
-    return .hidden
+  public static func resolve(waitingCount: Int) -> OverviewBadgeState {
+    waitingCount > 0 ? .waiting(waitingCount) : .hidden
+  }
+
+  /// Legacy compatibility overload ignoring `readyCount` so callers always stay blocking-only.
+  public static func resolve(waitingCount: Int, readyCount _: Int) -> OverviewBadgeState {
+    resolve(waitingCount: waitingCount)
   }
 
   public static func formattedCount(_ count: Int, cap: Int = 99) -> String {
@@ -18,27 +22,28 @@ public enum OverviewBadgeState: Equatable, Sendable {
 
   public var count: Int {
     switch self {
-    case .waiting(let n), .ready(let n): n
+    case .waiting(let n): n
     case .hidden: 0
     }
   }
 
   public var displayText: String? {
     switch self {
-    case .waiting(let n), .ready(let n): Self.formattedCount(n)
+    case .waiting(let n): Self.formattedCount(n)
     case .hidden: nil
     }
   }
 }
 
-/// Filter chips shown above the Inbox Needs you list.
+/// Filter chips retained for RequestSheet scoping compatibility.
 public enum InboxRequestCategory: String, CaseIterable, Hashable, Sendable {
   case all, permissions, questions, plans
 }
 
-/// Semantic kind of a waiting request row in Overview Inbox.
+/// Semantic kind of a waiting blocking request row in Inbox (`Needs you`).
 public enum InboxRequestRowKind: Equatable, Sendable {
   case permission(PermissionRisk)
+  case decision
   case question
   case plan
   case other
@@ -48,7 +53,7 @@ public enum InboxRequestRowKind: Equatable, Sendable {
     case .permission: .permissions
     case .question: .questions
     case .plan: .plans
-    case .other: .all
+    case .decision, .other: .all
     }
   }
 
@@ -64,6 +69,11 @@ public enum InboxRequestRowKind: Equatable, Sendable {
 
   public var isDestructive: Bool {
     self == .permission(.destructive)
+  }
+
+  /// Tag tone for a blocking request row.
+  public var tone: AgentInboxTone {
+    isDestructive ? .danger : .wait
   }
 }
 
@@ -123,10 +133,11 @@ public struct InboxRequestRow: Equatable, Sendable {
   public var commandTitle: String?
   public var questionText: String?
   public var planTitle: String?
+  public var decisionTitle: String?
 
   public init(
     entryId: String, kind: InboxRequestRowKind, askedAt: Double, isBatchEligible: Bool, isSuggestion: Bool = false,
-    commandTitle: String? = nil, questionText: String? = nil, planTitle: String? = nil
+    commandTitle: String? = nil, questionText: String? = nil, planTitle: String? = nil, decisionTitle: String? = nil
   ) {
     self.entryId = entryId
     self.kind = kind
@@ -136,6 +147,7 @@ public struct InboxRequestRow: Equatable, Sendable {
     self.commandTitle = commandTitle
     self.questionText = questionText
     self.planTitle = planTitle
+    self.decisionTitle = decisionTitle
   }
 
   /// Expands one session's waiting entries and workflow suggestions into one row per waiting request.
@@ -175,7 +187,7 @@ public struct InboxRequestRow: Equatable, Sendable {
       case .permission: counts[.permissions, default: 0] += 1
       case .question: counts[.questions, default: 0] += 1
       case .plan: counts[.plans, default: 0] += 1
-      case .other: break
+      case .decision, .other: break
       }
     }
     return counts
@@ -215,6 +227,10 @@ public struct InboxRequestRow: Equatable, Sendable {
       return mapTool(tool, timestampKey: tool.id)
     case .botWorkRequest(let work) where work.waits:
       return mapTool(work.syntheticToolEntry, timestampKey: work.id)
+    case .decision(let e) where e.isWaiting:
+      return InboxRequestRow(
+        entryId: e.id, kind: .decision, askedAt: askedAt?[e.id] ?? e.at ?? fallbackAskedAt, isBatchEligible: false,
+        decisionTitle: e.title.isEmpty ? nil : e.title)
     case .settingsChange(let e) where e.asked && e.outcome == nil:
       return InboxRequestRow(
         entryId: e.id, kind: .other, askedAt: askedAt?[e.id] ?? fallbackAskedAt, isBatchEligible: false)
@@ -272,6 +288,252 @@ public struct InboxRequestRow: Equatable, Sendable {
     default:
       // Non-blocking project MCP cards and answered entries are excluded from Inbox waiting rows.
       return nil
+    }
+  }
+}
+
+// MARK: - Multi-Host Agent Inbox State, Sorting & Day-Bucketing
+
+/// One `AgentInboxItem` tagged with the paired host it lives on.
+public struct ScopedAgentInboxItem: Equatable, Hashable, Sendable, Identifiable {
+  public var hostId: String
+  public var item: AgentInboxItem
+
+  public var id: String { "\(hostId)/\(item.id)" }
+
+  public init(hostId: String, item: AgentInboxItem) {
+    self.hostId = hostId
+    self.item = item
+  }
+}
+
+/// Pure multi-host state reducer for non-blocking `agentInbox` items, mirroring `src/shared/home-inbox.ts`.
+public struct AgentInboxReducerState: Equatable, Sendable {
+  /// Items keyed by `"\(hostId)/\(item.id)"`.
+  public var items: [String: ScopedAgentInboxItem]
+  /// Host ids that have completed at least one `agentInbox.list` sync.
+  public var loadedHosts: Set<String>
+
+  public init(items: [String: ScopedAgentInboxItem] = [:], loadedHosts: Set<String> = []) {
+    self.items = items
+    self.loadedHosts = loadedHosts
+  }
+
+  /// Replaces every item belonging to `hostId` with the fresh list from `agentInbox.list`.
+  public mutating func applyList(hostId: String, items newItems: [AgentInboxItem]) {
+    items = items.filter { $0.value.hostId != hostId }
+    for item in newItems {
+      let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
+      items[scoped.id] = scoped
+    }
+    loadedHosts.insert(hostId)
+  }
+
+  /// Applies one live `agentInbox.changed` event from `hostId`.
+  public mutating func applyEvent(hostId: String, event: AgentInboxChangedEvent) {
+    if event.allRead == true {
+      for (key, scoped) in items where scoped.hostId == hostId && scoped.item.unread {
+        var copy = scoped
+        copy.item.unread = false
+        items[key] = copy
+      }
+      return
+    }
+    if let removedId = event.removedId, !removedId.isEmpty {
+      items.removeValue(forKey: "\(hostId)/\(removedId)")
+      return
+    }
+    if let item = event.item {
+      let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
+      items[scoped.id] = scoped
+    }
+  }
+
+  /// Removes every item belonging to a removed/unpaired host.
+  public mutating func removeHost(_ hostId: String) {
+    items = items.filter { $0.value.hostId != hostId }
+    loadedHosts.remove(hostId)
+  }
+
+  /// Optimistically marks all unread open items read across all hosts (or a specific host),
+  /// returning the set of host ids that had unread items modified.
+  @discardableResult
+  public mutating func markAllRead(hostId: String? = nil) -> Set<String> {
+    var affected: Set<String> = []
+    for (key, scoped) in items {
+      if let hostId, scoped.hostId != hostId { continue }
+      guard scoped.item.status == .open, scoped.item.unread else { continue }
+      var copy = scoped
+      copy.item.unread = false
+      items[key] = copy
+      affected.insert(scoped.hostId)
+    }
+    return affected
+  }
+
+  /// Open non-blocking messages: non-deferred newest first (`createdAt` desc), followed by
+  /// `Later`-deferred items ordered by earliest `laterAt` first so newly deferred items land at the end.
+  public func openItems(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> [ScopedAgentInboxItem] {
+    items.values
+      .filter { $0.item.status == .open }
+      .sorted { lhs, rhs in
+        let a = lhs.item
+        let b = rhs.item
+        let aDef = a.isDeferred(nowMs: nowMs)
+        let bDef = b.isDeferred(nowMs: nowMs)
+        if aDef != bDef { return !aDef }
+        if aDef && bDef {
+          let aLater = a.laterAt ?? 0
+          let bLater = b.laterAt ?? 0
+          if aLater != bLater { return aLater < bLater }
+          if a.updatedAt != b.updatedAt { return a.updatedAt < b.updatedAt }
+          return lhs.id < rhs.id
+        }
+        if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
+        if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+        return lhs.id > rhs.id
+      }
+  }
+
+  /// Completed non-blocking messages sorted by completion time (`doneAt`) descending.
+  public func doneItems() -> [ScopedAgentInboxItem] {
+    items.values
+      .filter { $0.item.status == .done }
+      .sorted { lhs, rhs in
+        let aAt = lhs.item.doneAt
+        let bAt = rhs.item.doneAt
+        if aAt != bAt { return aAt > bAt }
+        if lhs.item.updatedAt != rhs.item.updatedAt { return lhs.item.updatedAt > rhs.item.updatedAt }
+        return lhs.id > rhs.id
+      }
+  }
+
+  /// Unread count among open non-blocking messages (used for "Mark all read", never for the badge).
+  public var unreadOpenCount: Int {
+    items.values.count { $0.item.status == .open && $0.item.unread }
+  }
+}
+
+/// Day bucket for grouping completed items on the Done tab.
+public enum InboxDoneDayBucket: Hashable, Sendable {
+  case today
+  case yesterday
+  /// Start of calendar day (in the active calendar's timezone) for dates older than yesterday.
+  case day(Date)
+}
+
+/// One day-grouped section on the Done tab.
+public struct InboxDoneDaySection<Item>: Identifiable {
+  public let bucket: InboxDoneDayBucket
+  public let items: [Item]
+
+  public var id: InboxDoneDayBucket { bucket }
+
+  public init(bucket: InboxDoneDayBucket, items: [Item]) {
+    self.bucket = bucket
+    self.items = items
+  }
+}
+
+/// Pure sorting and grouping helpers for blocking items, Done tab day bucketing, and Running now.
+public enum InboxOrdering {
+  /// Orders blocking items: non-deferred newest `askedAt` first, deferred (`Later`) items appended
+  /// at the end sorted by earliest deferral timestamp first.
+  public static func orderBlocking<Item>(
+    _ items: [Item],
+    id: (Item) -> String,
+    askedAt: (Item) -> Double,
+    deferredAt: [String: Double]
+  ) -> [Item] {
+    items.sorted { lhs, rhs in
+      let lid = id(lhs)
+      let rid = id(rhs)
+      let lDef = deferredAt[lid]
+      let rDef = deferredAt[rid]
+      switch (lDef, rDef) {
+      case (nil, _?): return true
+      case (_?, nil): return false
+      case (let a?, let b?):
+        if a != b { return a < b }
+        return lid < rid
+      case (nil, nil):
+        let la = askedAt(lhs)
+        let ra = askedAt(rhs)
+        if la != ra { return la > ra }
+        return lid < rid
+      }
+    }
+  }
+
+  /// Sorts Done items newest completion timestamp first and groups them into calendar day buckets
+  /// (`Today`, `Yesterday`, then earlier dates descending).
+  public static func groupDoneByDay<Item>(
+    _ items: [Item],
+    doneAt: (Item) -> Double,
+    id: (Item) -> String,
+    now: Date = .now,
+    calendar: Calendar = .current
+  ) -> [InboxDoneDaySection<Item>] {
+    let sorted = items.sorted { lhs, rhs in
+      let la = doneAt(lhs)
+      let ra = doneAt(rhs)
+      if la != ra { return la > ra }
+      return id(lhs) > id(rhs)
+    }
+    var sections: [InboxDoneDaySection<Item>] = []
+    var currentBucket: InboxDoneDayBucket?
+    var currentItems: [Item] = []
+
+    for item in sorted {
+      let date = Date(timeIntervalSince1970: doneAt(item) / 1000)
+      let bucket: InboxDoneDayBucket
+      if calendar.isDate(date, inSameDayAs: now) {
+        bucket = .today
+      } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+        calendar.isDate(date, inSameDayAs: yesterday)
+      {
+        bucket = .yesterday
+      } else {
+        bucket = .day(calendar.startOfDay(for: date))
+      }
+
+      if bucket == currentBucket {
+        currentItems.append(item)
+      } else {
+        if let existing = currentBucket {
+          sections.append(InboxDoneDaySection(bucket: existing, items: currentItems))
+        }
+        currentBucket = bucket
+        currentItems = [item]
+      }
+    }
+    if let existing = currentBucket, !currentItems.isEmpty {
+      sections.append(InboxDoneDaySection(bucket: existing, items: currentItems))
+    }
+    return sections
+  }
+
+  /// Running Now sheet grouping priority: `needsYou` first, then `running`.
+  public enum RunningNowGroup: Int, CaseIterable, Hashable, Sendable {
+    case needsYou = 0
+    case running = 1
+  }
+
+  /// Sorts Running Now rows: `needsYou` before `running`, then newest `updatedAt` first.
+  public static func sortRunningNow<Item>(
+    _ items: [Item],
+    group: (Item) -> RunningNowGroup,
+    updatedAt: (Item) -> Double,
+    id: (Item) -> String
+  ) -> [Item] {
+    items.sorted { lhs, rhs in
+      let lg = group(lhs).rawValue
+      let rg = group(rhs).rawValue
+      if lg != rg { return lg < rg }
+      let lu = updatedAt(lhs)
+      let ru = updatedAt(rhs)
+      if lu != ru { return lu > ru }
+      return id(lhs) < id(rhs)
     }
   }
 }

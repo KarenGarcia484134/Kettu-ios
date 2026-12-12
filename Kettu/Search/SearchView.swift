@@ -116,8 +116,13 @@ struct SearchView: View {
     }
     .listGround()
     .toolbar(.hidden, for: .navigationBar)
-    .onAppear {
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { focused = true }
+    .task {
+      try? await Task.sleep(for: .milliseconds(300))
+      guard !Task.isCancelled else { return }
+      focused = true
+    }
+    .onDisappear {
+      focused = false
     }
     .task { await loadLists() }
     .task(id: trimmed) { await searchConversations(trimmed) }
@@ -159,6 +164,7 @@ struct SearchView: View {
           .background { if focused { shape.fill(Palette.control.opacity(0.14)).padding(-4) } }
       }
       Button {
+        focused = false
         dismiss()
       } label: {
         Text("Cancel").font(Typography.scaled(16, .medium, relativeTo: .callout)).foregroundStyle(Palette.ink)

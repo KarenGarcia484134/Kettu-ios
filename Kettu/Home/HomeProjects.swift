@@ -17,11 +17,14 @@ struct HomeProject: Identifiable, Equatable {
 
   /// Builds one host's project rows: `No project` fixed first (when scratch sessions exist),
   /// then pinned projects (by `pinnedProjectOrder` then `pinnedAt`), then unpinned projects in host order.
-  static func rows(for host: HostModel) -> [HomeProject] {
+  static func rows(for host: HostModel, hiddenBotIds: Set<String> = []) -> [HomeProject] {
     var byPath: [String: [HomeNode]] = [:]
     var scratch: [HomeNode] = []
     for node in host.homeTree {
       if node.scratch { scratch.append(node) } else { byPath[node.projectPath, default: []].append(node) }
+    }
+    for node in host.projectBotWorkNodes(hiddenBotIds: hiddenBotIds) {
+      byPath[node.projectPath, default: []].append(node)
     }
     var out: [HomeProject] = []
     if !scratch.isEmpty {
@@ -53,11 +56,11 @@ struct HomeProject: Identifiable, Equatable {
   /// No project first, one for each computer that has such sessions, then each computer's
   /// projects in the order it keeps, the computers in this iPhone's order. Archived projects are
   /// left out; a pinned one keeps its place, as the phone pins none.
-  static func rows(_ hosts: [HostModel]) -> [HomeProject] {
+  static func rows(_ hosts: [HostModel], hiddenBotIds: Set<String> = []) -> [HomeProject] {
     var loose: [HomeProject] = []
     var placed: [HomeProject] = []
     for host in hosts {
-      for item in rows(for: host) {
+      for item in rows(for: host, hiddenBotIds: hiddenBotIds) {
         if item.project == nil { loose.append(item) } else { placed.append(item) }
       }
     }
@@ -369,6 +372,8 @@ struct HomeProjectRow: View, Equatable {
   let several: Bool
   /// 是否在第二行末尾展示机器胶囊（平铺多机时开启；按电脑分组或单机时关闭以释放摘要宽度）。
   var showHostPill = true
+  /// Tighter host pill width cap for narrow split sidebars (`280pt` / `304pt`).
+  var compactHostPill = false
   /// Optional override when tapping a project (e.g. iPad sidebar pushing inside the sidebar).
   var onOpen: (() -> Void)? = nil
   /// Non-nil when direct hold-and-drag reorder is active (Sort == Custom).
@@ -380,7 +385,8 @@ struct HomeProjectRow: View, Equatable {
 
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.item == rhs.item && lhs.run == rhs.run && lhs.several == rhs.several && lhs.showHostPill == rhs.showHostPill
-      && lhs.drag?.canDrag == rhs.drag?.canDrag && lhs.drag?.isDragging == rhs.drag?.isDragging
+      && lhs.compactHostPill == rhs.compactHostPill && lhs.drag?.canDrag == rhs.drag?.canDrag
+      && lhs.drag?.isDragging == rhs.drag?.isDragging
   }
 
   private var host: HostModel { item.host }
@@ -415,7 +421,7 @@ struct HomeProjectRow: View, Equatable {
           if showHostPill {
             Spacer(minLength: 8)
               .layoutPriority(-2)
-            HomeHostFact(host: host)
+            HomeHostFact(host: host, compact: compactHostPill)
           }
         }
         .font(Typography.facts)
@@ -741,6 +747,7 @@ enum TaskStepWords {
 /// sessions it has, then its latest few.
 private struct HomeProjectPeek: View {
   let item: HomeProject
+  @Environment(AppModel.self) private var app
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -786,11 +793,23 @@ private struct HomeProjectPeek: View {
       .overlay(alignment: .bottomTrailing) {
         if runs { TypingBadge(live: item.host.state.isConnected).offset(x: 7, y: 4) }
       }
-      Text(verbatim: node.title)
-        .font(Typography.body)
-        .fontWeight(unread ? .semibold : .medium)
-        .foregroundStyle(Palette.ink)
-        .lineLimit(1)
+      HStack(spacing: 5) {
+        Text(verbatim: node.title)
+          .font(Typography.body)
+          .fontWeight(unread ? .semibold : .medium)
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+        if let summary, summary.isBotWork {
+          if let botRef = summary.bot {
+            let resolved = app.resolveBot(for: botRef, fallbackHost: item.host)
+            BotOriginBadge(ref: botRef, bot: resolved?.bot, botHost: resolved?.host, compact: true)
+          } else {
+            Image(icon: .bot)
+              .font(Typography.icon(12))
+              .foregroundStyle(Palette.ink3)
+          }
+        }
+      }
       Spacer(minLength: 8)
       HStack(spacing: 5) {
         if let summary, runs, node.host.reportsRunState, let plan = RunLine(summary: summary).plan {

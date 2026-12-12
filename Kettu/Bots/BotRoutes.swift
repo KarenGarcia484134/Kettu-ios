@@ -44,6 +44,15 @@ struct BotPanelRoute: Hashable, Codable {
   var tab: Tab = .tasks
 }
 
+/// Destination pushed inside a Bot sidebar or sheet NavigationStack.
+enum BotSidebarRoute: Hashable {
+  case task(String)
+  case doneIssues
+  case workRecord
+  case memoryEntry(String)
+  case spaceFile(BotWorkspaceEntry)
+}
+
 /// 指向某只 Bot 的 4 栏配置中心（与桌面端 Bot v3 同源：大脑 / 授权 / 入口 / 系统）。
 struct BotSettingsRoute: Hashable, Codable {
   enum Tab: String, Hashable, Codable, CaseIterable, Identifiable {

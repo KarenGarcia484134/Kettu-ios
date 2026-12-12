@@ -41,7 +41,7 @@ struct HomeSessionRow<Label: View>: View {
       }
       .swipeActions(edge: .leading) {
         if swipes {
-          if summary.parentId == nil {
+          if summary.parentId == nil && !summary.isBotWork {
             let pinned = summary.pinnedAt != nil
             SwipeButton(
               title: pinned ? Text("Unpin") : Text("Pin"), icon: pinned ? .unpin : .pin, color: Palette.usageOrange
@@ -434,6 +434,7 @@ struct SessionNodeRow: View, Equatable {
   var request: OpenRequest?
   /// Only folds or unfolds the node, which the values compared already name.
   let toggle: () -> Void
+  @Environment(AppModel.self) private var app
 
   /// One session's change draws its own row again, not every row on Home.
   static func == (lhs: Self, rhs: Self) -> Bool {
@@ -443,7 +444,7 @@ struct SessionNodeRow: View, Equatable {
 
   private var host: HostModel { node.host }
   private var live: Bool { host.state.isConnected }
-  private var runs: Bool { summary.status.isRunning }
+  private var runs: Bool { node.ownRuns }
   private var ending: RowEnding? { RowEnding(summary) }
   private var parent: Bool { !node.children.isEmpty }
 
@@ -453,7 +454,8 @@ struct SessionNodeRow: View, Equatable {
   }
 
   private var titleBadge: AnyView? {
-    guard isWorktree || !node.subagents.isEmpty else { return nil }
+    guard isWorktree || summary.isBotWork || !node.subagents.isEmpty else { return nil }
+    let resolvedBot = summary.bot.flatMap { app.resolveBot(for: $0, fallbackHost: host) }
     return AnyView(
       HStack(spacing: 5) {
         if isWorktree {
@@ -461,6 +463,21 @@ struct SessionNodeRow: View, Equatable {
             .font(Typography.icon(13))
             .foregroundStyle(Palette.faint)
             .accessibilityLabel("In a worktree")
+        }
+        if summary.isBotWork {
+          if let botRef = summary.bot {
+            BotOriginBadge(
+              ref: botRef,
+              bot: resolvedBot?.bot,
+              botHost: resolvedBot?.host,
+              sourceLabel: host.botSourceLabel(for: summary)
+            )
+          } else {
+            Image(icon: .bot)
+              .font(Typography.icon(12))
+              .foregroundStyle(Palette.ink3)
+              .accessibilityLabel("Bot")
+          }
         }
         if !node.subagents.isEmpty {
           SubagentBadge(host: host, subagents: node.subagents)

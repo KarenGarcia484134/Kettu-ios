@@ -101,6 +101,10 @@ public struct SessionView: Codable, Hashable, Sendable {
   /// True when the agent reported this conversation cannot be cut (for example legacy Codex
   /// threads); nil otherwise and from older hosts.
   public var noRewind: Bool?
+  /// Active custom model provider for this session; nil when using the agent's official account.
+  public var provider: SessionProviderView? = nil
+  /// Queued provider switch scheduled while a turn is running; nil when idle or not queued.
+  public var pendingProvider: PendingSessionProvider? = nil
 
   /// 会话当前处于后台任务空闲等待态（底层 prompt 未关，但主回复已暂停）。
   public var isWaitingBackground: Bool { status == .running && waitingBackground == true }
@@ -480,6 +484,8 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
   public var value: ConfigValue
   public var choices: [Choice]?
   public var idleOnly: Bool?
+  /// A boolean's inherited value; nil until the agent has resolved its settings.
+  public var defaultValue: Bool? = nil
 
   private static let standardSpeedAliases: Set<String> = ["default", "standard", "off", "normal"]
 
@@ -490,6 +496,18 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
 
   /// A switch rather than a choice.
   public var isBoolean: Bool { type == "boolean" }
+
+  /// Effective value of a boolean switch, resolving `"default"` through `defaultValue`.
+  public var booleanValue: Bool? {
+    switch value {
+    case .bool(let on): on
+    case .string("default"): defaultValue
+    case .string: nil
+    }
+  }
+
+  /// Whether a boolean switch is effectively on.
+  public var isBooleanOn: Bool { booleanValue == true }
 
   /// A select option with at least one choice to pick from.
   public var isSelect: Bool { type == "select" && choices?.isEmpty == false }
@@ -532,7 +550,7 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
         Self.isUltrafastSpeed(selected) || (choice.map { Self.isUltrafastSpeed($0.name) } ?? false)
       return ActiveSpeed(tier: ultrafast ? .ultrafast : .fast, label: label, isSelect: true)
     }
-    if isFast, case .bool(true) = value {
+    if isFast, isBooleanOn {
       return ActiveSpeed(tier: .fast, label: name, isSelect: false)
     }
     return nil
@@ -548,6 +566,9 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
 
   /// The name of the chosen value, or the value itself when no choice names it.
   public var valueName: String {
+    if isBoolean, let on = booleanValue {
+      return on ? "On" : "Off"
+    }
     switch value {
     case .bool(let on): return on ? "On" : "Off"
     case .string(let value): return choices?.first(where: { $0.value == value })?.name ?? value

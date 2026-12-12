@@ -160,6 +160,8 @@ extension PendingAsk {
       return Text("\(host.agentName(summary.agentId)) wants to use \(Text(access.targetName).fontWeight(.semibold))")
     case .genui(let card):
       return Text(verbatim: card.title)
+    case .decision(let entry):
+      return Text(verbatim: entry.title.isEmpty ? String(localized: "Decision") : entry.title)
     }
   }
 
@@ -365,6 +367,7 @@ extension PendingAsk {
     case .routineChange: .routines
     case .surface(let access): access.surface == .terminal ? .terminal : .browser
     case .genui: .sliders
+    case .decision: .layers
     }
   }
 }

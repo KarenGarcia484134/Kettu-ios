@@ -24,6 +24,11 @@ struct TabletSidebar: View {
   @State private var sidebarPath: [TabletSidebarRoute] = []
   @State private var youProxyPath: [AppRoute] = []
   @State private var draggingProjectId: String?
+  /// True when the sidebar's top-left corner sits directly against the display's physical corner
+  /// (e.g. unfolded iPhone Duo landscape with the system vertical bar on the trailing edge, where
+  /// both top and leading safe areas are 0 and the 55pt continuous corner radius would crowd or
+  /// clip the circular avatar).
+  @State private var topLeadingCornerExposed = false
 
   private var filtered: HostModel? { app.hostFilter.flatMap(app.host) }
   private var hosts: [HostModel] { filtered.map { [$0] } ?? app.hosts }
@@ -92,7 +97,18 @@ struct TabletSidebar: View {
         Rectangle().fill(Palette.line).frame(height: 0.5)
         homeList
       }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(Palette.app)
+      .onGeometryChange(for: Bool.self) { proxy in
+        let frame = proxy.frame(in: .global)
+        return GeometrySafety.isValidRect(frame)
+          && frame.width > 0 && frame.height > 0
+          && frame.minX < 1 && frame.minY < 1
+      } action: { exposed in
+        if topLeadingCornerExposed != exposed {
+          topLeadingCornerExposed = exposed
+        }
+      }
       .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(for: TabletSidebarRoute.self) { route in
         switch route {
@@ -110,31 +126,30 @@ struct TabletSidebar: View {
   }
 
   private var topBar: some View {
-    let badge = OverviewBadgeState.resolve(
-      waitingCount: app.requests.items(in: app).count,
-      readyCount: OverviewRow.readyCount(app.hosts)
-    )
-    let badgeCount: Int =
-      switch badge {
-      case .waiting(let count), .ready(let count): count
-      case .hidden: 0
-      }
+    let badge = OverviewBadgeState.resolve(waitingCount: app.requests.items(in: app).count)
+    let badgeCount = badge.count
     let overviewTrailingPad: CGFloat = badgeCount > 99 ? 9 : badgeCount >= 10 ? 7 : badgeCount > 0 ? 4 : 0
-    return HStack(spacing: 8) {
-      Button {
-        withAnimation(.snappy(duration: 0.22)) { showingYou = true }
-      } label: {
-        let profile = app.account.account?.profile
-        AccountAvatar(name: profile?.name ?? profile?.email, url: profile?.avatarURL, size: 34)
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("You")
+    return HStack(spacing: 0) {
+      HStack(spacing: 6) {
+        Button {
+          withAnimation(.snappy(duration: 0.22)) { showingYou = true }
+        } label: {
+          let profile = app.account.account?.profile
+          AccountAvatar(name: profile?.name ?? profile?.email, url: profile?.avatarURL, size: 32)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("You")
 
-      ComputerScope()
+        ComputerScope(compact: true)
+          .layoutPriority(-1)
+      }
+      .layoutPriority(-1)
 
       Spacer(minLength: 4)
+        .layoutPriority(-2)
 
-      HStack(spacing: 2) {
+      HStack(spacing: 1) {
         Button {
           onOpenRouteInDetail(.overview)
         } label: {
@@ -142,22 +157,17 @@ struct TabletSidebar: View {
             .font(Typography.icon(17.5))
             .foregroundStyle(Palette.ink)
             .offset(x: badgeCount > 0 ? -1.5 : 0, y: badgeCount > 0 ? 1 : 0)
-            .frame(width: 34, height: 34)
+            .frame(width: 32, height: 34)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
-          switch badge {
-          case .waiting(let count):
+          if case .waiting(let count) = badge {
             ToolbarCountBadge(count: count, style: .attention, compact: true)
-          case .ready(let count):
-            ToolbarCountBadge(count: count, style: .muted, compact: true)
-          case .hidden:
-            EmptyView()
           }
         }
         .padding(.trailing, overviewTrailingPad)
-        .accessibilityLabel("Overview")
+        .accessibilityLabel("Inbox")
         .accessibilityValue(badge.displayText.map { Text(verbatim: $0) } ?? Text(verbatim: ""))
 
         Button {
@@ -166,7 +176,7 @@ struct TabletSidebar: View {
           Image(icon: .search)
             .font(Typography.icon(17.5))
             .foregroundStyle(Palette.ink)
-            .frame(width: 32, height: 34)
+            .frame(width: 30, height: 34)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -178,15 +188,19 @@ struct TabletSidebar: View {
           Image(icon: .plus)
             .font(Typography.icon(17.5, .medium))
             .foregroundStyle(Palette.ink)
-            .frame(width: 32, height: 34)
+            .frame(width: 30, height: 34)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("New session")
       }
+      .fixedSize(horizontal: true, vertical: false)
     }
-    .padding(.horizontal, 10)
+    .padding(.leading, topLeadingCornerExposed ? 20 : 10)
+    .padding(.trailing, 10)
+    .frame(maxWidth: .infinity)
     .frame(height: 52)
+    .padding(.top, topLeadingCornerExposed ? 5 : 0)
     .background(Palette.app)
   }
 
@@ -197,7 +211,8 @@ struct TabletSidebar: View {
       layout: app.homeProjectLayout,
       sort: app.homeProjectSort,
       showEmpty: app.homeShowEmptyProjects,
-      flatOrder: app.homeFlatProjectOrder
+      flatOrder: app.homeFlatProjectOrder,
+      hiddenBotIds: app.hiddenProjectBotIds
     )
     let treeStates: [String: Bool] =
       isTreeStyle
@@ -333,6 +348,7 @@ struct TabletSidebar: View {
         Text(title)
           .font(Typography.scaled(15, active ? .semibold : .regular, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink)
+          .lineLimit(1)
         Spacer(minLength: 0)
       }
       .padding(.horizontal, 10)
@@ -359,6 +375,7 @@ struct TabletSidebar: View {
         item: item,
         isOpen: open,
         showHostPill: showHostPill,
+        compactHostPill: true,
         drag: drag,
         onOpenProject: { openProjectInDetail(item) },
         onToggle: {
@@ -398,6 +415,7 @@ struct TabletSidebar: View {
         run: nil,
         several: several,
         showHostPill: showHostPill,
+        compactHostPill: true,
         onOpen: { openProjectInDetail(item) },
         drag: drag
       )

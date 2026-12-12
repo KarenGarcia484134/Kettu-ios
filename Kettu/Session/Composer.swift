@@ -87,15 +87,28 @@ struct ComposerArea: View {
   /// The agent the next message goes to: the one picked to take over, or the session's own.
   private var agentId: String { model.switchingTo ?? session.agentId }
   private var agentName: String { model.host.agentName(agentId) }
+  /// Active custom provider shown in the composer model chip and model sheet.
+  private var activeProvider: SessionProviderView? { model.effectiveProvider }
+  private var activeProviderName: String? {
+    activeProvider.map { view in
+      model.host.provider(id: view.providerId)?.name ?? view.providerId
+    }
+  }
+  private var activeProviderModelName: String? {
+    guard let activeProvider else { return nil }
+    let record = model.host.provider(id: activeProvider.providerId)
+    let entry = record?.models.first { $0.id == activeProvider.model }
+    return AgentProviderRouting.displayModelName(modelId: activeProvider.model, modelName: entry?.name)
+  }
 
   /// The options the controls show: the picked agent's as they will start, or the session's.
   private var options: [ConfigOption] {
-    guard let picked = model.switchingTo else { return model.config }
+    guard let picked = model.switchingTo, picked != session.agentId else { return model.config }
     return model.host.agentOptions.first { $0.agentId == picked }?.startConfig(picks: model.switchOptions) ?? []
   }
 
   private func setOption(_ id: String, _ value: ConfigValue) {
-    if model.switchingTo != nil {
+    if let picked = model.switchingTo, picked != session.agentId {
       model.switchOptions[id] = value
     } else {
       model.setOption(id, value)
@@ -300,7 +313,14 @@ struct ComposerArea: View {
       } else if let computer = session.computer, computer.app != nil {
         ComputerTab(model: model, agentId: session.agentId, computer: computer)
           .transition(.move(edge: .bottom).combined(with: .opacity))
-      } else if let agent = model.switchingTo {
+      } else if let notice = model.providerSwitchNotice {
+        ProviderSwitchTab(
+          agentId: agentId,
+          notice: notice,
+          undo: model.undoProviderSwitch
+        )
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+      } else if let agent = model.switchingTo, agent != session.agentId {
         SwitchTab(
           agentId: agent, name: model.host.agentName(agent), summarize: $model.switchSummarize,
           undo: model.cancelSwitch
@@ -435,9 +455,21 @@ struct ComposerArea: View {
     .overlay(alignment: .bottom) { cardLayer }
     .sheet(isPresented: $modelSheetOpen, onDismiss: { model.choosingAgent = false }) {
       ComposerModelMenu(
-        model: model, agentId: agentId, options: options, running: running,
-        startsOnAgents: model.choosingAgent, maxHeight: 640, slide: slide,
-        sheetMode: true, set: setOption,
+        model: model,
+        agentId: agentId,
+        options: options,
+        running: running,
+        activeProvider: activeProvider,
+        baseProvider: model.baseProvider,
+        hasTurns: model.hasTurns,
+        providers: model.host.providers,
+        agentProviders: model.host.agentProviders,
+        startsOnAgents: model.choosingAgent,
+        maxHeight: 640,
+        slide: slide,
+        sheetMode: true,
+        set: setOption,
+        pickProvider: { selection in model.selectProvider(selection) },
         close: {
           modelSheetOpen = false
           model.choosingAgent = false
@@ -572,12 +604,25 @@ struct ComposerArea: View {
       Button {
         openModelMenu()
       } label: {
-        ModelChipLabel(agentId: agentId, options: options, fallback: agentName, online: connected)
+        ModelChipLabel(
+          agentId: agentId,
+          options: options,
+          fallback: agentName,
+          online: connected,
+          providerName: activeProviderName,
+          modelOverride: activeProviderModelName
+        )
       }
       .buttonStyle(ComposerChipStyle(open: modelSheetOpen, inset: 10))
       .layoutPriority(2)
       .offline(!connected)
-      .accessibilityLabel(ComposerOptions.modelLabel(options, fallback: agentName))
+      .accessibilityLabel(
+        ComposerOptions.modelLabel(
+          options,
+          fallback: agentName,
+          providerName: activeProviderName,
+          modelOverride: activeProviderModelName
+        ))
       // While the computer is reached again only Send works, and what it sends is held here.
       actionControls
         .layoutPriority(3)
@@ -1244,26 +1289,90 @@ private struct ComposerModelMenu: View, Equatable {
   let agentId: String
   let options: [ConfigOption]
   let running: Bool
+  let activeProvider: SessionProviderView?
+  let baseProvider: SessionProviderView?
+  let hasTurns: Bool
+  let providers: [HostModelProvider]
+  let agentProviders: [String: AgentProvidersConfig]
   let startsOnAgents: Bool
   let maxHeight: CGFloat
   let slide: ModelSlide
   var sheetMode = false
   let set: (String, ConfigValue) -> Void
+  let pickProvider: (ModelMenuProviderSelection) -> Void
   let close: () -> Void
 
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.model === rhs.model && lhs.agentId == rhs.agentId && lhs.options == rhs.options
-      && lhs.running == rhs.running && lhs.startsOnAgents == rhs.startsOnAgents && lhs.maxHeight == rhs.maxHeight
+      && lhs.running == rhs.running && lhs.activeProvider == rhs.activeProvider
+      && lhs.baseProvider == rhs.baseProvider && lhs.hasTurns == rhs.hasTurns
+      && lhs.providers == rhs.providers && lhs.agentProviders == rhs.agentProviders
+      && lhs.startsOnAgents == rhs.startsOnAgents && lhs.maxHeight == rhs.maxHeight
       && lhs.slide === rhs.slide && lhs.sheetMode == rhs.sheetMode
   }
 
   var body: some View {
     ModelMenu(
-      agentId: agentId, host: model.host, options: options, running: running, set: set,
-      agentNote: "Takes over from your next message", startsOnAgents: startsOnAgents,
-      choose: { agent, values in model.switchTo(agent, options: values) }, close: close,
-      maxHeight: maxHeight, slide: slide, sheetMode: sheetMode
+      agentId: agentId,
+      host: model.host,
+      options: options,
+      running: running,
+      set: set,
+      activeProvider: activeProvider,
+      baseProvider: baseProvider,
+      hasTurns: hasTurns,
+      onPickProvider: pickProvider,
+      agentNote: "Takes over from your next message",
+      startsOnAgents: startsOnAgents,
+      choose: { agent, values in model.switchTo(agent, options: values) },
+      close: close,
+      maxHeight: maxHeight,
+      slide: slide,
+      sheetMode: sheetMode
     )
+  }
+}
+
+/// Notice tab shown over the composer when switching model provider between turns or handing off.
+private struct ProviderSwitchTab: View {
+  let agentId: String
+  let notice: SessionProviderNotice
+  let undo: () -> Void
+
+  var body: some View {
+    let targetLabel = "\(notice.targetProviderName) \u{00B7} \(notice.targetModelName)"
+    HStack(spacing: 9) {
+      AgentMark(agentId, size: 16)
+      Group {
+        if notice.mode == .handoff {
+          Text("Next message hands off to \(Text(verbatim: targetLabel).fontWeight(.semibold).foregroundStyle(Palette.ink)).")
+        } else {
+          Text("Switches to \(Text(verbatim: targetLabel).fontWeight(.semibold).foregroundStyle(Palette.ink)) on next turn.")
+        }
+      }
+      .foregroundStyle(Palette.ink2)
+      .lineLimit(2)
+      .fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 4)
+      Button(action: undo) {
+        Text("Undo")
+          .fontWeight(.medium)
+          .foregroundStyle(Palette.control)
+          .frame(minHeight: 36)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .layoutPriority(1)
+    }
+    .font(.footnote)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+    .background(Palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5)
+    )
+    .padding(.horizontal, 8)
+    .padding(.bottom, 6)
   }
 }
 

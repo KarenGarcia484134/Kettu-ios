@@ -894,8 +894,10 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   public var chatLevel: BotGrantLevel?
   /// 通知开关配置。
   public var notify: BotNotify?
-  /// 协作与私密配置。
+  /// Collaboration and privacy configuration.
   public var collab: BotCollab?
+  /// Whether project work sessions appear under their projects; defaults to true when nil.
+  public var showWorkInProjects: Bool?
   /// ROLE.md 最近一次修改时间。
   public var roleChangedAt: Double?
   /// 创建来源信息。
@@ -941,6 +943,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     paused: Bool = false, mainSessionId: String? = nil, defaultChatId: String? = nil,
     chats: [BotChat]? = nil,
     chatLevel: BotGrantLevel? = nil, notify: BotNotify? = nil, collab: BotCollab? = nil,
+    showWorkInProjects: Bool? = nil,
     roleChangedAt: Double? = nil, createdBy: BotCreatedBy? = nil, lastWorkAt: Double? = nil,
     idleDismissedAt: Double? = nil, createdAt: Double = 0, updatedAt: Double = 0,
     roleMarkdown: String = "", status: BotStatus = .idle, unread: Bool = false, activeCount: Int = 0,
@@ -975,6 +978,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     self.chatLevel = chatLevel
     self.notify = notify
     self.collab = collab
+    self.showWorkInProjects = showWorkInProjects
     self.roleChangedAt = roleChangedAt
     self.createdBy = createdBy
     self.lastWorkAt = lastWorkAt
@@ -1036,6 +1040,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     chatLevel = try? c.decodeIfPresent(BotGrantLevel.self, forKey: .chatLevel)
     notify = try? c.decodeIfPresent(BotNotify.self, forKey: .notify)
     collab = try? c.decodeIfPresent(BotCollab.self, forKey: .collab)
+    showWorkInProjects = try c.decodeIfPresent(Bool.self, forKey: .showWorkInProjects)
     roleChangedAt = try c.decodeIfPresent(Double.self, forKey: .roleChangedAt)
     createdBy = try? c.decodeIfPresent(BotCreatedBy.self, forKey: .createdBy)
     lastWorkAt = try c.decodeIfPresent(Double.self, forKey: .lastWorkAt)
@@ -1064,8 +1069,11 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     channels?[channelKey]
   }
 
-  /// 是否启用私密模式。
+  /// Whether private mode is enabled.
   public var isPrivate: Bool { collab?.isPrivate == true }
+
+  /// Whether this Bot's project work sessions appear under their projects (defaults to true when nil).
+  public var showsWorkInProjects: Bool { showWorkInProjects != false }
 
   /// 生效中的统一授权列表（旧主机未下发 `grants` 时由 `authorizedHosts` 和 `scope` 推导）。
   public var effectiveGrants: [BotGrant] {
@@ -1273,6 +1281,7 @@ public struct BotDraft: Codable, Hashable, Sendable {
   public var roleMarkdown: String?
   public var createdBy: BotCreatedBy?
   public var chatLevel: BotGrantLevel?
+  public var showWorkInProjects: Bool?
 
   public init(
     name: String, handle: String? = nil, description: String? = nil, avatar: BotAvatar? = nil,
@@ -1281,7 +1290,7 @@ public struct BotDraft: Codable, Hashable, Sendable {
     unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
     targets: [BotTargetRef]? = nil, scope: PermissionScope? = nil, ownerPermissionMode: String? = nil,
     limits: BotLimits? = nil, channels: BotChannelsConfig? = nil, roleMarkdown: String? = nil,
-    createdBy: BotCreatedBy? = nil, chatLevel: BotGrantLevel? = nil
+    createdBy: BotCreatedBy? = nil, chatLevel: BotGrantLevel? = nil, showWorkInProjects: Bool? = nil
   ) {
     self.name = name
     self.handle = handle
@@ -1302,6 +1311,7 @@ public struct BotDraft: Codable, Hashable, Sendable {
     self.roleMarkdown = roleMarkdown
     self.createdBy = createdBy
     self.chatLevel = chatLevel
+    self.showWorkInProjects = showWorkInProjects
   }
 }
 
@@ -1332,10 +1342,12 @@ public struct BotChanges: Codable, Hashable, Sendable {
   public var chatLevel: BotGrantLevel?
   public var notify: BotNotify?
   public var collab: BotCollab?
+  public var showWorkInProjects: Bool?
 
   enum CodingKeys: String, CodingKey {
     case name, handle, description, avatar, agentId, model, effort, grants, authorizedHosts, unassignedTargetPolicy,
-      targetMode, targets, scope, ownerPermissionMode, limits, channels, roleMarkdown, paused, chatLevel, notify, collab
+      targetMode, targets, scope, ownerPermissionMode, limits, channels, roleMarkdown, paused, chatLevel, notify,
+      collab, showWorkInProjects
   }
 
   public init(
@@ -1345,7 +1357,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
     unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
     targets: [BotTargetRef]? = nil, scope: PermissionScope? = nil, ownerPermissionMode: String? = nil,
     limits: BotLimits? = nil, channels: BotChannelsConfig? = nil, roleMarkdown: String? = nil,
-    paused: Bool? = nil, chatLevel: BotGrantLevel? = nil, notify: BotNotify? = nil, collab: BotCollab? = nil
+    paused: Bool? = nil, chatLevel: BotGrantLevel? = nil, notify: BotNotify? = nil, collab: BotCollab? = nil,
+    showWorkInProjects: Bool? = nil
   ) {
     self.name = name
     self.handle = handle
@@ -1370,6 +1383,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     self.chatLevel = chatLevel
     self.notify = notify
     self.collab = collab
+    self.showWorkInProjects = showWorkInProjects
   }
 
   public init(from decoder: any Decoder) throws {
@@ -1397,6 +1411,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     chatLevel = try? c.decodeIfPresent(BotGrantLevel.self, forKey: .chatLevel)
     notify = try? c.decodeIfPresent(BotNotify.self, forKey: .notify)
     collab = try? c.decodeIfPresent(BotCollab.self, forKey: .collab)
+    showWorkInProjects = try c.decodeIfPresent(Bool.self, forKey: .showWorkInProjects)
   }
 
   public func encode(to encoder: any Encoder) throws {
@@ -1430,6 +1445,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     try c.encodeIfPresent(chatLevel, forKey: .chatLevel)
     try c.encodeIfPresent(notify, forKey: .notify)
     try c.encodeIfPresent(collab, forKey: .collab)
+    try c.encodeIfPresent(showWorkInProjects, forKey: .showWorkInProjects)
   }
 }
 

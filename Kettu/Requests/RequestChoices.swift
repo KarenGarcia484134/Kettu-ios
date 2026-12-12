@@ -314,7 +314,7 @@ extension OpenRequest {
           }
         ]
       }
-    case .questions, .plan, .mcpAsk, .publish, .report, .suggestion, .genui:
+    case .questions, .plan, .mcpAsk, .publish, .report, .suggestion, .genui, .decision:
       return []
     }
   }
@@ -357,6 +357,7 @@ extension OpenRequest {
     case .report: .bug
     case .suggestion: .flow
     case .genui: .sliders
+    case .decision: .layers
     }
   }
 
@@ -489,6 +490,8 @@ extension OpenRequest {
       return bold(SuggestionText.name(card))
     case .genui(let e):
       return bold(e.title)
+    case .decision(let e):
+      return bold(e.title.isEmpty ? String(localized: "Decision") : e.title)
     }
   }
 }

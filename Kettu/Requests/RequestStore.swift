@@ -119,10 +119,13 @@ extension AppModel {
     return paths[section]?.isEmpty ?? true
   }
 
-  /// Overview is currently the top visible page, so waiting requests stay refreshed for Inbox.
+  /// Inbox list or detail page is currently in front, so waiting requests stay refreshed.
   var isOverviewInFront: Bool {
-    if regular { return selection == nil && paths[.sessions]?.last == .overview }
-    return paths[section]?.last == .overview
+    let top: AppRoute? = regular ? (selection == nil ? paths[.sessions]?.last : nil) : paths[section]?.last
+    switch top {
+    case .overview, .inboxDetail: return true
+    default: return false
+    }
   }
 
   /// Changes whenever the visible route or split selection changes, used to dismiss RequestSheet on navigation.

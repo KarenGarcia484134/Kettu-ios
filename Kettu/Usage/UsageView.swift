@@ -9,7 +9,6 @@ struct UsageView: View {
   @Environment(\.inSplitLayout) private var inSplitLayout
   @Environment(\.splitSidebarDocked) private var splitSidebarDocked
   @State private var model = UsagePageModel()
-  @State private var scrolled = false
   @State private var position = ScrollPosition(edge: .top)
   @State private var spending: ResetRequest?
   /// What the last spent reset did, shown a few seconds over the tab bar.
@@ -30,7 +29,7 @@ struct UsageView: View {
 
   private var live: [HostModel] { hosts.filter { $0.state.isConnected } }
 
-  /// The tab's own top bar, which needs the solid ground under it.
+  /// True when shown as the Usage tab root (with floating tab bar chrome) rather than pushed or split.
   private var ownBar: Bool { !pushed && !inSplitLayout }
 
   var body: some View {
@@ -54,17 +53,9 @@ struct UsageView: View {
       }
       .frame(maxWidth: inSplitLayout ? 820 : .infinity, alignment: .leading)
       .frame(maxWidth: .infinity)
-      .padding(.bottom, 24)
     }
+    .contentMargins(.bottom, ownBar ? 32 : 24, for: .scrollContent)
     .scrollPosition($position)
-    .onScrollGeometryChange(for: Bool.self) {
-      $0.contentOffset.y + $0.contentInsets.top > 4
-    } action: { _, now in
-      scrolled = now
-    }
-    .overlay(alignment: .top) {
-      if ownBar { TopBarGround(shown: scrolled) }
-    }
     .listGround()
     .modifier(
       UsageBars(
@@ -329,27 +320,56 @@ private struct UsageHello: View {
     TabHello(title: title(anyOnline: anyOnline, totals: totals, tokens: tokens)) {
       TimelineView(.periodic(from: .now, by: 60)) { context in
         if let fullest = fullest(now: context.date.timeIntervalSince1970 * 1000) {
-          HStack(spacing: 5) {
-            AgentMark(fullest.card.agentId, size: 16)
-            Group {
-              if displayMode == .left {
-                Text(LocalizedStringResource("Plan limit hello left", defaultValue: "\(fullest.title) has"))
-              } else {
-                Text("\(fullest.title) is at")
-              }
-            }
-            .lineLimit(1)
-            LimitRing(window: fullest.window, size: 15, showRemaining: displayMode.showsRemaining)
-            Text(fullest.window.limit.sentence(fullest.window.shownPercent(in: displayMode), mode: displayMode))
-              .fontWeight(.medium)
-              .foregroundStyle(Palette.ink)
-              .fixedSize()
-          }
-          .accessibilityElement(children: .combine)
+          fullestSummary(fullest)
         }
       }
     }
     .padding(.top, 6)
+  }
+
+  /// Keeps the agent name and quota on one row when both fit untruncated; otherwise wraps the
+  /// quota ring and text onto a second line so long agent names like "Google Antigravity" stay legible.
+  private func fullestSummary(_ fullest: (card: PlanCard, title: String, window: CardWindow)) -> some View {
+    let sentence = fullest.window.limit.sentence(fullest.window.shownPercent(in: displayMode), mode: displayMode)
+    return ViewThatFits(in: .horizontal) {
+      HStack(spacing: 5) {
+        lead(fullest)
+          .fixedSize(horizontal: true, vertical: false)
+        quota(fullest.window, sentence: sentence)
+          .fixedSize(horizontal: true, vertical: false)
+      }
+      VStack(alignment: .leading, spacing: 3) {
+        lead(fullest)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .minimumScaleFactor(0.9)
+        quota(fullest.window, sentence: sentence)
+          .lineLimit(2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .combine)
+  }
+
+  private func lead(_ fullest: (card: PlanCard, title: String, window: CardWindow)) -> some View {
+    HStack(spacing: 5) {
+      AgentMark(fullest.card.agentId, size: 16)
+      if displayMode == .left {
+        Text(LocalizedStringResource("Plan limit hello left", defaultValue: "\(fullest.title) has"))
+      } else {
+        Text("\(fullest.title) is at")
+      }
+    }
+  }
+
+  private func quota(_ window: CardWindow, sentence: String) -> some View {
+    HStack(spacing: 5) {
+      LimitRing(window: window, size: 15, showRemaining: displayMode.showsRemaining)
+      Text(sentence)
+        .fontWeight(.medium)
+        .foregroundStyle(Palette.ink)
+    }
   }
 
   private func title(anyOnline: Bool, totals: [UsageTotal], tokens: Int) -> Text {

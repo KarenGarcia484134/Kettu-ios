@@ -46,7 +46,7 @@ struct RequestDock: View {
       case .sshRollout(let entry):
         SshRolloutDock(
           entry: entry, answerer: answerer, trail: { trail }, answered: $answered)
-      case .mcpAsk, .publish, .report, .suggestion, .genui:
+      case .mcpAsk, .publish, .report, .suggestion, .genui, .decision:
         own?(request) ?? AnyView(EmptyView())
       default:
         AnswerDock(waiting: !request.calm) {

@@ -216,6 +216,51 @@ struct PanelButtonLabel: View {
   }
 }
 
+/// Quick-access panel icon for the outer-display vertical bar, mirroring `PanelButtonLabel`'s
+/// subtle blue update dot when fresh changes or artifacts arrived since the panel was last opened.
+struct VerticalBarPanelIcon: View {
+  let icon: ImageResource
+  let dot: Bool
+
+  var body: some View {
+    Image(icon: icon)
+      .overlay(alignment: .topTrailing) {
+        if dot { Circle().fill(Palette.control).frame(width: 7, height: 7).offset(x: 6, y: -7) }
+      }
+  }
+}
+
+/// Compact jump-to-latest glyph anchored at the thumb end of the outer-display vertical bar.
+/// Rests subtly dimmed when already at the latest entry, and reflects `JumpState` while scrolled up.
+struct VerticalBarJumpIcon: View {
+  let state: JumpState
+  let highlighted: Bool
+
+  var body: some View {
+    if !highlighted {
+      Image(icon: .arrowDown)
+        .foregroundStyle(Palette.ink3)
+    } else {
+      switch state {
+      case .idle:
+        Image(icon: .arrowDown)
+          .foregroundStyle(Palette.ink)
+      case .running:
+        DotMatrix(phase: .chase).scaleEffect(14 / 16)
+      case .waiting:
+        WaitDot()
+      case .newBelow:
+        Image(icon: .arrowDown)
+          .foregroundStyle(Palette.fox)
+      case .failed:
+        Text(verbatim: "!")
+          .font(.system(size: 17, weight: .bold))
+          .foregroundStyle(Palette.dangerStrong)
+      }
+    }
+  }
+}
+
 /// Centered glass pill under the title naming another client that also has this session open.
 struct AlsoOpenOnCapsule: View {
   let host: HostModel

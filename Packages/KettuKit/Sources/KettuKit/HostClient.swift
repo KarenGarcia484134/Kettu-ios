@@ -71,7 +71,8 @@ public struct HostClient: Sendable {
 
   public func createSession(
     agentId: String, projectPath: String?, options: [String: ConfigValue] = [:], prompt: [UserContent]?,
-    preparedId: String? = nil, parentId: String? = nil, worktree: NewWorktree? = nil, role: String? = nil
+    preparedId: String? = nil, parentId: String? = nil, worktree: NewWorktree? = nil, role: String? = nil,
+    provider: SessionProviderArg? = nil
   ) async throws -> SessionSummary {
     var params: JSONObject = [
       "agentId": .string(agentId),
@@ -85,18 +86,21 @@ public struct HostClient: Sendable {
     if let worktree { params["worktree"] = worktree.json }
     // A role to start as, by its `ref`; hosts before roles drop it.
     if let role { params["role"] = .string(role) }
+    if let provider { params["provider"] = provider.json }
     return try await call("sessions.create", .object(params))
   }
 
   /// Opens this connection's prepared session: the one New session's first message will use, so
   /// its menus show what the agent lists for the values picked. It replaces the one held before.
   public func prepareSession(
-    agentId: String, projectPath: String?, options: [String: ConfigValue] = [:]
+    agentId: String, projectPath: String?, options: [String: ConfigValue] = [:],
+    provider: SessionProviderArg? = nil
   ) async throws -> SessionSummary {
     var params: JSONObject = [
       "agentId": .string(agentId), "projectPath": projectPath.map(JSONValue.string) ?? .null,
     ]
     if !options.isEmpty { params["options"] = .object(options.mapValues(\.json)) }
+    if let provider { params["provider"] = provider.json }
     return try await call("sessions.prepare", .object(params))
   }
 
@@ -300,13 +304,14 @@ public struct HostClient: Sendable {
   /// model, and `summarize` has it sum up the earlier conversation first.
   public func switchAgent(
     _ sessionId: String, agentId: String, content: [UserContent], options: [String: ConfigValue] = [:],
-    summarize: Bool = false
+    summarize: Bool = false, provider: SessionProviderArg? = nil
   ) async throws {
     var params: JSONObject = [
       "sessionId": .string(sessionId), "agentId": .string(agentId), "content": try JSONValue(encoding: content),
     ]
     if !options.isEmpty { params["options"] = .object(options.mapValues(\.json)) }
     if summarize { params["summarize"] = .bool(true) }
+    if let provider { params["provider"] = provider.json }
     try await send("sessions.switchAgent", .object(params))
   }
 

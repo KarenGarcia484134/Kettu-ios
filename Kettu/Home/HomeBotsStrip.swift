@@ -288,10 +288,12 @@ struct HomeBotsStrip: View {
       Image(icon: .bot)
         .font(Typography.icon(15))
         .foregroundStyle(Palette.ink3)
+        .fixedSize()
       Text("^[\(idleBots.count) Bot](inflect: true) idle for 30+ days")
         .font(Typography.scaled(12.5, relativeTo: .footnote))
         .foregroundStyle(Palette.ink2)
         .lineLimit(1)
+        .truncationMode(.tail)
       Spacer(minLength: 6)
       Button("Review") {
         idleCleanupOpen = true
@@ -299,6 +301,7 @@ struct HomeBotsStrip: View {
       .font(Typography.scaled(12.5, .semibold, relativeTo: .footnote))
       .foregroundStyle(Palette.primaryInk)
       .buttonStyle(.plain)
+      .fixedSize()
 
       Button {
         dismissIdle(idleBots)
@@ -309,6 +312,7 @@ struct HomeBotsStrip: View {
           .frame(width: 22, height: 22)
       }
       .buttonStyle(.plain)
+      .fixedSize()
       .accessibilityLabel("Dismiss")
     }
     .padding(.horizontal, 12)

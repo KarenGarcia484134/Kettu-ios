@@ -10,14 +10,12 @@ import UIKit
 struct BotTasksView: View {
   let host: HostModel
   let bot: BotView
+  let onNavigate: (BotSidebarRoute) -> Void
 
   @Environment(AppModel.self) private var app
 
-  @State private var selectedRequest: BotRequest?
   @State private var moveTargetRequest: BotRequest?
   @State private var showNotDoneSheet = false
-  @State private var showDoneIssues = false
-  @State private var showWorkRecord = false
   @State private var busyArchive = false
   @State private var actionFailure: String?
 
@@ -130,7 +128,7 @@ struct BotTasksView: View {
             Spacer()
             if current.weekCount > 0 {
               Button {
-                showDoneIssues = true
+                onNavigate(.doneIssues)
               } label: {
                 HStack(spacing: 2) {
                   Text("All \(current.weekCount)")
@@ -176,7 +174,7 @@ struct BotTasksView: View {
             .monospacedDigit()
           Spacer()
           Button {
-            showWorkRecord = true
+            onNavigate(.workRecord)
           } label: {
             HStack(spacing: 2) {
               Text("Work record")
@@ -203,7 +201,7 @@ struct BotTasksView: View {
         busyArchive: busyArchive,
         onSelect: { req in
           showNotDoneSheet = false
-          selectedRequest = req
+          onNavigate(.task(req.id))
         },
         onRetry: { req in
           Task { await host.retryPendingBotRequest(req.id) }
@@ -212,15 +210,6 @@ struct BotTasksView: View {
           dismissRequests(items, isNotDone: true)
         }
       )
-    }
-    .navigationDestination(item: $selectedRequest) { req in
-      BotTaskDetailView(host: host, bot: bot, requestId: req.id)
-    }
-    .navigationDestination(isPresented: $showDoneIssues) {
-      BotDoneIssuesView(host: host, bot: bot)
-    }
-    .navigationDestination(isPresented: $showWorkRecord) {
-      BotWorkRecordView(host: host, bot: bot)
     }
     .sheet(item: $moveTargetRequest) { req in
       BotMoveRequestSheet(host: host, bot: bot, request: req) { moved in
@@ -241,7 +230,7 @@ struct BotTasksView: View {
     if items.count == 1, let single = items.first {
       HStack(spacing: 9) {
         Button {
-          selectedRequest = single
+          onNavigate(.task(single.id))
         } label: {
           HStack(spacing: 9) {
             BotNotDoneStatusDot(status: single.status)
@@ -396,7 +385,7 @@ struct BotTasksView: View {
 
   private func doneTodayRow(_ req: BotRequest) -> some View {
     Button {
-      selectedRequest = req
+      onNavigate(.task(req.id))
     } label: {
       HStack(alignment: .top, spacing: 10) {
         Image(icon: .check)
@@ -526,7 +515,7 @@ struct BotTasksView: View {
   private func requestRow(_ req: BotRequest) -> some View {
     let badge = BotV2Labels.requestStatusLabel(req.status)
     return Button {
-      selectedRequest = req
+      onNavigate(.task(req.id))
     } label: {
       VStack(alignment: .leading, spacing: 5) {
         HStack(spacing: 7) {
@@ -1723,11 +1712,12 @@ struct BotDoneIssuesView: View {
 
   let host: HostModel
   let bot: BotView
+  var onSelectTask: ((String) -> Void)? = nil
 
   @Environment(AppModel.self) private var app
   @State private var onlyIssues = false
   @State private var grouping: Grouping = .byDay
-  @State private var selectedRequest: BotRequest?
+  @State private var selectedRequestId: String?
   @State private var busyArchive = false
   @State private var actionFailure: String?
 
@@ -1838,7 +1828,7 @@ struct BotDoneIssuesView: View {
                 request: req,
                 online: online,
                 showDismissedState: true,
-                onSelect: { selectedRequest = req },
+                onSelect: { openTask(req.id) },
                 onRetry: { Task { await host.retryPendingBotRequest(req.id) } }
               )
               .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -1940,15 +1930,28 @@ struct BotDoneIssuesView: View {
         .accessibilityLabel("Sort and actions")
       }
     }
-    .navigationDestination(item: $selectedRequest) { req in
-      BotTaskDetailView(host: host, bot: bot, requestId: req.id)
-    }
+    .modifier(
+      OptionalTaskDetailDestination(
+        enabled: onSelectTask == nil,
+        requestId: $selectedRequestId,
+        host: host,
+        bot: bot
+      )
+    )
     .failureAlert($actionFailure)
+  }
+
+  private func openTask(_ requestId: String) {
+    if let onSelectTask {
+      onSelectTask(requestId)
+    } else {
+      selectedRequestId = requestId
+    }
   }
 
   private func deliveredRow(_ req: BotRequest) -> some View {
     Button {
-      selectedRequest = req
+      openTask(req.id)
     } label: {
       HStack(alignment: .top, spacing: 10) {
         Image(icon: .check)

@@ -30,18 +30,25 @@ struct TabTopBar<Actions: View>: View {
         AccountAvatar(name: profile?.name ?? profile?.email, url: profile?.avatarURL, size: 36)
       }
       .buttonStyle(.plain)
+      .fixedSize()
       .accessibilityLabel("You")
       ComputerScope()
+        .layoutPriority(-1)
       Spacer(minLength: 0)
-      actions
-      switch search {
-      case .hidden: EmptyView()
-      case .app: GlassButton(.search, label: "Search") { app.open(.search) }
-      case .own(let action): GlassButton(.search, label: "Search", action: action)
-      case .action(let icon, let label, let action): GlassButton(icon, label: label, action: action)
+        .layoutPriority(-2)
+      Group {
+        actions
+        switch search {
+        case .hidden: EmptyView()
+        case .app: GlassButton(.search, label: "Search") { app.open(.search) }
+        case .own(let action): GlassButton(.search, label: "Search", action: action)
+        case .action(let icon, let label, let action): GlassButton(icon, label: label, action: action)
+        }
       }
+      .fixedSize(horizontal: true, vertical: false)
     }
     .padding(.horizontal, 16)
+    .frame(maxWidth: .infinity)
     .frame(height: 52)
   }
 }
@@ -79,16 +86,21 @@ private struct TabTopBarModifier<Actions: View>: ViewModifier {
     content
       .toolbar(.hidden, for: .navigationBar)
       .overlay(alignment: .bottom) {
-        // 仅 iOS 26+ 悬浮玻璃底栏需要底部淡出遮罩以防下方图表染色。
+        // Soft bottom-edge feather for the iOS 26+ floating glass tab bar without darkening lower
+        // content. Restrict expansion to `.container` so keyboard safe area can never stretch it.
         if #available(iOS 26.0, *) {
           LinearGradient(
             stops: [
-              .init(color: Palette.app.opacity(0), location: 0), .init(color: Palette.app, location: 0.2),
-              .init(color: Palette.app, location: 1),
-            ], startPoint: .top, endPoint: .bottom
+              .init(color: Palette.app.opacity(0), location: 0),
+              .init(color: Palette.app.opacity(0.28), location: 0.55),
+              .init(color: Palette.app.opacity(0.65), location: 1),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
           )
-          .ignoresSafeArea(edges: .bottom)
-          .frame(height: 0)
+          .frame(height: 44)
+          .frame(maxHeight: .infinity, alignment: .bottom)
+          .ignoresSafeArea(.container, edges: .bottom)
           .allowsHitTesting(false)
         }
       }
@@ -99,44 +111,69 @@ private struct TabTopBarModifier<Actions: View>: ViewModifier {
       }
       .safeAreaInset(edge: .top, spacing: 0) {
         TabTopBar(search: search, actions: actions)
-          .background {
-            // 未滚动时完全移除 .bar 模糊与渐变遮罩层，避免静止状态下常驻离屏模糊合成。
+          .background(alignment: .top) {
+            // Keep the scroll mask out of the tree at rest; when content scrolls underneath, fade
+            // `Palette.app` smoothly instead of `.bar` material so Liquid Glass pills stay untinted
+            // and iPhone Duo's outer-display vertical bar never shows a gray slab or vertical seam.
             if scrolled {
-              Rectangle()
-                .fill(.bar)
-                .mask {
-                  LinearGradient(
-                    stops: [.init(color: .black, location: 0.82), .init(color: .clear, location: 1)], startPoint: .top,
-                    endPoint: .bottom)
-                }
-                .ignoresSafeArea(edges: .top)
+              TabTopBarScrollMask()
                 .transition(.opacity)
-                .allowsHitTesting(false)
             }
           }
           .animation(.easeOut(duration: 0.15), value: scrolled)
       }
+      // Tab root pages do not avoid the keyboard at the bottom; opting out here prevents SwiftUI
+      // from leaving a stale keyboard safe-area gap (and stretching the bottom fade mask) after
+      // returning from pushed keyboard screens or dismissing modals/alerts.
+      .ignoresSafeArea(.keyboard, edges: .bottom)
   }
 }
 
-/// The Overview's glass button: solid `attDot` pill with waiting requests across all hosts,
-/// falling back to a gray ready count when nothing waits.
+/// Progressive `Palette.app` scroll-edge mask behind `TabTopBar`: keeps the status-bar safe area
+/// and the button row (`0...42pt`) solidly on `Palette.app` so scrolled text never ghosts between
+/// the floating controls, then eases out smoothly across a 26pt feather (`42...68pt`), blending
+/// invisibly into the page ground and iPhone Duo's vertical-bar safe area without blur compositing.
+private struct TabTopBarScrollMask: View {
+  private static let barHeight: CGFloat = 52
+  private static let bottomFeather: CGFloat = 16
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Palette.app
+        .ignoresSafeArea(.container, edges: .top)
+        .frame(height: 0)
+      LinearGradient(
+        stops: [
+          .init(color: Palette.app, location: 0),
+          .init(color: Palette.app, location: 0.62),
+          .init(color: Palette.app.opacity(0.92), location: 0.68),
+          .init(color: Palette.app.opacity(0.70), location: 0.75),
+          .init(color: Palette.app.opacity(0.40), location: 0.82),
+          .init(color: Palette.app.opacity(0.13), location: 0.91),
+          .init(color: Palette.app.opacity(0), location: 1),
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+      )
+      .frame(height: Self.barHeight + Self.bottomFeather)
+    }
+    .ignoresSafeArea(.container, edges: .horizontal)
+    .allowsHitTesting(false)
+  }
+}
+
+/// The Home Inbox glass button (`.overview` Kanban icon): solid `attDot` capsule badge counting
+/// ONLY blocking requests (`Needs you`) across all computers, matching the Home request bar.
+/// Hidden when zero blocking requests wait.
 struct OverviewButton: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    let badge = OverviewBadgeState.resolve(
-      waitingCount: app.requests.items(in: app).count,
-      readyCount: OverviewRow.readyCount(app.hosts))
-    GlassButton(.overview, label: "Overview") { app.open(.overview) }
+    let badge = OverviewBadgeState.resolve(waitingCount: app.requests.items(in: app).count)
+    GlassButton(.overview, label: "Inbox") { app.open(.overview) }
       .overlay(alignment: .topTrailing) {
-        switch badge {
-        case .waiting(let count):
+        if case .waiting(let count) = badge {
           ToolbarCountBadge(count: count, style: .attention)
-        case .ready(let count):
-          ToolbarCountBadge(count: count, style: .muted)
-        case .hidden:
-          EmptyView()
         }
       }
       .accessibilityValue(badge.displayText.map { Text(verbatim: $0) } ?? Text(verbatim: ""))
@@ -147,6 +184,9 @@ struct OverviewButton: View {
 /// name and state. It filters every tab. A tap opens the sheet of
 /// computers; a long press opens the system menu, where a finger slides onto a computer.
 struct ComputerScope: View {
+  /// Compact sizing for narrow split sidebars (`304pt` / `280pt`) so a selected computer name
+  /// stays generously readable and truncates cleanly instead of overflowing the top bar.
+  var compact: Bool = false
   @Environment(AppModel.self) private var app
   @State private var picking = false
 
@@ -172,29 +212,36 @@ struct ComputerScope: View {
 
   private var label: some View {
     let host = shown
-    return HStack(spacing: 7) {
+    return HStack(spacing: compact ? 5 : 7) {
       if let host {
-        HostIcon(host.info, size: 15, relativeTo: .subheadline)
+        HostIcon(host.info, size: compact ? 13.5 : 15, relativeTo: .subheadline)
           .opacity(host.signal == .offline ? 0.45 : 1)
-        // A flexible frame alone would stretch to its maximum; fixed, the name keeps its own width
-        // and truncates only past it, so the capsule hugs a short name.
-        Text(verbatim: host.displayName).lineLimit(1).frame(maxWidth: 110, alignment: .leading)
-          .fixedSize(horizontal: true, vertical: false)
-        ComputerDot(host: host, size: 8).padding(.horizontal, 3)
+          .fixedSize()
+        Text(verbatim: host.displayName)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .layoutPriority(-1)
+        ComputerDot(host: host, size: compact ? 7 : 8)
+          .padding(.horizontal, compact ? 1 : 3)
+          .fixedSize()
       } else {
-        Image(icon: .layers).font(Typography.icon(17))
+        Image(icon: .layers)
+          .font(Typography.icon(compact ? 15.5 : 17))
+          .fixedSize()
         Text("All")
           .lineLimit(1)
-          .fixedSize(horizontal: true, vertical: false)
+          .fixedSize()
       }
-      Image(icon: .chevronDown).font(Typography.icon(14)).foregroundStyle(Palette.ink3)
+      Image(icon: .chevronDown)
+        .font(Typography.icon(compact ? 12 : 14))
+        .foregroundStyle(Palette.ink3)
+        .fixedSize()
     }
-    .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
+    .font(Typography.scaled(compact ? 14 : 15, .medium, relativeTo: .subheadline))
     .foregroundStyle(Palette.ink)
-    .padding(.leading, 10)
-    .padding(.trailing, 12)
-    .frame(height: 38)
-    .fixedSize(horizontal: true, vertical: false)
+    .padding(.leading, compact ? 8 : 10)
+    .padding(.trailing, compact ? 9 : 12)
+    .frame(height: compact ? 34 : 38)
     .contentShape(Capsule())
     .kettuGlass(in: Capsule(), interactive: true)
   }
