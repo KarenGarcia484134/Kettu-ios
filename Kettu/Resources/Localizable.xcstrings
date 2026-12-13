@@ -287,6 +287,16 @@
         }
       }
     },
+    "%@ needs your approval": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 需要你审批"
+          }
+        }
+      }
+    },
     "%@ Sending a message, its settings and everything under Manage wait until %@ is back.": {
       "localizations": {
         "zh-Hans": {
@@ -13608,6 +13618,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "应用"
+          }
+        }
+      }
+    },
+    "Approval requested": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求审批"
           }
         }
       }
@@ -36684,6 +36704,16 @@
         }
       }
     },
+    "Last %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近 %@"
+          }
+        }
+      }
+    },
     "LSP servers": {
       "localizations": {
         "zh-Hans": {
@@ -41178,6 +41208,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "尚未永久允许任何 MCP 工具。"
+          }
+        }
+      }
+    },
+    "No messages yet — they'll appear here as the team works.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无消息——团队开始协作后会在这里出现。"
+          }
+        }
+      }
+    },
+    "No messages yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无消息。"
           }
         }
       }
@@ -47100,6 +47150,16 @@
         }
       }
     },
+    "Opens the Swarm panel": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开蜂群面板"
+          }
+        }
+      }
+    },
     "Opens the task menu": {
       "localizations": {
         "zh-Hans": {
@@ -47636,6 +47696,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "全局不再混排自建中继选项。若某台电脑配置了自建中继，请点击进入该电脑详情页调整单机路线偏好。"
+          }
+        }
+      }
+    },
+    "Post": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "序号"
           }
         }
       }
@@ -51254,6 +51324,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "读 %1$@ · 写 %2$@"
+          }
+        }
+      }
+    },
+    "Reject": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒绝"
           }
         }
       }
@@ -56102,6 +56182,16 @@
         }
       }
     },
+    "Show messages": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看消息"
+          }
+        }
+      }
+    },
     "SKILL.md": {
       "localizations": {
         "zh-Hans": {
@@ -56348,6 +56438,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "SSH 服务器"
+          }
+        }
+      }
+    },
+    "Stalled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停滞"
+          }
+        }
+      }
+    },
+    "Start a Swarm with /swarm to watch member lanes and the shared message board here.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 /swarm 启动蜂群后，可在此查看成员泳道和共享消息板。"
           }
         }
       }
@@ -63018,6 +63128,80 @@
           "stringUnit": {
             "state": "translated",
             "value": "蜂群 · %@"
+          }
+        }
+      }
+    },
+    "swarm.board.channel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Channel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "频道"
+          }
+        }
+      }
+    },
+    "swarm.board.to": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "to"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发给"
+          }
+        }
+      }
+    },
+    "Swarm: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "蜂群：%@"
+          }
+        }
+      }
+    },
+    "Swarm: %lld working": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "蜂群：%lld 个执行中"
+          }
+        }
+      }
+    },
+    "Swarm: %lld working, %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "蜂群：%1$lld 个执行中，%2$@"
+          }
+        }
+      }
+    },
+    "Swarm: Done": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "蜂群：已完成"
           }
         }
       }
@@ -69972,6 +70156,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "接管后才能输入"
+          }
+        }
+      }
+    },
+    "Untitled Swarm": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未命名蜂群"
           }
         }
       }

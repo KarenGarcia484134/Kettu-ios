@@ -17,9 +17,7 @@ struct SessionScreen: View {
   var botHeader: BotChatHeaderContext? = nil
   /// Optional thumb-zone approval dock for waiting `bot_work` requests of this Bot.
   var botApprovalDock: AnyView? = nil
-  /// Optional integration slot for Workstream 3's SwarmLiveDock mounted above the composer while a Swarm is active.
-  var swarmLiveDock: AnyView? = nil
-  /// Optional integration callback for opening Workstream 3's Swarm panel directly.
+  /// Optional integration callback for opening the Swarm panel directly.
   var onOpenSwarmPanel: (() -> Void)? = nil
   /// Optional integration callback for opening Workstream 3's Computer panel directly.
   var onOpenComputerPanel: (() -> Void)? = nil
@@ -265,9 +263,41 @@ struct SessionScreen: View {
     return agentId == "pi" || agentId.hasPrefix("pi-") || agentId.hasPrefix("pi_")
   }
 
+  private var swarm: SwarmSessionModel { SwarmSessionModel.of(model) }
+
+  private var shouldFollowSwarm: Bool {
+    model.thread?.swarm != nil
+      || summary?.swarm != nil
+      || model.session?.origin == .subagent
+      || summary?.origin == .subagent
+      || swarm.hasSwarm
+  }
+
+  private var isSwarmPanelOpen: Bool {
+    tabletWorkbench?.isOpen == true && tabletWorkbench?.selectedPanel == .swarm
+  }
+
+  private var isCompactHeaderWidth: Bool {
+    viewportMeasurement.width == 0 ? !inSplitLayout : viewportMeasurement.width < 640
+  }
+
+  private var showsSwarmHeaderPill: Bool {
+    !model.finding && botHeader == nil && isCompactHeaderWidth && swarm.hasSwarm
+  }
+
   private func openSwarmPanel() {
     if let onOpenSwarmPanel {
       onOpenSwarmPanel()
+    } else {
+      openWorkbench(.swarm)
+    }
+  }
+
+  private func toggleSwarmPanel() {
+    if let onOpenSwarmPanel {
+      onOpenSwarmPanel()
+    } else if let tabletWorkbench, isSwarmPanelOpen {
+      tabletWorkbench.close()
     } else {
       openWorkbench(.swarm)
     }
@@ -308,6 +338,19 @@ struct SessionScreen: View {
     return AnyView(
       AlsoOpenOnCapsule(host: model.host, viewers: viewers) { toggle(.viewers) }
         .transition(.opacity)
+    )
+  }
+
+  private var swarmHeaderPillView: AnyView? {
+    guard showsSwarmHeaderPill else { return nil }
+    return AnyView(
+      SwarmHeaderChip(
+        counts: swarm.activityCounts,
+        isOpen: isSwarmPanelOpen,
+        glass: true,
+        action: toggleSwarmPanel
+      )
+      .transition(.opacity)
     )
   }
 
@@ -365,6 +408,16 @@ struct SessionScreen: View {
             .frame(maxWidth: titleWidth)
         } else {
           titleItem
+        }
+      }
+      if botHeader == nil, !isCompactHeaderWidth, swarm.hasSwarm {
+        ToolbarItem(placement: .topBarTrailing) {
+          SwarmHeaderChip(
+            counts: swarm.activityCounts,
+            isOpen: isSwarmPanelOpen,
+            glass: false,
+            action: toggleSwarmPanel
+          )
         }
       }
       ToolbarItem(placement: .topBarTrailing) {
@@ -487,6 +540,8 @@ struct SessionScreen: View {
         projectPath: projectPath,
         suggestions: suggestions,
         panelSummary: panelSummary,
+        swarm: swarm,
+        shouldFollowSwarm: shouldFollowSwarm,
         planIsNil: plan == nil,
         reduceMotion: reduceMotion,
         drawnLive: $drawnLive,
@@ -556,6 +611,7 @@ struct SessionScreen: View {
           taskCrumbView: hasTaskCrumb ? AnyView(taskCrumb) : nil,
           botWorkPillView: botWorkHeaderPillView,
           alsoOpenPillView: alsoOpenPillView,
+          swarmPillView: swarmHeaderPillView,
           hasWaitingDecision: waitingDecision != nil,
           plan: plan,
           phase: phase,
@@ -594,24 +650,13 @@ struct SessionScreen: View {
     let showsFloatingFind = model.finding
     let showsFloatingTaskCrumb = !model.finding && !showsConnectionCapsule && hasTaskCrumb
     let showsFloatingPlan = !model.finding && plan != nil
-    let swarmForCard: SwarmSnapshot? =
-      if let swarm = thread.swarm,
-        !items.contains(where: {
-          if case .swarmReceipt = $0 { true } else { false }
-        })
-      {
-        swarm
+    let swarmApprovals: [SwarmPendingApproval] =
+      if thread.session.origin != .subagent, swarm.hasSwarm, !isSwarmPanelOpen {
+        swarm.pendingApprovals.filter { $0.sessionId != model.id }
       } else {
-        nil
+        []
       }
-    let swarmAnchorEntryId = swarmForCard != nil ? SwarmReceiptAnchor.find(entries: model.entries) : nil
-    let swarmAnchorItemId: String? =
-      if let swarmAnchorEntryId {
-        items.dropFirst(start).last(where: { $0.entryId == swarmAnchorEntryId })?.id
-      } else {
-        nil
-      }
-    // 为顶部悬浮胶囊（重连、页内查找、工作流面包屑、Bot/多端胶囊、计划条）预留滚动内容起始边距，避免遮挡首条消息或搜索命中项。
+    // 为顶部悬浮胶囊（重连、页内查找、工作流面包屑、Bot/多端/Swarm 胶囊、计划条）预留滚动内容起始边距，避免遮挡首条消息或搜索命中项。
     let topMargin: CGFloat =
       8
       + (showsConnectionCapsule ? 40 : 0)
@@ -619,6 +664,7 @@ struct SessionScreen: View {
       + (showsFloatingTaskCrumb ? 42 : 0)
       + (showsBotWorkPill ? 38 : 0)
       + (showsAlsoOpenPill ? 38 : 0)
+      + (showsSwarmHeaderPill ? 38 : 0)
       + (showsFloatingPlan ? 42 : 0)
     // A List, whose cells size themselves: a LazyVStack in a ScrollView livelocked its layout at
     // full CPU when scrolled, its estimates for rows taller than the screen never settling.
@@ -642,18 +688,13 @@ struct SessionScreen: View {
           StepSentBackNote(step: step).listRowInsets(rowInsets)
         }
         ForEach(Array(items.enumerated().dropFirst(start)), id: \.element.id) { index, item in
-          VStack(alignment: .leading, spacing: 12) {
-            ConversationItemView(
-              item: item, model: model, latest: index == items.count - 1 && thread.session.isActivelyRunning
-            )
-            // Only a row whose item changed is drawn again, not every row each time the screen is.
-            .equatable()
-            .environment(\.threadMarks, marks(item))
-            .opacity(waiting && item.isUser ? 0.5 : 1)
-            if let swarm = swarmForCard, swarmAnchorItemId == item.id {
-              SwarmReceiptCard(swarm: swarm, onOpenSwarm: openSwarmPanel)
-            }
-          }
+          ConversationItemView(
+            item: item, model: model, latest: index == items.count - 1 && thread.session.isActivelyRunning
+          )
+          // Only a row whose item changed is drawn again, not every row each time the screen is.
+          .equatable()
+          .environment(\.threadMarks, marks(item))
+          .opacity(waiting && item.isUser ? 0.5 : 1)
           .modifier(EntranceRise(entered: shown, delay: 0.02 * Double(max(0, index - firstRising))))
           .modifier(ReadingMark(item: item, track: track))
           .listRowInsets(insets(item))
@@ -669,9 +710,6 @@ struct SessionScreen: View {
         }
         .listRowInsets(rowInsets)
         Group {
-          if let swarm = swarmForCard, swarmAnchorItemId == nil {
-            SwarmReceiptCard(swarm: swarm, onOpenSwarm: openSwarmPanel)
-          }
           if thread.session.isActivelyRunning {
             RunStatusLine(session: thread.session, run: model.runActivity, host: model.host)
             if thread.session.computer?.app != nil {
@@ -707,6 +745,16 @@ struct SessionScreen: View {
               .padding(.top, -2)
             }
           }
+          if !swarmApprovals.isEmpty {
+            SwarmThreadApprovalRows(approvals: swarmApprovals) { approval in
+              SwarmUiState.shared.requestApprovalOpen(
+                swarmKey: swarm.swarmKey,
+                sessionId: approval.sessionId,
+                entryId: approval.entryId
+              )
+              openSwarmPanel()
+            }
+          }
         }
         .modifier(EntranceRise(entered: shown, delay: 0.02 * Double(max(0, items.count - firstRising))))
         .listRowInsets(rowInsets)
@@ -740,9 +788,6 @@ struct SessionScreen: View {
     )
     .environment(\.forkFromReply) { replyId in
       forkChoice = ForkChoiceTarget(entryId: replyId)
-    }
-    .environment(\.openSwarmPanel) {
-      openSwarmPanel()
     }
     .modifier(
       SessionListScrollModifier(
@@ -859,16 +904,9 @@ struct SessionScreen: View {
           botApprovalDock
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } else {
-          VStack(spacing: 0) {
-            if let swarmLiveDock, thread.swarm != nil {
-              swarmLiveDock
-            } else {
-              SwarmLiveDock(session: model, onOpen: openSwarmPanel)
-            }
-            ComposerArea(
-              model: model, session: thread.session, botContext: botHeader, keyboard: keyboard,
-              isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720)
-          }
+          ComposerArea(
+            model: model, session: thread.session, botContext: botHeader, keyboard: keyboard,
+            isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720)
         }
       }
       .frame(maxWidth: viewportMeasurement.width > 760 ? 760 : .infinity)
@@ -2479,10 +2517,6 @@ private struct SessionExtendedSheetsModifier: ViewModifier {
           },
           onOpenMemberSession: { memberSessionId in
             app.open(.session(SessionRef(hostId: model.host.id, sessionId: memberSessionId)))
-          },
-          onPrefillCoordinator: { prompt in
-            model.draft = prompt
-            model.focusComposer = true
           }
         )
       }
@@ -2587,6 +2621,8 @@ private struct SessionTasksModifier: ViewModifier {
   let projectPath: String?
   let suggestions: SuggestionCards
   let panelSummary: PanelSummary
+  let swarm: SwarmSessionModel
+  let shouldFollowSwarm: Bool
   let planIsNil: Bool
   let reduceMotion: Bool
   @Binding var drawnLive: String?
@@ -2637,6 +2673,14 @@ private struct SessionTasksModifier: ViewModifier {
       .task(id: drawnLive == model.id ? model.folder : nil) {
         guard drawnLive == model.id, let folder = model.folder, let projectPath else { return }
         await panelSummary.follow(model.host, folder: folder, projectPath: projectPath, sessionId: model.id)
+      }
+      .task(id: shouldFollowSwarm ? "\(model.host.id)/\(model.id)" : nil) {
+        guard shouldFollowSwarm else { return }
+        await swarm.follow()
+      }
+      .task(id: shouldFollowSwarm ? swarm.waitingRequestsKey : nil) {
+        guard shouldFollowSwarm else { return }
+        await swarm.refreshPendingApprovals()
       }
       .task(id: model.thread == nil) {
         guard model.thread != nil, !entered else { return }
@@ -2718,6 +2762,7 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
   let taskCrumbView: AnyView?
   let botWorkPillView: AnyView?
   let alsoOpenPillView: AnyView?
+  let swarmPillView: AnyView?
   let hasWaitingDecision: Bool
   let plan: PlanEntry?
   let phase: PlanPhase
@@ -2829,7 +2874,7 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
   private var topFloatingStack: some View {
     let hasTopCapsule =
       showsConnectionCapsule || model.finding || showsFloatingTaskCrumb || botWorkPillView != nil
-      || alsoOpenPillView != nil || showsFloatingPlan
+      || alsoOpenPillView != nil || swarmPillView != nil || showsFloatingPlan
     return VStack(spacing: 6) {
       if !model.host.state.isConnected,
         model.host.signal == .failed || (isStep && model.host.signal != .offline)
@@ -2851,6 +2896,9 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
         if let alsoOpenPillView {
           alsoOpenPillView
         }
+        if let swarmPillView {
+          swarmPillView
+        }
         if let plan {
           PlanStrip(plan: plan, phase: phase, popoverWidth: planPopoverWidth, open: $planOpen)
             .transition(.opacity)
@@ -2869,6 +2917,7 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
     .animation(.easeOut(duration: 0.2), value: hasTaskCrumb)
     .animation(.easeOut(duration: 0.2), value: botWorkPillView != nil)
     .animation(.easeOut(duration: 0.2), value: alsoOpenPillView != nil)
+    .animation(.easeOut(duration: 0.2), value: swarmPillView != nil)
     .animation(.easeOut(duration: 0.2), value: offline)
     .animation(.easeOut(duration: 0.2), value: model.host.signal)
     .animation(.easeOut(duration: 0.2), value: backOnline)

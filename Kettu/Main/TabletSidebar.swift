@@ -400,6 +400,29 @@ struct TabletSidebar: View {
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
+          if let summary = node.session {
+            let swarmMembers = node.host.swarmSidebarMembers(for: summary)
+            if !swarmMembers.isEmpty {
+              ForEach(swarmMembers) { member in
+                let memberSelected: Bool =
+                  if let sid = member.sessionId, let sel = app.selection {
+                    sel.hostId == node.host.id && sel.sessionId == sid
+                  } else {
+                    false
+                  }
+                SwarmSessionMemberRow(
+                  member: member,
+                  selected: memberSelected,
+                  offline: node.host.isOffline
+                ) {
+                  app.openSwarmSidebarMember(host: node.host, coordinator: summary, member: member)
+                }
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+              }
+            }
+          }
         }
         HomeTreeProjectFooter(item: item, totalCount: item.nodes.count) {
           openProjectInDetail(item)

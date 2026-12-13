@@ -102,6 +102,7 @@ struct ImportSessionsSheet: View {
         }
       }
       .safeAreaInset(edge: .bottom) { foot }
+      .ignoresSafeArea(.keyboard, edges: .bottom)
     }
     .presentationDetents([.large])
     .interactiveDismissDisabled(running)

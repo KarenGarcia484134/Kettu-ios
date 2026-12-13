@@ -60,14 +60,6 @@ extension HostClient {
     return badges
   }
 
-  /// Sends a direct message directly to an unremoved Swarm Worker session without posting to the shared board.
-  public func sendSwarmDirectMessage(to memberSessionId: String, text: String) async throws {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return }
-    let content: JSONValue = .array([.object(["type": .string("text"), "text": .string(trimmed)])])
-    try await send("sessions.send", ["sessionId": .string(memberSessionId), "content": content])
-  }
-
   private func decodeSwarmSnapshot(from json: JSONValue?) -> SwarmSnapshot? {
     guard let json, json != .null else { return nil }
     return try? json.decode(as: SwarmSnapshot.self)

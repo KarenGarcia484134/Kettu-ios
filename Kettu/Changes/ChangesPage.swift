@@ -65,6 +65,7 @@ struct ChangesPage: View {
           .padding(.bottom, 4)
       }
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .sheet(item: $committing) { CommitSheet(model: model, andPush: $0.andPush) }
     .sheet(isPresented: $creatingPullRequest) { CreatePullRequestSheet(model: model) }
     .sheet(isPresented: $switchingBranch) {

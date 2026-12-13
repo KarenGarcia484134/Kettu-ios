@@ -265,25 +265,21 @@ struct SessionPanelPage: View {
   let target: WorkbenchPanel
   let session: SessionModel
   var onOpenMemberSession: ((String) -> Void)?
-  var onPrefillCoordinator: ((String) -> Void)?
 
   init(panel: SessionPanel, session: SessionModel) {
     self.target = panel.workbenchPanel
     self.session = session
     self.onOpenMemberSession = nil
-    self.onPrefillCoordinator = nil
   }
 
   init(
     workbench: WorkbenchPanel,
     session: SessionModel,
-    onOpenMemberSession: ((String) -> Void)? = nil,
-    onPrefillCoordinator: ((String) -> Void)? = nil
+    onOpenMemberSession: ((String) -> Void)? = nil
   ) {
     self.target = workbench
     self.session = session
     self.onOpenMemberSession = onOpenMemberSession
-    self.onPrefillCoordinator = onPrefillCoordinator
   }
 
   var body: some View {
@@ -314,8 +310,7 @@ struct SessionPanelPage: View {
       case .swarm:
         SwarmPanelView(
           session: session,
-          onOpenMemberSession: onOpenMemberSession,
-          onPrefillCoordinator: onPrefillCoordinator
+          onOpenMemberSession: onOpenMemberSession
         )
       case .pluginPanel(let raw):
         if let parsed = PluginPanelID(rawValue: raw) {
@@ -349,7 +344,6 @@ struct SessionWorkbenchSheet: View {
   var onInfo: (() -> Void)?
   var onOpenMarketplace: (() -> Void)?
   var onOpenMemberSession: ((String) -> Void)?
-  var onPrefillCoordinator: ((String) -> Void)?
 
   @State private var pushedPanel: WorkbenchPanel?
   @Environment(\.dismiss) private var dismiss
@@ -427,8 +421,7 @@ struct SessionWorkbenchSheet: View {
         SessionPanelPage(
           workbench: panel,
           session: session,
-          onOpenMemberSession: onOpenMemberSession,
-          onPrefillCoordinator: onPrefillCoordinator
+          onOpenMemberSession: onOpenMemberSession
         )
       }
     }
@@ -517,6 +510,9 @@ struct SessionWorkbenchView: View {
       async let followSwarm: Void = swarm.follow()
       _ = await (loadTerminals, loadDevices, loadTabs, followPlugins, followSwarm)
     }
+    .task(id: swarm.waitingRequestsKey) {
+      await swarm.refreshPendingApprovals()
+    }
   }
 
   private func loadTerminalsIfNeeded() async {
@@ -542,8 +538,8 @@ struct SessionWorkbenchView: View {
       }
       requestsTile
       artifactsTile
-      if let badge = swarm.badge {
-        swarmTile(badge)
+      if swarm.hasSwarm {
+        swarmTile(swarm.activityCounts)
       }
       ForEach(pluginEntries) { entry in
         pluginTile(entry)
@@ -552,10 +548,10 @@ struct SessionWorkbenchView: View {
     }
   }
 
-  private func swarmTile(_ badge: SwarmBadgeSummary) -> some View {
+  private func swarmTile(_ counts: SwarmActivityCounts) -> some View {
     WorkbenchTileButton(
       title: Text("Swarm"),
-      highlightBorder: true,
+      highlightBorder: counts.needsYouCount > 0 || counts.workingCount > 0,
       iconView: {
         RoundedRectangle(cornerRadius: 10, style: .continuous)
           .fill(Palette.primaryBg)
@@ -565,9 +561,28 @@ struct SessionWorkbenchView: View {
           }
       },
       subtitle: {
-        Text("\(badge.activeCount)/\(max(badge.totalCount, 1)) active")
-          .foregroundStyle(badge.activeCount > 0 ? Palette.primaryInk : Palette.ink3)
-          .monospacedDigit()
+        Group {
+          if counts.workingCount > 0 && counts.needsYouCount > 0 {
+            HStack(spacing: 3) {
+              Text("\(counts.workingCount) working")
+                .foregroundStyle(Palette.ink2)
+              Text(verbatim: "·")
+                .foregroundStyle(Palette.disabled)
+              Text(verbatim: SwarmHeaderChip.needsYouLabel(counts.needsYouCount))
+                .foregroundStyle(Palette.att)
+            }
+          } else if counts.workingCount > 0 {
+            Text("\(counts.workingCount) working")
+              .foregroundStyle(Palette.primaryInk)
+          } else if counts.needsYouCount > 0 {
+            Text(verbatim: SwarmHeaderChip.needsYouLabel(counts.needsYouCount))
+              .foregroundStyle(Palette.att)
+          } else {
+            Text("Done")
+              .foregroundStyle(Palette.ink3)
+          }
+        }
+        .monospacedDigit()
       },
       action: { onSelectPanel(.swarm) }
     )

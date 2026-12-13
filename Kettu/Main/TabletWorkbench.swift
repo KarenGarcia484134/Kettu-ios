@@ -253,10 +253,6 @@ struct TabletWorkbenchColumn: View {
               session: session,
               onOpenMemberSession: { memberSessionId in
                 app.open(.session(SessionRef(hostId: host.id, sessionId: memberSessionId)))
-              },
-              onPrefillCoordinator: { prompt in
-                session.draft = prompt
-                session.focusComposer = true
               }
             )
             .navigationBarBackButtonHidden(true)

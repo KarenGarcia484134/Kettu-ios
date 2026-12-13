@@ -111,7 +111,6 @@ struct ProjectPage: View {
     }
     .environment(\.defaultMinListRowHeight, 0)
     .plainList()
-    .contentMargins(.bottom, 24, for: .scrollContent)
     .overlay {
       if shown.isEmpty {
         if !trimmed.isEmpty {
@@ -121,6 +120,7 @@ struct ProjectPage: View {
         }
       }
     }
+    .kettuAnchoredBottomBar(extraBottomMargin: 24, ignoresKeyboardOnContent: false) { newSessionBar }
     .searchable(
       text: $query, placement: .navigationBarDrawer(displayMode: .always),
       prompt: Text("Search ^[\(nodes.count) session](inflect: true)")
@@ -134,7 +134,6 @@ struct ProjectPage: View {
         .accessibilityHidden(true)
     }
     .toolbar { toolbar(sessionCount: nodes.count) }
-    .kettuSafeAreaBar(edge: .bottom) { newSessionBar }
     .navigationDestination(item: $pushed) { page in destination(page) }
     .sheet(isPresented: $importing) {
       if let project { ImportSessionsSheet(host: host, project: project) }
@@ -230,6 +229,19 @@ struct ProjectPage: View {
         app.folds.set(node, open: !open)
       }
       .equatable()
+      let swarmMembers = host.swarmSidebarMembers(for: summary)
+      if !swarmMembers.isEmpty {
+        ForEach(swarmMembers) { member in
+          SwarmSessionMemberRow(
+            member: member,
+            leadingIndent: 52,
+            trailingPadding: 20,
+            offline: host.isOffline
+          ) {
+            app.openSwarmSidebarMember(host: host, coordinator: summary, member: member)
+          }
+        }
+      }
     case .task(let task):
       TaskNodeRow(node: node, task: task, group: group, open: open, view: views.view(host, task.id), inProject: true) {
         app.folds.set(node, open: !open)

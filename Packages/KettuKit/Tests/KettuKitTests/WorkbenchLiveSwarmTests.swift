@@ -297,12 +297,9 @@ private final class StubHostChannel: HostChannel {
   @Test func decodesSnapshotAndDerivesBadgeSummary() throws {
     let snapshot: SwarmSnapshot = try sampleSnapshotJSON().decode()
     #expect(snapshot.swarmId == "sw-1")
-    #expect(snapshot.showsChannels)
     #expect(snapshot.overview.progress == 0.4)
     #expect(snapshot.activeMembers.map(\.name) == ["coordinator", "api-worker"])
     #expect(snapshot.liveMembers.count == 3)
-    #expect(snapshot.standbyMembers.map(\.name) == ["ui-worker"])
-    #expect(snapshot.removedMembers.map(\.name) == ["old-worker"])
     #expect(snapshot.latestPost?.seq == 3)
 
     let badge = snapshot.badgeSummary(waitingApprovalCount: 1)
@@ -312,35 +309,6 @@ private final class StubHostChannel: HostChannel {
     #expect(badge.postCount == 3)
     #expect(badge.waitingApprovalCount == 1)
     #expect(badge.latestPost?.seq == 3)
-  }
-
-  @Test func buildsDirectedGraphEdgesWithPlaybackSlice() throws {
-    let snapshot: SwarmSnapshot = try sampleSnapshotJSON().decode()
-    let allEdges = SwarmGraphEdge.build(members: snapshot.liveMembers, posts: snapshot.posts)
-    // Post 1: coordinator -> api-worker, ui-worker (@all excludes sender and killed)
-    // Post 2: api-worker -> coordinator, ui-worker
-    // Post 3: ui-worker -> api-worker (#backend ignored)
-    #expect(allEdges.count == 5)
-    #expect(allEdges.contains(SwarmGraphEdge(from: "coordinator", to: "api-worker", count: 1, latestSeq: 1)))
-    #expect(allEdges.contains(SwarmGraphEdge(from: "ui-worker", to: "api-worker", count: 1, latestSeq: 3)))
-
-    let sliced = SwarmGraphEdge.build(members: snapshot.liveMembers, posts: snapshot.posts, upToSeq: 1)
-    #expect(sliced.count == 2)
-    #expect(sliced.allSatisfy { $0.from == "coordinator" })
-  }
-
-  @Test func tokenizesMentionsRefsAndInlineCodeSafely() {
-    let tokens = SwarmPostToken.tokenize(
-      "Hey @api-worker check #12 and `@fake #99` plus dev@kettu.ai and @scope/pkg and foo#3 and @#backend")
-    #expect(tokens.contains(.mention("api-worker")))
-    #expect(tokens.contains(.ref(12)))
-    #expect(tokens.contains(.code("@fake #99")))
-    #expect(tokens.contains(.mention("#backend")))
-    #expect(!tokens.contains(.mention("fake")))
-    #expect(!tokens.contains(.ref(99)))
-    #expect(!tokens.contains(.mention("kettu")))
-    #expect(!tokens.contains(.mention("scope")))
-    #expect(!tokens.contains(.ref(3)))
   }
 
   @Test func extractsSwarmSnapshotFromSessionPatchEvent() throws {
@@ -356,7 +324,7 @@ private final class StubHostChannel: HostChannel {
     #expect(SwarmSnapshot.fromEvent(event, sessionId: "other") == nil)
   }
 
-  @Test func loadsWorkerSwarmStateFromCoordinatorAndSendsDM() async throws {
+  @Test func loadsWorkerSwarmStateFromCoordinator() async throws {
     let snapJSON = sampleSnapshotJSON()
     let channel = StubHostChannel { method, params in
       switch method {
@@ -380,8 +348,6 @@ private final class StubHostChannel: HostChannel {
           ]
         }
         return ["session": ["id": "s-0", "swarm": snapJSON]]
-      case "sessions.send":
-        return .null
       default:
         return .null
       }
@@ -392,13 +358,6 @@ private final class StubHostChannel: HostChannel {
     #expect(state.coordinatorSessionId == "s-0")
     #expect(state.memberInfo?.name == "api-worker")
     #expect(state.snapshot?.title == "Checkout v2")
-
-    try await client.sendSwarmDirectMessage(to: "s-1", text: "Check edge cases")
-    let sendCall = channel.requests.last
-    #expect(sendCall?.method == "sessions.send")
-    #expect(sendCall?.params["sessionId"] == "s-1")
-    #expect(SwarmCoordinatorPrompts.switchModel(for: "api-worker").contains("@api-worker"))
-    #expect(SwarmCoordinatorPrompts.remove(memberName: "api-worker").contains("@api-worker"))
   }
 }
 

@@ -132,6 +132,7 @@ struct DeskFormStyle: FormStyle {
 
 private struct DeskFormList<Content: View>: View {
   let content: Content
+  @Environment(\.kettuAnchoredBottomBarHeight) private var anchoredBottomBarHeight
 
   var body: some View {
     List {
@@ -151,7 +152,7 @@ private struct DeskFormList<Content: View>: View {
     }
     .listStyle(.plain)
     .environment(\.defaultMinListRowHeight, 1)
-    .contentMargins(.bottom, 28, for: .scrollContent)
+    .contentMargins(.bottom, 28 + anchoredBottomBarHeight, for: .scrollContent)
   }
 }
 

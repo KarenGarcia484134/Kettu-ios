@@ -42,7 +42,7 @@ struct McpToolReviewSheet: View {
       .padding(.bottom, 16)
     }
     .scrollBounceBehavior(.basedOnSize)
-    .kettuSafeAreaBar(edge: .bottom) { footer }
+    .kettuAnchoredBottomBar { footer }
     .presentationDetents([.large])
     .kettuSheet(desk: true)
     .task(id: serverId) { await read() }
@@ -145,7 +145,7 @@ struct McpToolReviewSheet: View {
     .padding(.top, 12)
     .padding(.bottom, 8)
     .background {
-      Rectangle().fill(.bar).ignoresSafeArea(edges: .bottom)
+      Rectangle().fill(.bar).ignoresSafeArea(.container, edges: .bottom)
         .overlay(alignment: .top) { Rectangle().fill(Palette.line).frame(height: 0.5) }
     }
   }

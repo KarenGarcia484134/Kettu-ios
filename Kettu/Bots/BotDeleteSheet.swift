@@ -108,14 +108,7 @@ struct BotDeleteSheet: View {
         }
       }
       .deskForm()
-      .navigationTitle("Delete Bot")
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button("Cancel") { dismiss() }
-        }
-      }
-      .kettuSafeAreaBar(edge: .bottom) {
+      .kettuAnchoredBottomBar {
         HStack(spacing: 10) {
           Button("Cancel") {
             dismiss()
@@ -151,6 +144,13 @@ struct BotDeleteSheet: View {
         .kettuGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous), fallback: .tray)
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
+      }
+      .navigationTitle("Delete Bot")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") { dismiss() }
+        }
       }
       .sheet(item: $shareItem) { item in
         ActivityShareSheet(url: item.url)

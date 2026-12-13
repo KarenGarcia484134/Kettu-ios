@@ -458,17 +458,6 @@ struct RouteView: View {
           session: host.session(ref.sessionId),
           onOpenMemberSession: { memberSessionId in
             app.open(.session(SessionRef(hostId: host.id, sessionId: memberSessionId)))
-          },
-          onPrefillCoordinator: { prompt in
-            let session = host.session(ref.sessionId)
-            session.draft = prompt
-            session.focusComposer = true
-            let key = app.regular ? AppSection.sessions : app.section
-            var path = app.paths[key] ?? []
-            if path.last == route {
-              path.removeLast()
-              app.paths[key] = path
-            }
           }
         )
       }

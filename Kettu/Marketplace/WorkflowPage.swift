@@ -88,6 +88,7 @@ struct WorkflowPage: View {
         startTaskBar(entry)
       }
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .task { await library.follow() }
     .task {
       async let settings = try? host.client.marketplace()

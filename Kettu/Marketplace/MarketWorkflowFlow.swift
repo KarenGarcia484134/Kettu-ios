@@ -419,6 +419,7 @@ struct MarketWorkflowSteps<Bar: View>: View {
     )
     .contentMargins(.top, -13, for: .scrollContent)
     .safeAreaInset(edge: .bottom, spacing: 0) { bar }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
   }
 
   private func legend(_ shape: WorkflowShape) -> [MarketFlowLegend.Item] {

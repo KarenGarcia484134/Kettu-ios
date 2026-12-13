@@ -383,6 +383,13 @@ final class AppModel {
         phase = .main
         return
       }
+      if SwarmGallery.isOn {
+        allHosts = SwarmGallery.hosts()
+        allHosts.forEach { $0.app = self }
+        phase = .main
+        SwarmGallery.stage(self)
+        return
+      }
       if ComputersGallery.isOn || HomeGallery.isOn || UsageGallery.isOn || FlowGallery.isOn || ArtifactsGallery.isOn
         || RoutinesGallery.isOn || PanelGallery.isOn || YouGallery.isOn
       {

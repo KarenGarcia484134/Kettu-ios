@@ -205,6 +205,7 @@ struct FleetUpdateSheet: View {
         .safeAreaInset(edge: .bottom) {
           bottomActionBar(summary: summary)
         }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
       }
     }
     .task {

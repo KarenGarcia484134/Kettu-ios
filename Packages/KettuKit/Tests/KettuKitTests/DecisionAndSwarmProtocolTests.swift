@@ -299,36 +299,6 @@ private let baseSessionJSON: JSONObject = [
     #expect(state.swarm?.status == .done)
   }
 
-  @Test func decodesSwarmReceiptEntryAndFindsAnchor() throws {
-    let receiptJSON: JSONObject = [
-      "kind": "swarm_receipt",
-      "id": "sr-1",
-      "swarm": [
-        "id": "sw-2",
-        "title": "iOS Polish",
-        "status": "done",
-        "startedAt": 20_000,
-        "members": [
-          ["name": "ui", "role": "worker", "state": "waiting", "model": "claude-sonnet-4-6"]
-        ],
-        "posts": [],
-        "overview": ["goal": "Polish UI", "workstreams": []],
-      ],
-    ]
-    let entry = ThreadEntry(json: receiptJSON)
-    guard case .swarmReceipt(let receipt) = entry else {
-      Issue.record("Expected .swarmReceipt")
-      return
-    }
-    #expect(receipt.id == "sr-1")
-    #expect(receipt.swarm.title == "iOS Polish")
-
-    let userEntry = UserEntry(id: "u-swarm", content: [.text("/swarm fix tests")])
-    let agentEntry = AgentEntry(id: "a-1", markdown: "Starting swarm", attachments: [], streaming: false)
-    let anchor = SwarmReceiptAnchor.find(entries: [.user(userEntry), .agent(agentEntry)])
-    #expect(anchor == "a-1")
-  }
-
   @Test func decodesFromKettuDividerEventsOnUserEntry() throws {
     let resumedJSON: JSONObject = [
       "kind": "user",

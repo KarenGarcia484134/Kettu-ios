@@ -13,6 +13,7 @@ struct HomeTreeProjectSection: View {
   var selectedSession: SessionRef? = nil
   var onOpenProject: (() -> Void)? = nil
   let onToggle: () -> Void
+  @Environment(AppModel.self) private var app
 
   var body: some View {
     HomeTreeProjectRow(
@@ -38,6 +39,25 @@ struct HomeTreeProjectSection: View {
           selected: isSelected
         )
         .plainRow()
+        if let summary = node.session {
+          let swarmMembers = item.host.swarmSidebarMembers(for: summary)
+          if !swarmMembers.isEmpty {
+            ForEach(swarmMembers) { member in
+              let memberSelected: Bool = {
+                guard let selectedSession, let sid = member.sessionId else { return false }
+                return selectedSession.hostId == item.host.id && selectedSession.sessionId == sid
+              }()
+              SwarmSessionMemberRow(
+                member: member,
+                selected: memberSelected,
+                offline: item.host.isOffline
+              ) {
+                app.openSwarmSidebarMember(host: item.host, coordinator: summary, member: member)
+              }
+              .plainRow()
+            }
+          }
+        }
       }
       HomeTreeProjectFooter(item: item, totalCount: item.nodes.count, onOpenProject: onOpenProject)
         .plainRow()

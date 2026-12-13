@@ -136,6 +136,7 @@ struct UpdatesPage: View {
         .disabled(actionBusy || !host.state.isConnected)
       }
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .navigationDestination(item: $log) { agentId in
       HarnessLogPage(host: host, harnessId: agentId)
     }

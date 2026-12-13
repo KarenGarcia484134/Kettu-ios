@@ -78,6 +78,8 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var lastTurn: LastTurn?
   /// Main thread's prompt cache snapshot as its last turn or request left it; nil on older hosts.
   public var cache: PromptCache? = nil
+  /// Lightweight Swarm summary for Coordinator sessions; nil on non-Swarm sessions and older hosts.
+  public var swarm: SwarmBadgeSummary? = nil
 
   /// The folder it works in: its worktree's when it has one, else its project's, which it stays
   /// grouped and named by.

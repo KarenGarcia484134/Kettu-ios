@@ -28,7 +28,6 @@ struct BotPage: View {
   @State private var renameDraft = ""
   @State private var deleteTarget: BotChat?
   @State private var actionFailure: String?
-  @State private var bottomBarHeight: CGFloat = 56
 
   private var bot: BotView? { host.bot(botId) }
   private var online: Bool { host.state.isConnected }
@@ -260,21 +259,7 @@ struct BotPage: View {
     }
     .environment(\.defaultMinListRowHeight, 0)
     .plainList()
-    .contentMargins(.bottom, bottomBarHeight + 24, for: .scrollContent)
-    .overlay(alignment: .bottom) {
-      // Anchor the bottom bar via overlay and ignore keyboard safe-area insets on this
-      // input-free page so returning from a chat or closing an alert never leaves it floating.
-      bottomBar(bot)
-        .onGeometryChange(for: CGFloat.self) { proxy in
-          proxy.size.height
-        } action: { height in
-          let measured = ceil(height)
-          if measured > 0, abs(bottomBarHeight - measured) > 0.5 {
-            bottomBarHeight = measured
-          }
-        }
-    }
-    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .kettuAnchoredBottomBar(extraBottomMargin: 24) { bottomBar(bot) }
     .navigationBarTitleDisplayMode(.inline)
     .toolbar { toolbar(bot) }
     .navigationDestination(isPresented: $showArchived) {

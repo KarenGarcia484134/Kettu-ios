@@ -453,8 +453,13 @@ struct SessionNodeRow: View, Equatable {
     NotificationsModel.shared.states[host.id]?.choices.muted.contains(summary.id) == true
   }
 
+  private var nonSwarmSubagents: [SessionSummary] {
+    host.nonSwarmSubagents(of: summary, from: node.subagents)
+  }
+
   private var titleBadge: AnyView? {
-    guard isWorktree || summary.isBotWork || !node.subagents.isEmpty else { return nil }
+    let visibleSubagents = nonSwarmSubagents
+    guard isWorktree || summary.isBotWork || !visibleSubagents.isEmpty else { return nil }
     let resolvedBot = summary.bot.flatMap { app.resolveBot(for: $0, fallbackHost: host) }
     return AnyView(
       HStack(spacing: 5) {
@@ -479,8 +484,8 @@ struct SessionNodeRow: View, Equatable {
               .accessibilityLabel("Bot")
           }
         }
-        if !node.subagents.isEmpty {
-          SubagentBadge(host: host, subagents: node.subagents)
+        if !visibleSubagents.isEmpty {
+          SubagentBadge(host: host, subagents: visibleSubagents)
         }
       }
     )

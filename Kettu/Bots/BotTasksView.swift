@@ -189,7 +189,7 @@ struct BotTasksView: View {
       }
     }
     .deskForm()
-    .kettuSafeAreaBar(edge: .bottom) {
+    .kettuAnchoredBottomBar {
       if !current.notDone.isEmpty {
         notDoneBottomDock(current.notDone)
       }
@@ -1014,11 +1014,11 @@ struct BotTaskDetailView: View {
           }
         }
         .deskForm()
-        .kettuNavigationTitle(Text("Task details"), subtitle: bot.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .kettuSafeAreaBar(edge: .bottom) {
+        .kettuAnchoredBottomBar {
           bottomActionBar(req)
         }
+        .kettuNavigationTitle(Text("Task details"), subtitle: bot.name)
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $moveOpen) {
           BotMoveRequestSheet(host: host, bot: bot, request: req) { _ in moveOpen = false }
         }

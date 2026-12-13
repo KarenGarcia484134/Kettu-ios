@@ -424,21 +424,7 @@ struct BotSpaceFilePreview: View {
       }
     }
     .background(Palette.app)
-    .kettuNavigationTitle(Text(verbatim: entry.name), subtitle: BotV2Labels.byteSizeText(entry.size))
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar {
-      if fileContent != nil, !(fileContent?.binary ?? true), isMarkdown {
-        ToolbarItem(placement: .topBarTrailing) {
-          Button {
-            showSource.toggle()
-          } label: {
-            Image(icon: showSource ? .eye : .code)
-          }
-          .accessibilityLabel(showSource ? "Preview" : "Source")
-        }
-      }
-    }
-    .kettuSafeAreaBar(edge: .bottom) {
+    .kettuAnchoredBottomBar {
       if let text = fileContent?.content, !(fileContent?.binary ?? true) {
         HStack(spacing: 10) {
           Button {
@@ -466,6 +452,20 @@ struct BotSpaceFilePreview: View {
         .kettuGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous), fallback: .tray)
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
+      }
+    }
+    .kettuNavigationTitle(Text(verbatim: entry.name), subtitle: BotV2Labels.byteSizeText(entry.size))
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if fileContent != nil, !(fileContent?.binary ?? true), isMarkdown {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button {
+            showSource.toggle()
+          } label: {
+            Image(icon: showSource ? .eye : .code)
+          }
+          .accessibilityLabel(showSource ? "Preview" : "Source")
+        }
       }
     }
     .task {

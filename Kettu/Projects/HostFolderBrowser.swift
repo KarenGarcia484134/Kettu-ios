@@ -287,6 +287,7 @@ private struct HostFolderPage: View {
     }
     .background(Palette.app.ignoresSafeArea())
     .safeAreaInset(edge: .bottom, spacing: 0) { foot }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .kettuNavigationTitle(Text(verbatim: title), subtitle: atDrives ? host.displayName : shortPath(shown))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {

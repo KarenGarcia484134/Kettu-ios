@@ -50,7 +50,6 @@ enum ConversationItem: Identifiable, Equatable {
   case sshAlert(SshAlertEntry)
   case genui(GenUiEntry)
   case decision(DecisionEntry)
-  case swarmReceipt(SwarmReceiptEntry)
   case remoteDelegation(RemoteDelegationEntry)
   case fileAccess(FileAccessEntry)
   case takeover(TakeoverEntry)
@@ -120,7 +119,6 @@ enum ConversationItem: Identifiable, Equatable {
     case .sshAlert(let e): e.id
     case .genui(let e): e.id
     case .decision(let e): e.id
-    case .swarmReceipt(let e): e.id
     case .remoteDelegation(let e): e.id
     case .fileAccess(let e): e.id
     case .takeover(let e): e.id
@@ -240,7 +238,6 @@ enum ConversationItem: Identifiable, Equatable {
       case .sshAlert(let e): items.append(.sshAlert(e))
       case .genui(let e): items.append(.genui(e))
       case .decision(let e): items.append(.decision(e))
-      case .swarmReceipt(let e): items.append(.swarmReceipt(e))
       case .remoteDelegation(let e): items.append(.remoteDelegation(e))
       case .fileAccess(let e):
         if e.source == .fallback && !e.isActiveFallback {
