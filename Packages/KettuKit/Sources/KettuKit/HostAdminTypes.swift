@@ -1945,6 +1945,7 @@ public enum HostAdminEvent: Hashable, Sendable {
   case forwardsChanged(UserForwardsStatus)
   case inboxChanged(HostInboxStatus)
   case syncChanged(HostConfigSyncState)
+  case themesChanged(HostThemes)
   /// A device of the account asks to join the host, or its request ended.
   case discovery(DiscoveryRequest)
   /// A device joined the host, by any path; not to the device that joined.
@@ -1982,6 +1983,9 @@ public enum HostAdminEvent: Hashable, Sendable {
     case "sync.changed":
       guard let state = try? (json["state"] ?? .null).decode(as: HostConfigSyncState.self) else { return nil }
       self = .syncChanged(state)
+    case "themes.changed":
+      guard let themes = try? (json["themes"] ?? .null).decode(as: HostThemes.self) else { return nil }
+      self = .themesChanged(themes)
     case "remote.discovery":
       guard let request = DiscoveryRequest(json: json["event"] ?? .null) else { return nil }
       self = .discovery(request)

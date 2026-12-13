@@ -88,6 +88,7 @@ struct AccountView: View {
       }
     }
     .formPage(Text("Account"))
+    .kettuProtectedSurface()
     .task {
       await app.account.refresh()
       await load()

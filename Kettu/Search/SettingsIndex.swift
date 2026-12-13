@@ -49,7 +49,7 @@ struct SettingsEntry: Identifiable {
         target: .route(.you(.input))),
       .init(
         id: "appearance", title: String(localized: "Appearance"),
-        detail: String(localized: "Color mode and text size"), icon: .appearance,
+        detail: String(localized: "Theme, color mode and text size"), icon: .appearance,
         target: .route(.you(.appearance))),
       .init(
         id: "app-icon", title: String(localized: "App icon"),

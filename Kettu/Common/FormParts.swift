@@ -92,7 +92,10 @@ extension View {
   func deskForm(_ density: FormDensity = .regular, wideIcons: Bool = false) -> some View {
     formStyle(DeskFormStyle())
       .scrollContentBackground(.hidden)
-      .background(Palette.desk.ignoresSafeArea())
+      .background {
+        Palette.desk.ignoresSafeArea()
+        ThemeBackgroundLayer(region: .window).ignoresSafeArea()
+      }
       .labelStyle(FormRowLabelStyle())
       .labeledContentStyle(FormValueStyle())
       .environment(\.formDensity, density)
@@ -221,15 +224,17 @@ extension FormCard {
   }
 }
 
-/// One row's share of a card (`.group`): radius 18 at the card's ends, the hairline ring with its
-/// soft shadow, and no edge where it meets the next row.
+/// One row's share of a card (`.group`): radius from the active theme (built-in 18) at the
+/// card's ends, the hairline ring with its soft shadow, and no edge where it meets the next row.
 private struct FormCardSlice: View {
   let first: Bool
   let last: Bool
   var fill: Color?
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.kettuProtectedSurface) private var protectedSurface
 
   var body: some View {
-    let radius: CGFloat = 18
+    let radius = Palette.radii(dark: colorScheme == .dark, protected: protectedSurface).card
     let shape = UnevenRoundedRectangle(
       topLeadingRadius: first ? radius : 0, bottomLeadingRadius: last ? radius : 0,
       bottomTrailingRadius: last ? radius : 0, topTrailingRadius: first ? radius : 0, style: .continuous)

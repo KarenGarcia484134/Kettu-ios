@@ -340,7 +340,8 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     view.inputAssistantItem.leadingBarButtonGroups = []
     view.inputAssistantItem.trailingBarButtonGroups = []
     TerminalPalette.apply(to: view)
-    view.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: TerminalView, _: UITraitCollection) in
+    view.registerForTraitChanges([UITraitUserInterfaceStyle.self, KettuThemeGenerationTrait.self]) {
+      (view: TerminalView, _: UITraitCollection) in
       TerminalPalette.apply(to: view)
     }
     observers.append(

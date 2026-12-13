@@ -14,11 +14,14 @@ struct InstalledList: View {
   private var needle: String { model.query.trimmingCharacters(in: .whitespaces).lowercased() }
 
   private var isCompletelyEmpty: Bool {
-    model.kept != nil
+    model.installedFilter != .themes
+      && model.kept != nil
       && model.kettuPlugins.installed.isEmpty
       && (model.kept?.skills.isEmpty ?? true)
       && (model.kept?.mcp.isEmpty ?? true)
       && library.entries.isEmpty
+      && ThemeStore.shared.installed.isEmpty
+      && ThemeStore.shared.brokenActiveTheme == nil
   }
 
   var body: some View {
@@ -26,7 +29,7 @@ struct InstalledList: View {
       InstalledEmptyState(model: model, sheet: $sheet)
       BuiltIntoKettuEntrySection(model: model)
     } else {
-      if needle.isEmpty {
+      if needle.isEmpty && model.installedFilter != .themes {
         InstalledNeedsAttentionSection(model: model, sheet: $sheet)
         InstalledSummaryCardSection(model: model, sheet: $sheet)
       }
@@ -45,6 +48,8 @@ struct InstalledList: View {
         mcpSection(showEmptyNote: true)
       case .workflows:
         workflowsSection(showEmptyNote: true)
+      case .themes:
+        InstalledThemesSection(model: model, needle: needle)
       }
     }
   }
@@ -54,13 +59,15 @@ struct InstalledList: View {
     let hasSkills = !filteredSkills.isEmpty
     let hasServers = !filteredServers.isEmpty
     let hasWorkflows = !filteredWorkflows.isEmpty
+    let hasThemes = !ThemeStore.shared.installed.isEmpty
 
     if hasPlugins { pluginsSection(showEmptyNote: false) }
     if hasSkills { skillsSection(showEmptyNote: false) }
     if hasServers { mcpSection(showEmptyNote: false) }
     if hasWorkflows { workflowsSection(showEmptyNote: false) }
+    if hasThemes { InstalledThemesSection(model: model, needle: needle, compactOverview: true) }
 
-    if !hasPlugins && !hasSkills && !hasServers && !hasWorkflows && !needle.isEmpty {
+    if !hasPlugins && !hasSkills && !hasServers && !hasWorkflows && !hasThemes && !needle.isEmpty {
       Section {
         MarketNote(text: Text("Nothing installed matches “\(model.query)”."))
       }

@@ -58,7 +58,7 @@ enum MarketSpace: Hashable, CaseIterable {
 
 /// Type filter pills on Discover.
 enum DiscoverFilter: Hashable, CaseIterable {
-  case all, plugins, skills, mcp, workflows
+  case all, plugins, skills, mcp, workflows, themes
 
   var name: String {
     switch self {
@@ -67,6 +67,7 @@ enum DiscoverFilter: Hashable, CaseIterable {
     case .skills: String(localized: "Skills")
     case .mcp: String(localized: "MCP servers")
     case .workflows: String(localized: "Workflows")
+    case .themes: String(localized: "Themes")
     }
   }
 
@@ -77,6 +78,7 @@ enum DiscoverFilter: Hashable, CaseIterable {
     case .skills: "skill"
     case .mcp: "mcp-server"
     case .workflows: "workflow"
+    case .themes: "theme"
     case .all: nil
     }
   }
@@ -84,7 +86,7 @@ enum DiscoverFilter: Hashable, CaseIterable {
 
 /// Type filter pills on Installed.
 enum InstalledFilter: Hashable, CaseIterable {
-  case overview, plugins, skills, mcp, workflows
+  case overview, plugins, skills, mcp, workflows, themes
 
   var name: String {
     switch self {
@@ -93,6 +95,7 @@ enum InstalledFilter: Hashable, CaseIterable {
     case .skills: String(localized: "Skills")
     case .mcp: String(localized: "MCP servers")
     case .workflows: String(localized: "Workflows")
+    case .themes: String(localized: "Themes")
     }
   }
 }
@@ -107,7 +110,7 @@ struct InstalledAttention: Identifiable, Hashable {
 
 /// Deep-link entry target for Marketplace routes across the app.
 enum MarketTab: Hashable, CaseIterable {
-  case all, plugins, skills, mcp, workflows, installed, published
+  case all, plugins, skills, mcp, workflows, themes, installed, installedThemes, published
 
   var name: String {
     switch self {
@@ -116,7 +119,9 @@ enum MarketTab: Hashable, CaseIterable {
     case .skills: String(localized: "Skills")
     case .mcp: String(localized: "MCP servers")
     case .workflows: String(localized: "Workflows")
+    case .themes: String(localized: "Themes")
     case .installed: String(localized: "Installed")
+    case .installedThemes: String(localized: "Themes")
     case .published: String(localized: "Your page")
     }
   }
@@ -124,8 +129,8 @@ enum MarketTab: Hashable, CaseIterable {
   /// Top-level segment for a route; `.mcp` routes from session/agent settings land on Installed.
   var defaultSpace: MarketSpace {
     switch self {
-    case .installed, .mcp: .installed
-    case .all, .plugins, .skills, .workflows, .published: .discover
+    case .installed, .installedThemes, .mcp: .installed
+    case .all, .plugins, .skills, .workflows, .themes, .published: .discover
     }
   }
 
@@ -136,6 +141,7 @@ enum MarketTab: Hashable, CaseIterable {
     case .skills: .skills
     case .workflows: .workflows
     case .mcp: .mcp
+    case .themes: .themes
     default: .all
     }
   }
@@ -147,6 +153,7 @@ enum MarketTab: Hashable, CaseIterable {
     case .plugins: .plugins
     case .skills: .skills
     case .workflows: .workflows
+    case .themes, .installedThemes: .themes
     default: .overview
     }
   }
@@ -158,6 +165,7 @@ enum MarketTab: Hashable, CaseIterable {
     case .skills: "skill"
     case .mcp: "mcp-server"
     case .workflows: "workflow"
+    case .themes, .installedThemes: "theme"
     default: nil
     }
   }
@@ -229,7 +237,12 @@ final class MarketplaceModel {
   var tab: MarketTab {
     get {
       switch space {
-      case .installed: installedFilter == .mcp ? .mcp : .installed
+      case .installed:
+        switch installedFilter {
+        case .mcp: .mcp
+        case .themes: .installedThemes
+        default: .installed
+        }
       case .discover:
         switch discoverFilter {
         case .all: .all
@@ -237,6 +250,7 @@ final class MarketplaceModel {
         case .skills: .skills
         case .mcp: .mcp
         case .workflows: .workflows
+        case .themes: .themes
         }
       }
     }
@@ -290,7 +304,8 @@ final class MarketplaceModel {
     async let g: Void = loadStatus()
     async let h: Void = loadCommunityInstalled()
     async let i: Void = loadAccount()
-    _ = await (a, b, c, d, e, f, g, h, i, j)
+    async let k: Void = ThemeStore.shared.refresh(from: host)
+    _ = await (a, b, c, d, e, f, g, h, i, j, k)
     Task { await checkSkillUpdates() }
     for await event in host.events() {
       if let change = MarketConnectionChange(event: event) {
@@ -318,7 +333,8 @@ final class MarketplaceModel {
     async let e: Void = loadConnections()
     async let f: Void = refreshCommunity()
     async let g: Void = loadAccount()
-    _ = await (a, b, c, d, e, f, g)
+    async let h: Void = ThemeStore.shared.refresh(from: host)
+    _ = await (a, b, c, d, e, f, g, h)
   }
 
   func loadCatalog(refresh: Bool = false) async {
@@ -509,6 +525,13 @@ final class MarketplaceModel {
           label: String(localized: "^[\(pendingWorkflows) Workflow](inflect: true) need approval"),
           count: pendingWorkflows))
     }
+    if ThemeStore.shared.brokenActiveTheme != nil {
+      items.append(
+        InstalledAttention(
+          id: "theme-broken", filter: .themes,
+          label: String(localized: "Active theme couldn't load"),
+          count: 1))
+    }
     return items
   }
 
@@ -590,6 +613,13 @@ final class MarketplaceModel {
         names.append(entry.shownName)
       }
     }
+    for theme in ThemeStore.shared.installed {
+      if let market = theme.marketplace,
+        communityInstalled?.standings[market.listingId]?.update(from: market.version) != nil
+      {
+        names.append(theme.theme.name)
+      }
+    }
     return names
   }
 
@@ -623,6 +653,19 @@ final class MarketplaceModel {
         communityInstalled?.standings[listingId]?.update(from: version) != nil
       {
         if await addCommunityWorkflow(listingId, name: entry.shownName, update: true, approve: true) != nil {
+          updatedCount += 1
+        }
+      }
+    }
+    for theme in ThemeStore.shared.installed {
+      if let market = theme.marketplace,
+        communityInstalled?.standings[market.listingId]?.update(from: market.version) != nil
+      {
+        let wasActive = ThemeStore.shared.selectedId == theme.id
+        if let response = try? await ThemeStore.shared.installMarketplace(
+          listingId: market.listingId, on: host, update: true, use: wasActive),
+          response.status == "installed"
+        {
           updatedCount += 1
         }
       }

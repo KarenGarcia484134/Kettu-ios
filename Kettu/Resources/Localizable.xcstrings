@@ -80255,6 +80255,956 @@
           }
         }
       }
+    },
+    "%@ is a %@ theme. Browse, switch, or remove themes in Marketplace.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 是仅支持%2$@的主题。可在市场中浏览、切换或移除主题。"
+          }
+        }
+      }
+    },
+    "A referenced package asset is missing.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主题包中缺少所引用的资源文件。"
+          }
+        }
+      }
+    },
+    "A theme cannot be named Kettu.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主题不能命名为 Kettu。"
+          }
+        }
+      }
+    },
+    "A theme named \"%@\" is already installed. Replace it with \"%@\"?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装名为“%1$@”的主题。要替换为“%2$@”吗？"
+          }
+        }
+      }
+    },
+    "Accent": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "强调色"
+          }
+        }
+      }
+    },
+    "Active on this %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在此 %@ 上使用"
+          }
+        }
+      }
+    },
+    "Active theme couldn't load": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前主题无法加载"
+          }
+        }
+      }
+    },
+    "Applies on desktop Kettu; safely ignored on iOS.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅应用于桌面端 Kettu，在 iOS 上会安全忽略。"
+          }
+        }
+      }
+    },
+    "Background": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "背景"
+          }
+        }
+      }
+    },
+    "Border": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "边框"
+          }
+        }
+      }
+    },
+    "Browse, switch, or install theme packages in Marketplace. Your choice applies only to this device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可在市场中浏览、切换或安装主题包。你的选择仅对当前设备生效。"
+          }
+        }
+      }
+    },
+    "Bundled and package TTF/OTF fonts apply; unsupported font formats fall back cleanly.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置字体与主题包中的 TTF/OTF 字体会生效；不支持的字体格式会自动回退。"
+          }
+        }
+      }
+    },
+    "Cached on this %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已缓存在此 %@"
+          }
+        }
+      }
+    },
+    "Choosing this theme updates this %@ and caches its assets for offline use without changing other devices.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择此主题后仅会更新这台 %@，并缓存所需资源以支持离线使用，不影响其他设备。"
+          }
+        }
+      }
+    },
+    "Code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代码高亮"
+          }
+        }
+      }
+    },
+    "Colors": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配色"
+          }
+        }
+      }
+    },
+    "Components": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组件样式"
+          }
+        }
+      }
+    },
+    "Contrast checks flagged %lld low-contrast color pairs in Dark mode. Some text may be harder to read.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对比度检测发现深色模式有 %lld 组低对比度配色，部分文字可能较难阅读。"
+          }
+        }
+      }
+    },
+    "Contrast checks flagged %lld low-contrast color pairs in Light mode and %lld in Dark mode. Some text may be harder to read.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对比度检测发现浅色模式有 %1$lld 组、深色模式有 %2$lld 组低对比度配色，部分文字可能较难阅读。"
+          }
+        }
+      }
+    },
+    "Contrast checks flagged %lld low-contrast color pairs in Light mode. Some text may be harder to read.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对比度检测发现浅色模式有 %lld 组低对比度配色，部分文字可能较难阅读。"
+          }
+        }
+      }
+    },
+    "Could not read this theme file.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取此主题文件。"
+          }
+        }
+      }
+    },
+    "Couldn't install %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法安装 %@。"
+          }
+        }
+      }
+    },
+    "Couldn't load \"%@\"": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载“%@”"
+          }
+        }
+      }
+    },
+    "Couldn't replace %@: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法替换 %1$@：%2$@"
+          }
+        }
+      }
+    },
+    "Custom CSS": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义 CSS"
+          }
+        }
+      }
+    },
+    "Custom CSS (desktop)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义 CSS（桌面端）"
+          }
+        }
+      }
+    },
+    "Dark only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅深色"
+          }
+        }
+      }
+    },
+    "Default Kettu light and dark palette": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kettu 默认浅色与深色配色"
+          }
+        }
+      }
+    },
+    "Density": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "间距密度"
+          }
+        }
+      }
+    },
+    "Desktop custom CSS is ignored on iOS": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "桌面端自定义 CSS 在 iOS 上会被忽略"
+          }
+        }
+      }
+    },
+    "Desktop only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅桌面端"
+          }
+        }
+      }
+    },
+    "File and tray icon packs apply on desktop; ignored on iOS.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件与托盘图标包仅应用于桌面端，在 iOS 上会忽略。"
+          }
+        }
+      }
+    },
+    "Fonts": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字体"
+          }
+        }
+      }
+    },
+    "From %@ - %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自 %1$@ - %2$@"
+          }
+        }
+      }
+    },
+    "Image backgrounds apply on iOS; video backgrounds and translucency are ignored.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片背景会应用于 iOS；视频背景与窗口半透明效果会忽略。"
+          }
+        }
+      }
+    },
+    "Import file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入文件"
+          }
+        }
+      }
+    },
+    "Included parts": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含内容"
+          }
+        }
+      }
+    },
+    "Install & Use": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装并使用"
+          }
+        }
+      }
+    },
+    "Installed %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装 %@。"
+          }
+        }
+      }
+    },
+    "Installed from file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从文件安装"
+          }
+        }
+      }
+    },
+    "Installs on %@, applies per device": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装到 %@，按设备独立生效"
+          }
+        }
+      }
+    },
+    "Invalid color value at %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 处的颜色值无效。"
+          }
+        }
+      }
+    },
+    "Invalid theme field at %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 处的主题字段无效。"
+          }
+        }
+      }
+    },
+    "Kettu services are turned off on your computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的电脑已关闭 Kettu 服务。"
+          }
+        }
+      }
+    },
+    "Light and Dark": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浅色与深色"
+          }
+        }
+      }
+    },
+    "Light only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅浅色"
+          }
+        }
+      }
+    },
+    "Low contrast (%lld)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "低对比度（%lld）"
+          }
+        }
+      }
+    },
+    "Low contrast warning": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "低对比度提醒"
+          }
+        }
+      }
+    },
+    "Missing package asset: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少主题包资源：%@"
+          }
+        }
+      }
+    },
+    "Modes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模式"
+          }
+        }
+      }
+    },
+    "More options for %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的更多选项"
+          }
+        }
+      }
+    },
+    "No installed theme matches \"%@\".": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配“%@”的已安装主题。"
+          }
+        }
+      }
+    },
+    "No themes are listed yet. You can also import a theme file from Installed > Themes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无上架主题。你也可以在“已安装 > 主题”中导入主题文件。"
+          }
+        }
+      }
+    },
+    "Pair a computer to browse and install themes from the Kettu Marketplace.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配对一台电脑即可浏览并安装 Kettu 市场中的主题。"
+          }
+        }
+      }
+    },
+    "Parts": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含内容"
+          }
+        }
+      }
+    },
+    "Pinned to %@ by %@. Your %@ choice returns when you switch to a theme with both modes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已由 %2$@ 锁定为%1$@。切换回支持双模式的主题后，将恢复你原本的%3$@设置。"
+          }
+        }
+      }
+    },
+    "Pins color mode to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将外观模式锁定为%@"
+          }
+        }
+      }
+    },
+    "Replace failed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换失败。"
+          }
+        }
+      }
+    },
+    "Shape": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "形状"
+          }
+        }
+      }
+    },
+    "Showing built-in Kettu until you switch or reinstall it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在切换或重新安装前，已暂时恢复为内置 Kettu 主题。"
+          }
+        }
+      }
+    },
+    "Sign in to your Kettu account on your computer to install themes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在电脑上登录你的 Kettu 账号以安装主题。"
+          }
+        }
+      }
+    },
+    "Sounds": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示音"
+          }
+        }
+      }
+    },
+    "Subtle": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浅底色"
+          }
+        }
+      }
+    },
+    "Surface": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卡片表面"
+          }
+        }
+      }
+    },
+    "Switched back to Kettu.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已切换回 Kettu。"
+          }
+        }
+      }
+    },
+    "Switched to %@ on this %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在这台 %2$@ 上切换为 %1$@。"
+          }
+        }
+      }
+    },
+    "The downloaded theme failed integrity verification.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载的主题未通过完整性校验。"
+          }
+        }
+      }
+    },
+    "The theme could not be loaded.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载该主题。"
+          }
+        }
+      }
+    },
+    "The theme files are missing on your computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑上缺少该主题的文件。"
+          }
+        }
+      }
+    },
+    "The theme files could not be read.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取该主题的文件。"
+          }
+        }
+      }
+    },
+    "The theme package is invalid.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该主题包无效。"
+          }
+        }
+      }
+    },
+    "Theme error: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主题错误：%@"
+          }
+        }
+      }
+    },
+    "Theme, color mode and text size": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主题、外观模式与文字大小"
+          }
+        }
+      }
+    },
+    "Themes install on %@. The theme you choose applies only on this %@ and is cached for offline use.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主题会安装在 %1$@ 上。你选择的主题仅应用于这台 %2$@，并会本地缓存以支持离线使用。"
+          }
+        }
+      }
+    },
+    "Themes never override your Text size in Settings > Appearance, and trust sheets always stay in the built-in Kettu palette.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主题绝不会覆盖你在“设置 > 外观”中设定的文字大小，安全与确认弹窗也始终使用 Kettu 默认配色。"
+          }
+        }
+      }
+    },
+    "Themes with problems": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有问题的主题"
+          }
+        }
+      }
+    },
+    "This file is not a valid Kettu theme package.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此文件不是有效的 Kettu 主题包。"
+          }
+        }
+      }
+    },
+    "This removes \"%@\" from %@. This %@ will switch back to Kettu.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这将从 %2$@ 上移除“%1$@”，这台 %3$@ 将切换回 Kettu。"
+          }
+        }
+      }
+    },
+    "This theme contains an invalid color value.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此主题包含无效的颜色值。"
+          }
+        }
+      }
+    },
+    "This theme includes an unsupported or invalid font file.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此主题包含不受支持或无效的字体文件。"
+          }
+        }
+      }
+    },
+    "This theme is no longer available in the Marketplace.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此主题已从市场下架。"
+          }
+        }
+      }
+    },
+    "This theme package includes custom CSS for desktop Kettu. iOS ignores custom CSS and applies all supported tokens and assets.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此主题包包含面向桌面端 Kettu 的自定义 CSS。iOS 会忽略自定义 CSS，并应用其余受支持的样式与资源。"
+          }
+        }
+      }
+    },
+    "This theme package is larger than Kettu allows.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此主题包超出了 Kettu 允许的大小限制。"
+          }
+        }
+      }
+    },
+    "This theme requires a newer version of Kettu.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此主题需要更新版本的 Kettu。"
+          }
+        }
+      }
+    },
+    "Typography": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "排版"
+          }
+        }
+      }
+    },
+    "Updated %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新 %@。"
+          }
+        }
+      }
+    },
+    "Use Kettu": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 Kettu"
+          }
+        }
+      }
+    },
+    "Use theme": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用主题"
+          }
+        }
+      }
+    },
+    "Using the built-in Kettu theme instead. %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已改用内置 Kettu 主题。%@"
+          }
+        }
+      }
+    },
+    "While this theme is chosen, color mode stays in %@. Your saved preference returns when you switch back.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用此主题期间，外观模式将保持为%@。切换回支持双模式的主题后会自动恢复你原本的设置。"
+          }
+        }
+      }
+    },
+    "You can still switch between built-in Kettu and cached themes on this %@. Connect to install, update, or remove themes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你仍可在这台 %@ 上切换内置 Kettu 主题和已缓存的主题。连接电脑后即可安装、更新或移除主题。"
+          }
+        }
+      }
+    },
+    "Your computer could not reach the Kettu Marketplace.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的电脑无法连接到 Kettu 市场。"
+          }
+        }
+      }
+    },
+    "Your text size stays yours": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文字大小始终由你决定"
+          }
+        }
+      }
+    },
+    "^[%lld part](inflect: true)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 项内容"
+          }
+        }
+      }
+    },
+    "theme.json is not valid JSON.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "theme.json 不是有效的 JSON 文件。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

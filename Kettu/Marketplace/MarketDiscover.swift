@@ -28,6 +28,7 @@ enum DiscoverEntry: Identifiable, Hashable {
       case "agent-plugin", "plugin": .plugins
       case "skill": .skills
       case "workflow": .workflows
+      case "theme": .themes
       default: .mcp
       }
     }
@@ -39,6 +40,7 @@ enum DiscoverEntry: Identifiable, Hashable {
     case .skills: String(localized: "Skill")
     case .mcp: String(localized: "MCP server")
     case .workflows: String(localized: "Workflow")
+    case .themes: String(localized: "Theme")
     case .all: ""
     }
   }
@@ -259,6 +261,11 @@ enum DiscoverCatalog {
       return skillGroups(model: model)
     case .mcp:
       return mcpGroups(model: model)
+    case .themes:
+      return kindGroups(
+        entries: allEntries(model: model, library: library).filter { $0.filterKind == .themes },
+        officialTitle: String(localized: "From Kettu"),
+        communityTitle: String(localized: "From the community"))
     }
   }
 
@@ -651,6 +658,9 @@ struct MarketDiscoverBody: View {
     if model.discoverFilter == .plugins {
       return String(localized: "A Kettu plugin works on every agent you run. Add one from GitHub or a folder with +.")
     }
+    if model.discoverFilter == .themes {
+      return String(localized: "No themes are listed yet. You can also import a theme file from Installed > Themes.")
+    }
     return String(localized: "Nothing is listed here yet.")
   }
 
@@ -812,26 +822,30 @@ struct DiscoverEntryLink: View {
   @Binding var sheet: MarketSheet?
 
   var body: some View {
-    NavigationLink {
-      destination
-    } label: {
-      MarketDiscoverRow(
-        art: tileArt,
-        title: entry.title,
-        verified: entry.isOfficial,
-        installsText: entry.communityInstallsText,
-        description: entry.summary,
-        publisher: entry.publisher,
-        kindLabel: hideKind ? nil : entry.kindDisplayName
-      ) {
-        DiscoverEntryAction(model: model, entry: entry, sheet: $sheet)
+    if case .community(let item) = entry, item.kind == "theme" {
+      ThemeDiscoverRow(model: model, item: item, hideKind: hideKind)
+    } else {
+      NavigationLink {
+        destination
+      } label: {
+        MarketDiscoverRow(
+          art: tileArt,
+          title: entry.title,
+          verified: entry.isOfficial,
+          installsText: entry.communityInstallsText,
+          description: entry.summary,
+          publisher: entry.publisher,
+          kindLabel: hideKind ? nil : entry.kindDisplayName
+        ) {
+          DiscoverEntryAction(model: model, entry: entry, sheet: $sheet)
+        }
       }
-    }
-    .navigationLinkIndicatorVisibility(.hidden)
-    .marketRowInsets()
-    .task {
-      if case .server(let server) = entry, let url = model.siteURL(.server(server)) {
-        await SiteIcons.shared.load([url])
+      .navigationLinkIndicatorVisibility(.hidden)
+      .marketRowInsets()
+      .task {
+        if case .server(let server) = entry, let url = model.siteURL(.server(server)) {
+          await SiteIcons.shared.load([url])
+        }
       }
     }
   }

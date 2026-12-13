@@ -106,7 +106,11 @@ struct AboutView: View {
   private var diagnosticsText: String {
     let onlineCount = app.hosts.count { $0.state.isConnected }
     let accountStatus = app.account.isSignedIn ? String(localized: "Signed in") : String(localized: "Signed out")
-    let themeLine = "\(ThemeStore.shared.activeThemeName) · \(appearance.name)"
+    let modeLabel =
+      ThemeStore.shared.pinnedMode.map {
+        $0 == .dark ? String(localized: "Dark") : String(localized: "Light")
+      } ?? appearance.name
+    let themeLine = "\(ThemeStore.shared.activeThemeName), \(modeLabel)"
     let lines = [
       "App         Kettu \(Self.versionAndBuild)",
       "System      \(UIDevice.current.canonicalPlatform)",

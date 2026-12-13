@@ -37,6 +37,11 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
     // Silence passive notifications (routine completions or stale delayed turn alerts) so they never ring.
     if shown.interruptionLevel == .passive {
       content.sound = nil
+    } else if let container = AppGroup.container,
+      let snapshot = AppGroupFile.themeNotificationSounds(in: container).read(),
+      let soundFile = snapshot.soundFilename(for: shown.notice.kind)
+    {
+      content.sound = UNNotificationSound(named: UNNotificationSoundName(soundFile))
     }
     content.userInfo = shown.notice.userInfo
     contentHandler(content)

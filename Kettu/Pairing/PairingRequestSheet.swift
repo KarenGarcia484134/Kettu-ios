@@ -94,6 +94,7 @@ struct PairingRequestSheet: View {
     .safeAreaInset(edge: .bottom, spacing: 0) {
       footer
     }
+    .kettuProtectedSurface()
     .interactiveDismissDisabled(submitting)
     .animation(.easeInOut(duration: 0.25), value: card.confirmed)
     .animation(.easeInOut(duration: 0.2), value: inlineError)

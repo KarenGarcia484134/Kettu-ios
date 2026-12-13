@@ -129,21 +129,20 @@ final class LockCoverWindow {
   }
 
   private static var style: UIUserInterfaceStyle {
-    switch Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .system {
-    case .system: .unspecified
-    case .light: .light
-    case .dark: .dark
-    }
+    let preference = Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .system
+    return ThemeStore.shared.effectiveUserInterfaceStyle(for: preference)
   }
 }
 
 /// The locked page in the language Kettu shows, as its own window draws it.
+/// Protected from theme overrides so lock and biometric prompts always stay legible.
 private struct LockedPage: View {
   let lock: AppLock
 
   var body: some View {
     AppLockedView(lock: lock)
       .environment(\.locale, ShownLanguage.locale)
+      .kettuProtectedSurface()
       .tint(Palette.control)
       .foregroundStyle(Palette.ink, Palette.ink2, Palette.ink3)
   }

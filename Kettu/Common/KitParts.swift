@@ -42,6 +42,8 @@ struct Pill: View {
   var tone: Tone = .neutral
   var icon: ImageResource?
   var outline = false
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.kettuProtectedSurface) private var protectedSurface
 
   init(_ text: Text, tone: Tone = .neutral, icon: ImageResource? = nil, outline: Bool = false) {
     self.text = text
@@ -55,7 +57,8 @@ struct Pill: View {
   }
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+    let radius = Palette.radii(dark: colorScheme == .dark, protected: protectedSurface).pill
+    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
     HStack(spacing: 4) {
       if let icon { Image(icon: icon).font(Typography.icon(13)) }
       text.lineLimit(1)
@@ -474,8 +477,11 @@ struct Banner<Content: View>: View {
   var tone: Tone?
   var icon: ImageResource?
   @ViewBuilder var content: Content
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.kettuProtectedSurface) private var protectedSurface
 
   var body: some View {
+    let radius = Palette.radii(dark: colorScheme == .dark, protected: protectedSurface).banner
     HStack(alignment: .firstTextBaseline, spacing: 10) {
       if let icon { Image(icon: icon).font(Typography.icon(17)) }
       content.frame(maxWidth: .infinity, alignment: .leading)
@@ -484,18 +490,23 @@ struct Banner<Content: View>: View {
     .foregroundStyle(tone?.ink ?? Palette.ink2)
     .padding(.horizontal, 13)
     .padding(.vertical, 11)
-    .background(tone?.tint ?? Palette.subtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .background(tone?.tint ?? Palette.subtle, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
   }
 }
 
-extension View {
-  /// The kit's card (`.card`): white, radius 18, the hairline ring; `sunk` for the gray one and
-  /// `attention` for one that waits for the user.
-  func kitCard(padding: CGFloat? = 14, sunk: Bool = false, attention: Bool = false, radius: CGFloat = 18)
-    -> some View
-  {
-    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-    return self.padding(padding ?? 0)
+private struct KitCardModifier: ViewModifier {
+  let padding: CGFloat?
+  let sunk: Bool
+  let attention: Bool
+  let explicitRadius: CGFloat?
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.kettuProtectedSurface) private var protectedSurface
+
+  func body(content: Content) -> some View {
+    let resolved = explicitRadius ?? Palette.radii(dark: colorScheme == .dark, protected: protectedSurface).card
+    let shape = RoundedRectangle(cornerRadius: resolved, style: .continuous)
+    content
+      .padding(padding ?? 0)
       .background {
         if sunk {
           shape.fill(Palette.subtle)
@@ -506,6 +517,16 @@ extension View {
       .overlay {
         if attention { shape.strokeBorder(Palette.attRing, lineWidth: 1) }
       }
+  }
+}
+
+extension View {
+  /// The kit's card (`.card`): white, theme card radius (default 18), the hairline ring; `sunk`
+  /// for the gray one and `attention` for one that waits for the user.
+  func kitCard(padding: CGFloat? = 14, sunk: Bool = false, attention: Bool = false, radius: CGFloat? = nil)
+    -> some View
+  {
+    modifier(KitCardModifier(padding: padding, sunk: sunk, attention: attention, explicitRadius: radius))
   }
 }
 
@@ -533,8 +554,11 @@ struct SearchField: View {
   var raised = false
   /// `--bg-selected` instead of the sunk gray, for a field on the gray desk among its chips.
   var desk = false
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.kettuProtectedSurface) private var protectedSurface
 
   var body: some View {
+    let radius = Palette.radii(dark: colorScheme == .dark, protected: protectedSurface).control
     HStack(spacing: 7) {
       Image(icon: .search).font(Typography.icon(17)).foregroundStyle(Palette.ink3)
       TextField(text: $text, prompt: prompt.foregroundStyle(Palette.faint)) { prompt }
@@ -553,7 +577,7 @@ struct SearchField: View {
     .padding(.horizontal, 11)
     .frame(minHeight: 38)
     .background {
-      let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+      let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
       if raised { Color.clear.raised(.card, in: shape) } else { shape.fill(desk ? Palette.selected : Palette.subtle) }
     }
   }

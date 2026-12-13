@@ -117,6 +117,7 @@ struct AccountPairSheet: View {
       }
     }
     .frame(maxWidth: .infinity)
+    .kettuProtectedSurface()
     .animation(.easeInOut(duration: 0.25), value: step)
     .interactiveDismissDisabled(comparing)
     .task { await run() }

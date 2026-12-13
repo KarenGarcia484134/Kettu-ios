@@ -66,6 +66,7 @@ struct LockView: View {
       }
     }
     .formPage(Text(AppLock.biometryTitle))
+    .kettuProtectedSurface()
     .animation(.easeInOut(duration: 0.25), value: openKettu)
     .onChange(of: openKettu) { _, enabled in app?.lock.setEnabled(enabled) }
   }

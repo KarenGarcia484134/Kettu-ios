@@ -157,9 +157,15 @@ private struct MarketplacePage: View {
         .id("market-top")
         MarketFinishingBanners(model: model)
         if !host.state.isConnected {
-          Section {
-            MarketNote(text: Text("\(host.displayName) is offline. The Marketplace shows once it is back."))
-              .padding(.top, 14)
+          if model.space == .installed && model.installedFilter == .themes {
+            InstalledThemesSection(
+              model: model,
+              needle: model.query.trimmingCharacters(in: .whitespaces).lowercased())
+          } else {
+            Section {
+              MarketNote(text: Text("\(host.displayName) is offline. The Marketplace shows once it is back."))
+                .padding(.top, 14)
+            }
           }
         } else {
           switch model.space {
@@ -637,9 +643,11 @@ private struct MarketTop: View {
   private var prompt: String {
     switch model.space {
     case .discover:
-      model.discoverFilter == .workflows
-        ? String(localized: "Search workflows")
-        : String(localized: "Search the Marketplace")
+      switch model.discoverFilter {
+      case .workflows: String(localized: "Search workflows")
+      case .themes: String(localized: "Search themes")
+      default: String(localized: "Search the Marketplace")
+      }
     case .installed: String(localized: "Search what’s installed")
     }
   }
@@ -701,12 +709,14 @@ private struct MarketInstalledFilterBar: View {
     let skills = model.kept?.skills.count ?? 0
     let mcp = model.kept?.mcp.count ?? 0
     let workflows = WorkflowLibrary.of(model.host).entries.count
+    let themes = 1 + ThemeStore.shared.installed.count
     return [
-      .overview: plugins + skills + mcp + workflows,
+      .overview: plugins + skills + mcp + workflows + ThemeStore.shared.installed.count,
       .plugins: plugins,
       .skills: skills,
       .mcp: mcp,
       .workflows: workflows,
+      .themes: themes,
     ]
   }
 }

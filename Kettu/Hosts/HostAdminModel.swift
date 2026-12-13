@@ -110,10 +110,6 @@ final class HostAdminModel {
           case "memory.changed": self.readMemory()
           case "providers.changed": Task { await self.refreshProviders() }
           case "sshVault.changed": Task { await self.refreshSshVault() }
-          case "themes.changed":
-            if let host = self.host {
-              Task { await ThemeStore.shared.refresh(from: host) }
-            }
           default: break
           }
         }
@@ -315,6 +311,10 @@ final class HostAdminModel {
       inbox = status
     case .syncChanged(let state):
       syncState = state
+    case .themesChanged(let hostThemes):
+      if let host {
+        ThemeStore.shared.receive(hostThemes, from: host)
+      }
     case .pairing(let codeId, let state):
       heard[codeId] = state
       if pairingCode == codeId { pairing = state }

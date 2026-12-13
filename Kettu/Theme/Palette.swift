@@ -8,7 +8,39 @@ nonisolated struct KettuThemeGenerationTrait: UITraitDefinition {
   static let defaultValue = 0
 }
 
-/// Thread-safe storage for active theme color overrides loaded from `UserDefaults.standard`.
+/// Custom trait marking trust and security surfaces (pairing, sign-in, destructive recovery)
+/// so they always render with the built-in Kettu palette following color mode only.
+nonisolated struct KettuProtectedSurfaceTrait: UITraitDefinition {
+  static let defaultValue = false
+}
+
+private struct KettuProtectedSurfaceKey: UITraitBridgedEnvironmentKey {
+  static let defaultValue = false
+
+  static func read(from traitCollection: UITraitCollection) -> Bool {
+    traitCollection[KettuProtectedSurfaceTrait.self]
+  }
+
+  static func write(to mutableTraits: inout UIMutableTraits, value: Bool) {
+    mutableTraits[KettuProtectedSurfaceTrait.self] = value
+  }
+}
+
+extension EnvironmentValues {
+  var kettuProtectedSurface: Bool {
+    get { self[KettuProtectedSurfaceKey.self] }
+    set { self[KettuProtectedSurfaceKey.self] = newValue }
+  }
+}
+
+extension View {
+  /// Marks a trust or security surface so theme colors, radii, and backgrounds are bypassed.
+  func kettuProtectedSurface(_ active: Bool = true) -> some View {
+    environment(\.kettuProtectedSurface, active)
+  }
+}
+
+/// Thread-safe storage for active theme color and radius overrides loaded from `UserDefaults.standard`.
 /// Kept inside `Palette.swift` with zero app-only dependencies so extension targets
 /// (`KettuWidgets`, `KettuShare`, `KettuNotifications`) compile cleanly alongside the main app.
 nonisolated final class PaletteThemeOverrides: @unchecked Sendable {
@@ -27,9 +59,38 @@ nonisolated final class PaletteThemeOverrides: @unchecked Sendable {
     }
   }
 
+  struct Radii: Codable, Hashable, Sendable {
+    static let builtIn = Radii(
+      hasCustomRadius: false,
+      card: 18,
+      banner: 14,
+      control: 12,
+      pill: 7,
+      codeBlock: 12,
+      composerCard: 18,
+      composerTray: 26,
+      messageUser: 18,
+      tile: 11,
+      modal: 18)
+
+    var hasCustomRadius: Bool
+    var card: CGFloat
+    var banner: CGFloat
+    var control: CGFloat
+    var pill: CGFloat
+    var codeBlock: CGFloat
+    var composerCard: CGFloat
+    var composerTray: CGFloat
+    var messageUser: CGFloat
+    var tile: CGFloat
+    var modal: CGFloat
+  }
+
   private struct Persisted: Codable {
     var light: [String: RGBA]
     var dark: [String: RGBA]
+    var lightRadii: Radii?
+    var darkRadii: Radii?
   }
 
   static let storageKey = "kettu.theme.paletteOverrides.v1"
@@ -38,6 +99,8 @@ nonisolated final class PaletteThemeOverrides: @unchecked Sendable {
   private let lock = NSLock()
   private var light: [String: RGBA] = [:]
   private var dark: [String: RGBA] = [:]
+  private var lightRadii: Radii = .builtIn
+  private var darkRadii: Radii = .builtIn
 
   private init() {
     if let data = UserDefaults.standard.data(forKey: Self.storageKey),
@@ -45,23 +108,34 @@ nonisolated final class PaletteThemeOverrides: @unchecked Sendable {
     {
       light = persisted.light
       dark = persisted.dark
+      lightRadii = persisted.lightRadii ?? .builtIn
+      darkRadii = persisted.darkRadii ?? .builtIn
     }
   }
 
-  func set(light: [String: RGBA], dark: [String: RGBA]) {
+  func set(
+    light: [String: RGBA],
+    dark: [String: RGBA],
+    lightRadii: Radii = .builtIn,
+    darkRadii: Radii = .builtIn
+  ) {
     lock.lock()
     self.light = light
     self.dark = dark
+    self.lightRadii = lightRadii
+    self.darkRadii = darkRadii
     lock.unlock()
-    if light.isEmpty && dark.isEmpty {
+    if light.isEmpty && dark.isEmpty && !lightRadii.hasCustomRadius && !darkRadii.hasCustomRadius {
       UserDefaults.standard.removeObject(forKey: Self.storageKey)
-    } else if let data = try? JSONEncoder().encode(Persisted(light: light, dark: dark)) {
+    } else if let data = try? JSONEncoder().encode(
+      Persisted(light: light, dark: dark, lightRadii: lightRadii, darkRadii: darkRadii))
+    {
       UserDefaults.standard.set(data, forKey: Self.storageKey)
     }
   }
 
   func clear() {
-    set(light: [:], dark: [:])
+    set(light: [:], dark: [:], lightRadii: .builtIn, darkRadii: .builtIn)
   }
 
   func override(for keys: [String], dark isDark: Bool) -> RGBA? {
@@ -73,6 +147,12 @@ nonisolated final class PaletteThemeOverrides: @unchecked Sendable {
       if let hit = map[key] { return hit }
     }
     return nil
+  }
+
+  func radii(dark isDark: Bool) -> Radii {
+    lock.lock()
+    defer { lock.unlock() }
+    return isDark ? darkRadii : lightRadii
   }
 }
 
@@ -86,13 +166,20 @@ nonisolated final class PaletteThemeOverrides: @unchecked Sendable {
 enum Palette {
   nonisolated static func applyThemeOverrides(
     light: [String: PaletteThemeOverrides.RGBA],
-    dark: [String: PaletteThemeOverrides.RGBA]
+    dark: [String: PaletteThemeOverrides.RGBA],
+    lightRadii: PaletteThemeOverrides.Radii = .builtIn,
+    darkRadii: PaletteThemeOverrides.Radii = .builtIn
   ) {
-    PaletteThemeOverrides.shared.set(light: light, dark: dark)
+    PaletteThemeOverrides.shared.set(
+      light: light, dark: dark, lightRadii: lightRadii, darkRadii: darkRadii)
   }
 
   nonisolated static func clearThemeOverrides() {
     PaletteThemeOverrides.shared.clear()
+  }
+
+  nonisolated static func radii(dark: Bool = false, protected: Bool = false) -> PaletteThemeOverrides.Radii {
+    protected ? .builtIn : PaletteThemeOverrides.shared.radii(dark: dark)
   }
 
   // MARK: Grounds
@@ -122,9 +209,14 @@ enum Palette {
   /// `--paper`: a plan or a document under review.
   static let planPaper = Color(token: "bg-surface", light: 0xFBFAF7, dark: 0x1B1B1D)
   /// `--tray-fill`: the composer's gray tray.
-  static let tray = Color(tokens: ["bg-sidebar", "bg-subtle"], light: 0xF4F4F4, dark: 0x1D1D20)
+  static let tray = Color(tokens: ["composer-tray-bg", "bg-sidebar", "bg-subtle"], light: 0xF4F4F4, dark: 0x1D1D20)
   /// `--composer-card`: the composer's white card on its tray.
-  static let composerCard = Color(token: "bg-surface", light: 0xFFFFFF, dark: 0x1B1B1E)
+  static let composerCard = Color(tokens: ["composer-bg", "bg-surface"], light: 0xFFFFFF, dark: 0x1B1B1E)
+  /// `--message-user-bg`: user message bubble fill.
+  static let messageUserBg = Color(
+    tokens: ["message-user-bg", "bg-hover"], light: 0x000000, 0.04, dark: 0xFFFFFF, 0.06)
+  /// `--link`: hyperlink accent color.
+  static let link = Color(tokens: ["link", "control-on", "attention"], light: 0x0060E2, dark: 0x5B9AFF)
   /// `--composer-queue`: the front card of the queued prompt stack tucked behind the composer.
   static let queueFront = Color(tokens: ["queue-back", "bg-subtle"], light: 0xF5F5F5, dark: 0x222226)
   /// Lifted surface for the focused card in an expanded queue stack.
@@ -381,13 +473,23 @@ nonisolated extension Color {
       uiColor: UIColor { @Sendable traits in
         _ = traits[KettuThemeGenerationTrait.self]
         let isDark = traits.userInterfaceStyle == .dark
-        if let override = PaletteThemeOverrides.shared.override(for: tokens, dark: isDark) {
+        if !traits[KettuProtectedSurfaceTrait.self],
+          let override = PaletteThemeOverrides.shared.override(for: tokens, dark: isDark)
+        {
           return override.uiColor
         }
         return isDark
           ? UIColor(hex: dark).withAlphaComponent(darkOpacity)
           : UIColor(hex: light).withAlphaComponent(lightOpacity)
       })
+  }
+
+  /// Dynamic color resolving optional theme token overrides with exact built-in fallback.
+  init(
+    themeTokens tokens: [String], light: UInt32, _ lightOpacity: Double = 1,
+    dark: UInt32, _ darkOpacity: Double = 1
+  ) {
+    self.init(tokens: tokens, light: light, lightOpacity, dark: dark, darkOpacity)
   }
 
   fileprivate init(
@@ -398,7 +500,9 @@ nonisolated extension Color {
       uiColor: UIColor { @Sendable traits in
         _ = traits[KettuThemeGenerationTrait.self]
         let isDark = traits.userInterfaceStyle == .dark
-        if let override = PaletteThemeOverrides.shared.override(for: tokens, dark: isDark) {
+        if !traits[KettuProtectedSurfaceTrait.self],
+          let override = PaletteThemeOverrides.shared.override(for: tokens, dark: isDark)
+        {
           return override.withAlpha(isDark ? darkAlpha : lightAlpha)
         }
         return isDark

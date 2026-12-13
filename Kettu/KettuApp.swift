@@ -25,23 +25,23 @@ struct KettuApp: App {
         if UserDefaults.standard.string(forKey: "KettuGallery") == "requests" {
           RequestGallery()
             .environment(themeStore)
-            .preferredColorScheme(appearance.colorScheme)
+            .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
             .onAppear { themeStore.syncWindowScenes() }
         } else if UserDefaults.standard.string(forKey: "KettuGallery") == "mcp" {
           McpGallery()
             .environment(app)
             .environment(themeStore)
-            .preferredColorScheme(appearance.colorScheme)
+            .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
             .onAppear { themeStore.syncWindowScenes() }
         } else if UserDefaults.standard.string(forKey: "KettuGallery") == "thread" {
           ThreadGallery()
             .environment(themeStore)
-            .preferredColorScheme(appearance.colorScheme)
+            .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
             .onAppear { themeStore.syncWindowScenes() }
         } else if UserDefaults.standard.bool(forKey: "KettuGallery") {
           KitGallery()
             .environment(themeStore)
-            .preferredColorScheme(appearance.colorScheme)
+            .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
             .onAppear { themeStore.syncWindowScenes() }
         } else {
           root
@@ -54,11 +54,12 @@ struct KettuApp: App {
 
   private var root: some View {
     let _ = themeStore.generation
+    let onlineHostId = themeStore.targetHost(in: app)?.id
     return RootView()
       .modifier(LanguageStage())
       .environment(app)
       .environment(themeStore)
-      .preferredColorScheme(appearance.colorScheme)
+      .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
       .toggleStyle(.soft)
       .tint(Palette.control)
       // `.primary`, `.secondary` and `.tertiary` resolve to the kit's three text levels.
@@ -74,6 +75,11 @@ struct KettuApp: App {
       .onChange(of: textSize) { _, next in
         TextSizeChoice.apply(next)
         drawnTextSize = next
+      }
+      .task(id: onlineHostId) {
+        if let host = themeStore.targetHost(in: app) {
+          await themeStore.refresh(from: host)
+        }
       }
   }
 }

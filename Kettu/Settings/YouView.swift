@@ -168,7 +168,11 @@ struct YouView: View {
         }
         NavigationLink(value: AppRoute.you(.appearance)) {
           LabeledContent {
-            Text(verbatim: "\(themes.activeThemeName) · \(appearance.name)")
+            let modeLabel =
+              themes.pinnedMode.map {
+                $0 == .dark ? String(localized: "Dark") : String(localized: "Light")
+              } ?? appearance.name
+            Text(verbatim: "\(themes.activeThemeName), \(modeLabel)")
           } label: {
             Label("Appearance", image: .appearance)
           }

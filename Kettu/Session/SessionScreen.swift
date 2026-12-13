@@ -2106,7 +2106,10 @@ private struct SessionViewportChromeModifier: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .background(Palette.app)
+      .background {
+        Palette.app
+        ThemeBackgroundLayer(region: .thread, fallbackRegion: .window)
+      }
       .onGeometryChange(for: SessionViewportMeasurement.self) { proxy in
         SessionViewportMeasurement(
           width: Double(proxy.size.width),

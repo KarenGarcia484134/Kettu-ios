@@ -553,7 +553,7 @@ private final class StubChannel: HostChannel {
     let themes = try await client.hostThemes()
     #expect(themes.installed.count == 1)
     let nord = try #require(themes.installed.first)
-    let resolvedLight = nord.theme.light.resolvedColors()
+    let resolvedLight = try #require(nord.theme.light).resolvedColors()
     #expect(resolvedLight["bg-raised"] == "#e5e9f0")
     #expect(resolvedLight["track"] == "#d8dee9")
     #expect(resolvedLight["control-on"] == "#5e81ac")

@@ -1,13 +1,14 @@
 import SwiftUI
 
 /// Code's colors, light and dark, in the thread's code blocks, diffs and files.
+/// Resolves active theme syntax tokens first and falls back to Kettu's built-in palette.
 /// SwiftUI resolves these off the main thread, so none of it may be main-actor isolated.
 nonisolated enum CodeColors {
   enum Token: UInt8 {
     case plain, comment, keyword, constant, entity, function, tag, string, invalid
   }
 
-  static let foreground = Color(light: 0x1F1F1F, dark: 0xF2F2F2)
+  static let foreground = Color(themeTokens: ["text-primary"], light: 0x1F1F1F, dark: 0xF2F2F2)
 
   static func color(_ token: Token) -> Color {
     switch token {
@@ -23,14 +24,14 @@ nonisolated enum CodeColors {
     }
   }
 
-  private static let comment = Color(light: 0x6B7785, dark: 0x7F8C98)
-  private static let keyword = Color(light: 0xAD3DA4, dark: 0xFF7AB2)
-  private static let constant = Color(light: 0x272AD8, dark: 0xD9C97C)
-  private static let entity = foreground
-  private static let function = Color(light: 0x0F68A0, dark: 0x6BDFFF)
-  private static let tag = Color(light: 0x0F68A0, dark: 0x6BDFFF)
-  private static let string = Color(light: 0xC41A16, dark: 0xFF8170)
-  private static let invalid = Color(light: 0x82071E, dark: 0xFFA198)
+  private static let comment = Color(themeTokens: ["syntax-comment"], light: 0x6B7785, dark: 0x7F8C98)
+  private static let keyword = Color(themeTokens: ["syntax-keyword"], light: 0xAD3DA4, dark: 0xFF7AB2)
+  private static let constant = Color(themeTokens: ["syntax-number"], light: 0x272AD8, dark: 0xD9C97C)
+  private static let entity = Color(themeTokens: ["syntax-type", "text-primary"], light: 0x1F1F1F, dark: 0xF2F2F2)
+  private static let function = Color(themeTokens: ["syntax-function"], light: 0x0F68A0, dark: 0x6BDFFF)
+  private static let tag = Color(themeTokens: ["syntax-type", "syntax-function"], light: 0x0F68A0, dark: 0x6BDFFF)
+  private static let string = Color(themeTokens: ["syntax-string"], light: 0xC41A16, dark: 0xFF8170)
+  private static let invalid = Color(themeTokens: ["code-danger", "danger"], light: 0x82071E, dark: 0xFFA198)
 
   /// The token each tree-sitter capture is colored as; JSON keys as tags. Nil leaves
   /// the color of what the capture sits inside.
@@ -60,5 +61,5 @@ nonisolated enum CodeColors {
   }
 
   /// A search match marked in its line: the desktop's `mark`, laid on the sheet.
-  static let match = Color(light: 0xFBE8A7, dark: 0x5B4E2D)
+  static let match = Color(themeTokens: ["mark"], light: 0xFBE8A7, dark: 0x5B4E2D)
 }

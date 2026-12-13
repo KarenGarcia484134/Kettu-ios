@@ -1,9 +1,9 @@
 import KettuKit
 import SwiftUI
-import UniformTypeIdentifiers
 
-/// Appearance: color theme library synced from a computer, color mode as three small phones,
-/// the text size Kettu follows with a sample reply in it, then motion, the app icon and the language.
+/// Appearance: chosen theme entry linking to Marketplace > Installed > Themes, color mode as three
+/// small phones (with single-mode pinning when active), the text size Kettu follows with a sample
+/// reply in it, then motion, the app icon and the language.
 struct AppearanceView: View {
   @Environment(AppModel.self) private var app
   @AppStorage(TextSizeChoice.key) private var textSize = TextSizeChoice.followsIOS
@@ -11,125 +11,100 @@ struct AppearanceView: View {
   @AppStorage("appearance") private var appearance = Appearance.system
   @State private var icon = AppIconChoice.current
   @State private var themes = ThemeStore.shared
-  @State private var showLibrary = false
-  @State private var removingTheme: InstalledTheme?
-  @State private var toastText: String?
-  @State private var actionError: String?
 
   private var targetHost: HostModel? { themes.targetHost(in: app) }
+  private var themesHost: HostModel? { targetHost ?? app.hosts.first }
+
   private var activeLightColors: ThemePreviewColors {
-    ThemePreviewColors.from(installed: themes.activeInstalledTheme, dark: false)
+    if themes.pinnedMode == .dark { return .kettu(dark: false) }
+    return ThemePreviewColors.from(installed: themes.activeInstalledTheme, dark: false)
   }
+
   private var activeDarkColors: ThemePreviewColors {
-    ThemePreviewColors.from(installed: themes.activeInstalledTheme, dark: true)
+    if themes.pinnedMode == .light { return .kettu(dark: true) }
+    return ThemePreviewColors.from(installed: themes.activeInstalledTheme, dark: true)
   }
 
   var body: some View {
     Form {
+      if let broken = themes.brokenActiveTheme {
+        brokenThemeSection(broken)
+      }
       themeSection
       colorModeSection
       textSizeSection
       otherSection
     }
     .formPage(Text("Appearance"))
-    .overlay(alignment: .bottom) {
-      if let toastText {
-        ToastPill(text: Text(toastText))
-          .padding(.bottom, 16)
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-      }
-    }
-    .animation(.snappy(duration: 0.25), value: toastText)
     .onAppear { icon = AppIconChoice.current }
     .task(id: targetHost?.id) {
       await themes.refresh(from: targetHost)
-    }
-    .sheet(isPresented: $showLibrary) {
-      ThemeLibrarySheet(
-        themes: themes,
-        host: targetHost,
-        onInstalled: { name in
-          showToast(String(localized: "Installed \"\(name)\" and switched to it."))
-        })
-    }
-    .alert(
-      removingTheme.map { String(localized: "Remove the theme \"\($0.theme.name)\"?") } ?? "",
-      isPresented: Binding(get: { removingTheme != nil }, set: { if !$0 { removingTheme = nil } }),
-      presenting: removingTheme
-    ) { theme in
-      Button("Cancel", role: .cancel) {}
-      Button("Remove", role: .destructive) {
-        Task { await confirmRemove(theme) }
-      }
-    } message: { theme in
-      let hostLabel = targetHost?.displayName ?? themes.sourceHostName ?? String(localized: "your computer")
-      if themes.selectedId == theme.id {
-        Text(
-          "This removes \"\(theme.theme.name)\" from \(hostLabel). This iPhone will switch back to Kettu.")
-      } else {
-        Text(
-          "This removes \"\(theme.theme.name)\" from \(hostLabel). Any device using it switches back to Kettu.")
-      }
-    }
-    .alert(
-      String(localized: "Couldn't change theme"),
-      isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })
-    ) {
-      Button("OK", role: .cancel) {}
-    } message: {
-      Text(actionError ?? "")
     }
   }
 
   // MARK: Sections
 
-  private var themeSection: some View {
-    let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
-    return Section {
-      LazyVGrid(columns: columns, spacing: 14) {
-        themeTile(
-          id: KettuThemeConstants.builtinId,
-          name: "Kettu",
-          light: .kettu(dark: false),
-          dark: .kettu(dark: true),
-          removable: nil)
-
-        ForEach(themes.installed) { item in
-          themeTile(
-            id: item.id,
-            name: item.theme.name,
-            light: ThemePreviewColors.from(installed: item, dark: false),
-            dark: ThemePreviewColors.from(installed: item, dark: true),
-            removable: item)
+  private func brokenThemeSection(_ broken: BrokenThemeNotice) -> some View {
+    Section {
+      VStack(alignment: .leading, spacing: 10) {
+        Banner(tone: .warn, icon: .alertCircle) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Couldn't load \"\(broken.name)\"").fontWeight(.medium)
+            Text("Using the built-in Kettu theme instead. \(broken.reason)")
+          }
         }
-
-        moreThemesTile
+        Button("Use Kettu") {
+          themes.select(id: KettuThemeConstants.builtinId, crossFade: true)
+        }
+        .buttonStyle(.secondary(.small))
       }
-      .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 12, trailing: 14))
-    } header: {
-      HStack {
-        Text("Theme")
-        if themes.loadingThemes {
-          ProgressView().controlSize(.mini).padding(.leading, 4)
+      .padding(.vertical, 2)
+    }
+    .kettuProtectedSurface()
+  }
+
+  private var themeSection: some View {
+    Section {
+      if let host = themesHost {
+        NavigationLink(value: AppRoute.marketplace(hostId: host.id, tab: .installedThemes)) {
+          themeRowContent
         }
-        Spacer(minLength: 8)
-        Text(themes.activeThemeName).fontWeight(.regular)
+      } else {
+        NavigationLink {
+          StandaloneInstalledThemesPage()
+        } label: {
+          themeRowContent
+        }
       }
     } footer: {
       FormFootnoteMark {
-        if let hostName = targetHost?.displayName ?? themes.sourceHostName {
-          if targetHost != nil {
-            Text(
-              "Themes are kept on \(hostName). The one you pick here changes only this iPhone. Hold an installed theme to remove it."
-            )
-          } else {
-            Text(
-              "Themes from \(hostName) are cached on this iPhone. Connect to browse or install more themes.")
-          }
+        if let pinned = themes.pinnedMode {
+          let modeLabel = pinned == .dark ? String(localized: "Dark") : String(localized: "Light")
+          Text(
+            "\(themes.activeThemeName) is a \(modeLabel) theme. Browse, switch, or remove themes in Marketplace.")
         } else {
-          Text("Themes are kept on your computer. Connect to a computer to browse and install more themes.")
+          Text("Browse, switch, or install theme packages in Marketplace. Your choice applies only to this device.")
         }
       }
+    }
+  }
+
+  private var themeRowContent: some View {
+    LabeledContent {
+      HStack(spacing: 8) {
+        if themes.brokenActiveTheme != nil {
+          Pill("Needs attention", tone: .warn)
+        } else {
+          ThemeRowSwatch(
+            light: activeLightColors,
+            dark: activeDarkColors,
+            pinnedMode: themes.pinnedMode)
+        }
+        Text(verbatim: themes.activeThemeName)
+          .lineLimit(1)
+      }
+    } label: {
+      Label("Theme", image: .appearance)
     }
   }
 
@@ -140,7 +115,22 @@ struct AppearanceView: View {
       }
       .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 12, trailing: 14))
     } header: {
-      Text("Color mode")
+      HStack {
+        Text("Color mode")
+        if let pinned = themes.pinnedMode {
+          Spacer(minLength: 8)
+          Text(verbatim: ThemePresentation.modeBadge(for: pinned)).fontWeight(.regular)
+        }
+      }
+    } footer: {
+      if let pinned = themes.pinnedMode {
+        let pinnedLabel = pinned == .dark ? String(localized: "Dark") : String(localized: "Light")
+        FormFootnoteMark {
+          Text(
+            "Pinned to \(pinnedLabel) by \(themes.activeThemeName). Your \(appearance.name) choice returns when you switch to a theme with both modes."
+          )
+        }
+      }
     }
   }
 
@@ -192,105 +182,22 @@ struct AppearanceView: View {
     }
   }
 
-  // MARK: Theme Tiles
-
-  private func themeTile(
-    id: String, name: String, light: ThemePreviewColors, dark: ThemePreviewColors, removable: InstalledTheme?
-  ) -> some View {
-    let chosen = themes.selectedId == id
-    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-    return Button {
-      guard !chosen else { return }
-      themes.select(id: id, crossFade: true)
-    } label: {
-      VStack(spacing: 8) {
-        ZStack {
-          PhonePreview(colors: light)
-          PhonePreview(colors: dark).clipShape(LowerRightHalf())
-        }
-        .frame(height: 112)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(Palette.lineStrong, lineWidth: 0.5))
-        .background {
-          if chosen {
-            shape.inset(by: -4).fill(Palette.controlTint)
-            shape.inset(by: -1.5).fill(Palette.control)
-          }
-        }
-
-        HStack(spacing: 4) {
-          if chosen {
-            Image(icon: .check).font(Typography.icon(14, .semibold)).foregroundStyle(Palette.control)
-          }
-          Text(name).lineLimit(1)
-        }
-        .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-        .foregroundStyle(chosen ? Palette.ink : Palette.ink2)
-        .frame(height: 18)
-      }
-      .frame(maxWidth: .infinity)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .contextMenu {
-      if let removable {
-        if targetHost != nil {
-          Button(role: .destructive) {
-            removingTheme = removable
-          } label: {
-            Label("Remove theme", image: .trash)
-          }
-        } else {
-          Text("Connect to your computer to remove themes")
-        }
-      }
-    }
-    .accessibilityLabel(name)
-    .accessibilityAddTraits(chosen ? .isSelected : [])
-  }
-
-  private var moreThemesTile: some View {
-    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-    return Button {
-      showLibrary = true
-    } label: {
-      VStack(spacing: 8) {
-        ZStack {
-          shape.fill(Palette.subtle)
-          VStack(spacing: 6) {
-            Image(icon: .plus)
-              .font(Typography.icon(20, .medium))
-              .foregroundStyle(Palette.control)
-            Text("Library")
-              .font(Typography.scaled(11, .medium, relativeTo: .caption2))
-              .foregroundStyle(Palette.ink3)
-          }
-        }
-        .frame(height: 112)
-        .overlay(
-          shape.strokeBorder(Palette.lineStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-        )
-
-        Text("More themes")
-          .lineLimit(1)
-          .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-          .foregroundStyle(Palette.control)
-          .frame(height: 18)
-      }
-      .frame(maxWidth: .infinity)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityLabel(Text("More themes"))
-  }
+  // MARK: Color Mode Tile
 
   /// One color mode (`.mode`): a small phone in it, System half light and half dark, ringed when
-  /// chosen, its name under it.
+  /// chosen, its name under it. Single-mode themes pin the active mode and disable the others while
+  /// preserving the user's saved choice underneath.
   private func mode(_ choice: Appearance) -> some View {
-    let chosen = choice == appearance
+    let pinned = themes.pinnedMode
+    let isPinnedMatch: Bool = {
+      guard let pinned else { return false }
+      return (pinned == .light && choice == .light) || (pinned == .dark && choice == .dark)
+    }()
+    let chosen = pinned != nil ? isPinnedMatch : (choice == appearance)
+    let isDisabled = pinned != nil && !isPinnedMatch
     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
     return Button {
-      guard !chosen else { return }
+      guard pinned == nil, !chosen else { return }
       WindowCrossFade.run { appearance = choice }
     } label: {
       VStack(spacing: 9) {
@@ -323,481 +230,60 @@ struct AppearanceView: View {
         .frame(height: 20)
       }
       .frame(maxWidth: .infinity)
+      .opacity(isDisabled ? 0.42 : 1)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .disabled(pinned != nil)
     .accessibilityLabel(choice.name)
     .accessibilityAddTraits(chosen ? .isSelected : [])
   }
-
-  // MARK: Actions
-
-  private func confirmRemove(_ theme: InstalledTheme) async {
-    guard let host = targetHost else { return }
-    do {
-      try await themes.remove(theme: theme, on: host)
-      showToast(String(localized: "Removed \"\(theme.theme.name)\"."))
-    } catch {
-      actionError = error.localizedDescription
-    }
-  }
-
-  private func showToast(_ text: String) {
-    toastText = text
-    Task {
-      try? await Task.sleep(for: .seconds(2.8))
-      if toastText == text { toastText = nil }
-    }
-  }
 }
 
-// MARK: Theme Library Sheet
-
-private struct ThemeLibrarySheet: View {
-  let themes: ThemeStore
-  let host: HostModel?
-  let onInstalled: (String) -> Void
-
-  @Environment(\.dismiss) private var dismiss
-  @State private var query = ""
-  @State private var previewing: CatalogTheme?
-  @State private var showFileImporter = false
-  @State private var conflictToken: String?
-  @State private var conflictName: String?
-  @State private var errorMessage: String?
-
-  private var filteredThemes: [CatalogTheme] {
-    let list = themes.catalog?.themes ?? []
-    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return list }
-    return list.filter {
-      $0.name.localizedCaseInsensitiveContains(trimmed) || $0.author.localizedCaseInsensitiveContains(trimmed)
-    }
-  }
-
-  var body: some View {
-    NavigationStack {
-      Form {
-        if host == nil {
-          Section {
-            Banner(tone: .neutral, icon: .computer) {
-              VStack(alignment: .leading, spacing: 2) {
-                Text("No computer online").fontWeight(.medium)
-                Text("Connect to one of your computers to browse and install themes from the catalog.")
-              }
-            }
-          }
-        } else if let error = themes.catalogError, (themes.catalog?.themes.isEmpty ?? true) {
-          Section {
-            VStack(spacing: 12) {
-              Image(icon: .alertCircle)
-                .font(Typography.icon(28, .regular))
-                .foregroundStyle(Palette.ink3)
-              Text("Couldn't reach the theme catalog")
-                .font(Typography.scaled(16, .semibold, relativeTo: .headline))
-                .foregroundStyle(Palette.ink)
-              Text(error)
-                .font(Typography.scaled(14, relativeTo: .subheadline))
-                .foregroundStyle(Palette.ink2)
-                .multilineTextAlignment(.center)
-              Button("Try again") {
-                Task { await themes.loadCatalog(from: host, refresh: true) }
-              }
-              .buttonStyle(.primary())
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 18)
-          }
-        } else {
-          Section {
-            SearchField(prompt: Text("Search themes"), text: $query)
-          }
-          .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-
-          if themes.loadingCatalog && filteredThemes.isEmpty {
-            Section {
-              HStack {
-                Spacer()
-                ProgressView()
-                Spacer()
-              }
-              .padding(.vertical, 20)
-            }
-          } else {
-            Section {
-              ForEach(filteredThemes) { item in
-                catalogRow(item)
-              }
-            } header: {
-              HStack {
-                Text("Catalog")
-                Spacer()
-                if let host {
-                  Text("Installs on \(host.displayName)").fontWeight(.regular)
-                }
-              }
-            }
-          }
-
-          Section {
-            Button {
-              showFileImporter = true
-            } label: {
-              Label("Install from a file…", image: .fileAdd)
-                .foregroundStyle(Palette.ink)
-            }
-          } header: {
-            Text("Custom theme")
-          } footer: {
-            FormFootnoteMark {
-              Text(
-                "Pick a Kettu theme .json file (up to 256 KB) to install on \(host?.displayName ?? String(localized: "your computer"))."
-              )
-            }
-          }
-        }
-      }
-      .formPage(Text("Themes"))
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button("Done") { dismiss() }
-        }
-        if host != nil {
-          ToolbarItem(placement: .topBarTrailing) {
-            Button {
-              Task { await themes.loadCatalog(from: host, refresh: true) }
-            } label: {
-              Image(icon: .refresh)
-            }
-            .disabled(themes.loadingCatalog)
-            .accessibilityLabel(Text("Refresh catalog"))
-          }
-        }
-      }
-      .task(id: host?.id) {
-        if host != nil {
-          await themes.loadCatalog(from: host, refresh: themes.catalog == nil)
-        }
-      }
-      .sheet(item: $previewing) { item in
-        ThemePreviewSheet(
-          item: item,
-          themes: themes,
-          host: host,
-          onDone: { installedName in
-            previewing = nil
-            dismiss()
-            if let installedName { onInstalled(installedName) }
-          })
-      }
-      .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.json]) { result in
-        Task { await handleFileImport(result) }
-      }
-      .alert(
-        String(localized: "Replace existing theme?"),
-        isPresented: Binding(get: { conflictToken != nil }, set: { if !$0 { conflictToken = nil } })
-      ) {
-        Button("Cancel", role: .cancel) { conflictToken = nil }
-        Button("Replace", role: .destructive) {
-          if let token = conflictToken {
-            Task { await confirmReplace(token: token) }
-          }
-        }
-      } message: {
-        Text("A theme named \"\(conflictName ?? "")\" is already installed. Replace it with this file?")
-      }
-      .alert(
-        String(localized: "Couldn't install theme"),
-        isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
-      ) {
-        Button("OK", role: .cancel) {}
-      } message: {
-        Text(errorMessage ?? "")
-      }
-    }
-  }
-
-  private func catalogRow(_ item: CatalogTheme) -> some View {
-    let installed = themes.installed.first(where: { $0.catalog == item.id || $0.id == item.id })
-    let isBusy = themes.installingId == item.id
-    return HStack(spacing: 12) {
-      Button {
-        previewing = item
-      } label: {
-        HStack(spacing: 12) {
-          ThemeSwatch(
-            light: ThemePreviewColors.from(colors: item.preview.light, dark: false),
-            dark: ThemePreviewColors.from(colors: item.preview.dark, dark: true))
-          VStack(alignment: .leading, spacing: 2) {
-            Text(item.name)
-              .font(Typography.scaled(16, .medium, relativeTo: .body))
-              .foregroundStyle(Palette.ink)
-            Text("\(item.author) · \(item.license)")
-              .font(Typography.scaled(13, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink3)
-              .lineLimit(1)
-          }
-          Spacer(minLength: 8)
-        }
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-
-      if isBusy {
-        ProgressView().controlSize(.small)
-      } else if item.action == "installed", let installed {
-        if themes.selectedId == installed.id {
-          Pill("Active", tone: .ok)
-        } else {
-          Button("Use") {
-            themes.select(id: installed.id, crossFade: true)
-            dismiss()
-          }
-          .buttonStyle(.secondary(.small))
-        }
-      } else if item.action == "update" {
-        Button("Update") {
-          Task { await install(item) }
-        }
-        .buttonStyle(.primary(.small))
-      } else {
-        Button("Install") {
-          Task { await install(item) }
-        }
-        .buttonStyle(.primary(.small))
-      }
-    }
-  }
-
-  private func install(_ item: CatalogTheme) async {
-    guard let host else { return }
-    do {
-      let response = try await themes.installCatalog(theme: item, on: host, activate: true)
-      if response.status == "installed" {
-        dismiss()
-        onInstalled(item.name)
-      } else if let err = response.error {
-        errorMessage = err.code
-      }
-    } catch {
-      errorMessage = error.localizedDescription
-    }
-  }
-
-  private func handleFileImport(_ result: Result<URL, any Error>) async {
-    guard let host else { return }
-    do {
-      let url = try result.get()
-      let accessed = url.startAccessingSecurityScopedResource()
-      defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-      let data = try Data(contentsOf: url)
-      guard data.count <= KettuThemeConstants.maxBytes else {
-        errorMessage = String(localized: "Theme files must be 256 KB or smaller.")
-        return
-      }
-      guard let text = String(data: data, encoding: .utf8) else {
-        errorMessage = String(localized: "This file isn't valid UTF-8 JSON.")
-        return
-      }
-      let response = try await themes.installFile(fileName: url.lastPathComponent, text: text, on: host, activate: true)
-      switch response.status {
-      case "installed":
-        dismiss()
-        onInstalled(response.name ?? url.deletingPathExtension().lastPathComponent)
-      case "conflict":
-        conflictToken = response.token
-        conflictName = response.installedName ?? response.name ?? url.deletingPathExtension().lastPathComponent
-      default:
-        errorMessage = response.error?.code ?? String(localized: "Couldn't read this theme file.")
-      }
-    } catch {
-      errorMessage = error.localizedDescription
-    }
-  }
-
-  private func confirmReplace(token: String) async {
-    guard let host else { return }
-    conflictToken = nil
-    do {
-      let response = try await themes.replaceConflict(token: token, on: host, activate: true)
-      if response.status == "installed" {
-        dismiss()
-        onInstalled(response.name ?? conflictName ?? String(localized: "Theme"))
-      } else {
-        errorMessage = response.error?.code ?? String(localized: "Couldn't replace this theme.")
-      }
-    } catch {
-      errorMessage = error.localizedDescription
-    }
-  }
-}
-
-// MARK: Theme Preview Sheet (Dual Light & Dark)
-
-private struct ThemePreviewSheet: View {
-  let item: CatalogTheme
-  let themes: ThemeStore
-  let host: HostModel?
-  let onDone: (String?) -> Void
-
-  @Environment(\.dismiss) private var dismiss
-  @State private var busy = false
-  @State private var errorMessage: String?
-
-  private var installedEntry: InstalledTheme? {
-    themes.installed.first(where: { $0.catalog == item.id || $0.id == item.id })
-  }
-
-  private var lightColors: ThemePreviewColors {
-    if let installedEntry { return ThemePreviewColors.from(installed: installedEntry, dark: false) }
-    return ThemePreviewColors.from(colors: item.preview.light, dark: false)
-  }
-
-  private var darkColors: ThemePreviewColors {
-    if let installedEntry { return ThemePreviewColors.from(installed: installedEntry, dark: true) }
-    return ThemePreviewColors.from(colors: item.preview.dark, dark: true)
-  }
-
-  var body: some View {
-    NavigationStack {
-      ScrollView {
-        VStack(spacing: 20) {
-          VStack(spacing: 4) {
-            Text(item.name)
-              .font(Typography.scaled(22, .semibold, relativeTo: .title2))
-              .foregroundStyle(Palette.ink)
-            Text("\(item.author) · v\(item.version) · \(item.license)")
-              .font(Typography.scaled(14, relativeTo: .subheadline))
-              .foregroundStyle(Palette.ink3)
-          }
-          .padding(.top, 8)
-
-          HStack(spacing: 14) {
-            previewPhone(title: String(localized: "Light"), colors: lightColors)
-            previewPhone(title: String(localized: "Dark"), colors: darkColors)
-          }
-          .padding(.horizontal, 16)
-
-          if let errorMessage {
-            Banner(tone: .bad, icon: .alertCircle) {
-              VStack(alignment: .leading, spacing: 2) {
-                Text("Couldn't install").fontWeight(.medium)
-                Text(errorMessage)
-              }
-            }
-            .padding(.horizontal, 16)
-          }
-
-          VStack(spacing: 10) {
-            actionButton
-            if let host {
-              Text("Installs on \(host.displayName) and applies to this iPhone.")
-                .font(Typography.scaled(13, relativeTo: .footnote))
-                .foregroundStyle(Palette.ink3)
-                .multilineTextAlignment(.center)
-            }
-          }
-          .padding(.horizontal, 16)
-        }
-        .padding(.bottom, 24)
-      }
-      .background(Palette.desk)
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button("Close") { dismiss() }
-        }
-      }
-    }
-  }
-
-  private func previewPhone(title: String, colors: ThemePreviewColors) -> some View {
-    let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-    return VStack(spacing: 8) {
-      PhonePreview(colors: colors)
-        .frame(height: 220)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(Palette.lineStrong, lineWidth: 0.75))
-      Text(title)
-        .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-        .foregroundStyle(Palette.ink2)
-    }
-    .frame(maxWidth: .infinity)
-  }
-
-  @ViewBuilder
-  private var actionButton: some View {
-    if item.action == "installed", let installedEntry {
-      if themes.selectedId == installedEntry.id {
-        Button("Active on this iPhone") {}
-          .buttonStyle(.secondary(fill: true))
-          .disabled(true)
-      } else {
-        Button("Use this theme") {
-          themes.select(id: installedEntry.id, crossFade: true)
-          onDone(nil)
-        }
-        .buttonStyle(.primary(fill: true))
-      }
-    } else {
-      Button {
-        Task { await performInstall() }
-      } label: {
-        if busy {
-          ProgressView().controlSize(.small)
-        } else {
-          Text(item.action == "update" ? "Update and use" : "Install and use")
-        }
-      }
-      .buttonStyle(.primary(fill: true))
-      .disabled(busy || host == nil)
-    }
-  }
-
-  private func performInstall() async {
-    guard let host else { return }
-    busy = true
-    errorMessage = nil
-    defer { busy = false }
-    do {
-      let response = try await themes.installCatalog(theme: item, on: host, activate: true)
-      if response.status == "installed" {
-        onDone(item.name)
-      } else {
-        errorMessage = response.error?.code ?? String(localized: "Install failed.")
-      }
-    } catch {
-      errorMessage = error.localizedDescription
-    }
-  }
-}
-
-private struct ThemeSwatch: View {
+/// Compact 22x22 theme swatch shown beside the chosen theme name in Settings > Appearance.
+private struct ThemeRowSwatch: View {
   let light: ThemePreviewColors
   let dark: ThemePreviewColors
+  let pinnedMode: KettuThemeMode?
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-    ZStack {
-      ZStack(alignment: .topLeading) {
-        light.bg
-        Circle().fill(light.accent).frame(width: 9, height: 9).padding(6)
+    let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+    Group {
+      if pinnedMode == .light {
+        single(light)
+      } else if pinnedMode == .dark {
+        single(dark)
+      } else {
+        ZStack {
+          ZStack(alignment: .topLeading) {
+            light.bg
+            Circle().fill(light.accent).frame(width: 6, height: 6).padding(3.5)
+          }
+          ZStack(alignment: .bottomTrailing) {
+            dark.bg
+            Circle().fill(dark.accent).frame(width: 6, height: 6).padding(3.5)
+          }
+          .clipShape(LowerRightHalf())
+        }
       }
-      ZStack(alignment: .bottomTrailing) {
-        dark.bg
-        Circle().fill(dark.accent).frame(width: 9, height: 9).padding(6)
-      }
-      .clipShape(LowerRightHalf())
     }
-    .frame(width: 40, height: 40)
+    .frame(width: 22, height: 22)
     .clipShape(shape)
     .overlay(shape.strokeBorder(Palette.lineStrong, lineWidth: 0.5))
     .accessibilityHidden(true)
+  }
+
+  private func single(_ colors: ThemePreviewColors) -> some View {
+    ZStack {
+      colors.bg
+      Circle().fill(colors.accent).frame(width: 7, height: 7)
+    }
   }
 }
 
 /// The triangle under the diagonal from the top right to the bottom left, where System's phone is
 /// dark.
-nonisolated private struct LowerRightHalf: Shape {
+nonisolated struct LowerRightHalf: Shape {
   func path(in rect: CGRect) -> Path {
     Path { path in
       path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
@@ -810,7 +296,7 @@ nonisolated private struct LowerRightHalf: Shape {
 
 /// A sketch of Home in one mode and theme palette: the top bar, the greeting, three rows, the tab
 /// bar and the new session button.
-private struct PhonePreview: View {
+struct PhonePreview: View {
   let colors: ThemePreviewColors
 
   var body: some View {

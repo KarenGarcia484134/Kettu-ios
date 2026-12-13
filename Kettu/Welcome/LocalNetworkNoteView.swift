@@ -27,5 +27,6 @@ struct LocalNetworkNoteView: View {
     }
     .navigationTitle("Local network")
     .navigationBarTitleDisplayMode(.inline)
+    .kettuProtectedSurface()
   }
 }

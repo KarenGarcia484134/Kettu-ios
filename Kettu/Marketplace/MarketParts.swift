@@ -130,6 +130,7 @@ enum MarketTileArt {
       case "skill": skills[slug]?.0 ?? .sparkles
       case "agent-plugin", "plugin": plugin
       case "workflow": workflowIcon(slug.isEmpty ? (name ?? "") : slug)
+      case "theme": .paint
       default: server
       }
     let letter = monogram(from: name ?? slug)
@@ -143,6 +144,7 @@ enum MarketTileArt {
       if let letter { return .monogram(letter, hue) }
       return .tinted(plugin, hue)
     case "workflow": return .tinted(fallbackIcon, hue)
+    case "theme": return .tinted(.paint, hue)
     default: return .tinted(server, hue)
     }
   }
@@ -325,6 +327,7 @@ struct MarketKind: View {
     case "skill": MarketKind(text: String(localized: "Skill"), icon: .sparkles)
     case "agent-plugin", "plugin": MarketKind(text: String(localized: "Plugin"), icon: .puzzle)
     case "workflow": MarketKind(text: String(localized: "Workflow"), icon: .flow)
+    case "theme": MarketKind(text: String(localized: "Theme"), icon: .paint)
     default: MarketKind(text: String(localized: "MCP"), icon: .mcp)
     }
   }
