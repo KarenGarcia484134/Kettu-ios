@@ -198,7 +198,13 @@ public struct WorkflowSuggestion: Decodable, Hashable, Sendable, Identifiable {
 /// It waits for no answer. `written` names the agent that wrote the task's workflow, which offers
 /// Save and Publish once the task is done.
 public struct TaskDeliveryEntry: Decodable, Hashable, Sendable {
-  public enum Status: String, Codable, Hashable, Sendable { case done, dropped, cancelled }
+  public enum Status: String, Codable, Hashable, Sendable {
+    case done, dropped, cancelled
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .done)
+    }
+  }
 
   public enum Deliverable: Hashable, Sendable, Decodable {
     case pullRequest(url: String)

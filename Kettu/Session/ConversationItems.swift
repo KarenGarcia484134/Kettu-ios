@@ -51,6 +51,8 @@ enum ConversationItem: Identifiable, Equatable {
   case genui(GenUiEntry)
   case decision(DecisionEntry)
   case swarmReceipt(SwarmReceiptEntry)
+  case remoteDelegation(RemoteDelegationEntry)
+  case fileAccess(FileAccessEntry)
   case takeover(TakeoverEntry)
   case hostRequest(HostRequestEntry)
   /// A proposed write to global memory; a project write is a step of the work around it.
@@ -119,6 +121,8 @@ enum ConversationItem: Identifiable, Equatable {
     case .genui(let e): e.id
     case .decision(let e): e.id
     case .swarmReceipt(let e): e.id
+    case .remoteDelegation(let e): e.id
+    case .fileAccess(let e): e.id
     case .takeover(let e): e.id
     case .hostRequest(let e): e.id
     case .memory(let e): e.id
@@ -214,10 +218,7 @@ enum ConversationItem: Identifiable, Equatable {
       case .projectHooks(let e): items.append(.projectHooks(e))
       case .problemReport(let e): items.append(.problemReport(e))
       case .marketPublish(let e): items.append(.marketPublish(e))
-      // Drawn by their screens' issues; until then the host-only card.
-      case .settingsChange(let e) where e.asked && e.outcome == nil: items.append(.settingsChange(e))
-      case .settingsChange(let e) where e.outcome != nil: items.append(.settingsChange(e))
-      case .settingsChange(let e): items.append(.unsupported(id: e.id, kind: "settings_change"))
+      case .settingsChange(let e): items.append(.settingsChange(e))
       case .surfaceAccess(let e): items.append(.surfaceAccess(e))
       case .taskDelivery(let e): items.append(.taskDelivery(e))
       case .pluginDenial(let e): items.append(.pluginDenial(e))
@@ -240,6 +241,15 @@ enum ConversationItem: Identifiable, Equatable {
       case .genui(let e): items.append(.genui(e))
       case .decision(let e): items.append(.decision(e))
       case .swarmReceipt(let e): items.append(.swarmReceipt(e))
+      case .remoteDelegation(let e): items.append(.remoteDelegation(e))
+      case .fileAccess(let e):
+        if e.source == .fallback && !e.isActiveFallback {
+          break
+        }
+        if e.isSettledTool && Self.hasAdjacentFileAccessTool(for: e, in: entries) {
+          break
+        }
+        items.append(.fileAccess(e))
       case .unsupported(let id, let kind): items.append(.unsupported(id: id, kind: kind))
       case .tool, .thought, .plan: break
       }
@@ -397,6 +407,31 @@ enum ConversationItem: Identifiable, Equatable {
     return items
   }
   private var isGit: Bool { if case .git = self { true } else { false } }
+
+  /// Matches desktop `hasMatchingToolRow` so settled `request_file_access` entries don't duplicate
+  /// an already-rendered `request_file_access` tool row in the same turn.
+  private static func hasAdjacentFileAccessTool(
+    for target: FileAccessEntry, in entries: ArraySlice<ThreadEntry>
+  ) -> Bool {
+    guard let idx = entries.firstIndex(where: { $0.id == target.id }) else { return false }
+    func isFileAccessTool(_ entry: ThreadEntry) -> Bool {
+      guard case .tool(let tool) = entry else { return false }
+      return tool.title.contains(FileAccessPathClassifier.toolName)
+    }
+    var back = idx
+    while back > entries.startIndex {
+      back = entries.index(before: back)
+      if case .user = entries[back] { break }
+      if isFileAccessTool(entries[back]) { return true }
+    }
+    var forward = entries.index(after: idx)
+    while forward < entries.endIndex {
+      if case .user = entries[forward] { break }
+      if isFileAccessTool(entries[forward]) { return true }
+      forward = entries.index(after: forward)
+    }
+    return false
+  }
 }
 
 /// A part of a long reply as its row draws it.
@@ -484,8 +519,17 @@ extension ThoughtEntry {
 /// remove.
 struct FileChange: Hashable, Identifiable {
   struct Edit: Hashable {
+    var oldStart: Int?
+    var newStart: Int?
     var oldText: String?
     var newText: String
+
+    init(oldText: String?, newText: String, oldStart: Int? = nil, newStart: Int? = nil) {
+      self.oldStart = oldStart
+      self.newStart = newStart
+      self.oldText = oldText
+      self.newText = newText
+    }
   }
 
   let path: String
@@ -499,14 +543,14 @@ struct FileChange: Hashable, Identifiable {
 
   static func collect(_ tools: [ToolEntry]) -> [FileChange] {
     var files: [FileChange] = []
-    func add(_ path: String, _ edit: Edit?, added: Int, removed: Int, digestOf tool: String?) {
+    func add(_ path: String, _ newEdits: [Edit], added: Int, removed: Int, digestOf tool: String?) {
       let index =
         files.firstIndex { $0.path == path }
         ?? {
           files.append(FileChange(path: path, edits: [], added: 0, removed: 0))
           return files.count - 1
         }()
-      if let edit { files[index].edits.append(edit) }
+      files[index].edits.append(contentsOf: newEdits)
       if let tool { files[index].digested.append(tool) }
       files[index].added += added
       files[index].removed += removed
@@ -514,14 +558,21 @@ struct FileChange: Hashable, Identifiable {
     for tool in tools where tool.status == .completed {
       for (index, content) in tool.content.enumerated() {
         switch content {
-        case .diff(let path, let oldText, let newText):
-          let counts = lineCounts("\(tool.id)#\(index)", old: oldText, new: newText)
-          add(
-            path, Edit(oldText: oldText, newText: newText), added: counts.added, removed: counts.removed,
-            digestOf: nil)
+        case .diff(let diff):
+          var totalAdded = 0
+          var totalRemoved = 0
+          var collectedEdits: [Edit] = []
+          for (segIndex, seg) in diff.segments.enumerated() {
+            let counts = lineCounts("\(tool.id)#\(index)#\(segIndex)", old: seg.oldText, new: seg.newText)
+            totalAdded += counts.added
+            totalRemoved += counts.removed
+            collectedEdits.append(
+              Edit(oldText: seg.oldText, newText: seg.newText, oldStart: seg.oldStart, newStart: seg.newStart))
+          }
+          add(diff.path, collectedEdits, added: totalAdded, removed: totalRemoved, digestOf: nil)
         case .digest(let digest) where digest.of == .diff:
           guard let path = digest.path else { continue }
-          add(path, nil, added: digest.added ?? 0, removed: digest.removed ?? 0, digestOf: tool.id)
+          add(path, [], added: digest.added ?? 0, removed: digest.removed ?? 0, digestOf: tool.id)
         default:
           continue
         }
@@ -601,12 +652,10 @@ extension ToolEntry {
     var removed = 0
     for item in content {
       switch item {
-      case .diff(_, let oldText, let newText):
-        let old = (oldText ?? "").split(separator: "\n", omittingEmptySubsequences: false)
-        let new = newText.split(separator: "\n", omittingEmptySubsequences: false)
-        let difference = new.difference(from: oldText == nil ? [] : old)
-        added += difference.insertions.count
-        removed += difference.removals.count
+      case .diff(let diff):
+        let counts = diff.lineCounts
+        added += counts.added
+        removed += counts.removed
       case .digest(let digest) where digest.of == .diff:
         added += digest.added ?? 0
         removed += digest.removed ?? 0

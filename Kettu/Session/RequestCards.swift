@@ -42,7 +42,7 @@ struct PermissionCard: View {
             let counts = tool.diffCounts
             LineCounts(added: counts.added, removed: counts.removed, size: 13)
           }
-          CompactDiff(oldText: diff.old, newText: diff.new, inset: 10)
+          CompactDiff(diff: diff, inset: 10)
             .frame(maxHeight: 190, alignment: .top)
             .clipped()
             .background(Palette.card)
@@ -104,7 +104,9 @@ struct PermissionCard: View {
         ScrollView {
           VStack(alignment: .leading, spacing: 14) {
             ForEach(Array(edits.enumerated()), id: \.offset) { _, edit in
-              CompactDiff(oldText: edit.oldText, newText: edit.newText, inset: 12)
+              CompactDiff(
+                oldText: edit.oldText, newText: edit.newText,
+                oldStart: edit.oldStart, newStart: edit.newStart, inset: 12)
             }
           }
           .padding(.vertical, 8)
@@ -117,14 +119,17 @@ struct PermissionCard: View {
   }
 
   private var edits: [FileChange.Edit] {
-    tool.content.compactMap {
-      if case .diff(_, let old, let new) = $0 { FileChange.Edit(oldText: old, newText: new) } else { nil }
+    tool.content.flatMap { content -> [FileChange.Edit] in
+      guard case .diff(let diff) = content else { return [] }
+      return diff.segments.map {
+        FileChange.Edit(oldText: $0.oldText, newText: $0.newText, oldStart: $0.oldStart, newStart: $0.newStart)
+      }
     }
   }
 
-  private var firstDiff: (old: String?, new: String)? {
+  private var firstDiff: ToolDiff? {
     for item in tool.content {
-      if case .diff(_, let old, let new) = item { return (old, new) }
+      if case .diff(let diff) = item { return diff }
     }
     return nil
   }

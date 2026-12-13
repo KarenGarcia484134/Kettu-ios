@@ -527,16 +527,26 @@ struct BotsListView: View {
     .plainRow()
 
     if installedChannels.isEmpty {
-      VStack(alignment: .leading, spacing: 5) {
-        Text("No channel plugins installed")
-          .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
-          .foregroundStyle(Palette.ink)
-        Text(
-          "Install Bot channel plugins from the Kettu Marketplace on your computer to connect external messaging or event platforms."
-        )
-        .font(Typography.facts)
-        .foregroundStyle(Palette.ink3)
-        .fixedSize(horizontal: false, vertical: true)
+      VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 5) {
+          Text("No channel plugins installed")
+            .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
+            .foregroundStyle(Palette.ink)
+          Text(
+            "Install Bot channel plugins from the Kettu Marketplace to connect external messaging or event platforms."
+          )
+          .font(Typography.facts)
+          .foregroundStyle(Palette.ink3)
+          .fixedSize(horizontal: false, vertical: true)
+        }
+        if let host = primaryConnectedHost {
+          Button {
+            app.open(.marketplace(hostId: host.id, tab: .plugins))
+          } label: {
+            Label("Browse channel plugins", image: .marketplace)
+          }
+          .buttonStyle(.secondary(.small))
+        }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(14)

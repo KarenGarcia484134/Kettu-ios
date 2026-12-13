@@ -227,10 +227,13 @@ public struct InboxRequestRow: Equatable, Sendable {
       return mapTool(tool, timestampKey: tool.id)
     case .botWorkRequest(let work) where work.waits:
       return mapTool(work.syntheticToolEntry, timestampKey: work.id)
-    case .decision(let e) where e.isWaiting:
+    case .decision(let e) where e.isBlockingWaiting:
       return InboxRequestRow(
         entryId: e.id, kind: .decision, askedAt: askedAt?[e.id] ?? e.at ?? fallbackAskedAt, isBatchEligible: false,
         decisionTitle: e.title.isEmpty ? nil : e.title)
+    case .fileAccess(let e) where e.isWaitingTool:
+      return InboxRequestRow(
+        entryId: e.id, kind: .other, askedAt: askedAt?[e.id] ?? fallbackAskedAt, isBatchEligible: false)
     case .settingsChange(let e) where e.asked && e.outcome == nil:
       return InboxRequestRow(
         entryId: e.id, kind: .other, askedAt: askedAt?[e.id] ?? fallbackAskedAt, isBatchEligible: false)

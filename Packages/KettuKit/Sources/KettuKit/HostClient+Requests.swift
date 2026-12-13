@@ -82,6 +82,16 @@ extension HostClient {
     try await send("computer.declineSetup", ["sessionId": .string(sessionId), "entryId": .string(entryId)])
   }
 
+  /// Not now on a macOS file access request card: declines the blocking `request_file_access` call.
+  public func declineFileAccess(_ sessionId: String, entryId: String) async throws {
+    try await send("fileAccess.decline", ["sessionId": .string(sessionId), "entryId": .string(entryId)])
+  }
+
+  /// Dismisses a non-blocking turn-end file access fallback hint card.
+  public func dismissFileAccessFallback(_ sessionId: String, entryId: String) async throws {
+    try await send("fileAccess.dismissFallback", ["sessionId": .string(sessionId), "entryId": .string(entryId)])
+  }
+
   /// Answers a new site the session's browser on the host wants to open.
   public func answerBrowserOrigin(_ sessionId: String, entryId: String, choice: HostRequestEntry.SiteChoice)
     async throws

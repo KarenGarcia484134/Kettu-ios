@@ -74,6 +74,8 @@ enum InboxCopy {
       case .app: return (String(localized: "App"), .wait)
       case .computerSetup: return (String(localized: "Computer use"), .wait)
       }
+    case .fileAccess:
+      return (String(localized: "File access"), .wait)
     case .publish:
       return (String(localized: "Marketplace"), .wait)
     case .report:
@@ -114,8 +116,13 @@ enum InboxCopy {
     case .mcpAsk(let tool):
       return tool.title.isEmpty ? item.title : tool.title
     case .publish(let e):
-      return e.action == .unlist
-        ? String(localized: "Unlist \(e.item.name)") : String(localized: "Publish \(e.item.name)")
+      switch e.action {
+      case .unlist: return String(localized: "Unlist \(e.item.name)")
+      case .delete: return String(localized: "Delete \(e.item.name)")
+      case .publish, .other: return String(localized: "Publish \(e.item.name)")
+      }
+    case .fileAccess(let e):
+      return e.shortSummary
     case .report(let e):
       return e.title
     case .genui(let e):

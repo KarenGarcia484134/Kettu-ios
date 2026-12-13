@@ -286,7 +286,7 @@ public enum MediaReferences {
     var paths: [String] = []
     for content in tool.content {
       switch content {
-      case .diff(let path, _, _): paths.append(path)
+      case .diff(let diff): paths.append(diff.path)
       case .digest(let digest) where digest.of == .diff: if let path = digest.path { paths.append(path) }
       default: continue
       }

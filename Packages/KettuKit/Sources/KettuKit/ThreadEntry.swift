@@ -48,6 +48,8 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
   case genui(GenUiEntry)
   case decision(DecisionEntry)
   case swarmReceipt(SwarmReceiptEntry)
+  case remoteDelegation(RemoteDelegationEntry)
+  case fileAccess(FileAccessEntry)
   case unsupported(id: String, kind: String)
 
   public var id: String {
@@ -96,6 +98,8 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case .genui(let e): e.id
     case .decision(let e): e.id
     case .swarmReceipt(let e): e.id
+    case .remoteDelegation(let e): e.id
+    case .fileAccess(let e): e.id
     case .unsupported(let id, _): id
     }
   }
@@ -151,6 +155,8 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case "genui": self = decode(ThreadEntry.genui)
     case "decision": self = decode(ThreadEntry.decision)
     case "swarm_receipt": self = decode(ThreadEntry.swarmReceipt)
+    case "remote_delegation": self = decode(ThreadEntry.remoteDelegation)
+    case "file_access": self = decode(ThreadEntry.fileAccess)
     // A session the agent started draws as one of its sub-sessions does.
     case "session_started": self = decode(ThreadEntry.subagent)
     case "session_message":
@@ -175,6 +181,7 @@ public enum FromKettuEvent: Hashable, Sendable {
   case decisionAnswer(
     decisionId: String, answer: DecisionAnswerKind, optionId: String?, optionLabel: String?, note: String?)
   case decisionUndo(decisionId: String, title: String?)
+  case inboxAnswer(inboxId: String, inboxKind: String, title: String?, label: String?, note: String?)
   case other(kind: String)
 
   /// True when this event renders as a full-width Kettu divider rather than a user bubble or inline event line.
@@ -221,6 +228,13 @@ public enum FromKettuEvent: Hashable, Sendable {
       self = .decisionUndo(
         decisionId: json["decisionId"]?.stringValue ?? "",
         title: json["title"]?.stringValue)
+    case "inbox_answer":
+      self = .inboxAnswer(
+        inboxId: json["inboxId"]?.stringValue ?? "",
+        inboxKind: json["inboxKind"]?.stringValue ?? "confirm",
+        title: json["title"]?.stringValue,
+        label: json["label"]?.stringValue,
+        note: json["note"]?.stringValue)
     default:
       self = .other(kind: kind)
     }
@@ -246,17 +260,19 @@ public struct UserEntry: Codable, Hashable, Sendable {
   /// What plugins attached to the message before it went to the agent; the text stays as written.
   /// Hosts before plugins send none.
   public var attached: [PluginAttached]?
+  /// Channel source metadata when sent from a Bot's connected chat channel.
+  public var channel: FromChannel?
   /// Structured Kettu system event parsed from `from.event` (e.g. update resume or retry divider).
   public var kettuEvent: FromKettuEvent?
 
   private enum CodingKeys: String, CodingKey {
-    case id, content, at, steered, from, device, approval, kettu, attached, event
+    case id, content, at, steered, from, device, approval, kettu, attached, channel, event
   }
 
   public init(
     id: String, content: [UserContent], at: Double? = nil, steered: Bool? = nil, from: FromSession? = nil,
     device: FromDevice? = nil, approval: Bool? = nil, kettu: Bool? = nil, attached: [PluginAttached]? = nil,
-    kettuEvent: FromKettuEvent? = nil
+    channel: FromChannel? = nil, kettuEvent: FromKettuEvent? = nil
   ) {
     self.id = id
     self.content = content
@@ -267,6 +283,7 @@ public struct UserEntry: Codable, Hashable, Sendable {
     self.approval = approval
     self.kettu = kettu
     self.attached = attached
+    self.channel = channel
     self.kettuEvent = kettuEvent
   }
 
@@ -281,6 +298,7 @@ public struct UserEntry: Codable, Hashable, Sendable {
     approval = try c.decodeIfPresent(Bool.self, forKey: .approval)
     kettu = try c.decodeIfPresent(Bool.self, forKey: .kettu)
     attached = try c.decodeIfPresent([PluginAttached].self, forKey: .attached)
+    channel = try? c.decodeIfPresent(FromChannel.self, forKey: .channel)
     if let rawFrom = try? c.decodeIfPresent(JSONValue.self, forKey: .from),
       let rawEvent = rawFrom["event"]
     {
@@ -303,6 +321,7 @@ public struct UserEntry: Codable, Hashable, Sendable {
     try c.encodeIfPresent(approval, forKey: .approval)
     try c.encodeIfPresent(kettu, forKey: .kettu)
     try c.encodeIfPresent(attached, forKey: .attached)
+    try c.encodeIfPresent(channel, forKey: .channel)
   }
 }
 
@@ -336,6 +355,10 @@ public struct ToolEntry: Codable, Hashable, Sendable {
     case pending
     case inProgress = "in_progress"
     case completed, failed, cancelled
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .completed)
+    }
   }
 
   public struct Location: Codable, Hashable, Sendable {
@@ -426,22 +449,176 @@ public struct ContentDigest: Codable, Hashable, Sendable {
   public var removed: Int?
 }
 
+/// One structured change hunk inside a multi-hunk tool diff (with 1-based line numbers).
+public struct DiffHunk: Codable, Hashable, Sendable {
+  public var oldStart: Int
+  public var newStart: Int
+  public var oldText: String
+  public var newText: String
+  public var atStart: Bool?
+  public var atEnd: Bool?
+
+  public init(
+    oldStart: Int,
+    newStart: Int,
+    oldText: String,
+    newText: String,
+    atStart: Bool? = nil,
+    atEnd: Bool? = nil
+  ) {
+    self.oldStart = oldStart
+    self.newStart = newStart
+    self.oldText = oldText
+    self.newText = newText
+    self.atStart = atStart
+    self.atEnd = atEnd
+  }
+}
+
+/// Structured diff payload for `ToolContent.diff`, supporting both legacy/single-hunk and multi-hunk diffs.
+public struct ToolDiff: Hashable, Sendable {
+  public struct Segment: Hashable, Sendable {
+    public var oldStart: Int?
+    public var newStart: Int?
+    public var oldText: String?
+    public var newText: String
+    public var atStart: Bool?
+    public var atEnd: Bool?
+
+    public init(
+      oldStart: Int? = nil,
+      newStart: Int? = nil,
+      oldText: String?,
+      newText: String,
+      atStart: Bool? = nil,
+      atEnd: Bool? = nil
+    ) {
+      self.oldStart = oldStart
+      self.newStart = newStart
+      self.oldText = oldText
+      self.newText = newText
+      self.atStart = atStart
+      self.atEnd = atEnd
+    }
+
+    public func lineDiff(context: Int = 3) -> LineDiff {
+      LineDiff(old: oldText, new: newText, context: context, oldStart: oldStart ?? 1, newStart: newStart ?? 1)
+    }
+  }
+
+  public var path: String
+  public var oldText: String?
+  public var newText: String
+  public var oldStart: Int?
+  public var newStart: Int?
+  public var atStart: Bool?
+  public var atEnd: Bool?
+  public var hunks: [DiffHunk]?
+  public var oldLineCount: Int?
+  public var newLineCount: Int?
+
+  public init(
+    path: String,
+    oldText: String?,
+    newText: String,
+    oldStart: Int? = nil,
+    newStart: Int? = nil,
+    atStart: Bool? = nil,
+    atEnd: Bool? = nil,
+    hunks: [DiffHunk]? = nil,
+    oldLineCount: Int? = nil,
+    newLineCount: Int? = nil
+  ) {
+    self.path = path
+    self.oldText = oldText
+    self.newText = newText
+    self.oldStart = oldStart
+    self.newStart = newStart
+    self.atStart = atStart
+    self.atEnd = atEnd
+    self.hunks = hunks
+    self.oldLineCount = oldLineCount
+    self.newLineCount = newLineCount
+  }
+
+  /// Normalized edit segments: multi-hunk list when `hunks` is non-empty, else a single segment from outer fields.
+  public var segments: [Segment] {
+    if let hunks, !hunks.isEmpty {
+      return hunks.map {
+        Segment(
+          oldStart: $0.oldStart, newStart: $0.newStart, oldText: $0.oldText, newText: $0.newText,
+          atStart: $0.atStart, atEnd: $0.atEnd)
+      }
+    }
+    return [
+      Segment(
+        oldStart: oldStart, newStart: newStart, oldText: oldText, newText: newText,
+        atStart: atStart, atEnd: atEnd)
+    ]
+  }
+
+  /// True when this diff represents a newly created file rather than modifying an existing one.
+  public var isCreated: Bool { (hunks == nil || hunks?.isEmpty == true) && oldText == nil }
+
+  /// Total insertions and deletions aggregated across all hunks/segments.
+  public var lineCounts: (added: Int, removed: Int) {
+    var added = 0
+    var removed = 0
+    for segment in segments {
+      let diff = segment.lineDiff(context: 0)
+      added += diff.insertions
+      removed += diff.deletions
+    }
+    return (added, removed)
+  }
+}
+
 public enum ToolContent: Codable, Hashable, Sendable {
-  /// 工具的 Markdown/围栏输出块；`trailingNewline` 为内部拼接元数据，避免多段 `entry.appendOutput` 丢失末尾换行。
+  /// Tool Markdown or fenced output block; `trailingNewline` preserves streaming newline boundaries.
   case markdown(String, trailingNewline: Bool? = nil)
-  case diff(path: String, oldText: String?, newText: String)
+  case diff(ToolDiff)
   case ref(ContentRef)
   case digest(ContentDigest)
 
-  enum CodingKeys: String, CodingKey { case type, markdown, trailingNewline, path, oldText, newText, ref }
+  public static func diff(
+    path: String,
+    oldText: String?,
+    newText: String,
+    oldStart: Int? = nil,
+    newStart: Int? = nil,
+    atStart: Bool? = nil,
+    atEnd: Bool? = nil,
+    hunks: [DiffHunk]? = nil,
+    oldLineCount: Int? = nil,
+    newLineCount: Int? = nil
+  ) -> ToolContent {
+    .diff(
+      ToolDiff(
+        path: path, oldText: oldText, newText: newText, oldStart: oldStart, newStart: newStart,
+        atStart: atStart, atEnd: atEnd, hunks: hunks, oldLineCount: oldLineCount, newLineCount: newLineCount))
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case type, markdown, trailingNewline, path, oldText, newText, oldStart, newStart, atStart, atEnd
+    case hunks, oldLineCount, newLineCount, ref
+  }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     switch try c.decode(String.self, forKey: .type) {
     case "diff":
       self = .diff(
-        path: try c.decode(String.self, forKey: .path), oldText: try c.decodeIfPresent(String.self, forKey: .oldText),
-        newText: try c.decode(String.self, forKey: .newText))
+        ToolDiff(
+          path: try c.decode(String.self, forKey: .path),
+          oldText: try c.decodeIfPresent(String.self, forKey: .oldText),
+          newText: try c.decodeIfPresent(String.self, forKey: .newText) ?? "",
+          oldStart: try c.decodeIfPresent(Int.self, forKey: .oldStart),
+          newStart: try c.decodeIfPresent(Int.self, forKey: .newStart),
+          atStart: try c.decodeIfPresent(Bool.self, forKey: .atStart),
+          atEnd: try c.decodeIfPresent(Bool.self, forKey: .atEnd),
+          hunks: try c.decodeIfPresent([DiffHunk].self, forKey: .hunks),
+          oldLineCount: try c.decodeIfPresent(Int.self, forKey: .oldLineCount),
+          newLineCount: try c.decodeIfPresent(Int.self, forKey: .newLineCount)))
     case "ref": self = .ref(try c.decode(ContentRef.self, forKey: .ref))
     case "digest": self = .digest(try ContentDigest(from: decoder))
     default:
@@ -458,11 +635,18 @@ public enum ToolContent: Codable, Hashable, Sendable {
       try c.encode("markdown", forKey: .type)
       try c.encode(markdown, forKey: .markdown)
       try c.encodeIfPresent(trailingNewline, forKey: .trailingNewline)
-    case .diff(let path, let oldText, let newText):
+    case .diff(let diff):
       try c.encode("diff", forKey: .type)
-      try c.encode(path, forKey: .path)
-      try c.encode(oldText, forKey: .oldText)
-      try c.encode(newText, forKey: .newText)
+      try c.encode(diff.path, forKey: .path)
+      try c.encode(diff.oldText, forKey: .oldText)
+      try c.encode(diff.newText, forKey: .newText)
+      try c.encodeIfPresent(diff.oldStart, forKey: .oldStart)
+      try c.encodeIfPresent(diff.newStart, forKey: .newStart)
+      try c.encodeIfPresent(diff.atStart, forKey: .atStart)
+      try c.encodeIfPresent(diff.atEnd, forKey: .atEnd)
+      try c.encodeIfPresent(diff.hunks, forKey: .hunks)
+      try c.encodeIfPresent(diff.oldLineCount, forKey: .oldLineCount)
+      try c.encodeIfPresent(diff.newLineCount, forKey: .newLineCount)
     case .ref(let ref):
       try c.encode("ref", forKey: .type)
       try c.encode(ref, forKey: .ref)
@@ -680,7 +864,13 @@ public struct PlanEntry: Codable, Hashable, Sendable {
 }
 
 public struct NoticeEntry: Codable, Hashable, Sendable {
-  public enum Severity: String, Codable, Sendable { case info, warning, error }
+  public enum Severity: String, Codable, Sendable {
+    case info, warning, error
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .info)
+    }
+  }
 
   public var id: String
   public var severity: Severity
@@ -780,6 +970,10 @@ public struct ProjectMcpEntry: Codable, Hashable, Sendable {
   /// How the request ended: a client's choice, or `timeout` when none came.
   public enum Answer: String, Codable, Hashable, Sendable {
     case use, all, skip, timeout
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .skip)
+    }
   }
 
   /// Something other than an MCP server that the folder's own settings make the agent's harness

@@ -236,10 +236,10 @@ struct SessionScreen: View {
     return list
   }
 
-  /// First waiting visual decision request in this thread, rendered in `DecisionDock`.
+  /// First waiting blocking visual decision request in this thread, rendered in `DecisionDock`.
   private var waitingDecision: DecisionEntry? {
     for entry in model.entries {
-      if case .decision(let decision) = entry, decision.isWaiting {
+      if case .decision(let decision) = entry, decision.isBlockingWaiting {
         return decision
       }
     }

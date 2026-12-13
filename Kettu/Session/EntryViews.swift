@@ -18,6 +18,10 @@ struct ConversationItemView: View, Equatable {
     case .user(let entry):
       if let event = entry.kettuEvent, event.isKettuDivider {
         KettuDividerRow(entry: entry, event: event)
+      } else if let event = entry.kettuEvent {
+        KettuEventLine(entry: entry, event: event, model: model)
+      } else if let handoff = entry.from?.handoff {
+        HandoffResultCard(handoff: handoff, entry: entry, model: model)
       } else if model.origin == .subagent {
         SubagentInstructions(entry: entry, model: model)
       } else if let from = entry.from, let ended = from.ended {
@@ -135,6 +139,10 @@ struct ConversationItemView: View, Equatable {
       }
     case .swarmReceipt(let entry):
       SwarmReceiptCard(swarm: entry.swarm, onOpenSwarm: openSwarmPanel)
+    case .remoteDelegation(let entry):
+      RemoteDelegationEntryView(entry: entry, model: model)
+    case .fileAccess(let entry):
+      FileAccessEntryView(entry: entry, model: model)
     case .projectHooks(let entry):
       if entry.decision == nil {
         ProjectHooksCard(entry: entry, agentName: model.agentName, model: model)
@@ -225,6 +233,10 @@ struct UserMessage: View {
       if let genUiNotice {
         GenUiActionRow(notice: genUiNotice)
       } else {
+        if let channel = entry.channel {
+          ChannelSourceHeader(channel: channel, at: entry.at)
+            .padding(.leading, bubbleLeadingInset)
+        }
         if !attachments.isEmpty {
           SentAttachments(attachments: attachments, model: model, contextMenu: optionalMenu)
         }
@@ -1445,6 +1457,7 @@ struct ThreadArtifactCard: View {
     let frameInsets: EdgeInsets =
       switch kind {
       case .slides: EdgeInsets(top: 10, leading: 7, bottom: 10, trailing: 7)
+      case .sheet: EdgeInsets(top: 10, leading: 7, bottom: 10, trailing: 7)
       case .document: EdgeInsets(top: 8, leading: 18, bottom: -6, trailing: 18)
       case .canvas: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)
       case .web: EdgeInsets(top: 9, leading: 14, bottom: -6, trailing: 14)
@@ -1791,7 +1804,8 @@ struct RunActivity: Equatable {
       case .settingsChange(let change) where change.asked && change.outcome == nil: return .approval
       case .surfaceAccess(let access) where access.decision == nil: return .approval
       case .genui(let card) where card.status == .waiting: return .answer
-      case .decision(let decision) where decision.isWaiting: return .answer
+      case .decision(let decision) where decision.isBlockingWaiting: return .answer
+      case .fileAccess(let access) where access.isWaitingTool: return .you
       default: continue
       }
     }

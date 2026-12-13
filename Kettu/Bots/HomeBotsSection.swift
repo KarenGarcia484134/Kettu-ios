@@ -256,6 +256,7 @@ struct HomeBotsSection: View {
         menu(item)
       } preview: {
         HomeBotPeek(item: item)
+          .environment(app)
       }
     }
   }

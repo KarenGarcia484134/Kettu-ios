@@ -81205,6 +81205,1176 @@
           }
         }
       }
+    },
+    "%@ needs to edit a file macOS protects": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 需要修改 macOS 保护的文件"
+          }
+        }
+      }
+    },
+    "%@ needs to edit a folder macOS protects": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 需要修改 macOS 保护的文件夹"
+          }
+        }
+      }
+    },
+    "%@ needs to edit files macOS protects": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 需要修改 macOS 保护的文件"
+          }
+        }
+      }
+    },
+    "%@ needs to read a file macOS protects": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 需要读取 macOS 保护的文件"
+          }
+        }
+      }
+    },
+    "%@ needs to read a folder macOS protects": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 需要读取 macOS 保护的文件夹"
+          }
+        }
+      }
+    },
+    "%@ needs to read files macOS protects": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 需要读取 macOS 保护的文件"
+          }
+        }
+      }
+    },
+    "%@ on %@ failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ 上的 %1$@ 出错了"
+          }
+        }
+      }
+    },
+    "%@ on %@ finished": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ 上的 %1$@ 做完了"
+          }
+        }
+      }
+    },
+    "%@ on %@ was stopped": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ 上的 %1$@ 已停止"
+          }
+        }
+      }
+    },
+    "%@ started using %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 开始使用「%2$@」"
+          }
+        }
+      }
+    },
+    "%@ started using your tab %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 开始使用你的标签页「%2$@」"
+          }
+        }
+      }
+    },
+    "%@ started using your terminal %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 开始使用你的终端「%2$@」"
+          }
+        }
+      }
+    },
+    "%@’s data": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的数据"
+          }
+        }
+      }
+    },
+    "A spreadsheet with formulas, exports to Excel": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持公式的数据表格，可导出为 Excel"
+          }
+        }
+      }
+    },
+    "Access %@ on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访问 %2$@ 上的 %1$@"
+          }
+        }
+      }
+    },
+    "Allow only this file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅允许这一个文件"
+          }
+        }
+      }
+    },
+    "Allow upload": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许上传"
+          }
+        }
+      }
+    },
+    "Allowed reading %@, continue the task": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已允许读取 %@，接着刚才的任务"
+          }
+        }
+      }
+    },
+    "Ask you to pick": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请你选择"
+          }
+        }
+      }
+    },
+    "Asked for another version: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已要求改一版：%@"
+          }
+        }
+      }
+    },
+    "Browse channel plugins": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览渠道插件"
+          }
+        }
+      }
+    },
+    "Browser upload request": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览器文件上传请求"
+          }
+        }
+      }
+    },
+    "Configure %@ in this plugin's settings.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在此插件设置中配置 %@。"
+          }
+        }
+      }
+    },
+    "Copied %@ · read-only copy": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制 %@ · 只读副本"
+          }
+        }
+      }
+    },
+    "Couldn’t delete %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能删除 %@"
+          }
+        }
+      }
+    },
+    "Delegated to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已派发到 %@"
+          }
+        }
+      }
+    },
+    "Delete private listing %@?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除私有条目 %@？"
+          }
+        }
+      }
+    },
+    "Deleting %@…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在删除 %@…"
+          }
+        }
+      }
+    },
+    "Download this file to preview or open it in another app.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载此文件以预览或用其他应用打开。"
+          }
+        }
+      }
+    },
+    "Downloads": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载"
+          }
+        }
+      }
+    },
+    "Empty workbook": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空白工作簿"
+          }
+        }
+      }
+    },
+    "Export as CSV…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出为 CSV…"
+          }
+        }
+      }
+    },
+    "Export as Excel…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出为 Excel…"
+          }
+        }
+      }
+    },
+    "External & network volumes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外置与网络宗卷"
+          }
+        }
+      }
+    },
+    "File access": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件访问"
+          }
+        }
+      }
+    },
+    "File access request": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件访问请求"
+          }
+        }
+      }
+    },
+    "File to upload (%lld)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待上传文件（%lld）"
+          }
+        }
+      }
+    },
+    "Files to upload (%lld)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待上传文件（%lld）"
+          }
+        }
+      }
+    },
+    "Finish this on %@: macOS asks there.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 %@ 上完成：macOS 会在那边弹窗询问。"
+          }
+        }
+      }
+    },
+    "From %@ · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %1$@ 发来 · %2$@"
+          }
+        }
+      }
+    },
+    "From %@ · %@ · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 %1$@ · %2$@ 发来 · %3$@"
+          }
+        }
+      }
+    },
+    "Full Disk Access on": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启完全磁盘访问权限"
+          }
+        }
+      }
+    },
+    "Full Disk Access on · Kettu reopened": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启完全磁盘访问权限 · 已重新打开 Kettu"
+          }
+        }
+      }
+    },
+    "Install Bot channel plugins from the Kettu Marketplace to connect external messaging or event platforms.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 Kettu 市场安装 Bot 渠道插件，即可连接外部聊天或事件平台。"
+          }
+        }
+      }
+    },
+    "It left no result.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它没有留下结果。"
+          }
+        }
+      }
+    },
+    "Kettu reopened with Full Disk Access · continuing the task": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kettu 已获得完全磁盘访问权限并重新打开 · 接着刚才的任务"
+          }
+        }
+      }
+    },
+    "Links": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "链接"
+          }
+        }
+      }
+    },
+    "Mail": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "邮件"
+          }
+        }
+      }
+    },
+    "Make a spreadsheet artifact: ": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帮我做一个表格成品："
+          }
+        }
+      }
+    },
+    "Mentions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提及"
+          }
+        }
+      }
+    },
+    "None picked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "都没选"
+          }
+        }
+      }
+    },
+    "None picked: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "都没选：%@"
+          }
+        }
+      }
+    },
+    "Not deleted": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有删除"
+          }
+        }
+      }
+    },
+    "Not needed here": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此处无需授权"
+          }
+        }
+      }
+    },
+    "Not unlisted": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有下架"
+          }
+        }
+      }
+    },
+    "Once, in System Settings. Every agent and terminal in Kettu can then open files like this.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在系统设置里开启一次，之后 Kettu 里的所有智能体和终端都能直接访问这类文件。"
+          }
+        }
+      }
+    },
+    "Open %@ on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 %2$@ 上的 %1$@"
+          }
+        }
+      }
+    },
+    "Open in the full-screen viewer or download to share.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在全屏查看器中打开，或下载后分享。"
+          }
+        }
+      }
+    },
+    "Open plugin settings": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开插件设置"
+          }
+        }
+      }
+    },
+    "Opens and controls pages in this browser profile, using its sign-ins": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这个浏览器配置中打开并操作网页，使用的是里面的登录状态"
+          }
+        }
+      }
+    },
+    "Other apps’ data": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他应用的数据"
+          }
+        }
+      }
+    },
+    "Panels": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "面板"
+          }
+        }
+      }
+    },
+    "Pick it in Finder. Kettu copies it into this session for %@ to read; edits don’t go back to the original.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在访达中选中它。Kettu 会把它复制到本次会话供 %@ 读取，修改不会写回原文件。"
+          }
+        }
+      }
+    },
+    "Reads its recent output and types commands into it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读它最近的输出，并在里面输入命令。"
+          }
+        }
+      }
+    },
+    "Replied from inbox": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自收件箱的回复"
+          }
+        }
+      }
+    },
+    "Replied from inbox: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自收件箱的回复：%@"
+          }
+        }
+      }
+    },
+    "Replied from inbox: %@ — %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自收件箱的回复：%1$@ — %2$@"
+          }
+        }
+      }
+    },
+    "Replying to %@: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回复 %1$@：%2$@"
+          }
+        }
+      }
+    },
+    "Request file access": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求文件访问权限"
+          }
+        }
+      }
+    },
+    "Safari": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Safari 浏览器"
+          }
+        }
+      }
+    },
+    "Sheet": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表格"
+          }
+        }
+      }
+    },
+    "Sheets": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表格"
+          }
+        }
+      }
+    },
+    "Started again; Kettu asked this work to continue from where it stopped": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新发起，Kettu 让它从停下的地方接着做"
+          }
+        }
+      }
+    },
+    "Switch to your browser %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到你的浏览器 %@"
+          }
+        }
+      }
+    },
+    "Tap a cell to inspect": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轻点单元格以查看内容"
+          }
+        }
+      }
+    },
+    "The computer was cut off while background work ran; Kettu asked this work to check it and continue": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑断开时后台还有活，Kettu 让它检查后台的活并接着做"
+          }
+        }
+      }
+    },
+    "The computer was cut off; Kettu asked this work to continue from where it stopped": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑断开过，Kettu 让它从断开的地方接着做"
+          }
+        }
+      }
+    },
+    "This is macOS privacy, not %@’s permission mode: %@ is what Kettu lets %@ do; macOS decides which files Kettu can open.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是 macOS 系统隐私保护，和 %1$@ 的权限模式无关：%2$@ 决定 Kettu 允许 %3$@ 做什么；macOS 决定 Kettu 能打开哪些文件。"
+          }
+        }
+      }
+    },
+    "This is macOS privacy, not %@’s permission mode: macOS decides which files Kettu can open.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是 macOS 系统隐私保护，和 %@ 的权限模式无关：macOS 决定 Kettu 能打开哪些文件。"
+          }
+        }
+      }
+    },
+    "This private listing and its uploaded files will be permanently deleted, freeing your cloud storage.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个私有条目及其上传的文件会被永久删除，并释放对应的云端存储空间。"
+          }
+        }
+      }
+    },
+    "This session cannot see %@’s memory or workspace, only what this job handed back": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个会话看不到 %@ 的记忆和工作区，只看得到这次交回的东西"
+          }
+        }
+      }
+    },
+    "This spreadsheet has no sheets yet.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个表格还没有工作表。"
+          }
+        }
+      }
+    },
+    "Turn on Full Disk Access": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启完全磁盘访问权限"
+          }
+        }
+      }
+    },
+    "Undid the last choice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤回了上一次选择"
+          }
+        }
+      }
+    },
+    "Upload allowed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已允许上传"
+          }
+        }
+      }
+    },
+    "Upload denied": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拒绝上传"
+          }
+        }
+      }
+    },
+    "Upload local files to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传本地文件到 %@"
+          }
+        }
+      }
+    },
+    "Uploads %lld local file from this computer to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将这台电脑上的 %1$lld 个本地文件上传到 %2$@"
+          }
+        }
+      }
+    },
+    "Uploads %lld local files from this computer to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将这台电脑上的 %1$lld 个本地文件上传到 %2$@"
+          }
+        }
+      }
+    },
+    "Work session": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作会话"
+          }
+        }
+      }
+    },
+    "Writing files or reading folders requires Full Disk Access.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入文件或读取文件夹需要开启“完全磁盘访问权限”。"
+          }
+        }
+      }
+    },
+    "You picked %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你选了 %@"
+          }
+        }
+      }
+    },
+    "You picked %@ — %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你选了 %1$@ — %2$@"
+          }
+        }
+      }
+    },
+    "^[%lld sheet](inflect: true) · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld 个工作表 · %2$@"
+          }
+        }
+      }
+    },
+    "an option": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一个选项"
+          }
+        }
+      }
+    },
+    "asks for approval": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在等批准"
+          }
+        }
+      }
+    },
+    "asks to approve: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要批准：%@"
+          }
+        }
+      }
+    },
+    "asks: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在问：%@"
+          }
+        }
+      }
+    },
+    "could not finish": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没做成"
+          }
+        }
+      }
+    },
+    "edit protected files on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改 %@ 上受保护的文件"
+          }
+        }
+      }
+    },
+    "file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件"
+          }
+        }
+      }
+    },
+    "handed back": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交回"
+          }
+        }
+      }
+    },
+    "has a question": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有个问题"
+          }
+        }
+      }
+    },
+    "iCloud Drive": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iCloud 云盘"
+          }
+        }
+      }
+    },
+    "macOS blocked %@ from editing %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS 阻止了 %1$@ 修改 %2$@"
+          }
+        }
+      }
+    },
+    "macOS blocked %@ from reading %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS 阻止了 %1$@ 读取 %2$@"
+          }
+        }
+      }
+    },
+    "macOS protected location": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS 受保护位置"
+          }
+        }
+      }
+    },
+    "read protected files on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取 %@ 上受保护的文件"
+          }
+        }
+      }
+    },
+    "sent its plan for review": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交来计划等审阅"
+          }
+        }
+      }
+    },
+    "switch to your browser": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到你的浏览器"
+          }
+        }
+      }
+    },
+    "this Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac"
+          }
+        }
+      }
+    },
+    "to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "到 %@"
+          }
+        }
+      }
+    },
+    "took %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用了 %@"
+          }
+        }
+      }
+    },
+    "upload local files to": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传本地文件到"
+          }
+        }
+      }
+    },
+    "waits for an answer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在等回答"
+          }
+        }
+      }
+    },
+    "waits for an answer: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在等回答：%@"
+          }
+        }
+      }
+    },
+    "your browser %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的浏览器 %@"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

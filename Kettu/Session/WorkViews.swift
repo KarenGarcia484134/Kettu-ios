@@ -721,7 +721,7 @@ struct ToolCallCard: View {
     case command(String)
     /// 以内容块位置作为稳定 ID，确保流式 `entry.appendOutput` 持续增量追加时原地刷新尾窗、不重建闪烁。
     case text(index: Int, label: LocalizedStringKey, text: String)
-    case diff(index: Int, path: String, oldText: String?, newText: String)
+    case diff(index: Int, diff: ToolDiff)
     /// Pictures, sounds and links the tool gave back, by their place in its content; with no label
     /// they go on under the text before them.
     case refs(label: LocalizedStringKey?, refs: [IndexedRef])
@@ -730,7 +730,7 @@ struct ToolCallCard: View {
       switch self {
       case .command: "command"
       case .text(let index, _, _): "text:\(index)"
-      case .diff(let index, let path, _, _): "diff:\(index):\(path)"
+      case .diff(let index, let diff): "diff:\(index):\(diff.path)"
       case .refs(_, let refs): "refs:\(refs.first?.index ?? 0)"
       }
     }
@@ -755,8 +755,8 @@ struct ToolCallCard: View {
           }
         let plain = ToolCallDetails.unfenced(text)
         if !plain.isEmpty { sections.append(.text(index: index, label: label, text: plain)) }
-      case .diff(let path, let oldText, let newText):
-        sections.append(.diff(index: index, path: path, oldText: oldText, newText: newText))
+      case .diff(let diff):
+        sections.append(.diff(index: index, diff: diff))
       case .ref(let ref):
         let item = IndexedRef(index: index, ref: ref)
         switch sections.last {
@@ -845,9 +845,9 @@ struct ToolCallDetails: View {
       CardSection(label: "Command", copy: command) { ClampedCommand(command: command) }
     case .text(_, let label, let text):
       OutputSection(label: label, text: text)
-    case .diff(_, let path, let oldText, let newText):
-      CardSection(label: "Changes", detail: Text((path as NSString).lastPathComponent), copy: nil) {
-        CompactDiff(oldText: oldText, newText: newText, inset: 0)
+    case .diff(_, let diff):
+      CardSection(label: "Changes", detail: Text((diff.path as NSString).lastPathComponent), copy: nil) {
+        CompactDiff(diff: diff, inset: 0)
           .padding(.horizontal, -10)
       }
     case .refs(let label, let refs):

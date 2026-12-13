@@ -84,7 +84,7 @@ struct PublishCard: View {
     VStack(alignment: .leading, spacing: 8) {
       VStack(alignment: .leading, spacing: 0) {
         VStack(alignment: .leading, spacing: 0) {
-          AskHeading(icon: entry.action == .unlist ? .eyeOff : .upload, title: title, note: note)
+          AskHeading(icon: actionIcon, title: title, note: note)
           PublishListing(entry: entry).padding(.top, 12)
           if entry.isNewListing { visibilityField.padding(.top, 12) }
           facts.padding(.top, 9)
@@ -102,8 +102,8 @@ struct PublishCard: View {
                 id: "later", title: laterTitle ?? String(localized: "Not now"), look: .quiet,
                 icon: laterTitle == nil ? .clock : .close),
               .init(
-                id: "confirm", title: confirmTitle, look: .allow,
-                icon: entry.action == .unlist ? .eyeOff : .upload),
+                id: "confirm", title: confirmTitle, look: entry.action == .delete ? .deny : .allow,
+                icon: actionIcon),
             ], busy: busy
           ) { item in
             item.id == "confirm" ? confirm() : answer(.later)
@@ -122,9 +122,9 @@ struct PublishCard: View {
 
   private var dockBody: some View {
     AnswerDock {
-      DockHead(icon: entry.action == .unlist ? .eyeOff : .upload) {
+      DockHead(icon: actionIcon) {
         Text(
-          "\(entry.action == .unlist ? String(localized: "Unlist") : String(localized: "Publish")) \(Text(verbatim: subject).fontWeight(.medium).foregroundStyle(Palette.ink))"
+          "\(dockVerb) \(Text(verbatim: subject).fontWeight(.medium).foregroundStyle(Palette.ink))"
         )
         .foregroundStyle(Palette.ink2)
       } trail: {
@@ -149,10 +149,10 @@ struct PublishCard: View {
         Button {
           confirm()
         } label: {
-          Label(confirmTitle, image: entry.action == .unlist ? .eyeOff : .upload)
+          Label(confirmTitle, image: actionIcon)
         }
         .buttonStyle(.dock(.primary))
-        .tint(Palette.primaryInk)
+        .tint(entry.action == .delete ? Palette.dangerStrong : Palette.primaryInk)
       } others: {
         Button {
           answer(.later)
@@ -180,16 +180,36 @@ struct PublishCard: View {
       .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
   }
 
+  private var actionIcon: ImageResource {
+    switch entry.action {
+    case .unlist: .eyeOff
+    case .delete: .trash
+    case .publish, .other: .upload
+    }
+  }
+
+  private var dockVerb: String {
+    switch entry.action {
+    case .unlist: String(localized: "Unlist")
+    case .delete: String(localized: "Delete")
+    case .publish, .other: String(localized: "Publish")
+    }
+  }
+
   private var title: Text {
     switch entry.action {
     case .unlist: return Text("Unlist \(entry.item.name) from the Kettu Marketplace?")
-    case .publish: return Text("Publish \(subject)?")
+    case .delete: return Text("Delete private listing \(entry.item.name)?")
+    case .publish, .other: return Text("Publish \(subject)?")
     }
   }
 
   private var note: Text {
     if entry.action == .unlist {
       return Text("It leaves the Marketplace. People who have it keep it and its updates.")
+    }
+    if entry.action == .delete {
+      return Text("This private listing and its uploaded files will be permanently deleted, freeing your cloud storage.")
     }
     if entry.isNewVersion, entry.installs > 0 {
       return Text(
@@ -201,6 +221,7 @@ struct PublishCard: View {
 
   private var confirmTitle: String {
     if entry.action == .unlist { return String(localized: "Unlist") }
+    if entry.action == .delete { return String(localized: "Delete") }
     if entry.isNewVersion, let version = entry.version { return String(localized: "Publish \(version)") }
     return String(localized: "Publish")
   }
@@ -593,6 +614,12 @@ extension MarketPublishEntry.Adds {
     case (false, "agents"): String(localized: "Agents")
     case (false, "hooks"): String(localized: "Hooks")
     case (false, "servers"): String(localized: "MCP server")
+    case (false, "tools"): String(localized: "Tools")
+    case (false, "mentions"): String(localized: "Mentions")
+    case (false, "links"): String(localized: "Links")
+    case (false, "panels"): String(localized: "Panels")
+    case (false, "roles"): String(localized: "Roles")
+    case (false, "channels"): String(localized: "Channels")
     default: label
     }
   }
@@ -664,8 +691,8 @@ struct PublishLine: View {
 
   private var mark: AnsweredMark {
     switch entry.outcome {
-    case .publishing, .unlisting: .busy
-    case .published, .unlisted: .ok
+    case .publishing, .unlisting, .deleting: .busy
+    case .published, .unlisted, .deleted: .ok
     case .failed: .no
     case .held, .later: .quiet(.clock)
     default: .quiet(.xCircle)
@@ -676,16 +703,27 @@ struct PublishLine: View {
     switch entry.outcome {
     case .publishing: String(localized: "Publishing \(name)…")
     case .unlisting: String(localized: "Unlisting \(name)…")
+    case .deleting: String(localized: "Deleting \(name)…")
     case .published(_, let version): String(localized: "Published \(name) \(version)")
     case .held(_, let version): String(localized: "\(name) \(version) is waiting for review")
     case .unlisted: String(localized: "Unlisted \(name)")
+    case .deleted: String(localized: "Deleted \(name)")
     case .failed:
-      entry.action == .unlist
-        ? String(localized: "Couldn't unlist \(name)") : String(localized: "Couldn't publish \(name)")
-    case .later: String(localized: "Not published")
+      switch entry.action {
+      case .unlist: String(localized: "Couldn't unlist \(name)")
+      case .delete: String(localized: "Couldn’t delete \(name)")
+      case .publish, .other: String(localized: "Couldn't publish \(name)")
+      }
+    case .later:
+      switch entry.action {
+      case .delete: String(localized: "Not deleted")
+      case .unlist: String(localized: "Not unlisted")
+      case .publish, .other: String(localized: "Not published")
+      }
     case .expired: String(localized: "No answer in time")
     case .ended: String(localized: "The turn ended first")
     case .interrupted: String(localized: "Kettu stopped before the Marketplace answered")
+    case .other(let kind): kind.isEmpty ? String(localized: "Done") : kind
     case nil: ""
     }
   }

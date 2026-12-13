@@ -185,13 +185,111 @@ struct SlideView: View {
   private var palette: SlidePalette { SlidePalette(deck.theme) }
 
   var body: some View {
-    layout
-      .padding(EdgeInsets(top: 51, leading: 77, bottom: 64, trailing: 77))
-      .frame(width: deck.size.width, height: deck.size.height, alignment: .topLeading)
-      .background(palette.background)
-      .foregroundStyle(palette.text)
-      .font(.system(size: 32))
-      .clipped()
+    ZStack(alignment: .topLeading) {
+      if let boxes = slide.boxes, !boxes.isEmpty {
+        boxedLayout(boxes)
+      } else {
+        layout
+          .padding(EdgeInsets(top: 51, leading: 77, bottom: 64, trailing: 77))
+          .frame(width: deck.size.width, height: deck.size.height, alignment: .topLeading)
+      }
+      if let elements = slide.elements, !elements.isEmpty {
+        ForEach(Array(elements.enumerated()), id: \.offset) { _, element in
+          SlideElementView(element: element, palette: palette, version: version, files: files)
+        }
+      }
+    }
+    .frame(width: deck.size.width, height: deck.size.height, alignment: .topLeading)
+    .background(palette.background)
+    .foregroundStyle(palette.text)
+    .font(.system(size: 32))
+    .clipped()
+  }
+
+  /// Places layout parts at their explicit `SlideBox` rectangles when moved/resized on the slide.
+  private func boxedLayout(_ boxes: [String: SlideBox]) -> some View {
+    ZStack(alignment: .topLeading) {
+      switch slide.layout {
+      case .title(let title, let subtitle):
+        placed(boxes, "title") { Text(title).font(.system(size: 71, weight: .bold)).kerning(-71 * 0.015) }
+        if let subtitle {
+          placed(boxes, "subtitle") { Text(subtitle).font(.system(size: 36)).foregroundStyle(palette.muted) }
+        }
+      case .section(let title, let subtitle):
+        placed(boxes, "title") { Text(title).font(.system(size: 60, weight: .bold)).kerning(-60 * 0.015) }
+        if let subtitle {
+          placed(boxes, "subtitle") { Text(subtitle).font(.system(size: 36)).foregroundStyle(palette.muted) }
+        }
+      case .bullets(let title, let bullets, let image, let alt):
+        placed(boxes, "title") { heading(title) }
+        placed(boxes, "bullets") { SlideBullets(bullets: bullets, palette: palette) }
+        if let image {
+          placed(boxes, "image") {
+            ArtifactImage(path: image, alt: alt ?? "", version: version, files: files, fit: true)
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
+        }
+      case .twoColumn(let title, let left, let right):
+        if let title { placed(boxes, "title") { heading(title) } }
+        placed(boxes, "left") { column(left) }
+        placed(boxes, "right") { column(right) }
+      case .image(let title, let image, let alt, let caption):
+        if let title { placed(boxes, "title") { heading(title) } }
+        placed(boxes, "image") {
+          ArtifactImage(path: image, alt: alt, version: version, files: files, fit: true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        if let caption {
+          placed(boxes, "caption") {
+            Text(caption).font(.system(size: 21)).foregroundStyle(palette.muted).multilineTextAlignment(.center)
+          }
+        }
+      case .quote(let quote, let attribution):
+        placed(boxes, "quote") {
+          Text(verbatim: "\u{201C}\(quote)\u{201D}")
+            .font(.system(size: 53).italic())
+            .lineSpacing(53 * 0.08)
+        }
+        if let attribution {
+          placed(boxes, "attribution") {
+            Text(verbatim: "\u{2014} \(attribution)").font(.system(size: 28)).foregroundStyle(palette.muted)
+          }
+        }
+      case .stats(let title, let stats):
+        if let title { placed(boxes, "title") { heading(title) } }
+        placed(boxes, "stats") {
+          HStack(alignment: .center, spacing: 0) {
+            ForEach(Array(stats.enumerated()), id: \.offset) { _, stat in
+              VStack(spacing: 8) {
+                Text(stat.value).font(.system(size: 78, weight: .bold)).foregroundStyle(palette.accent)
+                if let label = stat.label {
+                  Text(label).font(.system(size: 28)).foregroundStyle(palette.muted)
+                }
+              }
+              .multilineTextAlignment(.center)
+              .frame(maxWidth: .infinity)
+            }
+          }
+        }
+      case .table(let title, let columns, let rows):
+        if let title { placed(boxes, "title") { heading(title) } }
+        placed(boxes, "table") { SlideTable(columns: columns, rows: rows, palette: palette) }
+      case .blank:
+        EmptyView()
+      }
+    }
+    .frame(width: deck.size.width, height: deck.size.height, alignment: .topLeading)
+  }
+
+  @ViewBuilder
+  private func placed<V: View>(
+    _ boxes: [String: SlideBox], _ key: String, @ViewBuilder content: () -> V
+  ) -> some View {
+    if let box = boxes[key] {
+      content()
+        .frame(width: max(1, box.w), height: max(1, box.h), alignment: .topLeading)
+        .position(x: box.x + box.w / 2, y: box.y + box.h / 2)
+    }
   }
 
   @ViewBuilder private var layout: some View {
@@ -266,6 +364,8 @@ struct SlideView: View {
         if let title { heading(title) }
         SlideTable(columns: columns, rows: rows, palette: palette)
       }
+    case .blank:
+      Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
   }
 
@@ -362,5 +462,134 @@ private struct SlideTable: View {
       .padding(.vertical, size * 0.35)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .border(palette.line, width: 0.5)
+  }
+}
+
+/// Renders one freeform `SlideElement` (`text`, `image`, `shape`, or `table`) inside the slide's
+/// logical coordinate space (`1280×720` or `960×720`).
+private struct SlideElementView: View {
+  let element: SlideElement
+  let palette: SlidePalette
+  let version: Int
+  let files: ArtifactSchemeHandler
+
+  var body: some View {
+    let w = max(1, CGFloat(element.box.w))
+    let h = max(1, CGFloat(element.box.h))
+    let cx = CGFloat(element.box.x) + w / 2
+    let cy = CGFloat(element.box.y) + h / 2
+
+    content(width: w, height: h)
+      .frame(width: w, height: h)
+      .position(x: cx, y: cy)
+  }
+
+  @ViewBuilder
+  private func content(width: CGFloat, height: CGFloat) -> some View {
+    switch element.kind {
+    case .text(let text, _, let style):
+      styledText(text, style: style)
+        .frame(width: width, height: height, alignment: boxAlignment(style))
+    case .image(let image, let alt):
+      ArtifactImage(path: image, alt: alt ?? "", version: version, files: files, fit: true)
+        .frame(width: width, height: height)
+        .clipped()
+    case .shape(let shape, let fillHex, let lineHex, let text, let style):
+      let fill = fillHex.flatMap(Color.fromHexString)
+      let stroke = lineHex.flatMap(Color.fromHexString)
+      ZStack {
+        switch shape {
+        case .rect:
+          Rectangle().fill(fill ?? .clear)
+            .overlay { if let stroke { Rectangle().strokeBorder(stroke, lineWidth: 2) } }
+        case .roundRect:
+          let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+          shape.fill(fill ?? .clear)
+            .overlay { if let stroke { shape.strokeBorder(stroke, lineWidth: 2) } }
+        case .ellipse:
+          Ellipse().fill(fill ?? .clear)
+            .overlay { if let stroke { Ellipse().strokeBorder(stroke, lineWidth: 2) } }
+        case .line:
+          Path { path in
+            path.move(to: CGPoint(x: 0, y: height / 2))
+            path.addLine(to: CGPoint(x: width, y: height / 2))
+          }
+          .stroke(stroke ?? fill ?? palette.line, lineWidth: max(2, min(height, 4)))
+        }
+        if let text, !text.isEmpty {
+          styledText(text, style: style)
+            .padding(8)
+            .frame(width: width, height: height, alignment: boxAlignment(style, defaultValign: .middle, defaultAlign: .center))
+        }
+      }
+    case .table(let rows, let size):
+      let fontSize = CGFloat(size ?? 20)
+      if let header = rows.first {
+        SlideTable(columns: header, rows: Array(rows.dropFirst()), palette: palette)
+          .font(.system(size: fontSize))
+          .frame(width: width, height: height, alignment: .topLeading)
+      }
+    case .unknown:
+      EmptyView()
+    }
+  }
+
+  @ViewBuilder
+  private func styledText(_ text: String, style: SlideTextStyle) -> some View {
+    let fontSize = CGFloat(style.size ?? 28)
+    let color = style.color.flatMap(Color.fromHexString) ?? palette.text
+    let alignment: TextAlignment =
+      switch style.align {
+      case .center: .center
+      case .right: .trailing
+      case .left, nil: .leading
+      }
+
+    if style.bullets == true {
+      let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+      VStack(alignment: alignment == .center ? .center : (alignment == .trailing ? .trailing : .leading), spacing: fontSize * 0.35) {
+        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+          if !line.trimmingCharacters(in: .whitespaces).isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+              Text("\u{2022}")
+                .foregroundStyle(palette.accent)
+                .frame(width: fontSize * 1.0, alignment: .leading)
+              Text(verbatim: line)
+            }
+          }
+        }
+      }
+      .font(.system(size: fontSize, weight: style.bold == true ? .bold : .regular))
+      .italic(style.italic == true)
+      .foregroundStyle(color)
+      .multilineTextAlignment(alignment)
+    } else {
+      Text(verbatim: text)
+        .font(.system(size: fontSize, weight: style.bold == true ? .bold : .regular))
+        .italic(style.italic == true)
+        .foregroundStyle(color)
+        .multilineTextAlignment(alignment)
+        .lineSpacing(fontSize * 0.15)
+    }
+  }
+
+  private func boxAlignment(
+    _ style: SlideTextStyle,
+    defaultValign: SlideTextValign = .top,
+    defaultAlign: SlideTextAlign = .left
+  ) -> Alignment {
+    let h: HorizontalAlignment =
+      switch style.align ?? defaultAlign {
+      case .left: .leading
+      case .center: .center
+      case .right: .trailing
+      }
+    let v: VerticalAlignment =
+      switch style.valign ?? defaultValign {
+      case .top: .top
+      case .middle: .center
+      case .bottom: .bottom
+      }
+    return Alignment(horizontal: h, vertical: v)
   }
 }

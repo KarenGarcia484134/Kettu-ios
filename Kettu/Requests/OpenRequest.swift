@@ -32,6 +32,7 @@ enum OpenRequest: Identifiable, Hashable {
   case memory(MemoryWriteEntry)
   case control(ControlAskEntry)
   case hostRequest(HostRequestEntry)
+  case fileAccess(FileAccessEntry)
   /// An MCP server's form or page.
   case mcpAsk(ToolEntry)
   case publish(MarketPublishEntry)
@@ -64,6 +65,7 @@ enum OpenRequest: Identifiable, Hashable {
     case .memory(let e): e.id
     case .control(let e): e.id
     case .hostRequest(let e): e.id
+    case .fileAccess(let e): e.id
     case .suggestion(let card): card.id
     case .genui(let e): e.id
     case .decision(let e): e.id
@@ -125,10 +127,11 @@ enum OpenRequest: Identifiable, Hashable {
     case .memory(let e) where (e.layer == .global || e.layer == .bot) && e.status == .proposed: self = .memory(e)
     case .controlAsk(let e) where e.outcome == nil: self = .control(e)
     case .hostRequest(let e) where e.answer == nil: self = .hostRequest(e)
+    case .fileAccess(let e) where e.isWaitingTool: self = .fileAccess(e)
     case .marketPublish(let e) where e.outcome == nil: self = .publish(e)
     case .problemReport(let e) where e.outcome == nil: self = .report(e)
     case .genui(let e) where e.status == .waiting: self = .genui(e)
-    case .decision(let e) where e.isWaiting: self = .decision(e)
+    case .decision(let e) where e.isBlockingWaiting: self = .decision(e)
     default: return nil
     }
   }

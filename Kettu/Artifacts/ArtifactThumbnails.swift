@@ -258,6 +258,7 @@ struct TypedPreview {
   enum Content {
     case slides(SlideDeck)
     case document([DocumentBlock])
+    case sheet(Workbook)
   }
 
   let content: Content
@@ -287,6 +288,10 @@ struct TypedPreview {
         return DocumentBlock.parse(text)
       }.value
       return TypedPreview(content: .document(blocks), version: version, files: files)
+    case .sheet:
+      let workbook = await Task.detached(priority: .userInitiated) { try? Workbook.parse(data) }.value
+      guard let workbook, !workbook.sheets.isEmpty else { return nil }
+      return TypedPreview(content: .sheet(workbook), version: version, files: files)
     }
   }
 }
@@ -323,6 +328,9 @@ struct TypedThumbnail: View {
           .scaleEffect(scale, anchor: .topLeading)
           .frame(width: containerWidth, height: containerHeight, alignment: .topLeading)
           .background(Palette.desk)
+      case .sheet(let workbook):
+        SheetMiniPreview(workbook: workbook)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
     .allowsHitTesting(false)

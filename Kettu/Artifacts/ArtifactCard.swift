@@ -152,7 +152,7 @@ struct ArtifactCardPanel: View {
           ArtifactThumbnail(host: host, artifact: artifact, ground: .clear, placeholder: .board)
             .frame(width: width - 8, height: (width - 8) * 10 / 16)
             .padding(.top, 10)
-        case .slides:
+        case .slides, .sheet:
           sheet(width: min(148, width - 10), height: 92).padding(.top, 24)
         case .web, .document:
           sheet(width: 104, height: 120).padding(.top, 16)
@@ -332,6 +332,22 @@ struct ArtifactSketch: View {
         }
       }
       .padding(7)
+    case .sheet:
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 3) {
+          bar(16, tint, height: 3.5)
+          bar(14, tint, height: 3.5)
+          bar(14, tint, height: 3.5)
+        }
+        ForEach(0..<4, id: \.self) { _ in
+          HStack(spacing: 3) {
+            bar(16)
+            bar(14)
+            bar(14)
+          }
+        }
+      }
+      .padding(7)
     }
   }
 }
@@ -383,6 +399,15 @@ struct ArtifactSheetLoading: View {
             bar(.head)
             bar(.short)
             columns.padding(.top, 3)
+          case .sheet:
+            bar(.head)
+            ForEach(0..<4, id: \.self) { _ in
+              HStack(spacing: 4) {
+                bar(.line)
+                bar(.line)
+                bar(.line)
+              }
+            }
           }
         }
         .padding(.vertical, 10)

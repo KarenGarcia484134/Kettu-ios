@@ -1633,20 +1633,34 @@ public struct BotWorkspaceList: Codable, Hashable, Sendable {
   }
 }
 
-/// `bots.workspaceRead` 返回的工作域文件预览内容。
+/// File preview payload returned by `bots.workspaceRead`.
 public struct BotWorkspaceFileContent: Codable, Hashable, Sendable {
   public var path: String
   public var content: String
   public var truncated: Bool
   public var size: Int64
   public var binary: Bool
+  /// Absolute workspace root path on the host when available, used for binary/media file downloads.
+  public var workspacePath: String?
+  /// Structured media metadata for previewable binary media files.
+  public var mediaFile: MediaFile?
 
-  public init(path: String, content: String = "", truncated: Bool = false, size: Int64 = 0, binary: Bool = false) {
+  public init(
+    path: String,
+    content: String = "",
+    truncated: Bool = false,
+    size: Int64 = 0,
+    binary: Bool = false,
+    workspacePath: String? = nil,
+    mediaFile: MediaFile? = nil
+  ) {
     self.path = path
     self.content = content
     self.truncated = truncated
     self.size = size
     self.binary = binary
+    self.workspacePath = workspacePath
+    self.mediaFile = mediaFile
   }
 
   public init(from decoder: any Decoder) throws {
@@ -1656,6 +1670,8 @@ public struct BotWorkspaceFileContent: Codable, Hashable, Sendable {
     truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
     size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
     binary = try c.decodeIfPresent(Bool.self, forKey: .binary) ?? false
+    workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath)
+    mediaFile = try? c.decodeIfPresent(MediaFile.self, forKey: .mediaFile)
   }
 }
 

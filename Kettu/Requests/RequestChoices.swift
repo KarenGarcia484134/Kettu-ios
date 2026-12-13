@@ -106,6 +106,12 @@ extension OpenRequest {
         decline("keep", Text("Don't change")) { answerer.settings(e.id, .keep) },
       ]
     case .surface(let e):
+      if e.browserUpload != nil {
+        return [
+          main("allow", Text("Allow upload")) { answerer.surface(e.id, .allow) },
+          decline("deny", Text("Don’t allow")) { answerer.surface(e.id, .deny) },
+        ]
+      }
       if e.surface == .terminal && e.rename != nil {
         return [
           main("allow", Text("Rename")) { answerer.surface(e.id, .allow) },
@@ -314,6 +320,13 @@ extension OpenRequest {
           }
         ]
       }
+    case .fileAccess(let e):
+      // macOS file access permission dialogs only open on the host computer; iOS can decline.
+      return [
+        RequestAnswer(id: "decline", title: Text("Not now"), icon: .close, role: .decline, tint: Palette.ink3) {
+          answerer.declineFileAccess(e.id)
+        }
+      ]
     case .questions, .plan, .mcpAsk, .publish, .report, .suggestion, .genui, .decision:
       return []
     }
@@ -350,6 +363,7 @@ extension OpenRequest {
       case .app: .browser
       case .computerSetup: .laptop
       }
+    case .fileAccess: .lock
     case .questions: .chatQuestion
     case .plan: .plan
     case .mcpAsk: .mcp
@@ -389,6 +403,13 @@ extension OpenRequest {
     case .settings(let e):
       return Text("Change \(bold(String(localized: "\(e.items.count) settings"))) on \(computer)")
     case .surface(let e):
+      if let upload = e.browserUpload {
+        let host = URL(string: upload.url)?.host() ?? upload.url
+        return Text("Upload local files to \(mono(host))")
+      }
+      if e.browserTarget == true {
+        return Text("Switch to your browser \(bold(e.targetName))")
+      }
       if e.surface == .terminal, let rename = e.rename {
         return Text("Rename terminal \(mono(e.targetName)) to \(mono(rename))")
       }
@@ -470,6 +491,8 @@ extension OpenRequest {
       case .app(let name): return Text("Use \(bold(name)) on \(computer)")
       case .computerSetup: return Text("Set up computer use on \(computer)")
       }
+    case .fileAccess(let e):
+      return Text("Access \(bold(e.shortSummary)) on \(computer)")
     case .questions(let tool):
       return Text(verbatim: tool.permission?.questions?.first?.question ?? tool.question ?? tool.title)
     case .plan(let tool):
@@ -482,8 +505,11 @@ extension OpenRequest {
       default: return Text(verbatim: tool.title)
       }
     case .publish(let e):
-      return e.action == .unlist
-        ? Text("Unlist \(bold(e.item.name))") : Text("Publish \(bold(e.item.name))")
+      switch e.action {
+      case .unlist: return Text("Unlist \(bold(e.item.name))")
+      case .delete: return Text("Delete \(bold(e.item.name))")
+      case .publish, .other: return Text("Publish \(bold(e.item.name))")
+      }
     case .report(let e):
       return Text("Send \(Text(verbatim: e.title).fontWeight(.semibold).foregroundStyle(Palette.ink)) to Kettu")
     case .suggestion(let card):

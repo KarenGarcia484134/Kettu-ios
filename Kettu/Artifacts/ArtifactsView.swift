@@ -401,7 +401,7 @@ struct ArtifactsView: View {
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 8) {
           kindChip(nil)
-          ForEach([ArtifactKind.document, .slides, .web, .canvas], id: \.self) { kindChip($0) }
+          ForEach([ArtifactKind.document, .slides, .sheet, .web, .canvas], id: \.self) { kindChip($0) }
         }
         .padding(.leading, 20)
         .padding(.trailing, 12)
@@ -1093,7 +1093,7 @@ private struct ArtifactsEmpty: View {
     }
   }
 
-  private static let kinds: [ArtifactKind] = [.document, .slides, .web, .canvas]
+  private static let kinds: [ArtifactKind] = [.document, .slides, .sheet, .web, .canvas]
 
   private func ask(_ kind: ArtifactKind) -> some View {
     Button {
@@ -1129,6 +1129,7 @@ private struct ArtifactsEmpty: View {
     switch kind {
     case .document: "A write-up, spec or notes, exports to Word"
     case .slides: "A deck to present, exports to PowerPoint"
+    case .sheet: "A spreadsheet with formulas, exports to Excel"
     case .web: "A web page you can open and share"
     case .canvas: "Screens and flows side by side"
     }
@@ -1139,6 +1140,7 @@ private struct ArtifactsEmpty: View {
     switch kind {
     case .document: String(localized: "Make a document artifact: ")
     case .slides: String(localized: "Make a slide deck artifact: ")
+    case .sheet: String(localized: "Make a spreadsheet artifact: ")
     case .web: String(localized: "Make a web page artifact: ")
     case .canvas: String(localized: "Make a canvas artifact: ")
     }

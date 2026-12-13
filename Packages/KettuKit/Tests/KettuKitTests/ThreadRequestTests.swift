@@ -66,7 +66,11 @@ private let lin: JSONValue = ["id": "9ed0", "name": "Lin's iPhone"]
     #expect(over.surface == .device && over.target == nil && over.outcome == .ended)
     #expect(back.event == .handedBack(durationMs: 130_000))
     #expect(pause.surface == .computer && pause.event == .paused(app: "Xcode"))
-    #expect(later == .unsupported(id: "n:3", kind: "control_note"))
+    guard case .controlNote(let unknownNote) = later else {
+      Issue.record("Expected forward-compatible .controlNote fallback, got \(later)")
+      return
+    }
+    #expect(unknownNote.event == .other(event: "waved"))
   }
 
   @Test func readsAFoldersHooksAndProblemReports() {
@@ -151,7 +155,11 @@ private let lin: JSONValue = ["id": "9ed0", "name": "Lin's iPhone"]
 
     card["id"] = "p:4"
     card["outcome"] = ["kind": "vanished"]
-    #expect(ThreadEntry(json: card) == .unsupported(id: "p:4", kind: "market_publish"))
+    guard case .marketPublish(let unknownPublish) = ThreadEntry(json: card) else {
+      Issue.record("Expected forward-compatible .marketPublish fallback")
+      return
+    }
+    #expect(unknownPublish.outcome == .other("vanished"))
   }
 
   @Test func readsDeadlinesRevokesAndSetupSteps() {

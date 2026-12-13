@@ -47,11 +47,11 @@ struct KettuDividerRow: View {
     case .retried:
       return String(localized: "Retrying · Continuing where it stopped")
     case .fileAccessReopened:
-      return String(localized: "File access reopened")
+      return String(localized: "Kettu reopened with Full Disk Access · continuing the task")
     case .fileAccessAllowed(let label):
       return label.isEmpty
         ? String(localized: "File access allowed")
-        : String(localized: "Allowed file access · \(label)")
+        : String(localized: "Allowed reading \(label), continue the task")
     default:
       return String(localized: "Continuing where it stopped")
     }

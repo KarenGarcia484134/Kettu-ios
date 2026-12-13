@@ -186,6 +186,14 @@ struct RequestAnswerer {
     send(allows: false) { try await $0.declineComputerSetup($1, entryId: entryId) }
   }
 
+  func declineFileAccess(_ entryId: String) {
+    send(allows: false) { try await $0.declineFileAccess($1, entryId: entryId) }
+  }
+
+  func dismissFileAccessFallback(_ entryId: String) {
+    send(allows: false) { try await $0.dismissFileAccessFallback($1, entryId: entryId) }
+  }
+
   /// Submits a visual decision choice (`decisions.answer`); enforces Face ID when picking an option.
   func decision(_ entryId: String, kind: DecisionAnswerKind, optionId: String?, note: String?) {
     send(allows: kind == .pick) {

@@ -130,6 +130,10 @@ struct ArtifactMenuItems: View {
       exportLink(.markdown, version: version, text: Text("Export as Markdown…"))
     case .slides:
       exportLink(.powerPoint, version: version, text: Text("Export as PowerPoint…"))
+    case .sheet:
+      exportLink(.excel, version: version, text: Text("Export as Excel…"))
+      exportLink(.csv, version: version, text: Text("Export as CSV…"))
+      exportLink(.pdf, version: version, text: Text("Export as PDF…"))
     case .web, .canvas:
       ShareLink(
         item: ArtifactPDF(client: host.client, id: artifact.id, version: version, title: artifact.title),
@@ -290,6 +294,9 @@ struct ArtifactConversion: Transferable {
     case word = "docx"
     case markdown = "md"
     case powerPoint = "pptx"
+    case excel = "xlsx"
+    case csv = "csv"
+    case pdf = "pdf"
   }
 
   let client: HostClient

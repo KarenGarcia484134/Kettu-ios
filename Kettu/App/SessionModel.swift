@@ -1769,6 +1769,14 @@ final class SessionModel {
     answerEntry(allows: false) { try await self.host.client.declineComputerSetup(self.id, entryId: entryId) }
   }
 
+  func declineFileAccess(_ entryId: String) {
+    answerEntry(allows: false) { try await self.host.client.declineFileAccess(self.id, entryId: entryId) }
+  }
+
+  func dismissFileAccessFallback(_ entryId: String) {
+    answerEntry(allows: false) { try await self.host.client.dismissFileAccessFallback(self.id, entryId: entryId) }
+  }
+
   /// Takes back the session's allow for a device, so the agent's next use asks again.
   func revokeDeviceAccess(_ deviceId: String) async {
     do {

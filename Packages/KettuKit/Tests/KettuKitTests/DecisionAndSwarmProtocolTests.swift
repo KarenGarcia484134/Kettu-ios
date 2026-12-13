@@ -117,7 +117,7 @@ private let baseSessionJSON: JSONObject = [
     #expect(decision.shortLabel(for: ordered[0]) == "Existing header")
     #expect(decision.shortLabel(for: ordered[1]) == "A")
 
-    if case .image(let blobId, let mime, let w, let h, let alt) = ordered[1].preview {
+    if case .image(let blobId, let mime, _, let w, let h, let alt) = ordered[1].preview {
       #expect(blobId == "blob-a")
       #expect(mime == "image/png")
       #expect(w == 1179)
@@ -127,7 +127,7 @@ private let baseSessionJSON: JSONObject = [
       Issue.record("Expected .image preview")
     }
 
-    if case .artifact(let artId, let ver, let path) = ordered[0].preview {
+    if case .artifact(let artId, let ver, let path, _, _, _) = ordered[0].preview {
       #expect(artId == "art-1")
       #expect(ver == 3)
       #expect(path == "header.html")
@@ -135,7 +135,7 @@ private let baseSessionJSON: JSONObject = [
       Issue.record("Expected .artifact preview")
     }
 
-    if case .html(let html) = ordered[2].preview {
+    if case .html(_, let html, _, _, _) = ordered[2].preview {
       #expect(html == "<div>Minimal</div>")
     } else {
       Issue.record("Expected .html preview")

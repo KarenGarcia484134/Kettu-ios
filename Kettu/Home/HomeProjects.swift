@@ -440,7 +440,8 @@ struct HomeProjectRow: View, Equatable {
         onRequestRemove: { removing = true }
       )
     } preview: {
-      HomeProjectPeek(item: item)
+      HomeProjectPeek(item: item, app: app)
+        .environment(app)
     }
     .swipeActions(edge: .trailing) {
       if item.hasUnread {
@@ -747,7 +748,7 @@ enum TaskStepWords {
 /// sessions it has, then its latest few.
 private struct HomeProjectPeek: View {
   let item: HomeProject
-  @Environment(AppModel.self) private var app
+  let app: AppModel
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {

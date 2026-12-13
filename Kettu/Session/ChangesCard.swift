@@ -30,7 +30,9 @@ struct ChangesCard: View {
         if opened.contains(file.path) {
           VStack(spacing: 0) {
             ForEach(Array(file.edits.enumerated()), id: \.offset) { _, edit in
-              CompactDiff(oldText: edit.oldText, newText: edit.newText, inset: 14)
+              CompactDiff(
+                oldText: edit.oldText, newText: edit.newText,
+                oldStart: edit.oldStart, newStart: edit.newStart, inset: 14)
             }
             if !file.digested.isEmpty { digested(file) }
           }
@@ -133,14 +135,28 @@ struct LineCounts: View {
 }
 
 /// An edit's changed lines with a line of context each side, a bar at the edge of each added or
-/// removed line and no repeated file header; a long line scrolls sideways inside the diff. The
-/// line numbers an edit carries are the snippet's, not the file's, so hunks show no header.
+/// removed line and no repeated file header; a long line scrolls sideways inside the diff. Multi-hunk
+/// diffs or hunks carrying explicit 1-based line numbers show `@@ -old +new @@` hunk headers.
 struct CompactDiff: View {
-  let oldText: String?
-  let newText: String
+  let segments: [ToolDiff.Segment]
   /// The space before the code, past the bar.
   var inset: CGFloat = 14
   @State private var width: CGFloat = 0
+
+  init(oldText: String?, newText: String, oldStart: Int? = nil, newStart: Int? = nil, inset: CGFloat = 14) {
+    self.segments = [ToolDiff.Segment(oldStart: oldStart, newStart: newStart, oldText: oldText, newText: newText)]
+    self.inset = inset
+  }
+
+  init(diff: ToolDiff, inset: CGFloat = 14) {
+    self.segments = diff.segments
+    self.inset = inset
+  }
+
+  init(segments: [ToolDiff.Segment], inset: CGFloat = 14) {
+    self.segments = segments
+    self.inset = inset
+  }
 
   private final class DiffBox {
     let diff: LineDiff
@@ -160,32 +176,52 @@ struct CompactDiff: View {
     cache.removeAllObjects()
   }
 
-  private static func diff(old: String?, new: String) -> LineDiff {
+  private static func diff(for segment: ToolDiff.Segment) -> LineDiff {
+    let old = segment.oldText
+    let new = segment.newText
+    let oldStart = segment.oldStart ?? 1
+    let newStart = segment.newStart ?? 1
     let cost = (old?.utf16.count ?? 0) + new.utf16.count
     let key: NSString? =
       cost <= maxCachedUnits
-      ? ("\(old.map { "1:\($0.utf16.count):\($0)" } ?? "0")|\(new)" as NSString)
+      ? ("\(oldStart):\(newStart):\(old.map { "1:\($0.utf16.count):\($0)" } ?? "0")|\(new)" as NSString)
       : nil
     if let key, let cached = cache.object(forKey: key) {
       return cached.diff
     }
-    let built = LineDiff(old: old, new: new, context: 1)
+    let built = LineDiff(old: old, new: new, context: 1, oldStart: oldStart, newStart: newStart)
     if let key {
       cache.setObject(DiffBox(built), forKey: key, cost: cost)
     }
     return built
   }
 
+  private var showsHunkHeaders: Bool {
+    segments.count > 1 || segments.contains { ($0.oldStart ?? 1) > 1 || ($0.newStart ?? 1) > 1 }
+  }
+
   var body: some View {
-    let diff = Self.diff(old: oldText, new: newText)
+    let computed = segments.map { Self.diff(for: $0) }
+    let showHeaders = showsHunkHeaders
     ScrollView(.horizontal, showsIndicators: false) {
       VStack(alignment: .leading, spacing: 0) {
-        ForEach(Array(diff.hunks.enumerated()), id: \.offset) { index, hunk in
-          if index > 0 {
-            Text(verbatim: "⋯").foregroundStyle(Palette.ink3).padding(.leading, inset)
-              .frame(minWidth: width, alignment: .leading)
+        ForEach(Array(computed.enumerated()), id: \.offset) { segIndex, diff in
+          ForEach(Array(diff.hunks.enumerated()), id: \.offset) { hunkIndex, hunk in
+            if showHeaders {
+              Text(verbatim: hunk.header)
+                .font(Typography.mono(11, relativeTo: .caption2))
+                .foregroundStyle(Palette.ink3)
+                .padding(.leading, inset)
+                .padding(.trailing, 12)
+                .padding(.vertical, 3)
+                .frame(minWidth: width, alignment: .leading)
+                .background(Palette.subtle.opacity(0.65))
+            } else if segIndex > 0 || hunkIndex > 0 {
+              Text(verbatim: "⋯").foregroundStyle(Palette.ink3).padding(.leading, inset)
+                .frame(minWidth: width, alignment: .leading)
+            }
+            ForEach(hunk.range, id: \.self) { line in row(diff.lines[line]) }
           }
-          ForEach(hunk.range, id: \.self) { line in row(diff.lines[line]) }
         }
       }
       .font(Typography.mono(12, relativeTo: .caption))

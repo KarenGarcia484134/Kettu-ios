@@ -313,7 +313,7 @@ struct InboxDetailPage: View {
           let counts = tool.diffCounts
           LineCounts(added: counts.added, removed: counts.removed, size: 13.5)
         }
-        CompactDiff(oldText: diff.old, newText: diff.new, inset: 10)
+        CompactDiff(diff: diff, inset: 10)
           .frame(maxHeight: 200, alignment: .top)
           .clipped()
           .background(Palette.card)
@@ -420,9 +420,7 @@ struct InboxDetailPage: View {
         ForEach(Array(ordered.enumerated()), id: \.element.id) { idx, option in
           let isOn = option.id == pickedId
           let letter = entry.optionLetter(for: option.id)
-          let fallback =
-            option.preview == nil && (entry.fallbackImages?.indices.contains(idx) == true)
-            ? entry.fallbackImages?[idx] : nil
+          let fallback = entry.fallbackImage(for: option, at: idx)
           Button {
             app.requests.asks.drafts.decisionSelection[entry.id] = option.id
           } label: {

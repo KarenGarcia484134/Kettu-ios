@@ -100,6 +100,8 @@ struct RequestCard: View {
     case .permission(let tool): return wants(Text(tool.wantsWhat))
     case .settings(let e): return wants(Text("change \(e.items.count) settings"))
     case .surface(let e):
+      if e.browserUpload != nil { return wants(Text("upload local files to")) }
+      if e.browserTarget == true { return wants(Text("switch to your browser")) }
       if e.rename != nil { return wants(Text("rename your terminal")) }
       return wants(e.surface == .terminal ? Text("use your terminal") : Text("use your tab"))
     case .device: return wants(Text("use your device"))
@@ -176,6 +178,10 @@ struct RequestCard: View {
       case .app: return wants(Text("use an app"))
       case .computerSetup: return wants(Text("set up computer use"))
       }
+    case .fileAccess(let e):
+      return e.access == .write
+        ? wants(Text("edit protected files on \(computer)"))
+        : wants(Text("read protected files on \(computer)"))
     case .questions, .plan, .decision, .mcpAsk, .publish, .report, .suggestion, .genui:
       return Text(verbatim: "")
     }
@@ -197,7 +203,7 @@ struct RequestCard: View {
         }
         .padding(.horizontal, 2)
         .padding(.bottom, 7)
-        CompactDiff(oldText: diff.old, newText: diff.new, inset: 10)
+        CompactDiff(diff: diff, inset: 10)
           .frame(maxHeight: 118, alignment: .top)
           .clipped()
           .background(Palette.card)
@@ -225,10 +231,28 @@ struct RequestCard: View {
         }
       }
     case .surface(let e):
-      RequestResource(
-        icon: e.surface == .terminal ? .terminal : .browser, name: e.targetName, mono: e.surface == .terminal,
-        note: Text("Opened by you"))
-      RequestWhy(text: e.reason)
+      if let upload = e.browserUpload {
+        RequestResource(icon: .globe, name: upload.url, mono: true)
+        RequestWhy(text: e.reason)
+        if !upload.files.isEmpty {
+          RequestRows {
+            ForEach(Array(upload.files.prefix(5).enumerated()), id: \.offset) { _, file in
+              HStack(spacing: 8) {
+                Text(verbatim: file.name).font(Typography.mono(13, relativeTo: .footnote)).foregroundStyle(Palette.ink)
+                  .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 6)
+                Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
+                  .font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.ink3)
+              }
+            }
+          }
+        }
+      } else {
+        RequestResource(
+          icon: e.surface == .terminal ? .terminal : .browser, name: e.targetName, mono: e.surface == .terminal,
+          note: e.browserTarget == true ? nil : Text("Opened by you"))
+        RequestWhy(text: e.reason)
+      }
     case .device(let e):
       RequestResource(icon: .phone, name: e.deviceName)
     case .projectMcp(let e):
@@ -374,6 +398,23 @@ struct RequestCard: View {
       case .app(let name): RequestResource(icon: .browser, name: name, note: Text(verbatim: computer))
       case .computerSetup: RequestWhy(text: Text("It is set up on \(computer) itself."))
       }
+    case .fileAccess(let e):
+      let inferredHome = FileAccessPathClassifier.inferHomeDir(from: e.paths)
+      let shown = e.paths.prefix(3).map {
+        FileAccessPathClassifier.describeFileAccessPath(
+          $0, homeDir: inferredHome, isDirectoryHint: e.hasDirectory && e.paths.count == 1 ? true : nil)
+      }
+      VStack(alignment: .leading, spacing: 6) {
+        ForEach(Array(shown.enumerated()), id: \.offset) { _, info in
+          FileAccessPathRow(info: info)
+        }
+        if e.paths.count > 3 {
+          Text("and \(e.paths.count - 3) more")
+            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+        }
+      }
+      RequestWhy(text: Text("Finish this on \(computer): macOS asks there."))
     case .questions, .plan, .decision, .mcpAsk, .publish, .report, .suggestion, .genui:
       EmptyView()
     }
@@ -963,9 +1004,7 @@ private struct CardDecision: View {
             ForEach(Array(ordered.enumerated()), id: \.element.id) { idx, option in
               let isOn = option.id == selectedId
               let letter = entry.optionLetter(for: option.id)
-              let fallback =
-                option.preview == nil && (entry.fallbackImages?.indices.contains(idx) == true)
-                ? entry.fallbackImages?[idx] : nil
+              let fallback = entry.fallbackImage(for: option, at: idx)
               Button {
                 drafts.decisionSelection[entry.id] = option.id
               } label: {
@@ -1060,10 +1099,10 @@ private struct CardDecision: View {
 }
 
 extension ToolEntry {
-  /// The first change the call would make, as its old and new text.
-  var firstDiff: (old: String?, new: String)? {
+  /// The first diff the call would make (preserving all hunks).
+  var firstDiff: ToolDiff? {
     for item in content {
-      if case .diff(_, let old, let new) = item { return (old, new) }
+      if case .diff(let diff) = item { return diff }
     }
     return nil
   }

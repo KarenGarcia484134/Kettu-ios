@@ -206,6 +206,7 @@ struct HomeBotsStrip: View {
       menu(item)
     } preview: {
       HomeBotsStripPeek(item: item)
+        .environment(app)
     }
     .onDrag {
       draggingId = item.id

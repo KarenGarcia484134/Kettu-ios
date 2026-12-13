@@ -12,6 +12,10 @@ public enum SessionStatus: String, Codable, Sendable {
   case failed
   case closed
 
+  public init(from decoder: any Decoder) throws {
+    try self.init(lenient: decoder, or: .ready)
+  }
+
   /// A turn is in progress, waiting for a permission answer or not.
   public var isRunning: Bool { self == .running || self == .awaitingPermission }
 }
@@ -200,6 +204,8 @@ public struct QueuedPrompt: Codable, Hashable, Sendable, Identifiable {
   public var kettu: Bool?
   /// A message built from comments on passages, as its queue row reads; from 0.1.15.
   public var comments: QueuedComments?
+  /// Channel attribution when sent from a Bot's connected chat channel.
+  public var channel: FromChannel?
 
   public init(
     id: String,
@@ -209,7 +215,8 @@ public struct QueuedPrompt: Codable, Hashable, Sendable, Identifiable {
     device: FromDevice? = nil,
     approval: Bool? = nil,
     kettu: Bool? = nil,
-    comments: QueuedComments? = nil
+    comments: QueuedComments? = nil,
+    channel: FromChannel? = nil
   ) {
     self.id = id
     self.content = content
@@ -219,6 +226,7 @@ public struct QueuedPrompt: Codable, Hashable, Sendable, Identifiable {
     self.approval = approval
     self.kettu = kettu
     self.comments = comments
+    self.channel = channel
   }
 }
 
@@ -237,34 +245,177 @@ public struct QueuedComments: Codable, Hashable, Sendable {
   }
 }
 
+/// A Bot that wrote into one of the user's own sessions, and the maximum grant level it held.
+public struct FromBot: Codable, Hashable, Sendable, Identifiable {
+  public var id: String
+  public var name: String
+  public var avatar: BotAvatar?
+  public var level: BotGrantLevel?
+
+  public init(id: String, name: String, avatar: BotAvatar? = nil, level: BotGrantLevel? = nil) {
+    self.id = id
+    self.name = name
+    self.avatar = avatar
+    self.level = level
+  }
+}
+
+/// A file a Bot handed back with a job's result, relative to the Bot's workspace root.
+public struct FromHandoffFile: Codable, Hashable, Sendable {
+  public var name: String
+  public var path: String
+  public var bytes: Int
+
+  public init(name: String, path: String, bytes: Int = 0) {
+    self.name = name
+    self.path = path
+    self.bytes = bytes
+  }
+}
+
+/// Structured result of a job handed off to a Bot, carried on `user.from.handoff`.
+public struct FromHandoff: Codable, Hashable, Sendable, Identifiable {
+  public enum Status: String, Codable, Hashable, Sendable {
+    case completed, failed
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .completed)
+    }
+  }
+
+  public var id: String
+  public var botId: String
+  public var name: String
+  public var avatar: BotAvatar?
+  public var title: String
+  public var status: Status
+  public var result: String?
+  public var tookMs: Double
+  public var files: [FromHandoffFile]?
+
+  public init(
+    id: String, botId: String, name: String, avatar: BotAvatar? = nil, title: String,
+    status: Status, result: String? = nil, tookMs: Double = 0, files: [FromHandoffFile]? = nil
+  ) {
+    self.id = id
+    self.botId = botId
+    self.name = name
+    self.avatar = avatar
+    self.title = title
+    self.status = status
+    self.result = result
+    self.tookMs = tookMs
+    self.files = files
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, botId, name, avatar, title, status, result, tookMs, files
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    botId = try c.decode(String.self, forKey: .botId)
+    name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+    avatar = try? c.decodeIfPresent(BotAvatar.self, forKey: .avatar)
+    title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+    status = try c.decodeIfPresent(Status.self, forKey: .status) ?? .completed
+    result = try c.decodeIfPresent(String.self, forKey: .result)
+    tookMs = try c.decodeIfPresent(Double.self, forKey: .tookMs) ?? 0
+    files = try c.decodeIfPresent([FromHandoffFile].self, forKey: .files)
+  }
+}
+
+/// Channel source metadata on a user message received from a Bot's chat channel.
+public struct FromChannel: Codable, Hashable, Sendable {
+  public struct Quoted: Codable, Hashable, Sendable {
+    public var authorLabel: String
+    public var text: String
+
+    public init(authorLabel: String, text: String) {
+      self.authorLabel = authorLabel
+      self.text = text
+    }
+  }
+
+  public var channelKey: String
+  public var title: String
+  public var chatTitle: String?
+  public var senderLabel: String?
+  public var messageId: String?
+  public var topicId: String?
+  public var deliveryId: String?
+  public var quoted: Quoted?
+
+  public init(
+    channelKey: String, title: String, chatTitle: String? = nil, senderLabel: String? = nil,
+    messageId: String? = nil, topicId: String? = nil, deliveryId: String? = nil, quoted: Quoted? = nil
+  ) {
+    self.channelKey = channelKey
+    self.title = title
+    self.chatTitle = chatTitle
+    self.senderLabel = senderLabel
+    self.messageId = messageId
+    self.topicId = topicId
+    self.deliveryId = deliveryId
+    self.quoted = quoted
+  }
+}
+
 /// The session that sent a message: one whose agent started or messaged this one through the
 /// session tools, or one this session started, reporting that a turn ended.
 public struct FromSession: Codable, Hashable, Sendable {
   public var sessionId: String
   /// Its title when it sent the message; none for a sub-agent's instructions, which name only it.
   public var title: String?
+  /// Optional origin host id when sent across paired hosts (nil for local host).
+  public var hostId: String?
+  /// Optional display name of the origin host for cross-host attribution labels.
+  public var hostName: String?
   /// False when the sender asked not to be told when the turn this message begins ends.
   public var report: Bool?
   /// Set on Kettu's report of a turn this session asked the sender for, which the thread draws
   /// from these rather than from the message's text; hosts before 0.1.9 send none.
   public var ended: Ended?
+  /// Set when a Bot wrote into one of the user's own sessions.
+  public var bot: FromBot?
+  /// Set on Kettu's report of a job handed to a Bot: drawn as a structured handoff result card.
+  public var handoff: FromHandoff?
 
   /// The agent's name and how its turn ended; a nil reason for a failure.
   public struct Ended: Codable, Hashable, Sendable {
     public var agent: String
     public var stopReason: StopReason?
+    public var round: Int?
+    public var completedAt: Double?
+    public var entryId: String?
+    public var pos: Int?
 
-    public init(agent: String, stopReason: StopReason?) {
+    public init(
+      agent: String, stopReason: StopReason?, round: Int? = nil, completedAt: Double? = nil,
+      entryId: String? = nil, pos: Int? = nil
+    ) {
       self.agent = agent
       self.stopReason = stopReason
+      self.round = round
+      self.completedAt = completedAt
+      self.entryId = entryId
+      self.pos = pos
     }
   }
 
-  public init(sessionId: String, title: String?, report: Bool? = nil, ended: Ended? = nil) {
+  public init(
+    sessionId: String, title: String?, report: Bool? = nil, ended: Ended? = nil,
+    hostId: String? = nil, hostName: String? = nil, bot: FromBot? = nil, handoff: FromHandoff? = nil
+  ) {
     self.sessionId = sessionId
     self.title = title
     self.report = report
     self.ended = ended
+    self.hostId = hostId
+    self.hostName = hostName
+    self.bot = bot
+    self.handoff = handoff
   }
 }
 
@@ -451,6 +602,10 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
     case modelConfig = "model_config"
     case thoughtLevel = "thought_level"
     case other
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .other)
+    }
   }
 
   public struct Choice: Codable, Hashable, Sendable {
@@ -945,6 +1100,10 @@ public struct PlanItem: Codable, Hashable, Sendable {
     case pending
     case inProgress = "in_progress"
     case completed
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .pending)
+    }
   }
 
   public var content: String
@@ -958,6 +1117,10 @@ public enum PermissionKind: String, Codable, Sendable {
   case rejectOnce = "reject_once"
   case rejectAlways = "reject_always"
 
+  public init(from decoder: any Decoder) throws {
+    try self.init(lenient: decoder, or: .rejectOnce)
+  }
+
   public var allows: Bool { self == .allowOnce || self == .allowAlways }
 }
 
@@ -967,4 +1130,8 @@ public enum StopReason: String, Codable, Sendable {
   case maxTurnRequests = "max_turn_requests"
   case refusal
   case cancelled
+
+  public init(from decoder: any Decoder) throws {
+    try self.init(lenient: decoder, or: .endTurn)
+  }
 }

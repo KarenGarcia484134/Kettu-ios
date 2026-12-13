@@ -34,22 +34,24 @@ struct DecisionPreviewView: View {
   var compact: Bool = false
 
   @State private var image: UIImage?
+  @State private var loadedHTML: String?
   @State private var artifact: ArtifactSummary?
   @State private var loading = false
 
   private var blobId: String? {
-    if case .image(let id, _, _, _, _) = option.preview { return id }
-    return fallbackImage?.blobId
+    option.preview?.imageBlobHash ?? fallbackImage?.blobId
   }
 
   private var artifactId: String? {
-    if case .artifact(let id, _, _) = option.preview { return id }
-    return nil
+    option.preview?.artifactReference?.artifactId
+  }
+
+  private var htmlBlobId: String? {
+    option.preview?.htmlBlobHash
   }
 
   private var inlineHTML: String? {
-    if case .html(let html) = option.preview { return html }
-    return nil
+    option.preview?.inlineHTML ?? loadedHTML
   }
 
   var body: some View {
@@ -60,12 +62,12 @@ struct DecisionPreviewView: View {
           .resizable()
           .scaledToFit()
           .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else if let artifact {
-        ArtifactThumbnail(host: host, artifact: artifact)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if let inlineHTML {
         DecisionHTMLPreview(html: inlineHTML)
           .allowsHitTesting(false)
+      } else if let artifact {
+        ArtifactThumbnail(host: host, artifact: artifact)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if loading {
         ProgressView().controlSize(compact ? .mini : .small)
       } else {
@@ -85,12 +87,18 @@ struct DecisionPreviewView: View {
       }
     }
     .clipped()
-    .task(id: "\(sessionId):\(blobId ?? ""):\(artifactId ?? "")") {
+    .task(id: "\(sessionId):\(blobId ?? ""):\(htmlBlobId ?? ""):\(artifactId ?? "")") {
       await loadPreview()
     }
   }
 
   private func loadPreview() async {
+    if let inlineData = fallbackImage?.inlineImageData, blobId == nil,
+      let decoded = UIImage(data: inlineData)
+    {
+      image = decoded
+      return
+    }
     if let blobId {
       let cacheKey = "\(host.id):\(sessionId):\(blobId)"
       if let cached = DecisionImageCache.shared.image(for: cacheKey) {
@@ -104,8 +112,18 @@ struct DecisionPreviewView: View {
       {
         DecisionImageCache.shared.store(decoded, for: cacheKey)
         image = decoded
+        return
       }
-      return
+    }
+    if let htmlBlobId, option.preview?.inlineHTML == nil {
+      loading = true
+      defer { loading = false }
+      if let loaded = try? await host.client.blob(sessionId, hash: htmlBlobId),
+        let html = String(data: loaded.bytes, encoding: .utf8), !html.isEmpty
+      {
+        loadedHTML = html
+        return
+      }
     }
     if let artifactId {
       loading = true
@@ -193,9 +211,7 @@ struct DecisionThreadCard: View {
           ForEach(Array(ordered.enumerated()), id: \.element.id) { idx, option in
             let selected = option.id == selectedOptionId
             let letter = entry.optionLetter(for: option.id)
-            let fallback =
-              option.preview == nil && (entry.fallbackImages?.indices.contains(idx) == true)
-              ? entry.fallbackImages?[idx] : nil
+            let fallback = entry.fallbackImage(for: option, at: idx)
             Button {
               model.requestDrafts.decisionSelection[entry.id] = option.id
             } label: {
@@ -247,7 +263,7 @@ struct DecisionThreadCard: View {
       }
       .buttonStyle(.plain)
 
-      if !answersInDock {
+      if !answersInDock || !entry.blocking {
         DecisionInlineActions(entry: entry, model: model)
       }
     }
@@ -366,8 +382,7 @@ struct DecisionDock: View {
               selected: option.id == selectedOptionId,
               sessionId: model.id,
               host: model.host,
-              fallbackImage: option.preview == nil && (entry.fallbackImages?.indices.contains(idx) == true)
-                ? entry.fallbackImages?[idx] : nil
+              fallbackImage: entry.fallbackImage(for: option, at: idx)
             ) {
               model.requestDrafts.decisionSelection[entry.id] = option.id
             }
@@ -676,8 +691,7 @@ struct DecisionCompareSheet: View {
               selected: option.id == selectedOptionId,
               sessionId: model.id,
               host: model.host,
-              fallbackImage: option.preview == nil && (entry.fallbackImages?.indices.contains(idx) == true)
-                ? entry.fallbackImages?[idx] : nil
+              fallbackImage: entry.fallbackImage(for: option, at: idx)
             ) {
               model.requestDrafts.decisionSelection[entry.id] = option.id
               if option.id != leftId { rightId = option.id }
@@ -922,6 +936,9 @@ struct DecisionDoneLine: View {
       case .pick?:
         if let opt = pickedOption {
           return String(localized: "Picked \(entry.shortLabel(for: opt))")
+        }
+        if let label = entry.answer?.optionLabel, !label.isEmpty {
+          return String(localized: "Picked \(label)")
         }
         return String(localized: "Picked an option")
       case .revise?:
