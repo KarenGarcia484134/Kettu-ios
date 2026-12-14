@@ -53,6 +53,7 @@ extension MarkArt {
     case "sigit": sigit
     case "stakpak": stakpak
     case "vtcode": vtcode
+    case "zcode": zcode
     default: nil
     }
   }
@@ -107,6 +108,7 @@ extension MarkArt {
     "vtcode",
     "fast-agent",
     "minion",
+    "zcode",
     "fake-agent",
   ]
 
@@ -160,58 +162,145 @@ extension MarkArt {
 
   // Google Antigravity mark: ACP Registry, https://github.com/agentclientprotocol/registry (Apache-2.0).
   // Full-color artwork: https://antigravity.google/press.
+  // Pure-vector radial gradients matching the blurred color stops of the original mark without
+  // runtime <feGaussianBlur> filter passes, keeping all --brand-antigravity-* tokens intact.
   private static let antigravity: MarkArt = {
     let p0 =
       "M14.1452 14.6818C14.9937 15.3182 16.2664 14.894 15.0997 13.7273C11.5998 10.3333 12.3421 1 7.99366 1C3.64518 1 4.3876 10.3333 0.887603 13.7273C-0.385123 15 0.993664 15.3182 1.84215 14.6818C5.13002 12.4545 4.9179 8.5303 7.99366 8.5303C11.0694 8.5303 10.8573 12.4545 14.1452 14.6818Z"
-    let p1 = "M0 43.0872A36.6225 43.0872 0 1 0 73.245 43.0872A36.6225 43.0872 0 1 0 0 43.0872Z"
-    let p2 = "M107.7512 54.9292A47.4118 48.4541 0 1 0 202.5748 54.9292A47.4118 48.4541 0 1 0 107.7512 54.9292Z"
-    let p3 = "M-34.9509 65.4425A49.5515 64.192 0 1 0 64.1521 65.4425A49.5515 64.192 0 1 0 -34.9509 65.4425Z"
-    let p4 = "M-30.4453 67.414A48.5679 53.4688 0 1 0 66.6905 67.414A48.5679 53.4688 0 1 0 -30.4453 67.414Z"
-    let p5 = "M75.2014 166.945A46.6356 44.9084 0 1 0 168.4726 166.945A46.6356 44.9084 0 1 0 75.2014 166.945Z"
-    let p6 = "M0 56.8997A53.9456 56.8997 0 1 0 107.8912 56.8997A53.9456 56.8997 0 1 0 0 56.8997Z"
-    let p7 =
-      "M4.21557 239.063C-25.3231 227.467 25.1577 132.061 37.7105 100.085C50.2634 68.1097 84.3853 51.5888 113.924 63.1848C143.463 74.7809 178.474 138.65 165.921 170.626C153.368 202.601 33.7543 250.659 4.21557 239.063Z"
-    let p8 =
-      "M183.197 120.315C175.289 129.545 154.652 124.839 137.102 109.803C119.553 94.7668 111.738 75.0955 119.646 65.8656C127.554 56.6357 148.191 61.3423 165.74 76.3782C183.289 91.414 191.105 111.085 183.197 120.315Z"
-    let p9 = "M77.8262 36.7252A71.1018 44.199 0 1 0 220.0298 36.7252A71.1018 44.199 0 1 0 77.8262 36.7252Z"
-    let p10 = "M-0.2528 46.0346A38.1008 22.1575 0 1 0 75.9488 46.0346A38.1008 22.1575 0 1 0 -0.2528 46.0346Z"
+    let p1 = "M8.02 5.05A51.6 58.1 0 1 0 111.22 5.05A51.6 58.1 0 1 0 8.02 5.05Z"
+    let p2 = "M35.16 54.93A120 121 0 1 0 275.16 54.93A120 121 0 1 0 35.16 54.93Z"
+    let p3 = "M-96.6 65.44A111.2 125.9 0 1 0 125.8 65.44A111.2 125.9 0 1 0 -96.6 65.44Z"
+    let p4 = "M-92.18 67.41A110.3 115.1 0 1 0 128.42 67.41A110.3 115.1 0 1 0 -92.18 67.41Z"
+    let p5 = "M16.64 166.95A105.2 103.5 0 1 0 227.04 166.95A105.2 103.5 0 1 0 16.64 166.95Z"
+    let p6 = "M-18.29 0.02A107.1 110 0 1 0 195.91 0.02A107.1 110 0 1 0 -18.29 0.02Z"
+    let p7 = "M-17.4 148A109.4 142.4 0 1 0 201.4 148A109.4 142.4 0 1 0 -17.4 148Z"
+    let p8 = "M65 93.1A86.4 64.4 0 1 0 237.8 93.1A86.4 64.4 0 1 0 65 93.1Z"
+    let p9 = "M41.93 36.73A107 80.1 0 1 0 255.93 36.73A107 80.1 0 1 0 41.93 36.73Z"
+    let p10 = "M-44.65 46.03A82.5 66.5 0 1 0 120.35 46.03A82.5 66.5 0 1 0 -44.65 46.03Z"
     return MarkArt(
       viewBox: CGRect(x: 0, y: 0, width: 16, height: 16),
       color: [
         MarkLayer(p0, paint: .color(Color(hex: 0x3186FF))),
         MarkLayer(
-          p1, transform: CGAffineTransform(-0.01276, 0.11241, -0.11241, -0.01276, 9.88157, -5.17806),
-          paint: .color(Color(hex: 0xFFE432)), blur: 0.70733, clip: p0),
+          p1, transform: CGAffineTransform(-0.01277, 0.11241, -0.11241, -0.01277, 5.9004, -8.24781),
+          paint: .gradient(
+            MarkGradient(
+              stops: [
+                Gradient.Stop(color: Color(hex: 0xFFE432), location: 0),
+                Gradient.Stop(color: Color(hex: 0xFFE432), location: 0.25),
+                Gradient.Stop(color: Color(hex: 0xFFE432).opacity(0.972), location: 0.5),
+                Gradient.Stop(color: Color(hex: 0xFFE432).opacity(0.494), location: 0.72),
+                Gradient.Stop(color: Color(hex: 0xFFE432).opacity(0.078), location: 0.88),
+                Gradient.Stop(color: Color(hex: 0xFFE432).opacity(0), location: 1),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
         MarkLayer(
-          p2, transform: CGAffineTransform(0.02559, 0.1102, -0.1102, 0.02559, 17.46216, -14.47213),
-          paint: .color(Color(hex: 0xFC413D)), blur: 3.41959, clip: p0),
+          p2, transform: CGAffineTransform(0.0256, 0.1102, -0.1102, 0.0256, 17.4606, -14.47188),
+          paint: .gradient(
+            MarkGradient(
+              stops: [
+                Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0.716), location: 0),
+                Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0.554), location: 0.25),
+                Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0.24), location: 0.5),
+                Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0.064), location: 0.72),
+                Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0.016), location: 0.88),
+                Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0), location: 1),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
         MarkLayer(
-          p3, transform: CGAffineTransform(0.03094, 0.10882, -0.10882, 0.03094, 6.14788, 1.60788),
-          paint: .color(Color(hex: 0x00B95C)), blur: 2.90698, clip: p0),
+          p3, transform: CGAffineTransform(0.03094, 0.10882, -0.10882, 0.03094, 6.14783, 1.60824),
+          paint: .gradient(
+            MarkGradient(
+              stops: [
+                Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.993), location: 0),
+                Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.948), location: 0.25),
+                Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.612), location: 0.5),
+                Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.187), location: 0.72),
+                Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.044), location: 0.88),
+                Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0), location: 1),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
         MarkLayer(
-          p3, transform: CGAffineTransform(0.03094, 0.10882, -0.10882, 0.03094, 6.14788, 1.60788),
-          paint: .color(Color(hex: 0x00B95C)), blur: 2.90698, clip: p0),
+          p4, transform: CGAffineTransform(0.07914, 0.08084, -0.08084, 0.07914, 3.89221, -1.35533),
+          paint: .gradient(
+            MarkGradient(
+              stops: [
+                Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.861), location: 0),
+                Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.7), location: 0.25),
+                Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.324), location: 0.5),
+                Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.084), location: 0.72),
+                Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.02), location: 0.88),
+                Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0), location: 1),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
         MarkLayer(
-          p4, transform: CGAffineTransform(0.07914, 0.08084, -0.08084, 0.07914, 3.89221, -1.35564),
-          paint: .color(Color(hex: 0x00B95C)), blur: 2.90698, clip: p0),
+          p5, transform: CGAffineTransform(0.0256, 0.1102, -0.1102, 0.0256, 26.88829, -0.99525),
+          paint: .gradient(
+            MarkGradient(
+              stops: [
+                Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0.828), location: 0),
+                Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0.662), location: 0.25),
+                Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0.3), location: 0.5),
+                Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0.078), location: 0.72),
+                Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0.019), location: 0.88),
+                Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0), location: 1),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
         MarkLayer(
-          p5, transform: CGAffineTransform(0.02559, 0.1102, -0.1102, 0.02559, 26.88881, -0.99421),
-          paint: .color(Color(hex: 0x3186FF)), blur: 2.76248, clip: p0),
+          p6, transform: CGAffineTransform(-0.04634, 0.10321, -0.10321, -0.04634, 11.99126, -11.34429),
+          paint: .gradient(
+            MarkGradient(
+              stops: [
+                Gradient.Stop(color: Color(hex: 0xFBBC04).opacity(0.957), location: 0),
+                Gradient.Stop(color: Color(hex: 0xFBBC04).opacity(0.837), location: 0.25),
+                Gradient.Stop(color: Color(hex: 0xFBBC04).opacity(0.438), location: 0.5),
+                Gradient.Stop(color: Color(hex: 0xFBBC04).opacity(0.116), location: 0.72),
+                Gradient.Stop(color: Color(hex: 0xFBBC04).opacity(0.025), location: 0.88),
+                Gradient.Stop(color: Color(hex: 0xFBBC04).opacity(0), location: 1),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
         MarkLayer(
-          p6, transform: CGAffineTransform(-0.04633, 0.10321, -0.10321, -0.04633, 16.24564, -5.11135),
-          paint: .color(Color(hex: 0xFBBC04)), blur: 2.5036, clip: p0),
+          p7, transform: CGAffineTransform(0.09267, 0.06489, -0.06489, 0.09267, 9.31256, -5.12363),
+          paint: .gradient(
+            MarkGradient(
+              stops: [
+                Gradient.Stop(color: Color(hex: 0x3186FF), location: 0),
+                Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0.988), location: 0.25),
+                Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0.755), location: 0.5),
+                Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0.24), location: 0.72),
+                Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0.042), location: 0.88),
+                Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0), location: 1),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
         MarkLayer(
-          p7, transform: CGAffineTransform(0.11313, 0, 0, 0.11313, -2.17333, -2.18182),
-          paint: .color(Color(hex: 0x3186FF)), blur: 2.23582, clip: p0),
+          p8, transform: CGAffineTransform(0.0859, 0.07362, -0.07362, 0.0859, 8.80416, -10.79283),
+          paint: .gradient(
+            MarkGradient(
+              stops: [
+                Gradient.Stop(color: Color(hex: 0x749BFF).opacity(0.856), location: 0),
+                Gradient.Stop(color: Color(hex: 0x749BFF).opacity(0.693), location: 0.25),
+                Gradient.Stop(color: Color(hex: 0x749BFF).opacity(0.32), location: 0.5),
+                Gradient.Stop(color: Color(hex: 0x749BFF).opacity(0.083), location: 0.72),
+                Gradient.Stop(color: Color(hex: 0x749BFF).opacity(0.02), location: 0.88),
+                Gradient.Stop(color: Color(hex: 0x749BFF).opacity(0), location: 1),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
         MarkLayer(
-          p8, transform: CGAffineTransform(0.11313, 0, 0, 0.11313, -2.17333, -2.18182),
-          paint: .color(Color(hex: 0x749BFF)), blur: 2.00064, clip: p0),
+          p9, transform: CGAffineTransform(0.0937, 0.06339, -0.06339, 0.0937, 3.04874, -10.90928),
+          paint: .gradient(
+            MarkGradient(
+              stops: [
+                Gradient.Stop(color: Color(hex: 0xFC413D), location: 0),
+                Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0.985), location: 0.25),
+                Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0.739), location: 0.5),
+                Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0.23), location: 0.72),
+                Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0.041), location: 0.88),
+                Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0), location: 1),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
         MarkLayer(
-          p9, transform: CGAffineTransform(0.09371, 0.06339, -0.06339, 0.09371, 3.04756, -10.9085),
-          paint: .color(Color(hex: 0xFC413D)), blur: 1.68978, clip: p0),
-        MarkLayer(
-          p10, transform: CGAffineTransform(-0.04332, 0.10451, -0.10451, -0.04332, 8.55908, 1.06506),
-          paint: .color(Color(hex: 0xFFEE48)), blur: 2.0914, clip: p0),
+          p10, transform: CGAffineTransform(-0.04333, 0.1045, -0.1045, -0.04333, 8.55905, 1.06458),
+          paint: .gradient(
+            MarkGradient(
+              stops: [
+                Gradient.Stop(color: Color(hex: 0xFFEE48).opacity(0.759), location: 0),
+                Gradient.Stop(color: Color(hex: 0xFFEE48).opacity(0.593), location: 0.25),
+                Gradient.Stop(color: Color(hex: 0xFFEE48).opacity(0.26), location: 0.5),
+                Gradient.Stop(color: Color(hex: 0xFFEE48).opacity(0.069), location: 0.72),
+                Gradient.Stop(color: Color(hex: 0xFFEE48).opacity(0.017), location: 0.88),
+                Gradient.Stop(color: Color(hex: 0xFFEE48).opacity(0), location: 1),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
       ],
       mono: [
         MarkLayer(p0, paint: .ink)
@@ -965,6 +1054,7 @@ extension MarkArt {
       ])
   }()
 
+  // The icon's own module: the menu bar panel loads marks one by one, without the icon index.
   // Minion Code has no mark of its own, so a neutral glyph from the app's icon set stands in.
   private static let minion: MarkArt = {
     let p0 =
@@ -1339,7 +1429,7 @@ extension MarkArt {
   private static let vtcode: MarkArt = {
     let p0 = "M0.5 5.5L2.5 8 0.5 10.5"
     let p1 =
-      "M6.347 10.265L7.962 4.454L9.143 4.454L6.971 11.5L5.613 11.5L3.439 4.454L4.7 4.454L6.299 10.265ZM12.561 11.5L11.384 11.5L11.384 5.483L9.323 5.483L9.323 4.454L14.622 4.454L14.622 5.483L12.561 5.483Z"
+      "M6.347 10.265L6.299 10.265L4.7 4.454L3.439 4.454L5.613 11.5L6.971 11.5L9.143 4.454L7.962 4.454ZM12.561 11.5L12.561 5.483L14.622 5.483L14.622 4.454L9.323 4.454L9.323 5.483L11.384 5.483L11.384 11.5Z"
     return MarkArt(
       viewBox: CGRect(x: 0, y: 0, width: 16, height: 16),
       color: [
@@ -1349,6 +1439,23 @@ extension MarkArt {
       mono: [
         MarkLayer(p0, paint: .ink, stroke: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)),
         MarkLayer(p1, paint: .ink),
+      ])
+  }()
+
+  // ZCode 图标标记：使用 currentColor 绘制几何折线 Z 字与代码切角轮廓，适配明暗双主题与单色模式。
+  private static let zcode: MarkArt = {
+    let p0 = "M2.25 2.25h11.5v2.35L6.52 11.4h7.23v2.35H2.25V11.4l7.23-6.8H2.25V2.25z"
+    let p1 =
+      "M1.25 6.35L3.6 4.75v1.6l-1.2.85 1.2.85v1.6l-2.35-1.6V6.35zm13.5 3.3l-2.35 1.6v-1.6l1.2-.85-1.2-.85v-1.6l2.35 1.6v1.7z"
+    return MarkArt(
+      viewBox: CGRect(x: 0, y: 0, width: 16, height: 16),
+      color: [
+        MarkLayer(p0, paint: .ink, evenOdd: true),
+        MarkLayer(p1, paint: .ink, evenOdd: true),
+      ],
+      mono: [
+        MarkLayer(p0, paint: .ink, evenOdd: true),
+        MarkLayer(p1, paint: .ink, evenOdd: true),
       ])
   }()
 }
