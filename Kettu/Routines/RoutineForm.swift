@@ -71,12 +71,12 @@ struct RoutineWhereRows: View {
       Menu {
         // A section per harness, so its accounts are set apart from the other harness.
         ForEach(harnesses, id: \.self) { harness in
-          Section(host?.harnessName(harness) ?? harness) {
+          Section(harnessTitle(harness)) {
             Picker("Agent", selection: Binding(get: { agentId }, set: { setAgent($0) })) {
               ForEach(agents.filter { AgentMark.harness($0.id) == harness }) { agent in
                 Label {
-                  Text(host?.agentName(agent.id) ?? agent.name)
-                  if let email = agent.account?.email { Text(email) }
+                  Text(agent.name)
+                  if let email = agent.email { Text(email) }
                 } icon: {
                   Image(agent: agent.id)
                 }
@@ -89,7 +89,7 @@ struct RoutineWhereRows: View {
       } label: {
         HStack(spacing: 5) {
           AgentMark(agentId, size: 15)
-          MenuValue(text: Text(verbatim: host?.agentName(agentId) ?? agentId))
+          MenuValue(text: Text(verbatim: host?.agents.first(where: { $0.id == agentId })?.name ?? agentId))
         }
       }
     } label: {
@@ -159,15 +159,25 @@ struct RoutineWhereRows: View {
     }
   }
 
-  /// The harnesses whose agents Kettu can hold to a scope, in the host's agent order.
+  /// The harnesses of the selectable agents, in the host's agent order.
   private var harnesses: [String] {
     var seen: Set<String> = []
     return agents.map { AgentMark.harness($0.id) }.filter { seen.insert($0).inserted }
   }
 
-  /// The Claude Code accounts and Codex, which Kettu can hold to a scope, of those New session offers.
-  private var agents: [AgentStatus] {
-    (host?.agents.menuAgents ?? []).filter { Routine.agents.contains(AgentMark.harness($0.id)) }
+  /// All usable agents offered by the host across harnesses, plus a fallback for the selected agent.
+  private var agents: [Routine.AgentChoice] {
+    Routine.selectableAgents(from: host?.agents ?? [], selectedAgentId: agentId)
+  }
+
+  private func harnessTitle(_ harness: String) -> String {
+    if let name = agents.first(where: { AgentMark.harness($0.id) == harness })?.harnessName, !name.isEmpty {
+      return name
+    }
+    if let host, host.agents.contains(where: { $0.id == harness }) {
+      return host.harnessName(harness)
+    }
+    return harness
   }
 
   /// The agent's model and effort options, as New session offers them.
@@ -299,6 +309,6 @@ enum RoutineDefaults {
 
   /// The first agent a routine can use on the host.
   static func agent(_ host: HostModel?) -> String {
-    host?.agents.menuAgents.first { Routine.agents.contains(AgentMark.harness($0.id)) }?.id ?? Routine.agents[0]
+    Routine.defaultAgent(in: host?.agents ?? [])
   }
 }

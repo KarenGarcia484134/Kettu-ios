@@ -294,7 +294,7 @@ private struct OverviewLimitColumn: View {
 
     VStack(alignment: .leading, spacing: 3.5) {
       HStack(spacing: 3) {
-        AgentMark(card.account.agentId, size: 10.5, mono: accented)
+        AgentMark(card.account.markAgentId, size: 10.5, mono: accented)
         Text(verbatim: card.title)
           .font(.system(size: 10.5, weight: .semibold))
           .foregroundStyle(Palette.ink2)

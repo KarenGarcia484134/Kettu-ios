@@ -289,8 +289,50 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
   public static let keptRunSessions = 100
   /// How many runs work at once across all routines.
   public static let workingRuns = 2
-  /// Only these agents can be held to a routine's permission scope.
-  public static let agents = ["claude-code", "codex"]
+
+  /// An agent choice offered in a routine's picker, including a fallback for the currently selected
+  /// agent when the host no longer lists it.
+  public struct AgentChoice: Hashable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var harnessName: String?
+    public var email: String?
+
+    public init(id: String, name: String, harnessName: String? = nil, email: String? = nil) {
+      self.id = id
+      self.name = name
+      self.harnessName = harnessName
+      self.email = email
+    }
+  }
+
+  /// Returns all usable menu agents across every harness supported by the host, preserving
+  /// `selectedAgentId` as a fallback entry when it is not currently in `menuAgents`.
+  public static func selectableAgents(
+    from agents: [AgentStatus], selectedAgentId: String? = nil
+  ) -> [AgentChoice] {
+    var choices = agents.menuAgents.map {
+      AgentChoice(id: $0.id, name: $0.name, harnessName: $0.harnessName, email: $0.account?.email)
+    }
+    if let selected = selectedAgentId, !selected.isEmpty,
+      !choices.contains(where: { $0.id == selected })
+    {
+      if let existing = agents.first(where: { $0.id == selected }) {
+        choices.append(
+          AgentChoice(
+            id: existing.id, name: existing.name, harnessName: existing.harnessName, email: existing.account?.email))
+      } else {
+        choices.append(AgentChoice(id: selected, name: selected))
+      }
+    }
+    return choices
+  }
+
+  /// Returns the default agent for a new routine: the first usable menu agent across any harness,
+  /// falling back to the first listed agent or `"claude-code"` when the host has none yet.
+  public static func defaultAgent(in agents: [AgentStatus]) -> String {
+    agents.menuAgents.first?.id ?? agents.listedAgents.first?.id ?? "claude-code"
+  }
 
   public var schedule: Schedule { trigger.schedule }
 

@@ -121,6 +121,7 @@ enum AppRoute: Hashable {
     case .session(let ref): .session(hostId: ref.hostId, sessionId: ref.sessionId)
     case .task(let ref): .task(hostId: ref.hostId, taskId: ref.taskId)
     case .bot(let ref): .bot(hostId: ref.hostId, botId: ref.botId)
+    case .botChat(let route): .botChat(hostId: route.hostId, botId: route.botId, chatId: route.chatId)
     case .routine(let hostId, let routineId): .routine(hostId: hostId, routineId: routineId)
     case .routineRun(let ref): .routineRun(hostId: ref.hostId, sessionId: ref.sessionId)
     default: .other
@@ -152,7 +153,7 @@ struct MainView: View {
     }
     .overlay(alignment: .bottom) {
       if CrashReports.shared.notice && app.toast == nil
-        && (app.paths[app.regular ? .sessions : app.section]?.isEmpty ?? true)
+        && (app.paths[.sessions]?.isEmpty ?? true)
       {
         CrashNotice()
           .padding(.horizontal, 16)
@@ -180,6 +181,11 @@ struct MainView: View {
     .pairingRequestSheet(app.pairingRequests)
     .fullScreenCover(item: $app.pairing) { request in
       PairingView(app: app, link: request.link) { app.pairing = nil }
+    }
+    .fullScreenCover(item: $app.remoteDesktop) { target in
+      if let host = app.host(target.hostId) {
+        RemoteDesktopView(host: host) { app.remoteDesktop = nil }
+      }
     }
     .onOpenURL { app.handle($0, regular: sizeClass == .regular) }
     .onChange(of: app.openedPairing?.id, initial: true) { showOpenedPairing() }
@@ -282,9 +288,10 @@ private struct CrashNotice: View {
   }
 }
 
-/// The iPhone's tabs: Sessions, Artifacts, Routines and Usage as line icons, each with its own
-/// stack, and New session as the separate round button. No tab carries a count: the request bar
-/// over the tab bar says what waits, on every tab's root.
+/// The iPhone's tabs: Sessions, Artifacts, Routines and Usage as line icons, wrapped in a single
+/// outer `NavigationStack` so pushed pages cover the tab bar natively and popping back slides the
+/// Tab Dock back in sync from frame 0, with New session as the separate round button. No tab
+/// carries a count: the request bar over the tab bar says what waits, on every tab's root.
 private struct TabsMain: View {
   private enum Choice: Hashable {
     case section(AppSection)
@@ -297,38 +304,50 @@ private struct TabsMain: View {
   @State private var showingShortcuts = false
 
   var body: some View {
-    TabView(selection: $tab) {
-      Tab(value: Choice.section(.sessions)) {
-        SectionStack(section: .sessions) { tabRoot { HomeView() } }
-      } label: {
-        Self.icon(.sessions, "Sessions")
+    NavigationStack(
+      path: Binding(
+        get: { app.paths[.sessions] ?? [] },
+        set: { app.paths[.sessions] = $0 }
+      )
+    ) {
+      TabView(selection: $tab) {
+        Tab(value: Choice.section(.sessions)) {
+          tabRoot { HomeView() }
+        } label: {
+          Self.icon(.sessions, "Sessions")
+        }
+        Tab(value: Choice.section(.artifacts)) {
+          tabRoot { ArtifactsView() }
+        } label: {
+          Self.icon(.artifacts, "Artifacts")
+        }
+        Tab(value: Choice.section(.routines)) {
+          tabRoot { RoutinesView(root: true) }
+        } label: {
+          Self.icon(.routines, "Routines")
+        }
+        Tab(value: Choice.section(.usage)) {
+          tabRoot { UsageView() }
+        } label: {
+          Self.icon(.usage, "Usage")
+        }
+        // New session is the separate round button and never stays chosen.
+        Tab(value: Choice.newSession, role: Self.separate) {
+          Color.clear
+        } label: {
+          Self.icon(.newSession, "New session")
+        }
       }
-      Tab(value: Choice.section(.artifacts)) {
-        SectionStack(section: .artifacts) { tabRoot { ArtifactsView() } }
-      } label: {
-        Self.icon(.artifacts, "Artifacts")
-      }
-      Tab(value: Choice.section(.routines)) {
-        SectionStack(section: .routines) { tabRoot { RoutinesView(root: true) } }
-      } label: {
-        Self.icon(.routines, "Routines")
-      }
-      Tab(value: Choice.section(.usage)) {
-        SectionStack(section: .usage) { tabRoot { UsageView() } }
-      } label: {
-        Self.icon(.usage, "Usage")
-      }
-      // New session is the separate round button and never stays chosen.
-      Tab(value: Choice.newSession, role: Self.separate) {
-        Color.clear
-      } label: {
-        Self.icon(.newSession, "New session")
+      // The chosen tab is ink on the selected gray, as in the frames; the pages keep the blue tint.
+      .tint(Palette.ink)
+      .toolbar(.hidden, for: .navigationBar)
+      .kettuTabBarMinimizeOnScrollDown()
+      .requestBarAccessory()
+      .navigationDestination(for: AppRoute.self) { route in
+        RouteView(route: route)
       }
     }
-    // The chosen tab is ink on the selected gray, as in the frames; the pages keep the blue tint.
-    .tint(Palette.ink)
-    .kettuTabBarMinimizeOnScrollDown()
-    .requestBarAccessory()
+    .tint(Palette.control)
     .onChange(of: tab) { old, new in
       switch new {
       case .section(let section):
@@ -353,18 +372,18 @@ private struct TabsMain: View {
         openYou: { app.open(.settings) },
         toggleSidebar: {},
         goBack: {
-          var path = app.paths[app.section] ?? []
+          var path = app.paths[.sessions] ?? []
           if !path.isEmpty {
             path.removeLast()
-            app.paths[app.section] = path
+            app.paths[.sessions] = path
           }
         },
         toggleHelp: { showingShortcuts.toggle() },
         closeOrLeave: {
-          var path = app.paths[app.section] ?? []
+          var path = app.paths[.sessions] ?? []
           if !path.isEmpty {
             path.removeLast()
-            app.paths[app.section] = path
+            app.paths[.sessions] = path
           }
         },
         previousSession: {},
@@ -377,15 +396,16 @@ private struct TabsMain: View {
     )
   }
 
-  /// Wraps a tab root with the fallback bottom request bar inset only when the system tab bar
-  /// cannot host the request bar accessory directly, avoiding an unused bottom `safeAreaInset`
-  /// wrapper on iOS 26.1+ tab root lists.
+  /// Wraps a tab root with the page blue tint (since `TabView` uses `Palette.ink` for the selected
+  /// tab item) and the fallback bottom request bar inset only when the system tab bar cannot host
+  /// the request bar accessory directly, avoiding an unused bottom `safeAreaInset` wrapper on
+  /// iOS 26.1+ tab root lists.
   @ViewBuilder
   private func tabRoot<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
     if RequestBarPlace.inTabBar {
-      content()
+      content().tint(Palette.control)
     } else {
-      content().requestBarInset(true)
+      content().tint(Palette.control).requestBarInset(true)
     }
   }
 

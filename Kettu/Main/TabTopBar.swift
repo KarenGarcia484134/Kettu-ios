@@ -87,21 +87,28 @@ private struct TabTopBarModifier<Actions: View>: ViewModifier {
       .toolbar(.hidden, for: .navigationBar)
       .overlay(alignment: .bottom) {
         // Soft bottom-edge feather for the iOS 26+ floating glass tab bar without darkening lower
-        // content. Restrict expansion to `.container` so keyboard safe area can never stretch it.
+        // content. Anchor inside a zero-height safe-area clip box (matching TabTopBarScrollMask)
+        // so the gradient stays flush to the physical bottom edge and never floats with a hard
+        // horizontal seam above the tab bar if `.ignoresSafeArea(.container, edges: .bottom)`
+        // collapses during sheet/keyboard transitions or minimized tab bar states.
         if #available(iOS 26.0, *) {
-          LinearGradient(
-            stops: [
-              .init(color: Palette.app.opacity(0), location: 0),
-              .init(color: Palette.app.opacity(0.28), location: 0.55),
-              .init(color: Palette.app.opacity(0.65), location: 1),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-          )
-          .frame(height: 44)
-          .frame(maxHeight: .infinity, alignment: .bottom)
-          .ignoresSafeArea(.container, edges: .bottom)
-          .allowsHitTesting(false)
+          Color.clear
+            .overlay(alignment: .bottom) {
+              LinearGradient(
+                stops: [
+                  .init(color: Palette.app.opacity(0), location: 0),
+                  .init(color: Palette.app.opacity(0.28), location: 0.55),
+                  .init(color: Palette.app.opacity(0.65), location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+              )
+              .frame(height: 44)
+            }
+            .clipped()
+            .ignoresSafeArea(.container, edges: .bottom)
+            .frame(height: 0)
+            .allowsHitTesting(false)
         }
       }
       .onScrollGeometryChange(for: Bool.self) {

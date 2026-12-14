@@ -121,11 +121,10 @@ extension AppModel {
       newSession = nil
       open(task)
     } else {
-      // On iPhone the stack in front is the section's.
-      var path = paths[section] ?? []
+      var path = paths[.sessions] ?? []
       if !path.isEmpty { path.removeLast() }
       path.append(.task(task))
-      paths[section] = path
+      paths[.sessions] = path
     }
   }
 }

@@ -247,7 +247,7 @@ private struct SiriLimitRow: View {
 
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 7) {
-        AgentMark(account.agentId, size: 15)
+        AgentMark(account.markAgentId, size: 15)
         Text(verbatim: SiriSnippetFormat.accountTitle(account))
           .font(.system(size: 14, weight: .semibold))
           .foregroundStyle(Palette.ink)

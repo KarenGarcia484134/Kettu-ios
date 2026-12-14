@@ -30,6 +30,9 @@ enum YouPage: Hashable {
 /// You, from the account's picture: the account, the computers and what is on them, this iPhone's
 /// own settings, the connection and About, each a tap away.
 struct YouView: View {
+  /// Optional route handler used by the iPad sidebar to open pages directly in the detail column
+  /// instead of pushing onto a local navigation stack.
+  var onOpenRoute: ((AppRoute) -> Void)? = nil
   @Environment(AppModel.self) private var app
   @Environment(\.webAuthenticationSession) private var webAuthenticationSession
   @AppStorage(AppLock.unlockKey) private var faceID = false
@@ -56,10 +59,9 @@ struct YouView: View {
     Form {
       Section {
         if let account {
-          NavigationLink(value: AppRoute.you(.account)) {
+          routeRow(.you(.account), chevron: false) {
             YouAccountCard(account: account)
           }
-          .navigationLinkIndicatorVisibility(.hidden)
           .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
         } else {
           Button(action: signIn) {
@@ -79,13 +81,13 @@ struct YouView: View {
 
       Section("Computers") {
         ForEach(app.hosts) { computer($0) }
-        NavigationLink(value: AppRoute.addComputer) {
+        routeRow(.addComputer) {
           Label("Add a computer…", image: .plus)
         }
       }
 
       Section("On your computers") {
-        NavigationLink(value: AppRoute.bots(hostId: nil)) {
+        routeRow(.bots(hostId: nil)) {
           LabeledContent {
             let needs = botsNeedsAttention
             if needs > 0 {
@@ -101,7 +103,7 @@ struct YouView: View {
           }
         }
         if let host = marketHost {
-          NavigationLink(value: AppRoute.marketplace(hostId: host.id, tab: .all)) {
+          routeRow(.marketplace(hostId: host.id, tab: .all)) {
             LabeledContent {
               if marketplaceUpdates > 0 {
                 Pill(Text("^[\(marketplaceUpdates) update](inflect: true)"), tone: .blue)
@@ -110,14 +112,14 @@ struct YouView: View {
               Label("Marketplace", image: .marketplace)
             }
           }
-          NavigationLink(value: AppRoute.routines(hostId: nil)) {
+          routeRow(.routines(hostId: nil)) {
             LabeledContent {
               if let routinesOn { Text("\(routinesOn) on") }
             } label: {
               Label("Routines", image: .routines)
             }
           }
-          NavigationLink(value: AppRoute.usage(hostId: nil)) {
+          routeRow(.usage(hostId: nil)) {
             LabeledContent {
               TimelineView(.periodic(from: .now, by: 60)) { context in
                 if let fullest = YouUsage.fullest(
@@ -138,35 +140,35 @@ struct YouView: View {
       }
 
       Section {
-        NavigationLink(value: AppRoute.you(.name)) {
+        routeRow(.you(.name)) {
           LabeledContent {
             Text(verbatim: app.deviceName)
           } label: {
             Label("Name", image: UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .phone)
           }
         }
-        NavigationLink(value: AppRoute.you(.notifications)) {
+        routeRow(.you(.notifications)) {
           LabeledContent {
             NotificationsModel.shared.authorization.isAllowed ? Text("On") : Text("Off")
           } label: {
             Label("Notifications", image: .bell)
           }
         }
-        NavigationLink(value: AppRoute.you(.lock)) {
+        routeRow(.you(.lock)) {
           LabeledContent {
             faceID ? Text("On") : Text("Off")
           } label: {
             Label(AppLock.biometryTitle, image: AppLock.biometryIcon)
           }
         }
-        NavigationLink(value: AppRoute.you(.input)) {
+        routeRow(.you(.input)) {
           LabeledContent {
             Text(runningSendMode.name)
           } label: {
             Label("Input", image: .keyboard)
           }
         }
-        NavigationLink(value: AppRoute.you(.appearance)) {
+        routeRow(.you(.appearance)) {
           LabeledContent {
             let modeLabel =
               themes.pinnedMode.map {
@@ -177,21 +179,21 @@ struct YouView: View {
             Label("Appearance", image: .appearance)
           }
         }
-        NavigationLink(value: AppRoute.language) {
+        routeRow(.language) {
           LabeledContent {
             app.language.shownName
           } label: {
             Label("Language", image: .language)
           }
         }
-        NavigationLink(value: AppRoute.you(.appIcon)) {
+        routeRow(.you(.appIcon)) {
           LabeledContent {
             AppIconValue(choice: icon)
           } label: {
             Label("App icon", image: .apps)
           }
         }
-        NavigationLink(value: AppRoute.you(.storage)) {
+        routeRow(.you(.storage)) {
           LabeledContent {
             if let stored { Text(verbatim: StoredPart.bytes(stored)) }
           } label: {
@@ -204,7 +206,7 @@ struct YouView: View {
 
       let relayUse = RelayUse(app: app)
       Section {
-        NavigationLink(value: AppRoute.you(.connection)) {
+        routeRow(.you(.connection)) {
           LabeledContent {
             relayValue(for: relayUse)
               .lineLimit(1)
@@ -231,16 +233,16 @@ struct YouView: View {
       }
 
       Section("About") {
-        NavigationLink(value: AppRoute.you(.help)) {
+        routeRow(.you(.help)) {
           Label("Help", image: .help)
         }
-        NavigationLink(value: AppRoute.you(.whatsNew)) {
+        routeRow(.you(.whatsNew)) {
           Label("What's new", image: .sparkles)
         }
-        NavigationLink(value: AppRoute.phoneReport(crash: false)) {
+        routeRow(.phoneReport(crash: false)) {
           Label("Report a problem", image: .bug)
         }
-        NavigationLink(value: AppRoute.you(.about)) {
+        routeRow(.you(.about)) {
           LabeledContent {
             Text(verbatim: AboutView.version)
           } label: {
@@ -284,9 +286,34 @@ struct YouView: View {
     app.hostFilter.flatMap { app.host($0) } ?? app.hosts.first(where: \.state.isConnected) ?? app.hosts.first
   }
 
+  /// Uses a direct button when hosted in the iPad sidebar so selecting a route opens it in the
+  /// detail column without pushing and popping a proxy destination inside the sidebar stack.
+  @ViewBuilder
+  private func routeRow<Content: View>(
+    _ route: AppRoute, chevron: Bool = true, @ViewBuilder label: () -> Content
+  ) -> some View {
+    if let onOpenRoute {
+      Button {
+        onOpenRoute(route)
+      } label: {
+        if chevron {
+          ChevronRow { label() }
+        } else {
+          label().contentShape(Rectangle())
+        }
+      }
+      .foregroundStyle(Palette.ink)
+    } else if chevron {
+      NavigationLink(value: route, label: label)
+    } else {
+      NavigationLink(value: route, label: label)
+        .navigationLinkIndicatorVisibility(.hidden)
+    }
+  }
+
   /// One computer: its system's logo and name, then how it is reached with its mark (never truncated).
   private func computer(_ host: HostModel) -> some View {
-    NavigationLink(value: AppRoute.host(host.id)) {
+    routeRow(.host(host.id)) {
       HStack(spacing: 12) {
         Label {
           Text(verbatim: host.displayName)

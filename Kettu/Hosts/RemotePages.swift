@@ -57,7 +57,11 @@ struct RemoteAccessPage: View {
       }
     }
     .formPage(Text("Remote access"), computer: host)
-    .task { await admin.refreshForwardsAndInbox() }
+    .task {
+      async let rd: Void = host.refreshRemoteDesktopStatus()
+      await admin.refreshForwardsAndInbox()
+      await rd
+    }
     .sheet(isPresented: $renaming) {
       NavigationStack {
         NameEditPage(
@@ -150,6 +154,19 @@ struct RemoteAccessPage: View {
           Text("\(host.displayName) runs as a daemon, which keeps remote access on while it runs.")
         } else {
           Text("Changes apply on \(host.displayName) right away and appear on all your devices.")
+        }
+      }
+    }
+
+    // MARK: Remote Desktop
+    if isOwner, !host.remoteDesktopUnsupported, host.remoteDesktopStatus?.supported == true {
+      Section {
+        RemoteDesktopEntryRow(host: host)
+      } header: {
+        Text("Remote Desktop")
+      } footer: {
+        FormFootnoteMark {
+          Text("Requires local authorization on \(host.displayName). At most one device can control at a time.")
         }
       }
     }

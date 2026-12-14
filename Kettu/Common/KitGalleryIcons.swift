@@ -229,6 +229,7 @@
       ("star-fill", .starFill),
       ("stop", .stop),
       ("stop-circle", .stopCircle),
+      ("subagent", .subagent),
       ("subsession", .subsession),
       ("sun", .sun),
       ("swap", .swap),

@@ -720,7 +720,7 @@ struct SubagentCard: View {
       app.open(.session(SessionRef(hostId: host.id, sessionId: entry.sessionId)))
     } label: {
       HStack(spacing: 11) {
-        SessionCardMark { Image(icon: .bot).font(Typography.icon(17)).foregroundStyle(Palette.iconInk) }
+        SessionCardMark { Image(icon: .subagent).font(Typography.icon(17)).foregroundStyle(Palette.iconInk) }
         VStack(alignment: .leading, spacing: 2) {
           Text(summary?.title ?? summary?.description ?? String(localized: "Subagent"))
             .threadFont(15, .medium, relativeTo: .subheadline)

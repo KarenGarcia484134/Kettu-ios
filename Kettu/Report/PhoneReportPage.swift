@@ -206,9 +206,14 @@ struct PhoneReportPage: View {
       HStack {
         Text("Screenshots")
         Spacer()
-        Text("\(screenshots.count) of \(Self.maxScreenshots)")
-          .fontWeight(.regular)
-          .monospacedDigit()
+        Text(
+          LocalizedStringResource(
+            "Report screenshots count",
+            defaultValue: "\(screenshots.count) of \(Self.maxScreenshots)"
+          )
+        )
+        .fontWeight(.regular)
+        .monospacedDigit()
       }
     }
 

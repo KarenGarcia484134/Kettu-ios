@@ -335,6 +335,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
       scrollback: TerminalFlow.scrollback)
     view = TerminalView(frame: CGRect(x: 0, y: 0, width: 360, height: 480), font: Self.font(), options: options)
     super.init()
+    Self.applyFonts(to: view)
     view.terminalDelegate = self
     view.inputAccessoryView = KeyBarHost(terminal: view)
     view.inputAssistantItem.leadingBarButtonGroups = []
@@ -348,7 +349,10 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
       NotificationCenter.default.addObserver(
         forName: UIContentSizeCategory.didChangeNotification, object: nil, queue: .main
       ) { [weak self] _ in
-        MainActor.assumeIsolated { self?.view.font = Self.font() }
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          Self.applyFonts(to: self.view)
+        }
       })
   }
 
@@ -360,9 +364,31 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     observers.forEach(NotificationCenter.default.removeObserver)
   }
 
-  /// The system's mono face at a size that follows Dynamic Type.
+  /// The system's mono face at a size that follows Dynamic Type, cascaded with Symbols Nerd Font Mono.
   static func font() -> UIFont {
+    let base = baseFont()
+    return TerminalFontFallback.addingNerdFontFallback(to: base) as UIFont
+  }
+
+  private static func baseFont() -> UIFont {
     Typography.scale(.monospacedSystemFont(ofSize: 12, weight: .regular), like: .footnote, maximumPointSize: 24)
+  }
+
+  /// Applies normal, bold, italic, and bold-italic variants with Symbols Nerd Font Mono cascaded onto
+  /// each face, because `UIFontDescriptor.withSymbolicTraits` drops custom cascade lists.
+  private static func applyFonts(to view: TerminalView) {
+    let base = baseFont()
+    let boldBase = base.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: 0) } ?? base
+    let italicBase =
+      base.fontDescriptor.withSymbolicTraits(.traitItalic).map { UIFont(descriptor: $0, size: 0) } ?? base
+    let boldItalicBase =
+      base.fontDescriptor.withSymbolicTraits([.traitBold, .traitItalic]).map { UIFont(descriptor: $0, size: 0) }
+      ?? (italicBase != base ? italicBase : boldBase)
+    view.setFonts(
+      normal: TerminalFontFallback.addingNerdFontFallback(to: base) as UIFont,
+      bold: TerminalFontFallback.addingNerdFontFallback(to: boldBase) as UIFont,
+      italic: TerminalFontFallback.addingNerdFontFallback(to: italicBase) as UIFont,
+      boldItalic: TerminalFontFallback.addingNerdFontFallback(to: boldItalicBase) as UIFont)
   }
 
   /// Shows the output so far, then what arrived meanwhile; output written before the replay

@@ -18,7 +18,7 @@ struct SubagentBadge: View {
         listing = true
       } label: {
         HStack(spacing: 3) {
-          Image(icon: .bot).font(Typography.icon(13)).foregroundStyle(.tertiary)
+          Image(icon: .subagent).font(Typography.icon(13)).foregroundStyle(.tertiary)
           Text(verbatim: "\(running > 0 ? running : listed.count)").monospacedDigit()
           if running > 0 {
             // In an overlay: the spinner's first baseline is its top, which would drop the badge

@@ -144,6 +144,51 @@ struct BotTypesV2Tests {
     let needsPick = BotDelivery(summary: "Ready", rule: nil, reportedAt: 900)
     #expect(needsPick.awaitsChoice)
     #expect(!needsPick.isUnfinished)
+
+    // Merged worktree kept open (merge: done, cleanedAt == nil) must NOT await choice or look unfinished.
+    let mergedKept = BotDelivery(
+      summary: "Merged into dev",
+      rule: nil,
+      steps: [
+        BotDeliveryStep(kind: .merge, state: .done, into: "dev"),
+        BotDeliveryStep(kind: .cleanup, state: .todo),
+      ],
+      stoppedAt: 1000,
+      reportedAt: 900
+    )
+    #expect(mergedKept.isMerged)
+    #expect(!mergedKept.awaitsChoice)
+    #expect(!mergedKept.isUnfinished)
+    #expect(!mergedKept.canHold)
+
+    // Held merge with stoppedAt and only merge+cleanup remaining is not unfinished.
+    let heldMerge = BotDelivery(
+      summary: "Held before merge",
+      rule: "Merge into dev",
+      steps: [
+        BotDeliveryStep(kind: .push, state: .done),
+        BotDeliveryStep(kind: .merge, state: .todo),
+        BotDeliveryStep(kind: .cleanup, state: .todo),
+      ],
+      held: true,
+      stoppedAt: 1000,
+      reportedAt: 900
+    )
+    #expect(!heldMerge.isUnfinished)
+
+    // Failed non-cleanup step is unfinished even before stoppedAt is set.
+    let failedStep = BotDelivery(
+      summary: "CI failed",
+      rule: "Push and merge",
+      steps: [
+        BotDeliveryStep(kind: .push, state: .done),
+        BotDeliveryStep(kind: .ci, state: .failed),
+      ],
+      reportedAt: 900
+    )
+    #expect(failedStep.isUnfinished)
+    #expect(failedStep.stuckStep?.failed == true)
+    #expect(failedStep.stuckStep?.step.kind == .ci)
   }
 
   @Test func resolvesDynamicDefaultChatAndExcludesChannelChats() throws {

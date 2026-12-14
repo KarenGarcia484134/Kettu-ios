@@ -93,7 +93,9 @@ private struct HostPageContent: View {
     .task(id: online) {
       if isOwner { admin.start() }
       guard online else { return }
+      async let rdRefresh: Void = host.refreshRemoteDesktopStatus()
       await readSummaries()
+      await rdRefresh
     }
     .task(id: online ? host.projects.filter { !$0.missing }.map(\.path) : []) { await readFolders() }
   }
@@ -504,6 +506,8 @@ private struct HostPageContent: View {
 
   @ViewBuilder private var onThisComputer: some View {
     Section {
+      RemoteDesktopEntryRow(host: host)
+
       manageLink(.manage(host.id, .providers), "Model providers", .plug) {
         if let count = admin.providers?.count {
           Text(count, format: .number).monospacedDigit()
@@ -732,6 +736,13 @@ private struct HostPageContent: View {
         Label("New session here", image: .newSession)
       }
       .disabled(!online)
+      if isOwner, online, host.remoteDesktopStatus?.isReadyToConnect == true {
+        Button {
+          app.remoteDesktop = RemoteDesktopTarget(hostId: host.id)
+        } label: {
+          Label("Remote Desktop", image: .computer)
+        }
+      }
       if isOwner {
         Button {
           renaming = true

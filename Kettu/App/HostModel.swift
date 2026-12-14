@@ -101,6 +101,10 @@ final class HostModel: Identifiable {
   var actionError: String?
   /// Whether its GitHub CLI can star Kettu's repository and whether it is starred; nil until asked.
   var star: GitHubStarState?
+  /// Latest remote desktop capability and runtime status reported by this host; nil until probed.
+  private(set) var remoteDesktopStatus: RemoteDesktopHostStatus?
+  /// True when the host responded that remote desktop is unsupported (older host or headless daemon).
+  private(set) var remoteDesktopUnsupported = false
   /// The other clients that have a session this device watches in front, by session, as the host
   /// last said; the host's own window and other devices, never this one.
   private(set) var viewers: [String: [SessionViewer]] = [:]
@@ -155,6 +159,7 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var followers: [UUID: AsyncStream<HostUpdate>.Continuation] = [:]
   @ObservationIgnored private var terminalFeed: AsyncStream<ChannelMessage>.Continuation?
   @ObservationIgnored private var deviceFeed: AsyncStream<ChannelMessage>.Continuation?
+  @ObservationIgnored private var remoteDesktopFeeds: [UUID: AsyncStream<ChannelMessage>.Continuation] = [:]
   /// Where the lists and threads are saved; nil once the host is removed, so nothing is saved again.
   @ObservationIgnored private(set) var deviceCache: DeviceCache?
   /// Where its sessions' drafts are kept; nil once the host is removed, like the cache.
@@ -193,6 +198,33 @@ final class HostModel: Identifiable {
     deviceFeed = continuation
     continuation.yield(.state(state))
     return stream
+  }
+
+  /// Connection states and `remoteDesktop.*` events for an active remote desktop viewer.
+  func remoteDesktopMessages() -> AsyncStream<ChannelMessage> {
+    let (stream, continuation) = AsyncStream<ChannelMessage>.makeStream()
+    let token = UUID()
+    remoteDesktopFeeds[token] = continuation
+    continuation.onTermination = { [weak self] _ in
+      Task { @MainActor in self?.remoteDesktopFeeds[token] = nil }
+    }
+    continuation.yield(.state(state))
+    return stream
+  }
+
+  /// Refreshes remote desktop capability and permission status from the host when connected.
+  func refreshRemoteDesktopStatus() async {
+    guard state.isConnected else { return }
+    do {
+      let status = try await RemoteDesktopClient(channel: client.channel).status()
+      remoteDesktopStatus = status
+      remoteDesktopUnsupported = !status.supported
+    } catch let error as HostRequestError where error.isUnsupportedMethod || error.code == "forbidden" {
+      remoteDesktopStatus = nil
+      remoteDesktopUnsupported = true
+    } catch {
+      // Preserve last known status on transient network errors.
+    }
   }
 
   /// Copies each list that changed out of the cache, and hands each open session its own summary.
@@ -704,6 +736,8 @@ final class HostModel: Identifiable {
     browserTabs.clear()
     terminalFeed?.finish()
     deviceFeed?.finish()
+    remoteDesktopFeeds.values.forEach { $0.finish() }
+    remoteDesktopFeeds.removeAll()
     if let remote { Task { await remote.stop() } }
   }
 
@@ -1725,6 +1759,7 @@ final class HostModel: Identifiable {
       createdAdmin?.connectionChanged(connected: state == .connected)
       terminalFeed?.yield(.state(state))
       deviceFeed?.yield(.state(state))
+      remoteDesktopFeeds.values.forEach { $0.yield(.state(state)) }
       if state == .connected {
         closing = nil
         nextTry = nil
@@ -1765,6 +1800,7 @@ final class HostModel: Identifiable {
       resumed()
       terminalFeed?.yield(.resumed)
       deviceFeed?.yield(.resumed)
+      remoteDesktopFeeds.values.forEach { $0.yield(.resumed) }
     case .resync:
       // The host dropped patches for this device, which fell behind; the lists were kept.
       screens.releaseKept()
@@ -1787,6 +1823,8 @@ final class HostModel: Identifiable {
       }
       if reason.forgetsDevice {
         browserTabs.clear()
+        remoteDesktopStatus = nil
+        remoteDesktopUnsupported = false
         sessionModels.values.forEach { $0.forget(because: reason) }
         sessionModels = [:]
         cachedAt = nil
@@ -1808,6 +1846,16 @@ final class HostModel: Identifiable {
       }
       if MobileDeviceEvent.isDeviceEvent(type) {
         deviceFeed?.yield(.event(json))
+        return
+      }
+      if RemoteDesktopEvent.isRemoteDesktopEvent(type) {
+        if type == "remoteDesktop.status",
+          case .status(let status)? = try? RemoteDesktopEvent(json: json)
+        {
+          remoteDesktopStatus = status
+          remoteDesktopUnsupported = !status.supported
+        }
+        remoteDesktopFeeds.values.forEach { $0.yield(.event(json)) }
         return
       }
       // A host with no sessions at its last reload says so with its first summary.
@@ -2023,8 +2071,10 @@ final class HostModel: Identifiable {
       async let inboxList = try? client.agentInboxList(status: .all)
       async let providersList = try? client.listProviders()
       async let agentProvidersMap = try? client.listAllAgentProviders()
-      let (tasks, bots, targets, cloud, noProject, inbox, loadedProviders, loadedAgentProviders) = await (
-        tasksList, botsList, targetsList, hostCloud, noProjectRead, inboxList, providersList, agentProvidersMap
+      async let rdStatusTask: Void = refreshRemoteDesktopStatus()
+      let (tasks, bots, targets, cloud, noProject, inbox, loadedProviders, loadedAgentProviders, _) = await (
+        tasksList, botsList, targetsList, hostCloud, noProjectRead, inboxList, providersList, agentProvidersMap,
+        rdStatusTask
       )
       guard !Task.isCancelled, reloadGeneration == generation, state == .connected else {
         await screensBack

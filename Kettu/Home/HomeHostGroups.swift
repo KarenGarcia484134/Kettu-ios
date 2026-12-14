@@ -402,6 +402,13 @@ struct HomeHostSectionHeader: View {
         Label("Show only \(host.displayName)", image: .filter)
       }
       Section {
+        if host.state.isConnected, host.info.sharedBy == nil, host.remoteDesktopStatus?.isReadyToConnect == true {
+          Button {
+            app.remoteDesktop = RemoteDesktopTarget(hostId: host.id)
+          } label: {
+            Label("Remote Desktop", image: .computer)
+          }
+        }
         Button {
           app.open(.host(host.id))
         } label: {

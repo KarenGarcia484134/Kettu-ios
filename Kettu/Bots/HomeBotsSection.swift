@@ -1,5 +1,6 @@
 import KettuKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 跨主机场景下将 Bot 与其归属 Home Host 配对的轻量引用模型。
 struct HostBot: Identifiable, Equatable {
@@ -76,6 +77,7 @@ struct HomeBotsSection: View {
   @Environment(AppModel.self) private var app
   @AppStorage(HomeBotOrder.key) private var saved = ""
   @State private var idleCleanupOpen = false
+  @State private var drag = BotDragSession()
 
   var body: some View {
     let bots = HomeBotOrder.ordered(
@@ -100,6 +102,10 @@ struct HomeBotsSection: View {
           .padding(.horizontal, 12)
           .padding(.top, editing ? 7 : 4)
           .padding(.bottom, 2)
+          .onDrop(
+            of: [UTType.plainText],
+            delegate: BotStripContainerDropDelegate(session: drag)
+          )
         }
         .scrollIndicators(.hidden)
 
@@ -108,6 +114,10 @@ struct HomeBotsSection: View {
           idleBanner(idleBots)
         }
       }
+      .moveDisabled(true)
+      .onChange(of: editing) { drag.end() }
+      .onChange(of: hosts.map(\.id)) { drag.end() }
+      .onDisappear { drag.end() }
       .sheet(isPresented: $idleCleanupOpen) {
         IdleBotsCleanupSheet(items: idleBots)
       }
@@ -237,14 +247,30 @@ struct HomeBotsSection: View {
 
   @ViewBuilder private func tile(_ item: HostBot, shown: [HostBot]) -> some View {
     if editing {
-      HomeBotTile(item: item, showHost: several, editing: true)
-        .draggable(item.id) { HomeBotTile(item: item, showHost: several, editing: false) }
-        .dropDestination(for: String.self) { ids, _ in
-          guard let moving = ids.first, let next = HomeBotOrder.move(moving, to: item.id, shown: shown, saved: saved)
-          else { return false }
-          withAnimation(.snappy) { saved = next }
-          return true
-        }
+      let isDragging = drag.draggingId == item.id
+      let isDropTarget = drag.dropTargetId == item.id && drag.draggingId != item.id
+      HomeBotTile(
+        item: item,
+        showHost: several,
+        editing: true,
+        isDragging: isDragging,
+        isDropTarget: isDropTarget
+      )
+      .onDrag {
+        drag.begin(item.id)
+      } preview: {
+        HomeBotTile(item: item, showHost: several, editing: false)
+          .padding(6)
+      }
+      .onDrop(
+        of: [UTType.plainText],
+        delegate: BotStripDropDelegate(
+          targetId: item.id,
+          allBots: shown,
+          session: drag,
+          saved: $saved
+        )
+      )
     } else {
       Button {
         app.open(BotRef(hostId: item.host.id, botId: item.bot.id))
@@ -324,6 +350,8 @@ private struct HomeBotTile: View {
   let item: HostBot
   var showHost = false
   var editing = false
+  var isDragging = false
+  var isDropTarget = false
 
   private var bot: BotView { item.bot }
   private var host: HostModel { item.host }
@@ -357,9 +385,15 @@ private struct HomeBotTile: View {
         showStatusDot: false
       )
       .grayscale(bot.paused ? 1 : 0)
-      .opacity(faded ? 0.5 : 1)
+      .opacity(isDragging ? 0.35 : (faded ? 0.5 : 1))
       .overlay {
-        if editing {
+        if isDragging {
+          RoundedRectangle(cornerRadius: 15, style: .continuous)
+            .strokeBorder(Palette.control.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+        } else if isDropTarget {
+          RoundedRectangle(cornerRadius: 15, style: .continuous)
+            .strokeBorder(Palette.control, lineWidth: 2)
+        } else if editing {
           RoundedRectangle(cornerRadius: 15, style: .continuous)
             .strokeBorder(Palette.control.opacity(0.35), lineWidth: 1.5)
         }
@@ -406,8 +440,12 @@ private struct HomeBotTile: View {
           .frame(maxWidth: 68)
         }
       }
+      .opacity(isDragging ? 0.45 : 1)
     }
     .frame(width: 70)
+    .scaleEffect(isDragging ? 0.94 : (isDropTarget ? 1.04 : 1))
+    .animation(.snappy(duration: 0.18), value: isDragging)
+    .animation(.snappy(duration: 0.18), value: isDropTarget)
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(

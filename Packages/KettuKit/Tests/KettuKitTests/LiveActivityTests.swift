@@ -927,4 +927,43 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
     #expect(snapshot.leading("gone") == snapshot.accounts)
     #expect(snapshot.leading(nil) == snapshot.accounts)
   }
+
+  @Test func resolvesMarkAgentIdFromHarnessIdWithLegacyFallback() throws {
+    let json = """
+      {
+        "id": "work-business",
+        "name": "Codex",
+        "harnessId": "codex",
+        "state": "available",
+        "account": { "kind": "account", "label": "ChatGPT", "tier": "Business", "email": "dev@corp.example" },
+        "limits": [
+          { "window": "five_hour", "label": "5-hour", "usedPercent": 42, "state": "ok", "observedAt": 1000 }
+        ]
+      }
+      """
+    let agent = try JSONDecoder().decode(AgentStatus.self, from: Data(json.utf8))
+    let snapshot = UsageSnapshot(hosts: [(id: "h1", agents: [agent])], previous: nil, now: 1_000)
+    let account = try #require(snapshot.accounts.first)
+    #expect(account.harnessId == "codex")
+    #expect(account.markAgentId == "codex")
+
+    // Legacy snapshots encoded before `harnessId` existed still decode and fall back to `agentId`.
+    let legacyJSON = """
+      {
+        "accounts": [
+          {
+            "hostId": "h1",
+            "agentId": "codex~business",
+            "agentName": "Codex",
+            "tier": "Business",
+            "limit": { "window": "five_hour", "label": "5-hour", "usedPercent": 30, "state": "ok", "observedAt": 1000 }
+          }
+        ]
+      }
+      """
+    let decoded = try JSONDecoder().decode(UsageSnapshot.self, from: Data(legacyJSON.utf8))
+    let legacyAccount = try #require(decoded.accounts.first)
+    #expect(legacyAccount.harnessId == nil)
+    #expect(legacyAccount.markAgentId == "codex~business")
+  }
 }

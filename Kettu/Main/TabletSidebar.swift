@@ -22,7 +22,6 @@ struct TabletSidebar: View {
   @Environment(AppModel.self) private var app
   @AppStorage(HomeBotsStripStorage.collapsedKey) private var botsCollapsed = false
   @State private var sidebarPath: [TabletSidebarRoute] = []
-  @State private var youProxyPath: [AppRoute] = []
   @State private var draggingProjectId: String?
   /// True when the sidebar's top-left corner sits directly against the display's physical corner
   /// (e.g. unfolded iPhone Duo landscape with the system vertical bar on the trailing edge, where
@@ -63,8 +62,8 @@ struct TabletSidebar: View {
   // MARK: - You Mode Sidebar (360pt)
 
   private var youSidebar: some View {
-    NavigationStack(path: $youProxyPath) {
-      YouView()
+    NavigationStack {
+      YouView(onOpenRoute: onOpenRouteInDetail)
         .toolbar {
           ToolbarItem(placement: .topBarLeading) {
             Button {
@@ -77,14 +76,6 @@ struct TabletSidebar: View {
             }
           }
         }
-        .navigationDestination(for: AppRoute.self) { route in
-          RouteView(route: route)
-        }
-    }
-    .onChange(of: youProxyPath) { _, next in
-      guard let picked = next.last else { return }
-      youProxyPath = []
-      onOpenRouteInDetail(picked)
     }
   }
 
@@ -250,6 +241,7 @@ struct TabletSidebar: View {
           onOpenRouteInDetail(.bot(botRef))
         }
         .opacity(filteredOffline ? 0.45 : 1)
+        .moveDisabled(true)
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets())
         .listRowBackground(Color.clear)

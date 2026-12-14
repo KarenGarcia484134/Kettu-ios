@@ -54080,6 +54080,22 @@
         }
       }
     },
+    "Report screenshots count": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld of %2$lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld / %2$lld"
+          }
+        }
+      }
+    },
     "Report sent to the Kettu Marketplace.": {
       "localizations": {
         "zh-Hans": {
@@ -82566,6 +82582,676 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的浏览器 %@"
+          }
+        }
+      }
+    },
+    "Remote Desktop": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程桌面"
+          }
+        }
+      }
+    },
+    "Enable on computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需本机开启"
+          }
+        }
+      }
+    },
+    "Another device": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他设备"
+          }
+        }
+      }
+    },
+    "%@ is controlling · Tap to view or take over": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 正在控制 · 轻点查看或接管"
+          }
+        }
+      }
+    },
+    "%lld displays ready": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个显示器已就绪"
+          }
+        }
+      }
+    },
+    "%lld×%lld · Tap to view and control": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld×%2$lld · 轻点查看并控制"
+          }
+        }
+      }
+    },
+    "View and control %@’s screen": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看并控制 %@ 的屏幕"
+          }
+        }
+      }
+    },
+    "Install and turn on Remote Desktop locally on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 %@ 上本地安装并开启远程桌面。"
+          }
+        }
+      }
+    },
+    "Local authorization is required on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要在 %@ 上进行本机授权。"
+          }
+        }
+      }
+    },
+    "Grant screen and input permissions locally on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 %@ 上本地授予屏幕录制与辅助功能权限。"
+          }
+        }
+      }
+    },
+    "For security, Remote Desktop can only be installed, enabled, and granted OS permissions directly on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出于安全考虑，远程桌面只能在 %@ 本机安装、开启并授予系统权限。"
+          }
+        }
+      }
+    },
+    "Remote Desktop plugin": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程桌面插件"
+          }
+        }
+      }
+    },
+    "Install the official Remote Desktop plugin in Kettu on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %@ 的 Kettu 中安装官方远程桌面插件。"
+          }
+        }
+      }
+    },
+    "Allow remote desktop": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许远程桌面"
+          }
+        }
+      }
+    },
+    "Turn on Remote Desktop in Settings › Remote access on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %@ 的「设置 › 远程访问」中开启远程桌面。"
+          }
+        }
+      }
+    },
+    "Allow Kettu Remote Desktop to capture the screen on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许 Kettu Remote Desktop 在 %@ 上采集屏幕画面。"
+          }
+        }
+      }
+    },
+    "Allow Kettu Remote Desktop to move the pointer and type on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许 Kettu Remote Desktop 在 %@ 上移动光标与输入内容。"
+          }
+        }
+      }
+    },
+    "System permissions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统权限"
+          }
+        }
+      }
+    },
+    "Screen capture and input permissions on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上的屏幕采集与输入控制权限。"
+          }
+        }
+      }
+    },
+    "Checklist on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 本机就绪检查"
+          }
+        }
+      }
+    },
+    "Once enabled on %@, this page updates automatically.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %@ 上开启后，此页面会自动更新状态。"
+          }
+        }
+      }
+    },
+    "Open Remote Desktop": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开远程桌面"
+          }
+        }
+      }
+    },
+    "Requires local authorization on %@. At most one device can control at a time.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需在 %@ 本机授权开启，同一时刻仅允许一台设备进行交互控制。"
+          }
+        }
+      }
+    },
+    "Remote desktop screen": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程桌面画面"
+          }
+        }
+      }
+    },
+    "Controls": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工具栏"
+          }
+        }
+      }
+    },
+    "Expand toolbar": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开工具栏"
+          }
+        }
+      }
+    },
+    "Collapse toolbar": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起工具栏"
+          }
+        }
+      }
+    },
+    "Hide keyboard": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起键盘"
+          }
+        }
+      }
+    },
+    "Shortcuts": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷键"
+          }
+        }
+      }
+    },
+    "Copy (⌘C)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 (⌘C)"
+          }
+        }
+      }
+    },
+    "Copy (Ctrl+C)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 (Ctrl+C)"
+          }
+        }
+      }
+    },
+    "Paste (⌘V)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴 (⌘V)"
+          }
+        }
+      }
+    },
+    "Paste (Ctrl+V)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴 (Ctrl+V)"
+          }
+        }
+      }
+    },
+    "Undo (⌘Z)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销 (⌘Z)"
+          }
+        }
+      }
+    },
+    "Undo (Ctrl+Z)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销 (Ctrl+Z)"
+          }
+        }
+      }
+    },
+    "Switch App (⌘Tab)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换应用 (⌘Tab)"
+          }
+        }
+      }
+    },
+    "Switch App (Alt+Tab)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换应用 (Alt+Tab)"
+          }
+        }
+      }
+    },
+    "Trackpad": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "触控板"
+          }
+        }
+      }
+    },
+    "Touch mode": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "触控模式"
+          }
+        }
+      }
+    },
+    "Smooth": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "流畅"
+          }
+        }
+      }
+    },
+    "Crisp": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高清"
+          }
+        }
+      }
+    },
+    "Native": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原画"
+          }
+        }
+      }
+    },
+    "Type or dictate text to send…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入或听写要发送的文字…"
+          }
+        }
+      }
+    },
+    "Shift": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shift"
+          }
+        }
+      }
+    },
+    "Locked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已锁定"
+          }
+        }
+      }
+    },
+    "Tap for next key or click. Double-tap to lock.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轻点作用于下一次按键或点击，双击锁定。"
+          }
+        }
+      }
+    },
+    "Return": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回车"
+          }
+        }
+      }
+    },
+    "Backspace": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退格"
+          }
+        }
+      }
+    },
+    "Left arrow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左方向键"
+          }
+        }
+      }
+    },
+    "Up arrow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上方向键"
+          }
+        }
+      }
+    },
+    "Down arrow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下方向键"
+          }
+        }
+      }
+    },
+    "Right arrow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右方向键"
+          }
+        }
+      }
+    },
+    "Display %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示器 %lld"
+          }
+        }
+      }
+    },
+    "Display %lld/%lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示器 %1$lld/%2$lld"
+          }
+        }
+      }
+    },
+    "Currently viewing read-only · %@ is controlling": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前为只读观看 · %@ 正在控制"
+          }
+        }
+      }
+    },
+    "Currently viewing read-only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前为只读观看"
+          }
+        }
+      }
+    },
+    "Take Over": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接管"
+          }
+        }
+      }
+    },
+    "Dismiss notice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭提示"
+          }
+        }
+      }
+    },
+    "Stream paused": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画面已暂停"
+          }
+        }
+      }
+    },
+    "Unable to open remote desktop.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开远程桌面。"
+          }
+        }
+      }
+    },
+    "An elevated administrator window is blocking remote input on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 当前前台窗口以管理员权限运行，系统拦截了远程输入。"
+          }
+        }
+      }
+    },
+    "Screen Recording or Accessibility permission was revoked on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上的屏幕录制或辅助功能权限已被撤销。"
+          }
+        }
+      }
+    },
+    "Switched to compatibility video mode.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已切换至兼容视频传输模式。"
+          }
+        }
+      }
+    },
+    "Session was ended on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 本机已结束此次远程桌面会话。"
+          }
+        }
+      }
+    },
+    "Remote desktop stopped on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上的远程桌面服务已停止。"
+          }
+        }
+      }
+    },
+    "Remote desktop was turned off on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上已关闭远程桌面。"
+          }
+        }
+      }
+    },
+    "Remote desktop session ended.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程桌面会话已结束。"
           }
         }
       }

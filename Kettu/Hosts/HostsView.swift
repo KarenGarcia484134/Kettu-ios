@@ -308,6 +308,20 @@ struct HostsView: View {
     }
     .navigationLinkIndicatorVisibility(.hidden)
     .followsLoad(host)
+    .contextMenu {
+      if host.state.isConnected, host.info.sharedBy == nil, host.remoteDesktopStatus?.isReadyToConnect == true {
+        Button {
+          app.remoteDesktop = RemoteDesktopTarget(hostId: host.id)
+        } label: {
+          Label("Remote Desktop", image: .computer)
+        }
+      }
+      Button {
+        app.open(.host(host.id))
+      } label: {
+        Label("Computer settings", image: .settings)
+      }
+    }
   }
 }
 

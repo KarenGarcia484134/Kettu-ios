@@ -158,7 +158,10 @@ private struct RequestBarAccessory: ViewModifier {
 
   func body(content: Content) -> some View {
     if #available(iOS 26.1, *) {
-      let shown = app.tabRootInFront && !app.requests.items(in: app).isEmpty
+      // Because `NavigationStack` wraps `TabView`, pushed screens already cover the tab bar and
+      // its accessory. Keeping the accessory enabled while requests wait lets it slide back with
+      // the Tab Dock from frame 0 during interactive swipe-back instead of snapping in on release.
+      let shown = !app.requests.items(in: app).isEmpty
       content.tabViewBottomAccessory(isEnabled: shown) { AccessoryRequestBar() }
     } else {
       content

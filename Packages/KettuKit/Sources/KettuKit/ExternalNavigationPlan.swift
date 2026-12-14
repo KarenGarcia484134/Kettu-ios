@@ -15,6 +15,7 @@ public enum ExternalNavRoute: Hashable, Sendable {
   case session(hostId: String, sessionId: String)
   case task(hostId: String, taskId: String)
   case bot(hostId: String, botId: String)
+  case botChat(hostId: String, botId: String, chatId: String)
   case routine(hostId: String, routineId: String)
   case routineRun(hostId: String, sessionId: String)
   /// 非归属容器的其余页面（如搜索、总览、设置等）。
@@ -33,6 +34,8 @@ public struct ExternalSessionContext: Hashable, Sendable {
   public var botId: String?
   /// Bot 归属主机 ID（跨机派发时与会话所在 `hostId` 不同，默认回退为 `hostId`）。
   public var botHomeHostId: String?
+  /// Specific Bot chat ID matching a `.botMain` session, used to deep-link directly to `BotChatRoute`.
+  public var botChatId: String?
   public var routineId: String?
   /// 所属项目在主机项目列表中存在且未归档时为 true，避免返回落入已移除项目空页。
   public var projectKnown: Bool
@@ -49,6 +52,7 @@ public struct ExternalSessionContext: Hashable, Sendable {
     taskId: String? = nil,
     botId: String? = nil,
     botHomeHostId: String? = nil,
+    botChatId: String? = nil,
     routineId: String? = nil,
     projectKnown: Bool = false,
     botKnown: Bool = false
@@ -62,6 +66,7 @@ public struct ExternalSessionContext: Hashable, Sendable {
     self.taskId = taskId
     self.botId = botId
     self.botHomeHostId = botHomeHostId
+    self.botChatId = botChatId
     self.routineId = routineId
     self.projectKnown = projectKnown
     self.botKnown = botKnown
@@ -248,6 +253,13 @@ public enum ExternalNavigationPlanner {
     case .botMain:
       if let botId = context.botId, !botId.isEmpty, context.botKnown {
         let homeHostId = context.botHomeHostId ?? hostId
+        if let chatId = context.botChatId, !chatId.isEmpty {
+          return DesiredTarget(
+            tab: .sessions,
+            parents: [.bot(hostId: homeHostId, botId: botId)],
+            leaf: .botChat(hostId: homeHostId, botId: botId, chatId: chatId),
+            needsBackfill: false)
+        }
         return DesiredTarget(
           tab: .sessions,
           parents: [],
@@ -328,8 +340,14 @@ public enum ExternalNavigationPlanner {
     switch top {
     case .session(let h, let s), .routineRun(let h, let s):
       return h == hostId && s == sessionId
+    case .botChat(let h, let b, let c):
+      guard let context, context.origin == .botMain,
+        let botId = context.botId, let chatId = context.botChatId, !chatId.isEmpty
+      else { return false }
+      return h == (context.botHomeHostId ?? hostId) && b == botId && c == chatId
     case .bot(let h, let b):
       guard let context, context.origin == .botMain, let botId = context.botId else { return false }
+      if let chatId = context.botChatId, !chatId.isEmpty { return false }
       return h == (context.botHomeHostId ?? hostId) && b == botId
     default:
       return false

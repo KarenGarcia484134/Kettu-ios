@@ -989,19 +989,38 @@ public struct BotDelivery: Codable, Hashable, Sendable {
   public var stoppedAt: Double?
   public var reportedAt: Double
 
-  /// 工作会话回合结束但规则步骤尚未完成（且仍有未交付改动）。
+  /// Whether the delivery's change has already been merged according to its `merge` step.
+  public var isMerged: Bool {
+    steps.contains { $0.kind == .merge && $0.state == .done }
+  }
+
+  /// First non-cleanup step that failed, or (after `stoppedAt`) remains unfinished while not held.
+  public var stuckStep: (step: BotDeliveryStep, failed: Bool)? {
+    guard empty != true, choice != .discard, cleanedAt == nil, !isMerged else { return nil }
+    let nonCleanup = steps.filter { $0.kind != .cleanup }
+    if let failed = nonCleanup.first(where: { $0.state == .failed }) {
+      return (failed, true)
+    }
+    guard stoppedAt != nil else { return nil }
+    if let left = nonCleanup.first(where: { $0.state != .done && !(held == true && $0.kind == .merge) }) {
+      return (left, false)
+    }
+    return nil
+  }
+
+  /// Whether the delivery stopped short or failed on a non-cleanup step (and still needs user action).
   public var isUnfinished: Bool {
-    stoppedAt != nil && cleanedAt == nil && empty != true && choice == nil
+    stuckStep != nil
   }
 
-  /// 是否正在等待用户三选一（无交付规则、尚未选择且非空改动）。
+  /// Whether the delivery waits for the user to pick a delivery action (no rule, not chosen, not merged/cleaned).
   public var awaitsChoice: Bool {
-    rule == nil && choice == nil && empty != true && cleanedAt == nil && stoppedAt == nil
+    !isMerged && rule == nil && choice == nil && empty != true && cleanedAt == nil
   }
 
-  /// 是否按规则自动推进中且允许中途拦住（Hold）。
+  /// Whether the delivery is auto-advancing and can still be held before merging.
   public var canHold: Bool {
-    rule != nil && held != true && stoppedAt == nil && cleanedAt == nil && empty != true
+    !isMerged && rule != nil && held != true && stoppedAt == nil && cleanedAt == nil && empty != true
       && steps.contains { $0.state == .todo || $0.state == .running }
   }
 

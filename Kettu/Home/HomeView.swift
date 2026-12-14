@@ -119,6 +119,7 @@ struct HomeView: View {
         if showBotsSection {
           HomeBotsStrip(hosts: hosts, several: several)
             .opacity(filteredOffline ? 0.45 : 1)
+            .moveDisabled(true)
         }
         if empty {
           HomeEmpty()

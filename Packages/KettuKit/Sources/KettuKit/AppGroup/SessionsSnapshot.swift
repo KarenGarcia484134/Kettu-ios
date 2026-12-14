@@ -41,6 +41,10 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
     public var isQuestion: Bool?
     /// 提问卡片的总选项数（用于展示「提问 · N 项」等精炼提示）。
     public var optionsCount: Int?
+    /// True when this row represents a Bot conversation or work session; nil in older snapshots.
+    public var isBot: Bool?
+    /// Display name of the owning Bot when `isBot == true`; nil in older snapshots.
+    public var botName: String?
 
     public var id: String { "\(hostId)/\(isTask ? "task/" : "")\(itemId)" }
 
@@ -68,7 +72,8 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
       planDone: Int? = nil, planTotal: Int? = nil,
       signingHostId: String? = nil, requestId: String? = nil,
       allowOptionId: String? = nil, denyOptionId: String? = nil,
-      isQuestion: Bool? = nil, optionsCount: Int? = nil
+      isQuestion: Bool? = nil, optionsCount: Int? = nil,
+      isBot: Bool? = nil, botName: String? = nil
     ) {
       self.hostId = hostId
       self.itemId = itemId
@@ -90,6 +95,8 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
       self.denyOptionId = denyOptionId
       self.isQuestion = isQuestion
       self.optionsCount = optionsCount
+      self.isBot = isBot
+      self.botName = botName
     }
   }
 
@@ -151,6 +158,68 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
     }
     return map.map { (id: $0.key, name: $0.value) }.sorted {
       $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+    }
+  }
+
+  /// Classification of an active Bot session (`bot_main` / `bot_work`) for widget snapshots,
+  /// aligning with `LiveActivitySync` semantics (isolating read-only `bot_work` approvals).
+  public enum BotSessionBucket: Hashable, Sendable {
+    case waiting(requests: Int)
+    case running
+    case finishedToday
+    case idle
+  }
+
+  /// Classifies a non-archived, non-prepared Bot session for widget snapshot aggregation.
+  /// Returns `nil` for non-Bot, archived, or prepared sessions.
+  public static func classifyBotSession(
+    _ summary: SessionSummary, startOfDayMs: Double
+  ) -> BotSessionBucket? {
+    guard summary.archivedAt == nil, summary.prepared == nil else { return nil }
+    let waits = summary.permissionCount > 0 || summary.attention == .permission
+    let working = summary.status.isRunning || summary.status == .starting
+    switch summary.origin {
+    case .botMain:
+      if waits {
+        return .waiting(requests: max(1, summary.permissionCount))
+      }
+      if working {
+        return .running
+      }
+      return summary.updatedAt >= startOfDayMs ? .finishedToday : .idle
+    case .botWork:
+      // Read-only bot_work sessions never expose direct widget approvals; bot-handled or
+      // escalated permissions remain represented as running while active.
+      if working || waits || summary.status == .awaitingPermission {
+        return .running
+      }
+      return summary.updatedAt >= startOfDayMs ? .finishedToday : .idle
+    default:
+      return nil
+    }
+  }
+
+  /// Composes a widget row title for a Bot session, prefixing `botName` when a distinct session
+  /// or chat title is also present so existing widget cards identify Bot chats clearly.
+  public static func botRowTitle(botName: String?, sessionTitle: String?) -> String {
+    let trimmedBot = botName?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedSession = sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanBot = (trimmedBot?.isEmpty == false) ? trimmedBot : nil
+    let cleanSession = (trimmedSession?.isEmpty == false) ? trimmedSession : nil
+    switch (cleanBot, cleanSession) {
+    case (let bot?, let title?):
+      if title.localizedCaseInsensitiveCompare(bot) == .orderedSame
+        || title.lowercased().hasPrefix("\(bot.lowercased()) ·")
+      {
+        return title
+      }
+      return "\(bot) · \(title)"
+    case (let bot?, nil):
+      return bot
+    case (nil, let title?):
+      return title
+    case (nil, nil):
+      return ""
     }
   }
 

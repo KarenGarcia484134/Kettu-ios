@@ -23,7 +23,7 @@ struct HomeBotsStrip: View {
   @AppStorage(HomeBotOrder.key) private var saved = ""
   @AppStorage(HomeBotsStripStorage.collapsedKey) private var collapsed = false
   @State private var idleCleanupOpen = false
-  @State private var draggingId: String?
+  @State private var drag = BotDragSession()
 
   var body: some View {
     let bots = HomeBotOrder.ordered(
@@ -56,6 +56,10 @@ struct HomeBotsStrip: View {
             .padding(.horizontal, 14)
             .padding(.top, 8)
             .padding(.bottom, 2)
+            .onDrop(
+              of: [UTType.plainText],
+              delegate: BotStripContainerDropDelegate(session: drag)
+            )
           }
           .scrollIndicators(.hidden)
 
@@ -64,6 +68,9 @@ struct HomeBotsStrip: View {
           }
         }
       }
+      .onChange(of: collapsed) { drag.end() }
+      .onChange(of: hosts.map(\.id)) { drag.end() }
+      .onDisappear { drag.end() }
       .sheet(isPresented: $idleCleanupOpen) {
         HomeBotsStripIdleSheet(items: idleBots)
       }
@@ -187,9 +194,11 @@ struct HomeBotsStrip: View {
     }
   }
 
-  private func tile(_ item: HostBot, shown: [HostBot]) -> some View {
-    let isDragging = draggingId == item.id
-    return Button {
+  @ViewBuilder private func tile(_ item: HostBot, shown: [HostBot]) -> some View {
+    let isDragging = drag.draggingId == item.id
+    let isDropTarget = drag.dropTargetId == item.id && drag.draggingId != item.id
+    let base = Button {
+      drag.end()
       let ref = BotRef(hostId: item.host.id, botId: item.bot.id)
       if let onOpenBot {
         onOpenBot(ref)
@@ -197,33 +206,49 @@ struct HomeBotsStrip: View {
         app.open(ref)
       }
     } label: {
-      HomeBotsStripTile(item: item, showCornerOS: several)
-        .scaleEffect(isDragging ? 1.06 : 1)
-        .opacity(isDragging ? 0.88 : 1)
+      HomeBotsStripTile(
+        item: item,
+        showCornerOS: several,
+        isDragging: isDragging,
+        isDropTarget: isDropTarget
+      )
     }
     .buttonStyle(.plain)
-    .contextMenu {
-      menu(item)
-    } preview: {
-      HomeBotsStripPeek(item: item)
-        .environment(app)
+
+    if shown.count > 1 {
+      // Attach `.onDrag` before `.contextMenu` so UIKit's context menu lift hands off cleanly
+      // into dragging when the finger moves, while holding still opens the preview peek + menu.
+      base
+        .onDrag {
+          drag.begin(item.id)
+        } preview: {
+          HomeBotsStripTile(item: item, showCornerOS: several)
+            .padding(6)
+        }
+        .contextMenu {
+          menu(item)
+        } preview: {
+          HomeBotsStripPeek(item: item)
+            .environment(app)
+        }
+        .onDrop(
+          of: [UTType.plainText],
+          delegate: BotStripDropDelegate(
+            targetId: item.id,
+            allBots: shown,
+            session: drag,
+            saved: $saved
+          )
+        )
+    } else {
+      base
+        .contextMenu {
+          menu(item)
+        } preview: {
+          HomeBotsStripPeek(item: item)
+            .environment(app)
+        }
     }
-    .onDrag {
-      draggingId = item.id
-      return NSItemProvider(object: item.id as NSString)
-    } preview: {
-      HomeBotsStripTile(item: item, showCornerOS: several)
-        .padding(6)
-    }
-    .onDrop(
-      of: [UTType.plainText],
-      delegate: BotStripDropDelegate(
-        targetId: item.id,
-        shown: shown,
-        draggingId: $draggingId,
-        saved: $saved
-      )
-    )
   }
 
   @ViewBuilder private func menu(_ item: HostBot) -> some View {
@@ -333,28 +358,123 @@ struct HomeBotsStrip: View {
   }
 }
 
+/// Shared drag-and-drop session state for horizontal Bot strips so active slot, drop target,
+/// anti-jitter swap cooldown, and cancel/drop-outside cleanup stay synchronized.
+@Observable
+final class BotDragSession {
+  var draggingId: String?
+  var dropTargetId: String?
+  private var lastSwapTargetId: String?
+  private var lastSwapTime: TimeInterval = 0
+
+  func begin(_ botId: String) -> NSItemProvider {
+    draggingId = botId
+    dropTargetId = nil
+    lastSwapTargetId = nil
+    lastSwapTime = 0
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    return BotDragItemProvider(botId: botId) { [weak self] in
+      Task { @MainActor [weak self] in
+        self?.endIfActive(botId)
+      }
+    }
+  }
+
+  func recordSwap(to targetId: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+    if lastSwapTargetId == targetId, now - lastSwapTime < 0.16 {
+      return false
+    }
+    lastSwapTargetId = targetId
+    lastSwapTime = now
+    return true
+  }
+
+  func endIfActive(_ botId: String) {
+    guard draggingId == botId else { return }
+    end()
+  }
+
+  func end() {
+    draggingId = nil
+    dropTargetId = nil
+    lastSwapTargetId = nil
+    lastSwapTime = 0
+  }
+}
+
+/// Process-local drag item provider whose deallocation clears active drag state even when the
+/// user cancels the drag or drops outside the Bot strip.
+private nonisolated final class BotDragItemProvider: NSItemProvider, @unchecked Sendable {
+  private let onEnd: @Sendable () -> Void
+
+  init(botId: String, onEnd: @escaping @Sendable () -> Void) {
+    self.onEnd = onEnd
+    super.init()
+    registerObject(botId as NSString, visibility: .ownProcess)
+  }
+
+  deinit {
+    onEnd()
+  }
+}
+
 /// Live in-place drag-to-reorder delegate for Bot tiles on Home.
-private struct BotStripDropDelegate: DropDelegate {
+struct BotStripDropDelegate: DropDelegate {
   let targetId: String
-  let shown: [HostBot]
-  @Binding var draggingId: String?
+  let allBots: [HostBot]
+  let session: BotDragSession
   @Binding var saved: String
 
+  func validateDrop(info: DropInfo) -> Bool {
+    session.draggingId != nil
+  }
+
   func dropEntered(info: DropInfo) {
-    guard let moving = draggingId, moving != targetId,
-      let next = HomeBotOrder.move(moving, to: targetId, shown: shown, saved: saved)
-    else { return }
+    guard let moving = session.draggingId, moving != targetId else { return }
+    session.dropTargetId = targetId
+    guard session.recordSwap(to: targetId) else { return }
+    // Re-evaluate against the latest saved order so rapid multi-tile drags never use a stale snapshot.
+    let current = HomeBotOrder.ordered(allBots, saved: saved)
+    guard let next = HomeBotOrder.move(moving, to: targetId, shown: current, saved: saved) else { return }
+    UISelectionFeedbackGenerator().selectionChanged()
     withAnimation(.snappy(duration: 0.2)) {
       saved = next
     }
   }
 
   func dropUpdated(info: DropInfo) -> DropProposal? {
-    DropProposal(operation: .move)
+    DropProposal(operation: session.draggingId != nil ? .move : .cancel)
+  }
+
+  func dropExited(info: DropInfo) {
+    if session.dropTargetId == targetId {
+      session.dropTargetId = nil
+    }
   }
 
   func performDrop(info: DropInfo) -> Bool {
-    draggingId = nil
+    guard session.draggingId != nil else { return false }
+    session.end()
+    return true
+  }
+}
+
+/// Container-level drop delegate covering inter-tile gaps and strip padding so drops anywhere in
+/// the Bot strip complete cleanly without leaving drag visuals stuck.
+struct BotStripContainerDropDelegate: DropDelegate {
+  let session: BotDragSession
+
+  func validateDrop(info: DropInfo) -> Bool {
+    session.draggingId != nil
+  }
+
+  func dropUpdated(info: DropInfo) -> DropProposal? {
+    DropProposal(operation: session.draggingId != nil ? .move : .cancel)
+  }
+
+  func performDrop(info: DropInfo) -> Bool {
+    guard session.draggingId != nil else { return false }
+    session.end()
     return true
   }
 }
@@ -362,10 +482,12 @@ private struct BotStripDropDelegate: DropDelegate {
 /// Single Bot tile on Home's strip (12-10 spec):
 /// - 54pt avatar + name only (no computer name under avatar).
 /// - Bottom-right 22pt OS corner badge (13pt glyph) only when `showCornerOS` is true (`All` view).
-/// - Top-right status indicator: orange = waiting, animated 3 dots = working, blue = done unseen, gray = waiting on offline computer.
+/// - Top-right status indicator: orange dot = waiting, animated 3 dots = working, blue dot = done unseen, gray dot = waiting on offline computer.
 private struct HomeBotsStripTile: View {
   let item: HostBot
   let showCornerOS: Bool
+  var isDragging = false
+  var isDropTarget = false
 
   private var bot: BotView { item.bot }
   private var host: HostModel { item.host }
@@ -400,7 +522,16 @@ private struct HomeBotsStripTile: View {
         showStatusDot: false
       )
       .grayscale(bot.paused ? 1 : 0)
-      .opacity(faded ? 0.5 : 1)
+      .opacity(isDragging ? 0.35 : (faded ? 0.5 : 1))
+      .overlay {
+        if isDragging {
+          RoundedRectangle(cornerRadius: 15, style: .continuous)
+            .strokeBorder(Palette.control.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+        } else if isDropTarget {
+          RoundedRectangle(cornerRadius: 15, style: .continuous)
+            .strokeBorder(Palette.control, lineWidth: 2)
+        }
+      }
       .overlay(alignment: .topTrailing) {
         topRightStatus(asks: asks, runs: runs, waitsOfflineHost: waitsOfflineHost)
       }
@@ -417,10 +548,14 @@ private struct HomeBotsStripTile: View {
       Text(verbatim: bot.name)
         .font(Typography.scaled(12.5, asks ? .medium : .regular, relativeTo: .caption))
         .foregroundStyle(asks ? Palette.att : Palette.ink2)
+        .opacity(isDragging ? 0.45 : 1)
         .lineLimit(1)
         .frame(maxWidth: 66)
     }
     .frame(width: 68)
+    .scaleEffect(isDragging ? 0.94 : (isDropTarget ? 1.04 : 1))
+    .animation(.snappy(duration: 0.18), value: isDragging)
+    .animation(.snappy(duration: 0.18), value: isDropTarget)
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(

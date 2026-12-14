@@ -392,7 +392,7 @@ private struct SmallLimit: View {
     if let card {
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 5) {
-          AgentMark(card.account.agentId, size: 15, mono: accented)
+          AgentMark(card.account.markAgentId, size: 15, mono: accented)
           Text(
             verbatim: card.multiPoolSections.isEmpty
               ? (card.scopedLabel.map { "\(card.title) · \($0)" } ?? card.title) : card.title
@@ -649,7 +649,7 @@ struct CompactAccountBarRow: View {
     }()
 
     HStack(spacing: 7) {
-      AgentMark(card.account.agentId, size: 14, mono: accented)
+      AgentMark(card.account.markAgentId, size: 14, mono: accented)
       Text(verbatim: card.tier.map { "\(card.title) \($0)" } ?? card.title)
         .font(.system(size: 12, weight: .semibold))
         .foregroundStyle(Palette.ink)
@@ -816,7 +816,7 @@ private struct AccountLimitCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 5) {
-        AgentMark(card.account.agentId, size: 15, mono: accented)
+        AgentMark(card.account.markAgentId, size: 15, mono: accented)
         Text(verbatim: card.title)
           .font(.system(size: 12.5, weight: .semibold))
           .foregroundStyle(Palette.ink)
@@ -1001,7 +1001,7 @@ private struct RectangularLimit: View {
           let first = card.detailWindows[0]
           let second = card.detailWindows[1]
           HStack(spacing: 4) {
-            AgentMark(card.account.agentId, size: 12, mono: true)
+            AgentMark(card.account.markAgentId, size: 12, mono: true)
             Text(verbatim: card.displayHeaderTitle)
               .font(.system(size: 11.5, weight: .semibold))
               .lineLimit(1)
@@ -1025,7 +1025,7 @@ private struct RectangularLimit: View {
             opacity: 1.0)
         } else {
           HStack(spacing: 5) {
-            AgentMark(card.account.agentId, size: 13, mono: true)
+            AgentMark(card.account.markAgentId, size: 13, mono: true)
             Text(verbatim: card.displayHeaderTitle)
               .font(.system(size: 12.5, weight: .semibold))
               .lineLimit(1)
@@ -1178,7 +1178,7 @@ private struct CircularLimit: View {
             .padding(innerInset)
         }
 
-        AgentMark(card.account.agentId, size: 15.5, mono: true)
+        AgentMark(card.account.markAgentId, size: 15.5, mono: true)
           .offset(y: -1)
       } else {
         let inset = Self.singleStroke / 2 + 1.0
@@ -1199,7 +1199,7 @@ private struct CircularLimit: View {
         }
 
         if let card {
-          AgentMark(card.account.agentId, size: 19, mono: true)
+          AgentMark(card.account.markAgentId, size: 19, mono: true)
             .offset(y: -1)
         } else {
           Text(verbatim: "—")
