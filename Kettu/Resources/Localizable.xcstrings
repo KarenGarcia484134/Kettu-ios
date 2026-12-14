@@ -9832,6 +9832,36 @@
         }
       }
     },
+    "All files in this project are hidden or ignored.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个项目里的文件都处于隐藏或被忽略状态。"
+          }
+        }
+      }
+    },
+    "All files in this project are hidden.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个项目里的文件都是隐藏文件。"
+          }
+        }
+      }
+    },
+    "All files in this project are ignored by .gitignore.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个项目里的文件都被 .gitignore 忽略了。"
+          }
+        }
+      }
+    },
     "API error": {
       "localizations": {
         "zh-Hans": {
@@ -56198,6 +56228,16 @@
         }
       }
     },
+    "Show ignored files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示被忽略的文件"
+          }
+        }
+      }
+    },
     "Show messages": {
       "localizations": {
         "zh-Hans": {
@@ -63282,6 +63322,16 @@
         }
       }
     },
+    "Swipe to view more": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左右滑动查看更多"
+          }
+        }
+      }
+    },
     "Switch": {
       "localizations": {
         "zh-Hans": {
@@ -67100,6 +67150,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "该 Bot 已被移除或所属电脑当前不可用。"
+          }
+        }
+      }
+    },
+    "This folder has more files than the list shows.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个文件夹里的文件超出了列表显示上限。"
           }
         }
       }
@@ -83252,6 +83312,1596 @@
           "stringUnit": {
             "state": "translated",
             "value": "远程桌面会话已结束。"
+          }
+        }
+      }
+    },
+    "%@ is using Computer Use on this computer. Taking control will pause the agent.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 正在此电脑上执行桌面操控，接管控制后将自动暂停智能体。"
+          }
+        }
+      }
+    },
+    "Bitrate": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "码率估算"
+          }
+        }
+      }
+    },
+    "Connect on the same LAN or over a VPN for direct access.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接至同一局域网，或通过 VPN 建立直连。"
+          }
+        }
+      }
+    },
+    "Could not establish a direct P2P path between this device and the host.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法在当前设备与目标主机之间建立 P2P 直连。"
+          }
+        }
+      }
+    },
+    "Decode": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解码耗时"
+          }
+        }
+      }
+    },
+    "Deploy a self-hosted kettu-relay for cross-network Remote Desktop streaming.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部署自建 kettu-relay 以进行跨网远程桌面传输。"
+          }
+        }
+      }
+    },
+    "Direct P2P connection dropped. Reconnecting P2P…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "P2P 直连已中断，正在重新建立 P2P 连接…"
+          }
+        }
+      }
+    },
+    "Direct P2P connection timed out before both sides could reach each other.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "P2P 直连协商超时，两端未能建立直接通道。"
+          }
+        }
+      }
+    },
+    "Direct P2P is unavailable on this host or client. Update Kettu on both sides or use another direct path.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机或客户端暂不支持 WebRTC P2P，请升级两端 Kettu 或切换其他直连方式。"
+          }
+        }
+      }
+    },
+    "Direct or Self-Hosted Path Required": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要直连或自建中继路径"
+          }
+        }
+      }
+    },
+    "Dropped frames": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢帧数"
+          }
+        }
+      }
+    },
+    "E2E RTT": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端到端延迟"
+          }
+        }
+      }
+    },
+    "Enable IPv6 direct connectivity if supported by your networks.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "若双方网络支持，可启用 IPv6 直连。"
+          }
+        }
+      }
+    },
+    "Encode": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编码耗时"
+          }
+        }
+      }
+    },
+    "Est. bandwidth": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用带宽"
+          }
+        }
+      }
+    },
+    "Establishing direct P2P connection to %@…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在与 %@ 建立 P2P 直连…"
+          }
+        }
+      }
+    },
+    "Frame rate": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时帧率"
+          }
+        }
+      }
+    },
+    "HW": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "硬编"
+          }
+        }
+      }
+    },
+    "How to connect:": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用连接方式："
+          }
+        }
+      }
+    },
+    "IDR / min": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关键帧 / 分"
+          }
+        }
+      }
+    },
+    "LAN Direct": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "局域网直连"
+          }
+        }
+      }
+    },
+    "Local cursor": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地光标渲染"
+          }
+        }
+      }
+    },
+    "Official relay servers do not carry Remote Desktop video traffic.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继不承载远程桌面视频流，请使用直连、P2P 或自建中继。"
+          }
+        }
+      }
+    },
+    "Own Relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建中继"
+          }
+        }
+      }
+    },
+    "P2P Direct": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "P2P 直连"
+          }
+        }
+      }
+    },
+    "Remote Desktop is not available over official relays. Connect on the same network, via VPN, a self-hosted relay, or peer-to-peer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继不承载远程桌面视频流。请连接至同一局域网、VPN、自建中继或使用 P2P 直连。"
+          }
+        }
+      }
+    },
+    "Resolution": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分辨率"
+          }
+        }
+      }
+    },
+    "SW": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "软编"
+          }
+        }
+      }
+    },
+    "Self-Hosted Relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建中继"
+          }
+        }
+      }
+    },
+    "Stream diagnostics": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画面与传输诊断"
+          }
+        }
+      }
+    },
+    "Symmetric NAT detected on this network (external port mappings vary across STUN servers), preventing direct P2P hole-punching.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到对称型 NAT（多个 STUN 返回不同外网端口映射），当前网络环境无法完成 P2P UDP 打洞。"
+          }
+        }
+      }
+    },
+    "Too many P2P attempts in a short period. Wait a moment and try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短时间内 P2P 重试次数过多，请稍后再试。"
+          }
+        }
+      }
+    },
+    "UDP traffic appears to be blocked by a firewall or network policy (no STUN responses were received).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到当前网络可能封锁了 UDP 出站流量（未收到任何 STUN 响应）。"
+          }
+        }
+      }
+    },
+    "No model sources": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无模型来源"
+          }
+        }
+      }
+    },
+    "No model sources enabled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未启用任何模型来源"
+          }
+        }
+      }
+    },
+    "No sources": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无模型来源"
+          }
+        }
+      }
+    },
+    "Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方模型已关闭，且未启用模型 API。请在电脑端智能体设置中开启。"
+          }
+        }
+      }
+    },
+    "%@ tests connectivity and verifies the access key before saving.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 会在保存前测试连通性并校验访问密钥。"
+          }
+        }
+      }
+    },
+    "%lld online": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 台在线"
+          }
+        }
+      }
+    },
+    "%lld saved relays": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存 %lld 个中继"
+          }
+        }
+      }
+    },
+    "Access key refused": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访问密钥被拒绝"
+          }
+        }
+      }
+    },
+    "Account authorization refused": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "账号鉴权被拒绝"
+          }
+        }
+      }
+    },
+    "Add self-hosted relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加自建中继"
+          }
+        }
+      }
+    },
+    "Add self-hosted relay…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加自建中继…"
+          }
+        }
+      }
+    },
+    "Automatically picks the fastest healthy relay across all enabled tiers.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在所有已启用的中继档位中自动选择最快的健康节点。"
+          }
+        }
+      }
+    },
+    "Backup · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备用 · %@"
+          }
+        }
+      }
+    },
+    "Cannot reach relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接中继"
+          }
+        }
+      }
+    },
+    "Cloud relay regions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云中继区域"
+          }
+        }
+      }
+    },
+    "Cloud services are off on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已关闭云服务"
+          }
+        }
+      }
+    },
+    "Community Pool": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "社区赞助池"
+          }
+        }
+      }
+    },
+    "Community Pool (%@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "社区赞助池（%@）"
+          }
+        }
+      }
+    },
+    "Community Sponsored Pool": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "社区赞助池"
+          }
+        }
+      }
+    },
+    "Community Sponsored Pool does not carry Remote Desktop video.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "社区赞助池不转发远程桌面视频流。"
+          }
+        }
+      }
+    },
+    "Community Sponsored Pool regions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "社区赞助池区域"
+          }
+        }
+      }
+    },
+    "Community pool": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "社区赞助池"
+          }
+        }
+      }
+    },
+    "Community pool · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "社区赞助池 · %@"
+          }
+        }
+      }
+    },
+    "Computers on your relays": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建中继上的电脑"
+          }
+        }
+      }
+    },
+    "Connected regions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接区域"
+          }
+        }
+      }
+    },
+    "Dedicated low-latency nodes that also support Remote Desktop.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "专属低延迟官方节点，支持远程桌面流媒体。"
+          }
+        }
+      }
+    },
+    "Deploy a self-hosted kettu-relay for unlimited private Remote Desktop streaming.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部署私有自建 kettu-relay 以获得不限流量的远程桌面传输。"
+          }
+        }
+      }
+    },
+    "Direct / LAN": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直连 / 局域网"
+          }
+        }
+      }
+    },
+    "Direct / LAN → P2P only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅直连 / 局域网 → P2P"
+          }
+        }
+      }
+    },
+    "Direct / P2P only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅直连 / P2P"
+          }
+        }
+      }
+    },
+    "Direct / VPN only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅直连 / VPN"
+          }
+        }
+      }
+    },
+    "Direct, P2P, or Supported Relay Required": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要直连、P2P 或受支持的中继路径"
+          }
+        }
+      }
+    },
+    "Disable": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停用"
+          }
+        }
+      }
+    },
+    "Disable %@?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停用 %@？"
+          }
+        }
+      }
+    },
+    "Disabled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停用"
+          }
+        }
+      }
+    },
+    "Display name must be 1–64 characters with no control characters.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示名称须为 1–64 个字符且不包含控制字符。"
+          }
+        }
+      }
+    },
+    "Each access key is isolated in this device's Keychain and sent only to its own relay.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个访问密钥均在本机钥匙串中独立存储，且仅发送至其对应的中继服务器。"
+          }
+        }
+      }
+    },
+    "Edit relay or key…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑中继或密钥…"
+          }
+        }
+      }
+    },
+    "Edit relay…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑中继…"
+          }
+        }
+      }
+    },
+    "Edit self-hosted relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑自建中继"
+          }
+        }
+      }
+    },
+    "Enable Official Relay (Pro) on the host for cross-network streaming.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在主机端开启官方中继（Pro）以支持跨网远程桌面串流。"
+          }
+        }
+      }
+    },
+    "Enabled relays": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用中继"
+          }
+        }
+      }
+    },
+    "Failover chain": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "容灾链路"
+          }
+        }
+      }
+    },
+    "Fallback": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "兜底"
+          }
+        }
+      }
+    },
+    "Find computers on your own relays without a Kettu account": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无需登录 Kettu 账号，通过自建中继发现电脑"
+          }
+        }
+      }
+    },
+    "Follow host": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随主机"
+          }
+        }
+      }
+    },
+    "Follows %@'s configured routing mode and failover order. Local network always comes first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遵循 %@ 上配置的路由模式与容灾顺序；同一局域网下始终优先直连。"
+          }
+        }
+      }
+    },
+    "Free · Unlimited": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "免费 · 不限节点"
+          }
+        }
+      }
+    },
+    "Kettu Pro required · supports Remote Desktop": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要 Kettu Pro · 支持远程桌面"
+          }
+        }
+      }
+    },
+    "Key refused": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密钥被拒"
+          }
+        }
+      }
+    },
+    "Leave blank to keep saved key": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留空以保留已保存密钥"
+          }
+        }
+      }
+    },
+    "Limit reached. Up to 8 self-hosted relays can be saved and 5 enabled at once.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已达数量上限：最多保存 8 个自建中继，最多同时启用 5 个。"
+          }
+        }
+      }
+    },
+    "Local network comes first; otherwise picks the fastest healthy relay across all enabled tiers on this %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同一局域网优先直连；否则在本 %@ 上从所有已启用中继中自动挑选最快的健康节点。"
+          }
+        }
+      }
+    },
+    "Main": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主中继"
+          }
+        }
+      }
+    },
+    "Main relay (%@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主中继（%@）"
+          }
+        }
+      }
+    },
+    "Manage self-hosted relays": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理自建中继"
+          }
+        }
+      }
+    },
+    "More options": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多选项"
+          }
+        }
+      }
+    },
+    "Move down": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下移"
+          }
+        }
+      }
+    },
+    "Move to top": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "置顶"
+          }
+        }
+      }
+    },
+    "Move up": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上移"
+          }
+        }
+      }
+    },
+    "Normal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常规通信"
+          }
+        }
+      }
+    },
+    "Off · normal sessions & files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭 · 常规会话与文件传输"
+          }
+        }
+      }
+    },
+    "Off · supports Remote Desktop video": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已关闭 · 支持远程桌面视频流"
+          }
+        }
+      }
+    },
+    "Official Relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继"
+          }
+        }
+      }
+    },
+    "Official Relay (%@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继（%@）"
+          }
+        }
+      }
+    },
+    "Official Relay (Pro)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继（Pro）"
+          }
+        }
+      }
+    },
+    "Official Relay regions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方中继区域"
+          }
+        }
+      }
+    },
+    "On your self-hosted relays": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建中继上的电脑"
+          }
+        }
+      }
+    },
+    "Online · Community pool": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 社区赞助池"
+          }
+        }
+      }
+    },
+    "Online · Community pool · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 社区赞助池 · %@"
+          }
+        }
+      }
+    },
+    "Online · Main relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在线 · 主中继"
+          }
+        }
+      }
+    },
+    "Only localized Kettu cloud regions are shown here. Self-hosted relays are configured per computer or under self-hosted discovery.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此处仅显示本地化的 Kettu 云中继区域；自建中继请在各台电脑或自建发现页中配置。"
+          }
+        }
+      }
+    },
+    "P2P": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "P2P"
+          }
+        }
+      }
+    },
+    "Prefer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优先指定"
+          }
+        }
+      }
+    },
+    "Prefers %@ on this %@ and falls back automatically if unavailable.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本 %2$@ 优先使用 %1$@，不可用时自动切换至备用路线。"
+          }
+        }
+      }
+    },
+    "Prefers %@'s own relay and falls back automatically if unavailable.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "优先使用 %@ 的自建中继，不可用时自动切换至备用路线。"
+          }
+        }
+      }
+    },
+    "Prefers Community Sponsored Pool on this %@ and falls back automatically if unavailable.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本 %@ 优先使用社区赞助池，不可用时自动切换至备用路线。"
+          }
+        }
+      }
+    },
+    "Prefers Kettu cloud relays on this %@ and follows your global region selection.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本 %@ 优先使用 Kettu 云中继并遵循全局区域设置。"
+          }
+        }
+      }
+    },
+    "Prefers Official Relay (Pro) on this %@ and falls back automatically if unavailable.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本 %@ 优先使用官方中继（Pro），不可用时自动切换至备用路线。"
+          }
+        }
+      }
+    },
+    "Priority": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按优先级"
+          }
+        }
+      }
+    },
+    "Pro": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pro"
+          }
+        }
+      }
+    },
+    "Relay combination": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中继组合与容灾"
+          }
+        }
+      }
+    },
+    "Relay route override": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中继路由覆写"
+          }
+        }
+      }
+    },
+    "Relay routing mode": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中继路由模式"
+          }
+        }
+      }
+    },
+    "Relay tiers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中继档位"
+          }
+        }
+      }
+    },
+    "Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程桌面无法通过社区赞助池或主中继传输。请在同一局域网、VPN、P2P、官方中继（Pro）或自建中继下连接。"
+          }
+        }
+      }
+    },
+    "Remote Desktop path": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程桌面路径"
+          }
+        }
+      }
+    },
+    "Remove all saved relays": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除全部已保存中继"
+          }
+        }
+      }
+    },
+    "Remove relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除中继"
+          }
+        }
+      }
+    },
+    "Removes %@ and its stored access key from %@. Paired devices remain paired.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将从 %2$@ 移除 %1$@ 及其保存的访问密钥，已配对设备不受影响。"
+          }
+        }
+      }
+    },
+    "Replace access key…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更换访问密钥…"
+          }
+        }
+      }
+    },
+    "Requires Kettu Pro. Supports Remote Desktop video streaming.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要 Kettu Pro 订阅，支持远程桌面视频流。"
+          }
+        }
+      }
+    },
+    "Routing mode": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "路由模式"
+          }
+        }
+      }
+    },
+    "Routing order": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "容灾优先级顺序"
+          }
+        }
+      }
+    },
+    "Running on backup route because #1 %@ is unavailable. Automatically returns after 60s once recovered.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前正在使用备用线路（#1 %@ 暂不可用），主线路恢复 60 秒后将自动切回。"
+          }
+        }
+      }
+    },
+    "Save up to 8 self-hosted relays (up to 5 enabled at once). Reorder rows to set failover priority.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最多保存 8 个自建中继（最多同时启用 5 个）。调整顺序即可设置容灾优先级。"
+          }
+        }
+      }
+    },
+    "Save up to 8 self-hosted relays in this device's Keychain. Each access key is stored separately and never sent to Kettu's servers.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最多可在本机钥匙串保存 8 个自建中继。每个访问密钥均独立隔离存储，绝不发送至 Kettu 服务器。"
+          }
+        }
+      }
+    },
+    "Saved self-hosted relays": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的自建中继"
+          }
+        }
+      }
+    },
+    "Self-hosted": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建"
+          }
+        }
+      }
+    },
+    "Self-hosted relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自建中继"
+          }
+        }
+      }
+    },
+    "Self-hosted relay limit reached": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已达自建中继启用上限"
+          }
+        }
+      }
+    },
+    "Test & add relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测试并添加中继"
+          }
+        }
+      }
+    },
+    "Test & save": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测试并保存"
+          }
+        }
+      }
+    },
+    "That's the Kettu relay. Enable Official Relay or Community Pool instead.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是 Kettu 云中继地址，请改为启用官方中继或社区赞助池。"
+          }
+        }
+      }
+    },
+    "The Community Sponsored Pool and main relay do not carry Remote Desktop video traffic.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "社区赞助池与主中继不承载远程桌面视频流。"
+          }
+        }
+      }
+    },
+    "This %@ is connected through %@ right now and no other relay is enabled. Disabling it will disconnect immediately.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本 %1$@ 当前正通过 %2$@ 连接且没有其他已启用的中继。停用后将立即断开连接。"
+          }
+        }
+      }
+    },
+    "This %@ is connected through %@ right now and no other relay is enabled. Turning it off will disconnect immediately.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本 %1$@ 当前正通过 %2$@ 连接且没有其他已启用的中继。关闭后将立即断开连接。"
+          }
+        }
+      }
+    },
+    "This %@ is connected through %@ right now. Disabling it will briefly disconnect while switching to the next relay or local network.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本 %1$@ 当前正通过 %2$@ 连接。停用后会短暂断开并自动切换至下一个中继或局域网。"
+          }
+        }
+      }
+    },
+    "This %@ is connected through %@ right now. Removing it deletes its saved access key on %@ and drops the current connection.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本 %1$@ 当前正通过 %2$@ 连接。移除后会删除 %3$@ 上保存的访问密钥并立即断开当前连接。"
+          }
+        }
+      }
+    },
+    "This %@ is connected through %@ right now. Turning it off will briefly disconnect while switching to another enabled relay or local network.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本 %1$@ 当前正通过 %2$@ 连接。关闭后会短暂断开并自动切换至其他已启用中继或局域网。"
+          }
+        }
+      }
+    },
+    "This saved relay no longer exists.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该已保存的中继已不存在。"
+          }
+        }
+      }
+    },
+    "This self-hosted relay is already configured on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该自建中继已在 %@ 上配置过。"
+          }
+        }
+      }
+    },
+    "This self-hosted relay is already saved on this device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该自建中继已保存在本机。"
+          }
+        }
+      }
+    },
+    "This self-hosted relay was already removed on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该自建中继已在 %@ 上被移除。"
+          }
+        }
+      }
+    },
+    "Tries enabled relays from top to bottom. Fails over automatically and returns after 60s.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按列表从上到下依次尝试已启用的中继；故障时自动切至下一档，主档恢复 60 秒后自动回切。"
+          }
+        }
+      }
+    },
+    "Turn off Community Sponsored Pool?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭社区赞助池？"
+          }
+        }
+      }
+    },
+    "Turn off Official Relay?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭官方中继？"
+          }
+        }
+      }
+    },
+    "Up to 5 self-hosted relays can be enabled at once. Turn off another self-hosted relay first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最多同时启用 5 个自建中继，请先停用另一个自建中继。"
+          }
+        }
+      }
+    },
+    "Update relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需升级中继"
+          }
+        }
+      }
+    },
+    "Upgrade": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "升级"
+          }
+        }
+      }
+    },
+    "You can save up to 8 self-hosted relays on this device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机最多可保存 8 个自建中继。"
+          }
+        }
+      }
+    },
+    "^[%lld paired device](inflect: true) (%@) is currently offline. Before disabling an active relay, let offline devices reconnect to sync the updated routing chain.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有 %1$lld 台已配对设备（%2$@）当前离线。停用活跃中继前，请先让离线设备重连以同步最新中继链路。"
+          }
+        }
+      }
+    },
+    "^[%lld region](inflect: true)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个区域"
+          }
+        }
+      }
+    },
+    "e.g. Home NAS, Office VPS": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：家里 NAS、公司 VPS"
+          }
+        }
+      }
+    },
+    "saved relay": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的中继"
+          }
+        }
+      }
+    },
+    "your saved relays": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的自建中继"
           }
         }
       }

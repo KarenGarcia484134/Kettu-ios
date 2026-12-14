@@ -173,6 +173,8 @@ struct AgentListRow: View {
 
   var body: some View {
     let off = agent.isOff
+    let needsSignIn = host.requiresOfficialSignIn(agent)
+    let officialDisabled = host.isOfficialDisabled(for: agent.id)
     HStack(spacing: 12) {
       Bubble(size: 30) { AgentMark(agent.id, size: 17) }
         .agentDot(host.agentColor(agent), size: 10)
@@ -184,17 +186,17 @@ struct AgentListRow: View {
             .foregroundStyle(off ? Palette.faint : Palette.ink)
             .lineLimit(1)
           ForEach(Array(agent.tags.enumerated()), id: \.offset) { _, tag in KindTag(Text(tag)) }
-          if !off && !agent.needsSignIn {
+          if !off && !needsSignIn && !officialDisabled {
             Spacer(minLength: 8)
             trail
           }
         }
-        second
+        second(needsSignIn: needsSignIn, officialDisabled: officialDisabled)
           .font(Typography.scaled(13, relativeTo: .footnote))
           .lineLimit(1)
           .opacity(off ? 0.45 : 1)
       }
-      if agent.needsSignIn {
+      if needsSignIn {
         Spacer(minLength: 8)
         Pill("Sign in", tone: .fox)
       } else {
@@ -207,9 +209,20 @@ struct AgentListRow: View {
   }
 
   /// "account · plan", the account giving way to keep the plan whole.
-  @ViewBuilder private var second: some View {
-    if agent.needsSignIn {
+  @ViewBuilder private func second(needsSignIn: Bool, officialDisabled: Bool) -> some View {
+    if needsSignIn {
       Text("Needs sign-in").foregroundStyle(Palette.att)
+    } else if officialDisabled {
+      let bound = host.boundProviders(for: agent.id)
+      if bound.isEmpty {
+        Text("No model sources").foregroundStyle(Palette.att)
+      } else {
+        Text(verbatim: bound.map(\.provider.name).joined(separator: " · "))
+          .foregroundStyle(Palette.ink3)
+      }
+    } else if agent.signIn == "required", !host.boundProviders(for: agent.id).isEmpty {
+      Text(verbatim: host.boundProviders(for: agent.id).map(\.provider.name).joined(separator: " · "))
+        .foregroundStyle(Palette.ink3)
     } else if let account = agent.account, let email = account.email {
       HStack(spacing: 0) {
         Text(verbatim: email).truncationMode(.tail)

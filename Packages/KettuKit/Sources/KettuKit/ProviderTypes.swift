@@ -973,20 +973,30 @@ public struct AgentDefaultProviderChoice: Codable, Hashable, Sendable {
 public struct AgentProvidersConfig: Codable, Hashable, Sendable {
   public var bindings: [AgentProviderBinding]
   public var defaultSelection: AgentDefaultProviderChoice?
+  /// When true, official/native login and models are hidden and sessions never fall back to them.
+  public var officialDisabled: Bool?
 
-  public init(bindings: [AgentProviderBinding] = [], defaultSelection: AgentDefaultProviderChoice? = nil) {
+  public var isOfficialDisabled: Bool { officialDisabled == true }
+
+  public init(
+    bindings: [AgentProviderBinding] = [],
+    defaultSelection: AgentDefaultProviderChoice? = nil,
+    officialDisabled: Bool? = nil
+  ) {
     self.bindings = bindings
     self.defaultSelection = defaultSelection
+    self.officialDisabled = officialDisabled
   }
 
   private enum CodingKeys: String, CodingKey {
-    case bindings, defaultSelection
+    case bindings, defaultSelection, officialDisabled
   }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     bindings = try c.decodeIfPresent([AgentProviderBinding].self, forKey: .bindings) ?? []
     defaultSelection = try c.decodeIfPresent(AgentDefaultProviderChoice.self, forKey: .defaultSelection)
+    officialDisabled = try c.decodeIfPresent(Bool.self, forKey: .officialDisabled)
   }
 }
 

@@ -58,6 +58,8 @@ struct SurfacesPage: View {
   /// The shown device's appearance, `light` or `dark`; nil where the host can't set it.
   @State private var appearance: String?
   @State private var toast: MarketToast?
+  @State private var deviceListWatchToken = UUID()
+  @State private var isOnScreen = false
 
   init(session: SessionModel, initialFocus: InitialFocus? = nil) {
     self.session = session
@@ -128,6 +130,30 @@ struct SurfacesPage: View {
   private var streaming: MobileDevice? {
     guard let device = shownDevice, device.state == .booted || device.state == .connected else { return nil }
     return device
+  }
+
+  private var showsDevicePicker: Bool {
+    guard openingShown == nil, shownTerminal == nil, shownDevice == nil, shown != .browser else { return false }
+    if terminals == nil && devicesOffered { return true }
+    if initialFocus == .device && deviceList.isEmpty && devicesOffered && choice == nil { return true }
+    return false
+  }
+
+  /// Whether a host device list or device surface is currently visible on this page.
+  private var watchesDeviceList: Bool {
+    shownDevice != nil || openingShown != nil || showsDevicePicker || (adding && devicesOffered)
+  }
+
+  private func syncDeviceListWatch() {
+    if isOnScreen && watchesDeviceList {
+      let wasRetained = devices.listWatcher.isRetained(deviceListWatchToken)
+      devices.listWatcher.retain(deviceListWatchToken)
+      if !wasRetained {
+        Task { await devices.load() }
+      }
+    } else {
+      devices.listWatcher.release(deviceListWatchToken)
+    }
   }
 
   var body: some View {
@@ -254,7 +280,16 @@ struct SurfacesPage: View {
         if let stream = devices.stream, !stream.watching { stream.start() }
       }
     }
+    .onAppear {
+      isOnScreen = true
+      syncDeviceListWatch()
+    }
+    .onChange(of: watchesDeviceList) { _, _ in
+      syncDeviceListWatch()
+    }
     .onDisappear {
+      isOnScreen = false
+      devices.listWatcher.release(deviceListWatchToken)
       lock.leave()
       terminals?.show(nil, in: sessionId)
       if recordingSince != nil { stopRecording() }

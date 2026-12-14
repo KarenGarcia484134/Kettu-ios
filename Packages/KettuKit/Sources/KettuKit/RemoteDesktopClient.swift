@@ -25,7 +25,8 @@ public struct RemoteDesktopClient: Sendable {
     quality: RemoteDesktopQuality? = nil,
     codec: RemoteDesktopCodec? = nil,
     displayIndex: Int? = nil,
-    mapPrimaryModifier: Bool? = nil
+    mapPrimaryModifier: Bool? = nil,
+    localCursor: Bool? = nil
   ) async throws -> RemoteDesktopOpenResult {
     var params: JSONObject = [:]
     if let mode { params["mode"] = .string(mode.rawValue) }
@@ -34,6 +35,7 @@ public struct RemoteDesktopClient: Sendable {
     if let codec { params["codec"] = .string(codec.rawValue) }
     if let displayIndex { params["displayIndex"] = .int(displayIndex) }
     if let mapPrimaryModifier { params["mapPrimaryModifier"] = .bool(mapPrimaryModifier) }
+    if let localCursor { params["localCursor"] = .bool(localCursor) }
     return try await send("remoteDesktop.open", params).decode()
   }
 
@@ -88,12 +90,24 @@ public struct RemoteDesktopClient: Sendable {
     _ = try await send("remoteDesktop.requestKeyframe", ["viewerId": .string(viewerId)])
   }
 
-  /// Acknowledges decoded frames up to `seq` so the host's sliding-window backpressure advances.
-  public func ack(viewerId: String, seq: Int, decodeMs: Double? = nil) async throws {
+  /// Acknowledges received/decoded frames up to `seq` so the host's congestion & sliding-window control advances.
+  public func ack(
+    viewerId: String,
+    seq: Int,
+    recvAtUs: Int64? = nil,
+    bytes: Int? = nil,
+    decodeMs: Double? = nil
+  ) async throws {
     var params: JSONObject = [
       "viewerId": .string(viewerId),
       "seq": .int(seq),
     ]
+    if let recvAtUs, recvAtUs >= 0 {
+      params["recvAtUs"] = .int(Int(recvAtUs))
+    }
+    if let bytes, bytes > 0 {
+      params["bytes"] = .int(bytes)
+    }
     if let decodeMs, decodeMs.isFinite {
       params["decodeMs"] = .double(decodeMs)
     }

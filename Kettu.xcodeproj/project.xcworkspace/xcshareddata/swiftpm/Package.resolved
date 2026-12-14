@@ -1,6 +1,24 @@
 {
-  "originHash" : "c670df2542aaa59ffc2e3da5b0a91e34c5f8af0536bae0275a95de84d65547db",
+  "originHash" : "0043f6ac5ba116ff920c7876b084301a83f4dd70a3ae8c2a85eeadc877a20e33",
   "pins" : [
+    {
+      "identity" : "libdatachannel-xcframework",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/HaishinKit/libdatachannel-xcframework",
+      "state" : {
+        "revision" : "dfa7bad6ab64c098aeeb9da0c995d230776ee223",
+        "version" : "0.25.0"
+      }
+    },
+    {
+      "identity" : "openssl-package",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/krzyzanowskim/OpenSSL-Package.git",
+      "state" : {
+        "revision" : "4ac3f9a68731cb3cf736a591814bad9a7a2008c8",
+        "version" : "3.6.5000"
+      }
+    },
     {
       "identity" : "swift-argument-parser",
       "kind" : "remoteSourceControl",

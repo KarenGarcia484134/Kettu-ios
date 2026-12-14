@@ -358,6 +358,160 @@ private final class StubChannel: HostChannel {
     #expect(decoded?.providerId == "prov/a")
     #expect(decoded?.modelId == "gpt-6.3-astra")
   }
+
+  @Test func decodesAndTogglesOfficialDisabledAndResolvesUsableDefaults() async throws {
+    // Missing field stays backward-compatible and encodes without officialDisabled.
+    let legacyJSON: JSONValue = [
+      "bindings": [["providerId": "prov_a", "mainModel": "model-main"]]
+    ]
+    let legacy = try legacyJSON.decode(as: AgentProvidersConfig.self)
+    #expect(legacy.officialDisabled == nil)
+    #expect(legacy.isOfficialDisabled == false)
+    let legacyEncoded = try JSONValue(encoding: legacy)
+    #expect(legacyEncoded["officialDisabled"] == nil)
+
+    // Explicit true survives round-trip encoding/decoding.
+    let disabledJSON: JSONValue = [
+      "bindings": [["providerId": "prov_a"]],
+      "defaultSelection": ["kind": "provider", "providerId": "prov_a", "model": "model-enabled"],
+      "officialDisabled": true,
+    ]
+    let disabledCfg = try disabledJSON.decode(as: AgentProvidersConfig.self)
+    #expect(disabledCfg.officialDisabled == true)
+    #expect(disabledCfg.isOfficialDisabled == true)
+    let disabledEncoded = try JSONValue(encoding: disabledCfg)
+    #expect(disabledEncoded["officialDisabled"] == .bool(true))
+
+    let falseJSON: JSONValue = [
+      "bindings": [],
+      "officialDisabled": false,
+    ]
+    let falseCfg = try falseJSON.decode(as: AgentProvidersConfig.self)
+    #expect(falseCfg.officialDisabled == false)
+    #expect(falseCfg.isOfficialDisabled == false)
+
+    // RPC: agentProviders.setOfficialDisabled
+    let channel = StubChannel([
+      "agentProviders.setOfficialDisabled": disabledJSON
+    ])
+    let client = HostClient(channel: channel)
+    let updated = try await client.setAgentOfficialDisabled(agentId: "claude-code", disabled: true)
+    #expect(updated?.isOfficialDisabled == true)
+    #expect(updated?.defaultSelection?.providerId == "prov_a")
+    let rpc = try #require(channel.requests.first { $0.method == "agentProviders.setOfficialDisabled" })
+    #expect(rpc.params["agentId"] == .string("claude-code"))
+    #expect(rpc.params["disabled"] == .bool(true))
+
+    // hasUsableBoundProvider & resolveDefaultProvider fallback priority.
+    let anthropicProvider = HostModelProvider(
+      id: "prov_anth",
+      name: "Anthropic Relay",
+      endpoints: ProviderEndpoints(anthropic: "https://relay.example.com/anthropic"),
+      models: [
+        ProviderModel(id: "m-disabled", enabled: false, source: .synced),
+        ProviderModel(id: "m-enabled", enabled: true, source: .synced),
+      ]
+    )
+    let chatOnlyProvider = HostModelProvider(
+      id: "prov_chat",
+      name: "Chat Only",
+      endpoints: ProviderEndpoints(chat: "https://chat.example.com/v1"),
+      models: [ProviderModel(id: "chat-only-model", enabled: false, source: .custom)]
+    )
+
+    #expect(
+      AgentProviderRouting.hasUsableBoundProvider(
+        agentId: "claude-code",
+        config: AgentProvidersConfig(bindings: [AgentProviderBinding(providerId: "prov_anth")]),
+        providers: [anthropicProvider]
+      ) == true
+    )
+    #expect(
+      AgentProviderRouting.hasUsableBoundProvider(
+        agentId: "claude-code",
+        config: AgentProvidersConfig(bindings: [AgentProviderBinding(providerId: "prov_chat", convert: false)]),
+        providers: [chatOnlyProvider]
+      ) == false
+    )
+    #expect(
+      AgentProviderRouting.hasUsableBoundProvider(
+        agentId: "claude-code",
+        config: AgentProvidersConfig(bindings: [AgentProviderBinding(providerId: "missing")]),
+        providers: [anthropicProvider]
+      ) == false
+    )
+    #expect(
+      AgentProviderRouting.hasUsableBoundProvider(
+        agentId: "antigravity",
+        config: AgentProvidersConfig(bindings: [AgentProviderBinding(providerId: "prov_anth")]),
+        providers: [anthropicProvider]
+      ) == false
+    )
+
+    // When official is enabled, empty or .official defaultSelection stays nil (official).
+    let normalCfg = AgentProvidersConfig(
+      bindings: [AgentProviderBinding(providerId: "prov_anth")],
+      defaultSelection: .official(model: "claude-sonnet"),
+      officialDisabled: nil
+    )
+    #expect(
+      AgentProviderRouting.resolveDefaultProvider(
+        agentId: "claude-code", config: normalCfg, providers: [anthropicProvider]
+      ) == nil
+    )
+
+    // When officialDisabled is true and defaultSelection is nil or .official, pick first usable bound provider.
+    let disabledNoMain = AgentProvidersConfig(
+      bindings: [AgentProviderBinding(providerId: "prov_anth")],
+      defaultSelection: .official(model: "claude-sonnet"),
+      officialDisabled: true
+    )
+    let resolvedEnabled = try #require(
+      AgentProviderRouting.resolveDefaultProvider(
+        agentId: "claude-code", config: disabledNoMain, providers: [anthropicProvider]
+      )
+    )
+    #expect(resolvedEnabled.providerId == "prov_anth")
+    #expect(resolvedEnabled.model == "m-enabled")
+    #expect(resolvedEnabled.protocol == .anthropic)
+
+    // Prefer binding.mainModel over enabled model.
+    let disabledWithMain = AgentProvidersConfig(
+      bindings: [AgentProviderBinding(providerId: "prov_anth", mainModel: "preferred-main")],
+      defaultSelection: nil,
+      officialDisabled: true
+    )
+    let resolvedMain = try #require(
+      AgentProviderRouting.resolveDefaultProvider(
+        agentId: "claude-code", config: disabledWithMain, providers: [anthropicProvider]
+      )
+    )
+    #expect(resolvedMain.model == "preferred-main")
+
+    // Fall back to first model when none are enabled.
+    let disabledDisabledModel = AgentProvidersConfig(
+      bindings: [AgentProviderBinding(providerId: "prov_chat")],
+      defaultSelection: .provider("stale_removed", model: "gone"),
+      officialDisabled: true
+    )
+    let resolvedFirst = try #require(
+      AgentProviderRouting.resolveDefaultProvider(
+        agentId: "claude-code", config: disabledDisabledModel, providers: [chatOnlyProvider]
+      )
+    )
+    #expect(resolvedFirst.providerId == "prov_chat")
+    #expect(resolvedFirst.model == "chat-only-model")
+    #expect(resolvedFirst.protocol == .chat)
+
+    // When officialDisabled is true and no bound providers exist, returns nil.
+    #expect(
+      AgentProviderRouting.resolveDefaultProvider(
+        agentId: "claude-code",
+        config: AgentProvidersConfig(bindings: [], officialDisabled: true),
+        providers: [anthropicProvider]
+      ) == nil
+    )
+  }
 }
 
 @Suite struct SshVaultProtocolTests {

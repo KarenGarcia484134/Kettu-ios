@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import KettuKit
+import Synchronization
 import VideoToolbox
 
 /// Decodes one device's frames with VideoToolbox off the main thread and shows each at once in
@@ -24,6 +25,12 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
   private var imageFormat: CMVideoFormatDescription?
   private var shownCount: Int64 = 0
   private var recorder: DeviceRecorder?
+  private let pendingCount = Mutex(0)
+
+  /// Number of decode jobs currently queued or executing on the decoder's serial queue.
+  var pendingDecodeCount: Int {
+    pendingCount.withLock { $0 }
+  }
 
   @MainActor init() {
     layer = AVSampleBufferDisplayLayer()
@@ -56,9 +63,16 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
     }
   }
 
-  func decode(_ unit: Data, done: @escaping @MainActor (Outcome) -> Void) {
+  func decode(
+    _ unit: Data,
+    dropStaleDisplay: Bool = false,
+    done: @escaping @MainActor (Outcome) -> Void
+  ) {
+    pendingCount.withLock { $0 += 1 }
     queue.async { [self] in
-      let outcome = decodeNow(unit)
+      let newerQueued = pendingCount.withLock { $0 > 1 }
+      let outcome = decodeNow(unit, skipDisplay: dropStaleDisplay && newerQueued)
+      pendingCount.withLock { $0 = max(0, $0 - 1) }
       Self.onMain { done(outcome) }
     }
   }
@@ -114,7 +128,7 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
     let image: CVImageBuffer
   }
 
-  private func decodeNow(_ unit: Data) -> Outcome {
+  private func decodeNow(_ unit: Data, skipDisplay: Bool = false) -> Outcome {
     guard let video, let format else { return .failed }
     // The system ends a session while the app is in the background; the next keyframe needs a new one.
     if session == nil { session = try? makeSession(format) }
@@ -127,6 +141,11 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
     VTDecompressionSessionWaitForAsynchronousFrames(session)
     if status == kVTInvalidSessionErr { endSession() }
     guard status == noErr, let image = box.image else { return .failed }
+    // When newer frames are already queued behind this one, keep H.264 DPB references intact
+    // by finishing VT decode while skipping intermediate display enqueue so only the latest renders.
+    if skipDisplay {
+      return .shown(CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image)))
+    }
     return show(image).map(Outcome.shown) ?? .failed
   }
 

@@ -48,6 +48,11 @@ enum FailureWords {
     case "timeout":
       computer.map { String(localized: "\($0) didn't answer in time. Try again in a moment.") }
         ?? String(localized: "The computer didn't answer in time. Try again in a moment.")
+    case "restricted" where error.isOfficialRelayRestricted:
+      String(
+        localized:
+          "Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay."
+      )
     case "unknown_method":
       computer.map { String(localized: "\($0) can't do this yet. Update Kettu on it, then try again.") }
         ?? String(localized: "The computer can't do this yet. Update Kettu on it, then try again.")

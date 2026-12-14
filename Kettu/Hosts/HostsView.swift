@@ -83,9 +83,9 @@ struct HostsView: View {
       if app.account.isSignedIn {
         accountDiscoverySection
       }
-      if let ownSummary = app.ownRelayDiscovery {
+      if !app.ownRelayDiscoveries.isEmpty {
         OwnRelayHomeDiscoverySection(
-          summary: ownSummary,
+          summaries: app.ownRelayDiscoveries,
           result: ownRelayResult,
           loading: ownRelayLoading,
           onRefresh: { Task { await readOwnRelayComputers() } },
@@ -276,7 +276,7 @@ struct HostsView: View {
   }
 
   private func readOwnRelayComputers() async {
-    guard app.ownRelayDiscovery != nil else {
+    guard !app.ownRelayDiscoveries.isEmpty else {
       ownRelayResult = nil
       return
     }
@@ -386,21 +386,34 @@ private struct ComputerRow: View {
     guard host.signal == .online else { return nil }
     let main = app.account.services.relay
     let regions = app.account.regionStatus
-    switch host.reach {
-    case .direct?:
+    let active = host.activeRouteInfo
+    switch active.kind {
+    case .direct:
       return (Text("Local network"), .ok)
-    case .relay(let origin, _, _, true)?:
+    case .ownRelay(let origin, let label, _):
       if let rtt = regions.ownRoundTrip(origin) {
-        return (Text("Own · \(rtt)"), .blue)
+        return (Text(verbatim: "\(label) · \(rtt)"), active.isFailover ? .warn : .blue)
       }
-      return (Text("Own relay"), .blue)
-    case .relay(let origin, let region, let regionNames, false)?:
+      return (Text(verbatim: label), active.isFailover ? .warn : .blue)
+    case .officialRelay(let origin, let region, let regionNames):
       let name = regions.name(origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
       if let rtt = regions.roundTrip(origin) {
-        return (Text(verbatim: "\(name) · \(rtt)"), .neutral)
+        return (Text(verbatim: "\(name) · \(rtt)"), active.isFailover ? .warn : .fox)
       }
-      return (Text(verbatim: name), .neutral)
-    default:
+      return (Text(verbatim: name), active.isFailover ? .warn : .fox)
+    case .communityRelay(let origin, let region, let regionNames):
+      let name = regions.name(origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
+      if let rtt = regions.roundTrip(origin) {
+        return (Text(verbatim: "\(name) · \(rtt)"), active.isFailover ? .warn : .neutral)
+      }
+      return (Text(verbatim: name), active.isFailover ? .warn : .neutral)
+    case .mainRelay(let origin):
+      let name = String(localized: "Main relay")
+      if let rtt = regions.roundTrip(origin) {
+        return (Text(verbatim: "\(name) · \(rtt)"), active.isFailover ? .warn : .neutral)
+      }
+      return (Text(verbatim: name), active.isFailover ? .warn : .neutral)
+    case .disconnected:
       return nil
     }
   }
@@ -613,7 +626,7 @@ struct AddComputerPage: View {
         NavigationLink(value: AppRoute.ownRelayDiscovery) {
           TwoLineLabel(
             title: Text("Find on your own relay"),
-            note: app.ownRelayDiscovery.map { Text(verbatim: $0.name) } ?? Text("No account needed"),
+            note: ownRelayDiscoveryNote,
             icon: .relay
           )
         }
@@ -708,6 +721,13 @@ struct AddComputerPage: View {
     } else {
       Text("No other computers yet.")
     }
+  }
+
+  private var ownRelayDiscoveryNote: Text {
+    let saved = app.ownRelayDiscoveries
+    if saved.isEmpty { return Text("No account needed") }
+    if saved.count == 1, let first = saved.first { return Text(verbatim: first.displayName) }
+    return Text("\(saved.count) saved relays")
   }
 
   private func readComputers() async {

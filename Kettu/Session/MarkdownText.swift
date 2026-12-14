@@ -58,7 +58,12 @@ struct MarkdownText: View {
     let inlineMath = Self.inlineFormulas(parsed)
     let dark = colorScheme == .dark
     let named = Self.named(parsed, context)
-    let rawLinks: [URL] = parsed.flatMap { block in block.text.runs.compactMap(\.link) }
+    let rawLinks: [URL] = parsed.flatMap { block -> [URL] in
+      if case .table(let table) = block.kind {
+        return (table.header + table.rows.flatMap { $0 }).flatMap { $0.runs.compactMap(\.link) }
+      }
+      return block.text.runs.compactMap(\.link)
+    }
     let links: [URL] = rawLinks.filter { url in
       (url.scheme == "http" || url.scheme == "https") && (!context.enabled || GitHubReference(link: url) == nil)
     }
@@ -237,7 +242,13 @@ struct MarkdownText: View {
       case .rule:
         Divider()
       case .table(let table):
-        DocumentTableView(table: table)
+        DocumentTableView(
+          table: table,
+          selectable: selectable,
+          onReply: onReply,
+          context: context,
+          pr: pr
+        )
       }
     }
     .padding(.leading, Self.listIndent(index, in: parsed, font: replyFont))
@@ -598,7 +609,14 @@ struct MarkdownText: View {
     guard context.enabled else { return blocks }
     return blocks.map { block in
       switch block.kind {
-      case .code, .table, .rule: return block
+      case .code, .rule: return block
+      case .table(let table):
+        var updated = table
+        updated.header = table.header.map { context.linkingMentions(in: $0) }
+        updated.rows = table.rows.map { $0.map { context.linkingMentions(in: $0) } }
+        var linked = MarkdownBlock(id: block.id, kind: .table(updated), text: block.text)
+        linked.listDepth = block.listDepth
+        return linked
       default:
         var linked = block
         linked.text = context.linkingMentions(in: block.text)
@@ -610,8 +628,18 @@ struct MarkdownText: View {
   /// Each pull request and issue the blocks name, once.
   private static func named(_ blocks: [MarkdownBlock], _ context: ReferenceContext) -> [GitHubReference] {
     var named: [GitHubReference] = []
-    for reference in blocks.flatMap({ context.references(in: $0.text) }) where !named.contains(reference) {
-      named.append(reference)
+    for block in blocks {
+      let texts: [AttributedString] =
+        if case .table(let table) = block.kind {
+          table.header + table.rows.flatMap { $0 }
+        } else {
+          [block.text]
+        }
+      for text in texts {
+        for reference in context.references(in: text) where !named.contains(reference) {
+          named.append(reference)
+        }
+      }
     }
     return named
   }
@@ -1338,7 +1366,8 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
   /// table's cells gather into one table.
   static func blocks(in parsed: AttributedString) -> [MarkdownBlock] {
     var blocks: [MarkdownBlock] = []
-    var table: (id: Int, cells: [Int: [Int: AttributedString]], columns: Int)?
+    var table:
+      (id: Int, cells: [Int: [Int: AttributedString]], columns: Int, alignments: [MarkdownTableColumnAlignment])?
     // The list items a block was already made for, by their component's identity.
     var items: Set<Int> = []
 
@@ -1347,7 +1376,8 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
       table = nil
       let row = { (index: Int) in (0..<found.columns).map { found.cells[index]?[$0] ?? AttributedString() } }
       let rows = found.cells.keys.filter { $0 > 0 }.sorted().map(row)
-      let kind = Kind.table(DocumentTable(header: row(0), rows: rows))
+      let alignments = MarkdownTableColumnAlignment.normalized(found.alignments, columnCount: found.columns)
+      let kind = Kind.table(DocumentTable(header: row(0), rows: rows, alignments: alignments))
       blocks.append(MarkdownBlock(id: blocks.count, kind: kind, text: AttributedString()))
     }
 
@@ -1356,8 +1386,9 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
       if let whole = components.first(where: { if case .table = $0.kind { true } else { false } }) {
         if table?.id != whole.identity {
           flushTable()
-          let columns = if case .table(let columns) = whole.kind { columns.count } else { 0 }
-          table = (whole.identity, [:], columns)
+          let columns: [PresentationIntent.TableColumn] =
+            if case .table(let cols) = whole.kind { cols } else { [] }
+          table = (whole.identity, [:], columns.count, columns.map { MarkdownTableColumnAlignment($0.alignment) })
         }
         var row = 0
         var column = 0
@@ -1370,7 +1401,9 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
           }
         }
         table!.columns = max(table!.columns, column + 1)
-        table!.cells[row, default: [:]][column, default: AttributedString()].append(AttributedString(parsed[range]))
+        var cellPiece = AttributedString(parsed[range])
+        styleInline(&cellPiece)
+        table!.cells[row, default: [:]][column, default: AttributedString()].append(cellPiece)
         continue
       }
       flushTable()

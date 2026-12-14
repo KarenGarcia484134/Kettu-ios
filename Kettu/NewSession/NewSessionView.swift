@@ -651,6 +651,7 @@ struct NewSessionView: View {
     drafts?.removeAll()
     drafts = nil
     values = [:]
+    draftProvider = nil
     role = nil
     roleModel = nil
     roleEffort = nil
@@ -726,6 +727,7 @@ struct NewSessionView: View {
     if status.id != agentId || agentNeedsChoice {
       agentId = status.id
       values = [:]
+      draftProvider = nil
       role = nil
       roleModel = nil
       roleEffort = nil
@@ -920,10 +922,19 @@ struct NewSessionView: View {
     }
   }
 
+  private func effectiveProviderArg(for agent: String, on host: HostModel) -> SessionProviderArg? {
+    if let draftProvider {
+      if case .official = draftProvider, host.isOfficialDisabled(for: agent) {
+        return host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
+      }
+      return draftProvider
+    }
+    return host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
+  }
+
   private var activeNewSessionProvider: SessionProviderView? {
-    if let draftProvider { return draftProvider.view }
-    guard let host, let agent else { return nil }
-    return host.defaultProviderView(for: agent)
+    guard let host, let agent else { return draftProvider?.view }
+    return effectiveProviderArg(for: agent, on: host)?.view
   }
 
   private func providerName(for view: SessionProviderView?, on host: HostModel) -> String? {
@@ -937,6 +948,9 @@ struct NewSessionView: View {
   }
 
   private func pickProvider(_ selection: ModelMenuProviderSelection, agent: String, host: HostModel) {
+    if selection.provider == nil, host.isOfficialDisabled(for: agent) {
+      return
+    }
     let nextArg: SessionProviderArg =
       if let provider = selection.provider {
         .provider(
@@ -957,7 +971,9 @@ struct NewSessionView: View {
         pick(modelOpt.id, .string(selection.modelId))
       }
       let agentCfg = host.agentProviderConfig(for: agent)
-      if agentCfg.defaultSelection?.kind == .provider || !agentCfg.bindings.isEmpty {
+      if !host.isOfficialDisabled(for: agent),
+        agentCfg.defaultSelection?.kind == .provider || !agentCfg.bindings.isEmpty
+      {
         host.rememberAgentModelSelection(agentId: agent, choice: .official(model: selection.modelId))
       }
     }
@@ -973,6 +989,7 @@ struct NewSessionView: View {
     let activeProv = activeNewSessionProvider
     let provName = providerName(for: activeProv, on: host)
     let provModel = providerModelName(for: activeProv, on: host)
+    let hideOfficial = activeProv == nil && host.isOfficialDisabled(for: agent)
     return Button {
       if regular {
         choosingModelPopover.toggle()
@@ -986,7 +1003,8 @@ struct NewSessionView: View {
         fallback: host.agentName(agent),
         role: role?.title,
         providerName: provName,
-        modelOverride: provModel
+        modelOverride: provModel,
+        hideOfficialModel: hideOfficial
       )
     }
     .buttonStyle(ComposerChipStyle(open: card == .model || choosingModelPopover, inset: 10))
@@ -996,8 +1014,10 @@ struct NewSessionView: View {
         options,
         fallback: host.agentName(agent),
         providerName: provName,
-        modelOverride: provModel
-      ))
+        modelOverride: provModel,
+        hideOfficialModel: hideOfficial
+      )
+    )
     .popover(isPresented: $choosingModelPopover) {
       ModelMenu(
         agentId: agent,
@@ -1197,7 +1217,7 @@ struct NewSessionView: View {
 
   private func openPrepared(on host: HostModel, agent: String, project: String?, key: String) async {
     let sent = values
-    let providerArg = draftProvider ?? activeNewSessionProvider.map(SessionProviderArg.provider)
+    let providerArg = effectiveProviderArg(for: agent, on: host)
     let opening = Task {
       try? await host.client.prepareSession(
         agentId: agent, projectPath: project, options: sent, provider: providerArg)
@@ -1227,6 +1247,7 @@ struct NewSessionView: View {
       if found.id != agent {
         agentId = found.id
         values = [:]
+        draftProvider = nil
       }
     }
     applyRoleSuggests()
@@ -1236,7 +1257,9 @@ struct NewSessionView: View {
     guard role != nil, !options.isEmpty else { return }
     if let wanted = roleModel {
       roleModel = nil
-      if let model = options.first(where: { $0.category == .model }),
+      if let host, let agent, host.isOfficialDisabled(for: agent) {
+        // Official models are disabled for this agent; keep the bound provider instead of applying an official model.
+      } else if let model = options.first(where: { $0.category == .model }),
         let value = RoleSuggests.choice(wanted, in: model)
       {
         pick(model.id, .string(value))
@@ -1433,7 +1456,7 @@ struct NewSessionView: View {
       defer { starting = false }
       for task in waiting { await task.value }
       do {
-        let providerArg = draftProvider ?? activeNewSessionProvider.map(SessionProviderArg.provider)
+        let providerArg = effectiveProviderArg(for: agent, on: host)
         let summary = try await host.client.createSession(
           agentId: agent, projectPath: projectPath, options: options.startValues(picks: values), prompt: content,
           preparedId: preparedSession?.id, worktree: worktree, role: role?.ref, provider: providerArg)
@@ -1482,6 +1505,7 @@ struct NewSessionView: View {
     agentNeedsChoice = false
     agentSwitchNote = nil
     values = [:]
+    draftProvider = nil
   }
 
   private func chose(_ pick: StepPick?, for choice: StepChoice, host: HostModel) {
@@ -1491,6 +1515,7 @@ struct NewSessionView: View {
         agentId = pick.agentId
         agentNeedsChoice = false
         agentSwitchNote = nil
+        draftProvider = nil
         values = StepPicks.values(pick, on: host)
       } else {
         for (id, value) in StepPicks.values(pick, on: host) { self.pick(id, value) }

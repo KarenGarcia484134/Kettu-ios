@@ -56,6 +56,10 @@ public struct ListedRegion: Hashable, Sendable {
   public var state: State
   /// Server-reported load penalty in milliseconds (0...60_000, default 0 when omitted).
   public var penaltyMs: Int
+  /// Whether this region permits bulk transfer traffic.
+  public var bulk: Bool
+  /// Optional cloud relay tier group (`"official"` or `"community"`). Omitted on legacy lists.
+  public var group: RelayGroup?
 
   public init(
     id: String,
@@ -64,7 +68,9 @@ public struct ListedRegion: Hashable, Sendable {
     origin: String,
     pin: String? = nil,
     state: State = .active,
-    penaltyMs: Int = 0
+    penaltyMs: Int = 0,
+    bulk: Bool = false,
+    group: RelayGroup? = nil
   ) {
     self.id = id
     self.name = name
@@ -73,6 +79,15 @@ public struct ListedRegion: Hashable, Sendable {
     self.pin = pin
     self.state = state
     self.penaltyMs = penaltyMs
+    self.bulk = bulk
+    self.group = group
+  }
+
+  /// Effective relay pool tier: `"main"` for the primary fallback relay, explicit `.official` for
+  /// paid Pro official nodes, and `.community` otherwise (including legacy lists that omit `group`).
+  public var effectiveGroup: RelayPoolTier {
+    if id == "main" { return .main }
+    return group == .official ? .official : .community
   }
 
   /// 按指定语言返回最匹配的区域展示名，未命中时回退默认名称。
@@ -80,7 +95,9 @@ public struct ListedRegion: Hashable, Sendable {
     RelayRegions.localizedName(fallback: name, names: names, language: language)
   }
 
-  public var endpoint: RelayEndpoint { RelayEndpoint(origin: origin, pin: pin, penaltyMs: penaltyMs) }
+  public var endpoint: RelayEndpoint {
+    RelayEndpoint(origin: origin, pin: pin, penaltyMs: penaltyMs, group: effectiveGroup)
+  }
 }
 
 /// A list that verified.
@@ -88,10 +105,13 @@ public struct RegionList: Hashable, Sendable {
   /// Only grows across every place's list.
   public var serial: Int
   public var regions: [ListedRegion]
+  /// Signed official UDP STUN servers (`host:port` or `[ipv6]:port`; ZERO TURN).
+  public var stun: [String]
 
-  public init(serial: Int, regions: [ListedRegion]) {
+  public init(serial: Int, regions: [ListedRegion], stun: [String] = []) {
     self.serial = serial
     self.regions = regions
+    self.stun = stun
   }
 
   public func region(id: String) -> ListedRegion? { regions.first { $0.id == id } }
@@ -99,18 +119,36 @@ public struct RegionList: Hashable, Sendable {
 }
 
 /// A relay to try: its origin, optional certificate SPKI pin, whether `Relay.dial` should
-/// pass the caller's token (`false` for owner-run relays), and optional server load penalty.
+/// pass the caller's token (`false` for owner-run relays), optional server load penalty,
+/// priority tier, cooldown marker, and cloud pool group.
 public struct RelayEndpoint: Hashable, Sendable {
   public var origin: String
   public var pin: String?
   public var sendsToken: Bool
   public var penaltyMs: Int
+  /// Priority tier index (`0` = highest priority) used by tiered staggered dialing.
+  public var tier: Int?
+  /// Whether this endpoint is currently in failure cooldown or draining.
+  public var coolingDown: Bool
+  /// Cloud relay pool tier for tokened endpoints (`nil` for self-hosted own relays).
+  public var group: RelayPoolTier?
 
-  public init(origin: String, pin: String? = nil, sendsToken: Bool = true, penaltyMs: Int = 0) {
+  public init(
+    origin: String,
+    pin: String? = nil,
+    sendsToken: Bool = true,
+    penaltyMs: Int = 0,
+    tier: Int? = nil,
+    coolingDown: Bool = false,
+    group: RelayPoolTier? = nil
+  ) {
     self.origin = origin
     self.pin = pin
     self.sendsToken = sendsToken
     self.penaltyMs = penaltyMs
+    self.tier = tier
+    self.coolingDown = coolingDown
+    self.group = group
   }
 }
 
@@ -163,18 +201,68 @@ public struct RelayRegionsMessage: Hashable, Sendable {
   }
 }
 
-/// What a host pushes on the channel when its enabled own relay changes or refreshes RTT: `relay.own`.
+/// One self-hosted own relay entry reported by a host in a `relay.own` push message.
+public struct RelayOwnEntry: Hashable, Sendable {
+  public var id: String?
+  public var name: String?
+  public var url: String
+  public var pin: String?
+  public var hostRtt: Int?
+  /// Whether the host currently has an active control registration on this own relay (`nil` if omitted).
+  public var connected: Bool?
+
+  public init(
+    url: String,
+    pin: String? = nil,
+    id: String? = nil,
+    name: String? = nil,
+    hostRtt: Int? = nil,
+    connected: Bool? = nil
+  ) {
+    self.id = id
+    self.name = name
+    self.url = url
+    self.pin = pin
+    self.hostRtt = hostRtt
+    self.connected = connected
+  }
+
+  public var endpoint: OwnRelayEndpoint {
+    OwnRelayEndpoint(url: url, pin: pin, id: id, name: name)
+  }
+}
+
+/// What a host pushes on the channel when its enabled own relays, cloud groups, or routing policy
+/// change or refresh RTT: `relay.own`.
 public struct RelayOwnMessage: Hashable, Sendable {
   public var own: OwnRelayEndpoint?
   public var hostRtt: Int?
+  /// Multi-relay entries in host priority order (`nil` for legacy single-own messages).
+  public var owns: [RelayOwnEntry]?
+  /// Cloud relay groups currently enabled on the host (`nil` when omitted).
+  public var groups: [RelayGroup]?
+  /// Host routing policy (`nil` when omitted).
+  public var policy: RelayPolicy?
 
-  public init?(json: JSONValue, main: String = Relay.main, officialOrigins: Set<String> = []) {
-    guard json["type"]?.stringValue == "relay.own", let entry = json["own"] else { return nil }
-    if case .null = entry {
-      self.own = nil
-      self.hostRtt = nil
-      return
-    }
+  public init(
+    own: OwnRelayEndpoint?,
+    hostRtt: Int? = nil,
+    owns: [RelayOwnEntry]? = nil,
+    groups: [RelayGroup]? = nil,
+    policy: RelayPolicy? = nil
+  ) {
+    self.own = own
+    self.hostRtt = hostRtt
+    self.owns = owns
+    self.groups = groups
+    self.policy = policy
+  }
+
+  private static func parseEntry(
+    _ entry: JSONValue,
+    main: String,
+    officialOrigins: Set<String>
+  ) -> RelayOwnEntry? {
     guard let rawUrl = entry["url"]?.stringValue, let origin = Relay.origin(of: rawUrl), origin == rawUrl,
       Relay.isOwn(origin, main: main), !officialOrigins.contains(origin)
     else { return nil }
@@ -188,8 +276,74 @@ public struct RelayOwnMessage: Hashable, Sendable {
     } else {
       leg = nil
     }
-    self.own = OwnRelayEndpoint(url: origin, pin: pin)
-    self.hostRtt = leg
+    let id = entry["id"]?.stringValue.flatMap { Relay.isOwnRelayId($0) ? $0 : nil }
+    let name = Relay.normalizedOwnRelayName(entry["name"]?.stringValue)
+    let connected = entry["connected"]?.boolValue
+    return RelayOwnEntry(url: origin, pin: pin, id: id, name: name, hostRtt: leg, connected: connected)
+  }
+
+  public init?(json: JSONValue, main: String = Relay.main, officialOrigins: Set<String> = []) {
+    guard json["type"]?.stringValue == "relay.own" else { return nil }
+    let hasOwnField = json["own"] != nil
+    let hasOwnsField = json["owns"] != nil
+    guard hasOwnField || hasOwnsField else { return nil }
+
+    var parsedOwns: [RelayOwnEntry]?
+    if let rawOwns = json["owns"] {
+      guard case .array(let items) = rawOwns, items.count <= Relay.maxEnabledOwnRelays else { return nil }
+      var entries: [RelayOwnEntry] = []
+      for item in items {
+        guard let parsed = Self.parseEntry(item, main: main, officialOrigins: officialOrigins) else { return nil }
+        if !entries.contains(where: { $0.url == parsed.url }) {
+          entries.append(parsed)
+        }
+      }
+      parsedOwns = entries
+    }
+
+    var parsedPrimary: RelayOwnEntry?
+    if let entry = json["own"] {
+      if case .null = entry {
+        parsedPrimary = nil
+      } else {
+        guard let parsed = Self.parseEntry(entry, main: main, officialOrigins: officialOrigins) else { return nil }
+        parsedPrimary = parsed
+      }
+    }
+
+    let groups: [RelayGroup]?
+    if let rawGroups = json["groups"] {
+      guard let parsed = Relay.parseRelayGroups(rawGroups) else { return nil }
+      groups = parsed
+    } else {
+      groups = nil
+    }
+
+    let policy: RelayPolicy?
+    if let rawPolicy = json["policy"] {
+      guard let parsed = Relay.parseRelayPolicy(rawPolicy) else { return nil }
+      policy = parsed
+    } else {
+      policy = nil
+    }
+
+    let primary = parsedPrimary ?? parsedOwns?.first
+    self.own = primary?.endpoint
+    self.hostRtt = primary?.hostRtt
+    self.owns = parsedOwns
+    self.groups = groups
+    self.policy = policy
+  }
+
+  /// All own relay entries carried by this message (from `owns`, or `[primary]` for legacy messages).
+  public var entries: [RelayOwnEntry] {
+    if let owns { return owns }
+    if let own {
+      return [
+        RelayOwnEntry(url: own.url, pin: own.pin, id: own.id, name: own.name, hostRtt: hostRtt, connected: nil)
+      ]
+    }
+    return []
   }
 }
 
@@ -245,12 +399,14 @@ public enum RelayRegions {
   /// The channel feature of hosts that send `relay.regions` and devices that read it.
   public static let channelFeature = "relay-regions"
   /// The most regions taken from one list.
-  public static let maxListed = 16
+  public static let maxListed = 48
+  /// The most STUN servers taken from one list.
+  public static let maxStun = 8
   /// A device tells its host this many of its fastest regions.
   public static let preferred = 2
   /// The longest host leg a `relay.regions` may give, in milliseconds.
   static let maxRtt = 60_000
-  static let maxPayload = 16 * 1024
+  static let maxPayload = 64 * 1024
   static let maxName = 64
   static let maxLocalizedNames = 16
 
@@ -339,7 +495,15 @@ public enum RelayRegions {
       else { continue }
       kept.append(region)
     }
-    return RegionList(serial: serial, regions: kept)
+    var keptStun: [String] = []
+    if case .array(let stunEntries)? = json["stun"] {
+      for entry in stunEntries.prefix(maxStun) {
+        if let raw = entry.stringValue, P2PValidation.isBareStunHostPort(raw), !keptStun.contains(raw) {
+          keptStun.append(raw)
+        }
+      }
+    }
+    return RegionList(serial: serial, regions: kept, stun: keptStun)
   }
 
   private static func region(_ json: JSONValue, main: String) -> ListedRegion? {
@@ -369,9 +533,20 @@ public enum RelayRegions {
       guard let value = rttInt(rawPenalty) else { return nil }
       penaltyMs = value
     }
+    var bulk = false
+    if let rawBulk = json["bulk"] {
+      guard let value = rawBulk.boolValue else { return nil }
+      bulk = value
+    }
+    var group: RelayGroup?
+    if let rawGroup = json["group"] {
+      guard let text = rawGroup.stringValue else { return nil }
+      group = RelayGroup(rawValue: text)
+    }
     guard let origin = origin(url, pin: pin, main: main) else { return nil }
     return ListedRegion(
-      id: id, name: name, names: localized, origin: origin, pin: pin, state: state, penaltyMs: penaltyMs)
+      id: id, name: name, names: localized, origin: origin, pin: pin, state: state,
+      penaltyMs: penaltyMs, bulk: bulk, group: group)
   }
 
   /// Whether a pin is one: the base64url of a SHA-256.

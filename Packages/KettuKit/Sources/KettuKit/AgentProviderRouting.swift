@@ -66,11 +66,12 @@ public enum AgentProviderRouting {
     "gemini": [.gemini],
   ]
 
-  private static let conversionPreferenceByHarness: [String: (agent: ProviderProtocol, upstreams: [ProviderProtocol])] = [
-    "claude-code": (.anthropic, [.gemini, .chat, .responses]),
-    "codex": (.responses, [.gemini, .chat, .anthropic]),
-    "gemini": (.gemini, [.chat, .anthropic, .responses]),
-  ]
+  private static let conversionPreferenceByHarness: [String: (agent: ProviderProtocol, upstreams: [ProviderProtocol])] =
+    [
+      "claude-code": (.anthropic, [.gemini, .chat, .responses]),
+      "codex": (.responses, [.gemini, .chat, .anthropic]),
+      "gemini": (.gemini, [.chat, .anthropic, .responses]),
+    ]
 
   private static let codexEffortLevels = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
   private static let codexDefaultEffortLevels = ["low", "medium", "high", "xhigh"]
@@ -136,6 +137,77 @@ public enum AgentProviderRouting {
       }
     }
     return .unavailable(reason: .noCompatibleProtocol)
+  }
+
+  /// Returns whether `agentId` has at least one bound provider with a usable route.
+  public static func hasUsableBoundProvider(
+    agentId: String,
+    config: AgentProvidersConfig?,
+    providers: [HostModelProvider]
+  ) -> Bool {
+    guard supportsModelProviders(agentId), let config, !config.bindings.isEmpty else { return false }
+    let byId = Dictionary(providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    for binding in config.bindings {
+      guard let provider = byId[binding.providerId] else { continue }
+      if resolveRoute(agentId: agentId, provider: provider, binding: binding).upstreamProtocol != nil {
+        return true
+      }
+    }
+    return false
+  }
+
+  /// Resolves the default custom provider view for a new session on `agentId`.
+  /// Honors an explicit bound provider in `config.defaultSelection`; when `config.isOfficialDisabled`
+  /// is true and `defaultSelection` is empty, `.official`, or stale, falls back to the first usable
+  /// bound provider (preferring `mainModel` -> first enabled model -> first model) instead of official.
+  public static func resolveDefaultProvider(
+    agentId: String,
+    config: AgentProvidersConfig,
+    providers: [HostModelProvider]
+  ) -> SessionProviderView? {
+    guard supportsModelProviders(agentId) else { return nil }
+    let byId = Dictionary(providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var bound: [(provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String)] = []
+    for binding in config.bindings {
+      guard let provider = byId[binding.providerId] else { continue }
+      guard let proto = resolveRoute(agentId: agentId, provider: provider, binding: binding).upstreamProtocol else {
+        continue
+      }
+      bound.append((provider, proto, binding.mainModel))
+    }
+
+    func resolveModel(
+      for item: (provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String),
+      preferred: String?
+    ) -> String? {
+      let available = item.provider.models.filter { $0.missingUpstream != true }
+      let model =
+        (preferred?.isEmpty == false ? preferred : nil)
+        ?? (!item.mainModel.isEmpty ? item.mainModel : nil)
+        ?? available.first(where: \.enabled)?.id
+        ?? item.provider.models.first(where: \.enabled)?.id
+        ?? available.first?.id
+        ?? item.provider.models.first?.id
+      guard let model, !model.isEmpty else { return nil }
+      return model
+    }
+
+    if let selection = config.defaultSelection,
+      selection.kind == .provider,
+      let providerId = selection.providerId,
+      let matched = bound.first(where: { $0.provider.id == providerId }),
+      let model = resolveModel(for: matched, preferred: selection.model)
+    {
+      return SessionProviderView(providerId: providerId, model: model, protocol: matched.protocol)
+    }
+
+    guard config.isOfficialDisabled else { return nil }
+    for candidate in bound {
+      if let model = resolveModel(for: candidate, preferred: nil) {
+        return SessionProviderView(providerId: candidate.provider.id, model: model, protocol: candidate.protocol)
+      }
+    }
+    return nil
   }
 
   public static func resolveProtocol(

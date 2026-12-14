@@ -26,12 +26,170 @@ public enum RemoteDesktopCodec: String, Codable, Hashable, Sendable {
 /// Transport route used by an active remote desktop controller.
 public enum RemoteDesktopVia: String, Codable, Hashable, Sendable {
   case direct
+  case p2p
   case relay
   case local
 
   public init(from decoder: any Decoder) throws {
     let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
     self = Self(rawValue: raw) ?? .relay
+  }
+}
+
+/// Effective viewer transport route classification for telemetry and diagnostics HUD.
+public enum RemoteDesktopRouteKind: String, Codable, Hashable, Sendable {
+  case lanDirect = "lan-direct"
+  case direct
+  case p2p
+  case ownRelay = "own-relay"
+  case officialRelay = "official-relay"
+  case ssh
+  case local
+  case relay
+
+  public init(dataLaneRoute: DataLaneRouteKind) {
+    switch dataLaneRoute {
+    case .lanDirect: self = .lanDirect
+    case .direct: self = .direct
+    case .ssh: self = .ssh
+    case .p2p: self = .p2p
+    case .ownRelay: self = .ownRelay
+    case .officialRelay: self = .officialRelay
+    case .communityRelay, .mainRelay: self = .relay
+    }
+  }
+}
+
+/// Breakdown of IDR keyframe generation reasons reported in `session.stats`.
+public struct RemoteDesktopIdrReasons: Codable, Hashable, Sendable {
+  public var initial: Int
+  public var reconfigure: Int
+  public var viewerRequest: Int
+  public var postEncodeDrop: Int
+
+  public init(initial: Int = 0, reconfigure: Int = 0, viewerRequest: Int = 0, postEncodeDrop: Int = 0) {
+    self.initial = initial
+    self.reconfigure = reconfigure
+    self.viewerRequest = viewerRequest
+    self.postEncodeDrop = postEncodeDrop
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    initial = try container.decodeIfPresent(Int.self, forKey: .initial) ?? 0
+    reconfigure = try container.decodeIfPresent(Int.self, forKey: .reconfigure) ?? 0
+    viewerRequest = try container.decodeIfPresent(Int.self, forKey: .viewerRequest) ?? 0
+    postEncodeDrop = try container.decodeIfPresent(Int.self, forKey: .postEncodeDrop) ?? 0
+  }
+}
+
+/// Per-stage frame pipeline timings (milliseconds) reported by the host encoder in `session.stats`.
+public struct RemoteDesktopFrameTiming: Codable, Hashable, Sendable {
+  public var captureToEncodeMs: Double
+  public var encodeMs: Double
+  public var encodeToSendMs: Double
+  public var sendMs: Double
+
+  public init(
+    captureToEncodeMs: Double = 0,
+    encodeMs: Double = 0,
+    encodeToSendMs: Double = 0,
+    sendMs: Double = 0
+  ) {
+    self.captureToEncodeMs = captureToEncodeMs
+    self.encodeMs = encodeMs
+    self.encodeToSendMs = encodeToSendMs
+    self.sendMs = sendMs
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    captureToEncodeMs = try container.decodeIfPresent(Double.self, forKey: .captureToEncodeMs) ?? 0
+    encodeMs = try container.decodeIfPresent(Double.self, forKey: .encodeMs) ?? 0
+    encodeToSendMs = try container.decodeIfPresent(Double.self, forKey: .encodeToSendMs) ?? 0
+    sendMs = try container.decodeIfPresent(Double.self, forKey: .sendMs) ?? 0
+  }
+}
+
+/// Periodic (~1 Hz) encoder and transport diagnostics emitted by the Remote Desktop host plugin.
+public struct RemoteDesktopSessionStats: Codable, Hashable, Sendable {
+  public var fps: Double
+  public var bitrateBps: Double
+  public var estimatedBandwidthBps: Double
+  public var width: Int
+  public var height: Int
+  public var rttMs: Double
+  public var minRttMs: Double
+  public var queueDelayMs: Double
+  public var decodeMs: Double
+  public var inFlightFrames: Int
+  public var inFlightBytes: Int
+  public var droppedFrames: Int
+  public var keyframesLastMinute: Int
+  public var idrReasons: RemoteDesktopIdrReasons
+  public var timing: RemoteDesktopFrameTiming
+  public var hardware: Bool
+  public var localCursor: Bool
+
+  public init(
+    fps: Double = 0,
+    bitrateBps: Double = 0,
+    estimatedBandwidthBps: Double = 0,
+    width: Int = 0,
+    height: Int = 0,
+    rttMs: Double = 0,
+    minRttMs: Double = 0,
+    queueDelayMs: Double = 0,
+    decodeMs: Double = 0,
+    inFlightFrames: Int = 0,
+    inFlightBytes: Int = 0,
+    droppedFrames: Int = 0,
+    keyframesLastMinute: Int = 0,
+    idrReasons: RemoteDesktopIdrReasons = RemoteDesktopIdrReasons(),
+    timing: RemoteDesktopFrameTiming = RemoteDesktopFrameTiming(),
+    hardware: Bool = false,
+    localCursor: Bool = false
+  ) {
+    self.fps = fps
+    self.bitrateBps = bitrateBps
+    self.estimatedBandwidthBps = estimatedBandwidthBps
+    self.width = width
+    self.height = height
+    self.rttMs = rttMs
+    self.minRttMs = minRttMs
+    self.queueDelayMs = queueDelayMs
+    self.decodeMs = decodeMs
+    self.inFlightFrames = inFlightFrames
+    self.inFlightBytes = inFlightBytes
+    self.droppedFrames = droppedFrames
+    self.keyframesLastMinute = keyframesLastMinute
+    self.idrReasons = idrReasons
+    self.timing = timing
+    self.hardware = hardware
+    self.localCursor = localCursor
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    fps = try container.decodeIfPresent(Double.self, forKey: .fps) ?? 0
+    bitrateBps = try container.decodeIfPresent(Double.self, forKey: .bitrateBps) ?? 0
+    estimatedBandwidthBps = try container.decodeIfPresent(Double.self, forKey: .estimatedBandwidthBps) ?? 0
+    width = try container.decodeIfPresent(Int.self, forKey: .width) ?? 0
+    height = try container.decodeIfPresent(Int.self, forKey: .height) ?? 0
+    rttMs = try container.decodeIfPresent(Double.self, forKey: .rttMs) ?? 0
+    minRttMs = try container.decodeIfPresent(Double.self, forKey: .minRttMs) ?? 0
+    queueDelayMs = try container.decodeIfPresent(Double.self, forKey: .queueDelayMs) ?? 0
+    decodeMs = try container.decodeIfPresent(Double.self, forKey: .decodeMs) ?? 0
+    inFlightFrames = try container.decodeIfPresent(Int.self, forKey: .inFlightFrames) ?? 0
+    inFlightBytes = try container.decodeIfPresent(Int.self, forKey: .inFlightBytes) ?? 0
+    droppedFrames = try container.decodeIfPresent(Int.self, forKey: .droppedFrames) ?? 0
+    keyframesLastMinute = try container.decodeIfPresent(Int.self, forKey: .keyframesLastMinute) ?? 0
+    idrReasons =
+      try container.decodeIfPresent(RemoteDesktopIdrReasons.self, forKey: .idrReasons) ?? RemoteDesktopIdrReasons()
+    timing =
+      try container.decodeIfPresent(RemoteDesktopFrameTiming.self, forKey: .timing) ?? RemoteDesktopFrameTiming()
+    hardware = try container.decodeIfPresent(Bool.self, forKey: .hardware) ?? false
+    localCursor = try container.decodeIfPresent(Bool.self, forKey: .localCursor) ?? false
   }
 }
 
@@ -512,6 +670,7 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
   case displays(viewerId: String, displays: [RemoteDesktopDisplay], activeDisplayIndex: Int)
   case modeChanged(viewerId: String, mode: RemoteDesktopMode, activeController: RemoteDesktopControllerInfo?)
   case notice(viewerId: String, code: RemoteDesktopNoticeCode, rawCode: String, message: String)
+  case stats(viewerId: String, stats: RemoteDesktopSessionStats)
   case closed(viewerId: String, reason: RemoteDesktopCloseReason, rawReason: String)
   case other(type: String)
 
@@ -533,6 +692,7 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
       .displays(let viewerId, _, _),
       .modeChanged(let viewerId, _, _),
       .notice(let viewerId, _, _, _),
+      .stats(let viewerId, _),
       .closed(let viewerId, _, _):
       viewerId
     case .status, .other:
@@ -636,6 +796,14 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
       let code = RemoteDesktopNoticeCode(rawValue: rawCode) ?? .unknown
       let message = json["message"]?.stringValue ?? ""
       self = .notice(viewerId: viewerId, code: code, rawCode: rawCode, message: message)
+
+    case "remoteDesktop.stats":
+      guard let viewerId = json["viewerId"]?.stringValue,
+        let stats = try? (json["stats"] ?? .null).decode(as: RemoteDesktopSessionStats.self)
+      else {
+        throw Malformed(type: type)
+      }
+      self = .stats(viewerId: viewerId, stats: stats)
 
     case "remoteDesktop.closed":
       guard let viewerId = json["viewerId"]?.stringValue else {

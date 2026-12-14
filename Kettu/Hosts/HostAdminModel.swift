@@ -545,10 +545,64 @@ final class HostAdminModel {
     guard let client else { return .failed(.other) }
     let check = try await client.useOwnRelay(url: url, key: key, pin: pin)
     if case .ok = check {
-      if let read = try? await client.hostSettings() { settings = read }
-      if let status = try? await client.remoteStatus() { remote = status }
+      await refreshRemoteAndSettings()
     }
     return check
+  }
+
+  /// Adds a new self-hosted relay entry on a multi-relay host and refreshes settings & status on pass.
+  func addOwnRelay(url: String, key: String?, pin: String?, name: String? = nil) async throws -> OwnRelayCheck {
+    guard let client else { return .failed(.other) }
+    let check = try await client.addOwnRelay(url: url, key: key, pin: pin, name: name)
+    if case .ok = check {
+      await refreshRemoteAndSettings()
+    }
+    return check
+  }
+
+  /// Updates an existing self-hosted relay entry by ID on a multi-relay host.
+  func updateOwnRelay(
+    id: String,
+    name: String?? = nil,
+    url: String? = nil,
+    key: String?? = nil,
+    pin: String?? = nil,
+    enabled: Bool? = nil
+  ) async throws -> OwnRelayCheck {
+    guard let client else { return .failed(.other) }
+    let check = try await client.updateOwnRelay(
+      id: id, name: name, url: url, key: key, pin: pin, enabled: enabled)
+    if case .ok = check {
+      await refreshRemoteAndSettings()
+    }
+    return check
+  }
+
+  /// Removes a saved self-hosted relay entry by ID on a multi-relay host.
+  func removeOwnRelay(id: String) async throws {
+    guard let client else { return }
+    try await client.removeOwnRelay(id: id)
+    await refreshRemoteAndSettings()
+  }
+
+  /// Persists the host's updated relay priority order (`"official"`, `"community"`, `"own:<id>"`).
+  func reorderRelays(order: [String]) async throws {
+    guard let client else { return }
+    try await client.reorderRelays(order: order)
+    await refreshRemoteAndSettings()
+  }
+
+  /// Switches the host's routing mode between `.priority` and `.auto`.
+  func setRelayMode(_ mode: RelayRoutingMode) async throws {
+    guard let client else { return }
+    try await client.setRelayMode(mode)
+    await refreshRemoteAndSettings()
+  }
+
+  private func refreshRemoteAndSettings() async {
+    guard let client else { return }
+    if let read = try? await client.hostSettings() { settings = read }
+    if let status = try? await client.remoteStatus() { remote = status }
   }
 
   func setAgentBinary(harnessId: String, path: String) async throws {

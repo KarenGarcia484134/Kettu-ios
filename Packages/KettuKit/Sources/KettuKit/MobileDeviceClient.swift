@@ -31,6 +31,30 @@ public struct MobileDeviceClient: Sendable {
     return MobileDevice.list(result)
   }
 
+  /// Asks the host to poll simulators and phones while the device list is on screen.
+  /// Silently ignores `unknown_method` / `method_not_found` from older hosts.
+  public func watchList() async throws {
+    do {
+      _ = try await send("devices.watchList", [:])
+    } catch let error as HostRequestError
+      where error.code == "unknown_method" || error.code == "method_not_found"
+    {
+      return
+    }
+  }
+
+  /// Asks the host to stop polling simulators and phones once the device list leaves the screen.
+  /// Silently ignores `unknown_method` / `method_not_found` from older hosts.
+  public func unwatchList() async throws {
+    do {
+      _ = try await send("devices.unwatchList", [:])
+    } catch let error as HostRequestError
+      where error.code == "unknown_method" || error.code == "method_not_found"
+    {
+      return
+    }
+  }
+
   /// The devices agents on the host use without asking first, by id.
   public func allowed() async throws -> [String] {
     let result = try await send("devices.allowed", [:])

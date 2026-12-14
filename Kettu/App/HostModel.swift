@@ -113,6 +113,8 @@ final class HostModel: Identifiable {
   @ObservationIgnored let screens: SessionScreens
   /// 按页面 token 管理前台 Bot 可见性声明与 `bots.show` 串行上报。
   @ObservationIgnored let botScreens: BotScreens
+  /// Ref-counts active device list views and syncs `devices.watchList` / `devices.unwatchList`.
+  @ObservationIgnored let deviceListWatcher: MobileDeviceListWatcher
   /// The app it belongs to, for what the other computers know, such as an account's newest limits.
   @ObservationIgnored weak var app: AppModel?
   /// 已创建的管理模型缓存，用于在不触发懒初始化的前提下同步连接状态变更。
@@ -265,12 +267,15 @@ final class HostModel: Identifiable {
     if botRequests != nextBotRequests { botRequests = nextBotRequests }
     if botChannels != cache.botChannels { botChannels = cache.botChannels }
     if botMemoryProposals != cache.botMemoryProposals { botMemoryProposals = cache.botMemoryProposals }
+    if projects != cache.projects {
+      projects = cache.projects
+      if !tasks.isEmpty { moved = true }
+    }
     if moved {
       buildHomeTreeWhole()
     } else if !touched.isEmpty {
       buildHomeParents(of: touched)
     }
-    if projects != cache.projects { projects = cache.projects }
     if noProject != cache.noProject { noProject = cache.noProject }
     if agents != cache.agents { agents = cache.agents }
     if agentOptions != cache.agentOptions { agentOptions = cache.agentOptions }
@@ -436,6 +441,7 @@ final class HostModel: Identifiable {
     client = HostClient(channel: channel, artifactCache: artifactCache)
     screens = SessionScreens(client: client)
     botScreens = BotScreens(client: client)
+    deviceListWatcher = MobileDeviceListWatcher(devices: MobileDeviceClient(channel: channel))
     remote = channel as? RemoteChannel
     self.deviceName = deviceName
     self.deviceCache = deviceCache
@@ -549,17 +555,22 @@ final class HostModel: Identifiable {
   /// The host's id on the relay, which a group's requests name it by.
   private(set) var relayId: String?
   /// Last `HostRelay` remembered from `KnownHost`, classified dynamically against verified official origins.
-  private var knownRelay: HostRelay?
-  /// Per-host relay route preference (`auto`, `own`, or `official`).
-  private(set) var relayRoutePreference: RelayRoutePreference = .auto
+  private(set) var knownRelay: HostRelay?
+  /// Per-host relay route override (`follow`, `auto`, `prefer:*`, or legacy `own`/`official`).
+  private(set) var relayRoutePreference: RelayRoutePreference = .follow
   /// Direct LAN/VPN addresses last reported by this host.
   private(set) var directAddresses: [DirectAddress] = []
 
-  /// The owner-hosted relay endpoint configured by this host, if any.
-  var ownRelayEndpoint: OwnRelayEndpoint? {
+  /// All owner-hosted relay endpoints configured by this host in priority order.
+  var ownRelayEndpoints: [OwnRelayEndpoint] {
     let main = app?.account.services.relay ?? CloudServices.current.relay
     let officialOrigins = app?.account.regionStatus.snapshot.officialOrigins ?? []
-    return knownRelay?.ownEndpoint(main: main, officialOrigins: officialOrigins)
+    return knownRelay?.ownEndpoints(main: main, officialOrigins: officialOrigins) ?? []
+  }
+
+  /// Primary owner-hosted relay endpoint configured by this host, if any.
+  var ownRelayEndpoint: OwnRelayEndpoint? {
+    ownRelayEndpoints.first
   }
 
   /// Normalized owner-hosted relay origin for this host, never matching a verified official relay.
@@ -571,15 +582,53 @@ final class HostModel: Identifiable {
     return officialOrigins.contains(normalized) ? nil : raw
   }
 
-  /// Whether this host can also be reached over official Kettu relays.
+  /// Whether this host can also be reached over cloud Kettu relays (Official Pro or Community Pool).
   var usesKettuRelay: Bool {
     let main = app?.account.services.relay ?? CloudServices.current.relay
     let officialOrigins = app?.account.regionStatus.snapshot.officialOrigins ?? []
+    if let groups = knownRelay?.groups {
+      return !groups.isEmpty
+    }
     return knownRelay?.usesOfficialRelay(main: main, officialOrigins: officialOrigins) ?? false
   }
 
-  /// Whether both an official Kettu relay and an owner-hosted relay are available for this host.
-  var isDualRelay: Bool { ownRelayEndpoint != nil && usesKettuRelay }
+  /// Whether both a cloud Kettu relay and an owner-hosted relay are available for this host.
+  var isDualRelay: Bool { !ownRelayEndpoints.isEmpty && usesKettuRelay }
+
+  /// Effective client-side relay chain and routing mode for this host.
+  var relayChain: (mode: RelayRoutingMode, slots: [RelayUIModel.HostChainSlot]) {
+    let main = app?.account.services.relay ?? CloudServices.current.relay
+    let snapshot = app?.account.regionStatus.snapshot ?? RelayRegionService.Snapshot()
+    return RelayUIModel.buildHostRelayChain(
+      hostRelay: knownRelay, regions: snapshot, routePreference: relayRoutePreference, main: main)
+  }
+
+  /// Whether this host offers multiple relay tiers/endpoints to choose or fail over between.
+  var hasMultipleRelays: Bool {
+    relayChain.slots.count >= 2 || isDualRelay || (knownRelay?.hasMultiRelayMetadata == true)
+  }
+
+  /// Classification of this host's active connection route, including failover status and RD gate.
+  var activeRouteInfo: RelayUIModel.HostActiveRoute {
+    let main = app?.account.services.relay ?? CloudServices.current.relay
+    let snapshot = app?.account.regionStatus.snapshot ?? RelayRegionService.Snapshot()
+    return RelayUIModel.classifyHostActiveRoute(
+      reach: reach, hostRelay: knownRelay, regions: snapshot, routePreference: relayRoutePreference, main: main)
+  }
+
+  /// Permitted Remote Desktop relay fallback chain (self-hosted & Official Pro ONLY).
+  var remoteDesktopRelayChain: [RelayUIModel.HostChainSlot] {
+    let main = app?.account.services.relay ?? CloudServices.current.relay
+    let snapshot = app?.account.regionStatus.snapshot ?? RelayRegionService.Snapshot()
+    return RelayUIModel.hostRemoteDesktopPath(
+      hostRelay: knownRelay, regions: snapshot, routePreference: relayRoutePreference, main: main)
+  }
+
+  /// Whether the active control lane is on a relay tier blocked for Remote Desktop
+  /// (Community Sponsored Pool or primary fallback main relay).
+  var isOnBlockedRdRelay: Bool {
+    activeRouteInfo.isBlockedForRd
+  }
 
   /// Keeps which account the host belongs to, its relay id, and dual-relay endpoints from KnownHost.
   func remember(_ known: KnownHost) {
@@ -645,17 +694,24 @@ final class HostModel: Identifiable {
 
   /// Privacy-safe localized description of how this device currently reaches the host.
   var reachLabel: String? {
-    switch reach {
-    case .direct(let address)?:
+    switch activeRouteInfo.kind {
+    case .direct(let address):
       return String(localized: "Direct · \(address.host)")
-    case .relay(let origin, _, _, true)?:
-      return String(localized: "Own relay · \(OwnRelay.name(origin))")
-    case .relay(let origin, let region, let regionNames, false)?:
+    case .ownRelay(_, let label, _):
+      return String(localized: "Own relay · \(label)")
+    case .officialRelay(let origin, let region, let regionNames):
       if let label = officialRelayRegionLabel(for: origin, region: region, regionNames: regionNames) {
         return String(localized: "Official relay · \(label)")
       }
       return String(localized: "Official relay")
-    case .missed?, nil:
+    case .communityRelay(let origin, let region, let regionNames):
+      if let label = officialRelayRegionLabel(for: origin, region: region, regionNames: regionNames) {
+        return String(localized: "Community pool · \(label)")
+      }
+      return String(localized: "Community pool")
+    case .mainRelay:
+      return String(localized: "Main relay")
+    case .disconnected:
       return nil
     }
   }
@@ -1752,6 +1808,7 @@ final class HostModel: Identifiable {
         browserTabs.clear()
         clearSshLeases()
         botScreens.disconnected()
+        deviceListWatcher.disconnected()
         daemonBackfillTask?.cancel()
         daemonBackfillTask = nil
       }
@@ -1774,10 +1831,12 @@ final class HostModel: Identifiable {
           clearSshLeases()
           client.invalidateArtifactLists()
           botScreens.reconnected()
+          deviceListWatcher.reconnected()
           clearUnreadForVisibleBots()
           startReload()
         } else {
           botScreens.resumed()
+          deviceListWatcher.resumed()
           clearUnreadForVisibleBots()
           let visible = screens.sessionIds
           if !visible.isEmpty {
@@ -1845,6 +1904,9 @@ final class HostModel: Identifiable {
         return
       }
       if MobileDeviceEvent.isDeviceEvent(type) {
+        if type == "devices.restarted" {
+          deviceListWatcher.onDevicesRestarted()
+        }
         deviceFeed?.yield(.event(json))
         return
       }
@@ -1977,12 +2039,36 @@ final class HostModel: Identifiable {
     agentProviders[agentId] ?? AgentProvidersConfig()
   }
 
+  /// Whether official/native models are disabled for this provider-capable agent.
+  func isOfficialDisabled(for agentId: String) -> Bool {
+    AgentProviderRouting.supportsModelProviders(agentId)
+      && agentProviderConfig(for: agentId).isOfficialDisabled
+  }
+
+  /// Whether this agent has at least one usable bound custom model provider.
+  func hasUsableBoundProvider(for agentId: String) -> Bool {
+    AgentProviderRouting.hasUsableBoundProvider(
+      agentId: agentId,
+      config: agentProviderConfig(for: agentId),
+      providers: providers
+    )
+  }
+
+  /// Whether starting a session with `status` is blocked by official sign-in.
+  /// Provider-only agents (with official disabled or a usable bound provider) bypass official sign-in blocks.
+  func requiresOfficialSignIn(_ status: AgentStatus) -> Bool {
+    guard status.signIn == "required", !status.isOff else { return false }
+    if isOfficialDisabled(for: status.id) { return false }
+    if hasUsableBoundProvider(for: status.id) { return false }
+    return true
+  }
+
   /// Resolves the bound custom providers for an agent, preserving binding order and skipping unavailable routes.
   func boundProviders(for agentId: String) -> [(
     provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String
   )] {
     guard AgentProviderRouting.supportsModelProviders(agentId) else { return [] }
-    let byId = Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0) })
+    let byId = Dictionary(providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     var out: [(provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String)] = []
     for binding in agentProviderConfig(for: agentId).bindings {
       guard let provider = byId[binding.providerId] else { continue }
@@ -1994,25 +2080,18 @@ final class HostModel: Identifiable {
   }
 
   /// Resolves the agent's default provider selection for new sessions, or nil when official is default.
+  /// When official models are disabled, falls back to the first usable bound provider and never returns official.
   func defaultProviderView(for agentId: String) -> SessionProviderView? {
-    guard let selection = agentProviderConfig(for: agentId).defaultSelection,
-      selection.kind == .provider,
-      let providerId = selection.providerId
-    else { return nil }
-    guard let bound = boundProviders(for: agentId).first(where: { $0.provider.id == providerId }) else {
-      return nil
-    }
-    let model =
-      (selection.model?.isEmpty == false ? selection.model : nil)
-      ?? (!bound.mainModel.isEmpty ? bound.mainModel : nil)
-      ?? bound.provider.models.first(where: \.enabled)?.id
-      ?? bound.provider.models.first?.id
-    guard let model, !model.isEmpty else { return nil }
-    return SessionProviderView(providerId: providerId, model: model, protocol: bound.protocol)
+    AgentProviderRouting.resolveDefaultProvider(
+      agentId: agentId,
+      config: agentProviderConfig(for: agentId),
+      providers: providers
+    )
   }
 
   /// Persists the agent's default model/provider selection on the host (best-effort).
   func rememberAgentModelSelection(agentId: String, choice: AgentDefaultProviderChoice) {
+    if choice.kind == .official, isOfficialDisabled(for: agentId) { return }
     Task {
       if let updated = try? await client.setAgentDefaultProvider(agentId, choice: choice) {
         agentProviders[agentId] = updated

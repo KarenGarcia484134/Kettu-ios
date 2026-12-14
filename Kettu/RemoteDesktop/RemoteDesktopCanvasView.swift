@@ -29,6 +29,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
   let fallbackImage: UIImage?
   let usingJpegFallback: Bool
   let cursor: RemoteDesktopCursorState
+  let cursorIncluded: Bool
   let canControl: Bool
   let hasStickyModifiers: Bool
   @Binding var viewport: RemoteDesktopViewport
@@ -47,6 +48,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
       fallbackImage: fallbackImage,
       usingJpegFallback: usingJpegFallback,
       cursor: cursor,
+      cursorIncluded: cursorIncluded,
       canControl: canControl,
       hasStickyModifiers: hasStickyModifiers,
       viewport: viewport
@@ -63,6 +65,7 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   private var touchMode: RemoteDesktopTouchMode = .trackpad
   private var videoSize = CGSize(width: 1920, height: 1080)
   private var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
+  private var cursorIncluded = true
   private var canControl = false
   private var hasStickyModifiers = false
   private var viewport = RemoteDesktopViewport()
@@ -197,6 +200,7 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     fallbackImage: UIImage?,
     usingJpegFallback: Bool,
     cursor: RemoteDesktopCursorState,
+    cursorIncluded: Bool,
     canControl: Bool,
     hasStickyModifiers: Bool,
     viewport: RemoteDesktopViewport
@@ -215,6 +219,7 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     fallbackImageView.image = fallbackImage
     fallbackImageView.isHidden = !(usingJpegFallback && fallbackImage != nil)
     self.cursor = cursor
+    self.cursorIncluded = cursorIncluded
     self.canControl = canControl
     self.hasStickyModifiers = hasStickyModifiers
     if self.viewport != viewport {
@@ -250,7 +255,7 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func updateCursorOverlay() {
-    let showPin = touchMode == .trackpad && cursor.visible && bounds.width > 0 && bounds.height > 0
+    let showPin = (touchMode == .trackpad || !cursorIncluded) && cursor.visible && bounds.width > 0 && bounds.height > 0
     cursorPin.isHidden = !showPin
     guard showPin else { return }
     let container = RemoteDesktopViewport.Size(width: Double(bounds.width), height: Double(bounds.height))

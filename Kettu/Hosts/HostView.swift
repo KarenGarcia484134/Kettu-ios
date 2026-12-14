@@ -136,11 +136,12 @@ private struct HostPageContent: View {
     let words: String =
       switch signal {
       case .online:
-        switch host.reach {
-        case .direct?: String(localized: "Online · Local network")
-        case .relay(let origin, _, _, true)?:
-          String(localized: "Online · Own relay · \(OwnRelay.name(origin))")
-        case .relay(let origin, let region, let regionNames, false)?:
+        switch host.activeRouteInfo.kind {
+        case .direct:
+          String(localized: "Online · Local network")
+        case .ownRelay(_, let label, _):
+          String(localized: "Online · Own relay · \(label)")
+        case .officialRelay(let origin, let region, let regionNames):
           if let label = app.account.regionStatus.regionLabel(
             origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
           {
@@ -148,7 +149,18 @@ private struct HostPageContent: View {
           } else {
             String(localized: "Online · Official relay")
           }
-        default: String(localized: "Online · Official relay")
+        case .communityRelay(let origin, let region, let regionNames):
+          if let label = app.account.regionStatus.regionLabel(
+            origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
+          {
+            String(localized: "Online · Community pool · \(label)")
+          } else {
+            String(localized: "Online · Community pool")
+          }
+        case .mainRelay:
+          String(localized: "Online · Main relay")
+        case .disconnected:
+          String(localized: "Online")
         }
       case .offline:
         host.signalDetail().map { String(localized: "Offline · \($0)") } ?? String(localized: "Offline")
@@ -200,26 +212,94 @@ private struct HostPageContent: View {
     if host.remote != nil { thisDevice(enabled: true) }
   }
 
-  /// Per-host 3-way relay route preference shown for dual-relay hosts (`auto`, `own`, `official`).
+  private enum RouteOverrideBucket: Hashable, CaseIterable {
+    case follow, auto, prefer
+  }
+
+  private var routeOverrideBucket: RouteOverrideBucket {
+    switch host.relayRoutePreference {
+    case .follow: .follow
+    case .auto: .auto
+    case .preferOfficial, .preferCommunity, .preferOwn, .own, .official: .prefer
+    }
+  }
+
+  private var preferOptions: [(preference: RelayRoutePreference, title: String, badge: String?, tone: Tone)] {
+    var options: [(RelayRoutePreference, String, String?, Tone)] = []
+    let slots = host.relayChain.slots
+    for slot in slots {
+      switch slot.kind {
+      case .official:
+        options.append((.preferOfficial, String(localized: "Official Relay"), String(localized: "Pro"), .fox))
+      case .community:
+        options.append(
+          (.preferCommunity, String(localized: "Community Sponsored Pool"), String(localized: "Free"), .ok))
+      case .own:
+        if let origin = slot.origin {
+          let label = slot.ownLabel ?? OwnRelay.name(origin)
+          options.append((.preferOwn(origin: origin), label, String(localized: "Self-hosted"), .blue))
+        }
+      }
+    }
+    if options.isEmpty {
+      if host.usesKettuRelay {
+        options.append((.preferOfficial, String(localized: "Official Relay"), String(localized: "Pro"), .fox))
+        options.append(
+          (.preferCommunity, String(localized: "Community Sponsored Pool"), String(localized: "Free"), .ok))
+      }
+      for ep in host.ownRelayEndpoints {
+        options.append(
+          (.preferOwn(origin: ep.url), ep.name ?? OwnRelay.name(ep.url), String(localized: "Self-hosted"), .blue))
+      }
+    }
+    return options
+  }
+
+  private var normalizedSelectedPrefer: RelayRoutePreference? {
+    switch host.relayRoutePreference {
+    case .preferOfficial, .preferCommunity, .preferOwn:
+      return host.relayRoutePreference
+    case .own:
+      return host.ownRelayEndpoints.first.map { .preferOwn(origin: $0.url) }
+    case .official:
+      return preferOptions.first(where: { $0.preference == .preferOfficial || $0.preference == .preferCommunity })?
+        .preference
+    case .follow, .auto:
+      return nil
+    }
+  }
+
+  /// Per-host relay route override (`Follow host`, `Auto`, or `Prefer <tier/relay>`).
   @ViewBuilder private var relayPreferenceSection: some View {
-    if host.isDualRelay {
+    if host.hasMultipleRelays {
       Section {
         VStack(alignment: .leading, spacing: 10) {
           Segmented(
             selection: Binding(
-              get: { host.relayRoutePreference },
-              set: { host.setRelayRoutePreference($0) }
+              get: { routeOverrideBucket },
+              set: { bucket in
+                switch bucket {
+                case .follow:
+                  host.setRelayRoutePreference(.follow)
+                case .auto:
+                  host.setRelayRoutePreference(.auto)
+                case .prefer:
+                  if let first = normalizedSelectedPrefer ?? preferOptions.first?.preference {
+                    host.setRelayRoutePreference(first)
+                  }
+                }
+              }
             ),
-            options: RelayRoutePreference.allCases,
+            options: RouteOverrideBucket.allCases,
             large: true
           ) { option in
             switch option {
+            case .follow: Text("Follow host")
             case .auto: Text("Auto")
-            case .own: Text("Prefer own")
-            case .official: Text("Official only")
+            case .prefer: Text("Prefer")
             }
           }
-          .accessibilityLabel(Text("Relay route preference"))
+          .accessibilityLabel(Text("Relay route override"))
 
           relayPreferenceDescription
             .font(Typography.facts)
@@ -227,44 +307,112 @@ private struct HostPageContent: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 2)
+
+        if routeOverrideBucket == .prefer {
+          let current = normalizedSelectedPrefer
+          ForEach(Array(preferOptions.enumerated()), id: \.offset) { _, option in
+            let selected = current == option.preference
+            Button {
+              host.setRelayRoutePreference(option.preference)
+            } label: {
+              HStack(spacing: 10) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                  .font(Typography.icon(17, selected ? .semibold : .regular))
+                  .foregroundStyle(selected ? Palette.control : Palette.ink3)
+                Text(verbatim: option.title)
+                  .foregroundStyle(Palette.ink)
+                  .lineLimit(1)
+                Spacer(minLength: 6)
+                if let badge = option.badge {
+                  Pill(Text(verbatim: badge), tone: option.tone)
+                }
+              }
+              .contentShape(Rectangle())
+            }
+            .accessibilityAddTraits(selected ? .isSelected : [])
+          }
+        }
       } header: {
-        Text("Relay route preference")
+        Text("Relay route override")
       }
     }
   }
 
   private var relayPreferenceDescription: Text {
     switch host.relayRoutePreference {
+    case .follow:
+      return Text(
+        "Follows \(host.displayName)'s configured routing mode and failover order. Local network always comes first.")
     case .auto:
-      Text("Local network comes first; otherwise picks the fastest path between official and own relay.")
-    case .own:
-      Text("Prefers \(host.displayName)'s own relay and falls back to the official relay if unavailable.")
-    case .official:
-      Text(
-        "Uses only the official Kettu relay, skipping the own relay and following your global official region preference."
+      return Text(
+        "Local network comes first; otherwise picks the fastest healthy relay across all enabled tiers on this \(model)."
       )
+    case .preferOfficial:
+      return Text("Prefers Official Relay (Pro) on this \(model) and falls back automatically if unavailable.")
+    case .preferCommunity:
+      return Text("Prefers Community Sponsored Pool on this \(model) and falls back automatically if unavailable.")
+    case .preferOwn(let origin):
+      let label =
+        host.ownRelayEndpoints.first(where: { $0.url == origin })?.name ?? OwnRelay.name(origin)
+      return Text("Prefers \(label) on this \(model) and falls back automatically if unavailable.")
+    case .own:
+      return Text("Prefers \(host.displayName)'s own relay and falls back automatically if unavailable.")
+    case .official:
+      return Text("Prefers Kettu cloud relays on this \(model) and follows your global region selection.")
     }
   }
 
-  /// Connection details for a remote host: active route (localized region only, never raw official
-  /// hostnames or IPs), available paths, direct address, and account note for own-relay-only hosts.
+  /// Connection details for a remote host: active route + tier badge, failover indicator,
+  /// routing chain preview, Remote Desktop data path, direct address, and account note.
   @ViewBuilder private var connectionSection: some View {
     if host.remote != nil || host.ownRelayName != nil {
+      let active = host.activeRouteInfo
       Section {
         LabeledContent {
-          Text(verbatim: currentRouteDetail)
-            .lineLimit(1)
-            .truncationMode(.middle)
+          HStack(spacing: 6) {
+            Text(verbatim: currentRouteDetail)
+              .lineLimit(1)
+              .truncationMode(.middle)
+            if let badge = activeRouteTierBadge(active) {
+              Pill(Text(verbatim: badge.text), tone: badge.tone)
+            }
+          }
         } label: {
           Text("Current route")
         }
-        LabeledContent {
-          Text(verbatim: availablePathsDetail)
-            .lineLimit(1)
-            .truncationMode(.middle)
-        } label: {
-          Text("Available paths")
+
+        if active.isFailover, let primary = active.primarySlot {
+          Banner(tone: .warn, icon: .alert) {
+            Text(
+              "Running on backup route because #1 \(slotDisplayName(primary)) is unavailable. Automatically returns after 60s once recovered."
+            )
+          }
+          .formBareRow()
         }
+
+        let chain = host.relayChain
+        if !chain.slots.isEmpty {
+          LabeledContent {
+            Text(verbatim: formattedRelayChain(mode: chain.mode, slots: chain.slots))
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink2)
+              .multilineTextAlignment(.trailing)
+              .lineLimit(2)
+          } label: {
+            Text(chain.mode == .priority ? "Failover chain" : "Enabled relays")
+          }
+        }
+
+        LabeledContent {
+          Text(verbatim: remoteDesktopPathSummary)
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink2)
+            .multilineTextAlignment(.trailing)
+            .lineLimit(2)
+        } label: {
+          Text("Remote Desktop path")
+        }
+
         if let directAddress = shownDirectAddress {
           LabeledContent {
             Text(verbatim: "\(directAddress.host):\(directAddress.port)")
@@ -293,50 +441,78 @@ private struct HostPageContent: View {
     }
   }
 
+  private func activeRouteTierBadge(_ info: RelayUIModel.HostActiveRoute) -> (text: String, tone: Tone)? {
+    guard host.state.isConnected else { return nil }
+    switch info.kind {
+    case .direct: return (String(localized: "Direct"), .ok)
+    case .ownRelay: return (String(localized: "Self-hosted"), .blue)
+    case .officialRelay: return (String(localized: "Pro"), .fox)
+    case .communityRelay: return (String(localized: "Community"), .ok)
+    case .mainRelay: return (String(localized: "Fallback"), .neutral)
+    case .disconnected: return nil
+    }
+  }
+
+  private func slotDisplayName(_ slot: RelayUIModel.HostChainSlot) -> String {
+    switch slot.kind {
+    case .official: String(localized: "Official Relay")
+    case .community: String(localized: "Community Pool")
+    case .own: slot.ownLabel ?? slot.origin.map(OwnRelay.name) ?? String(localized: "Self-hosted")
+    }
+  }
+
+  private func formattedRelayChain(mode: RelayRoutingMode, slots: [RelayUIModel.HostChainSlot]) -> String {
+    if mode == .priority {
+      return slots.map { slot in
+        let prefix = slot.rank.map { "#\($0) " } ?? ""
+        return "\(prefix)\(slotDisplayName(slot))"
+      }.joined(separator: " → ")
+    }
+    return slots.map(slotDisplayName).joined(separator: " · ")
+  }
+
+  private var remoteDesktopPathSummary: String {
+    let rdRelays = host.remoteDesktopRelayChain
+    if rdRelays.isEmpty {
+      return String(localized: "Direct / LAN → P2P only")
+    }
+    let steps =
+      [String(localized: "Direct / LAN"), String(localized: "P2P")] + rdRelays.map(slotDisplayName)
+    return steps.joined(separator: " → ")
+  }
+
   private var currentRouteDetail: String {
     let main = app.account.services.relay
     let regions = app.account.regionStatus
     guard host.state.isConnected else { return host.statusLabel }
-    switch host.reach {
-    case .direct?:
+    switch host.activeRouteInfo.kind {
+    case .direct:
       return String(localized: "Local network")
-    case .relay(let origin, _, _, true)?:
+    case .ownRelay(let origin, let label, _):
       if let rtt = regions.ownRoundTrip(origin) {
-        return String(localized: "Own relay · \(rtt)")
+        return "\(label) (\(rtt))"
       }
-      return String(localized: "Own relay · \(OwnRelay.name(origin))")
-    case .relay(let origin, let region, let regionNames, false)?:
+      return label
+    case .officialRelay(let origin, let region, let regionNames):
       let label = regions.regionLabel(origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
       if let rtt = regions.roundTrip(origin) {
-        if let label {
-          return String(localized: "Official relay · \(label) (\(rtt))")
-        }
-        return String(localized: "Official relay (\(rtt))")
+        return label.map { "\($0) (\(rtt))" } ?? String(localized: "Official Relay (\(rtt))")
       }
-      if let label {
-        return String(localized: "Official relay · \(label)")
+      return label ?? String(localized: "Official Relay")
+    case .communityRelay(let origin, let region, let regionNames):
+      let label = regions.regionLabel(origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
+      if let rtt = regions.roundTrip(origin) {
+        return label.map { "\($0) (\(rtt))" } ?? String(localized: "Community Pool (\(rtt))")
       }
-      return String(localized: "Official relay")
-    default:
+      return label ?? String(localized: "Community Pool")
+    case .mainRelay(let origin):
+      if let rtt = regions.roundTrip(origin) {
+        return String(localized: "Main relay (\(rtt))")
+      }
+      return String(localized: "Main relay")
+    case .disconnected:
       return String(localized: "Online")
     }
-  }
-
-  private var availablePathsDetail: String {
-    if host.isDualRelay {
-      return host.ownRelayEndpoint?.pin != nil
-        ? String(localized: "Official relay + Own relay (pinned)")
-        : String(localized: "Official relay + Own relay")
-    }
-    if let own = host.ownRelayName {
-      return host.ownRelayEndpoint?.pin != nil
-        ? String(localized: "Own relay · \(own) (pinned)")
-        : String(localized: "Own relay · \(own)")
-    }
-    if host.usesKettuRelay {
-      return String(localized: "Official Kettu relay")
-    }
-    return String(localized: "Local network / VPN")
   }
 
   private var shownDirectAddress: DirectAddress? {

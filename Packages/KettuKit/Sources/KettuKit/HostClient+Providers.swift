@@ -88,6 +88,21 @@ extension HostClient {
     }
   }
 
+  public func setAgentOfficialDisabled(
+    agentId: String, disabled: Bool
+  ) async throws -> AgentProvidersConfig? {
+    do {
+      return try await call(
+        "agentProviders.setOfficialDisabled",
+        [
+          "agentId": .string(agentId),
+          "disabled": .bool(disabled),
+        ])
+    } catch let error as HostRequestError where error.isMethodUnavailable {
+      return nil
+    }
+  }
+
   public func setSessionProvider(
     _ sessionId: String, provider: SessionProviderView?, sameProtocol: Bool = false
   ) async throws -> SessionProviderSwitchResult {

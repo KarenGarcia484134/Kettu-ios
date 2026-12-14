@@ -10,6 +10,7 @@
 		A00000000000000000000001 /* KettuKit in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000020 /* KettuKit */; };
 		A00000000000000000000022 /* KettuHighlight in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000024 /* KettuHighlight */; };
 		A00000000000000000000023 /* KettuTerminal in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000025 /* KettuTerminal */; };
+		A00000000000000000000026 /* KettuP2P in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000027 /* KettuP2P */; };
 		B00000000000000000000001 /* KettuKit in Frameworks */ = {isa = PBXBuildFile; productRef = B00000000000000000000021 /* KettuKit */; };
 		B00000000000000000000002 /* KettuKit in Frameworks */ = {isa = PBXBuildFile; productRef = B00000000000000000000022 /* KettuKit */; };
 		B00000000000000000000003 /* KettuWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B00000000000000000000011 /* KettuWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -176,6 +177,7 @@
 				A00000000000000000000001 /* KettuKit in Frameworks */,
 				A00000000000000000000022 /* KettuHighlight in Frameworks */,
 				A00000000000000000000023 /* KettuTerminal in Frameworks */,
+				A00000000000000000000026 /* KettuP2P in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -255,6 +257,7 @@
 				A00000000000000000000020 /* KettuKit */,
 				A00000000000000000000024 /* KettuHighlight */,
 				A00000000000000000000025 /* KettuTerminal */,
+				A00000000000000000000027 /* KettuP2P */,
 			);
 			productName = Kettu;
 			productReference = A00000000000000000000002 /* Kettu.app */;
@@ -536,6 +539,7 @@
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -574,6 +578,7 @@
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -825,6 +830,10 @@
 		A00000000000000000000025 /* KettuTerminal */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = KettuTerminal;
+		};
+		A00000000000000000000027 /* KettuP2P */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = KettuP2P;
 		};
 		B00000000000000000000021 /* KettuKit */ = {
 			isa = XCSwiftPackageProductDependency;

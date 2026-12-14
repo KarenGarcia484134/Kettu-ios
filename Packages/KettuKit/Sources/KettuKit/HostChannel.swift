@@ -68,17 +68,48 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
   public var message: String
   /// The host's `data.reason`, where it gives one.
   public var reason: String?
+  /// Optional localization/error key (`remoteDesktop.officialRelayRestricted`, `remoteDesktop.mainRelayRestricted`).
+  public var key: String?
+  /// True when an operation was blocked by the official relay restriction policy.
+  public var officialRelayRestricted: Bool
+  /// Structured P2P NAT failure reason when an automatic P2P punch failed.
+  public var p2pReason: P2pFailureReason?
+  /// Optional cooldown wait in milliseconds before the next automatic P2P attempt.
+  public var retryAfterMs: Int?
   /// What a check found, with the file it is in, where the host passes the Marketplace's on.
   public var problems: [MarketPublishEntry.Problem]
 
-  public init(code: String, message: String, reason: String? = nil, problems: [MarketPublishEntry.Problem] = []) {
+  public init(
+    code: String,
+    message: String,
+    reason: String? = nil,
+    key: String? = nil,
+    officialRelayRestricted: Bool = false,
+    p2pReason: P2pFailureReason? = nil,
+    retryAfterMs: Int? = nil,
+    problems: [MarketPublishEntry.Problem] = []
+  ) {
     self.code = code
     self.message = message
     self.reason = reason
+    self.key = key
+    self.officialRelayRestricted =
+      officialRelayRestricted
+      || key == "remoteDesktop.officialRelayRestricted"
+      || key == "remoteDesktop.mainRelayRestricted"
+    self.p2pReason = p2pReason
+    self.retryAfterMs = retryAfterMs
     self.problems = problems
   }
 
   public var errorDescription: String? { message }
+
+  /// True when Remote Desktop was blocked over an official relay (primary or regional) or P2P failed closed.
+  public var isOfficialRelayRestricted: Bool {
+    officialRelayRestricted || code == "restricted"
+      || key == "remoteDesktop.officialRelayRestricted"
+      || key == "remoteDesktop.mainRelayRestricted"
+  }
 
   /// A request answered first, here or on another device; its entry's update shows the answer.
   public var answeredAlready: Bool { code == "not_found" && reason == "already_answered" }
@@ -89,6 +120,29 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
   /// 旧版宿主（< v0.1.57）在 `settings.update` 中尚不支持单个 MCP 服务器的 `terminal` 字段。
   public var rejectsMarketServerTerminal: Bool {
     code == "invalid_params" && message.contains("Unknown setting") && message.contains(".terminal\"")
+  }
+
+  /// Parses a host JSON `error` payload (`{ code, message, key?, data? }`) into `HostRequestError`.
+  static func from(hostError error: JSONValue?, fallbackMessage: String) -> HostRequestError {
+    guard let code = error?["code"]?.stringValue, let message = error?["message"]?.stringValue else {
+      return HostRequestError(code: "internal", message: fallbackMessage)
+    }
+    let data = error?["data"]
+    let key = error?["key"]?.stringValue ?? data?["key"]?.stringValue
+    let officialFlag =
+      data?["officialRelayRestricted"]?.boolValue ?? data?["mainRelayRestricted"]?.boolValue ?? false
+    let p2pReason = data?["p2pReason"]?.stringValue.flatMap(P2pFailureReason.init(rawValue:))
+    let retryAfterMs = data?["retryAfterMs"]?.intValue
+    return HostRequestError(
+      code: code,
+      message: message,
+      reason: data?["reason"]?.stringValue,
+      key: key,
+      officialRelayRestricted: officialFlag,
+      p2pReason: p2pReason,
+      retryAfterMs: retryAfterMs,
+      problems: (try? (data?["problems"] ?? []).decode()) ?? []
+    )
   }
 }
 

@@ -408,3 +408,58 @@ public enum PlainTextScrollMath {
     return !hadDeletionSinceCache && currentTextLength >= cachedTextLength && currentChipCount <= cachedChipCount
   }
 }
+
+/// Action required when synchronizing a `UITextView` with its SwiftUI text binding during an update.
+public enum PlainTextSyncAction: Equatable, Sendable {
+  /// Leave the text view untouched because it already matches or owns an active IME edit.
+  case none
+  /// Replace the text view content directly when no IME composition is active.
+  case replace(String)
+  /// End active IME composition (`unmarkText()`) and replace the text view content because the
+  /// binding changed externally (for example, cleared on Send while marked text is unconfirmed).
+  case unmarkAndReplace(String)
+}
+
+/// Tracks the last text synchronized between `UITextView` and its SwiftUI binding so external
+/// clears or replacements can break out of an active IME `markedTextRange` without disturbing
+/// normal in-progress Chinese/Japanese IME composition.
+public struct PlainTextSyncState: Equatable, Sendable {
+  public private(set) var lastSyncedText: String
+
+  public init(initialText: String = "") {
+    self.lastSyncedText = initialText
+  }
+
+  /// Records a text edit originating from `UITextView` (including IME composition updates).
+  public mutating func noteViewTextChanged(_ text: String) {
+    lastSyncedText = text
+  }
+
+  /// Reconciles `viewText` against `bindingText` during `updateUIView`.
+  public mutating func reconcile(
+    viewText: String,
+    bindingText: String,
+    isComposing: Bool
+  ) -> PlainTextSyncAction {
+    if viewText == bindingText {
+      if isComposing && bindingText != lastSyncedText {
+        lastSyncedText = bindingText
+        return .unmarkAndReplace(bindingText)
+      }
+      lastSyncedText = bindingText
+      return .none
+    }
+
+    if !isComposing {
+      lastSyncedText = bindingText
+      return .replace(bindingText)
+    }
+
+    if bindingText != lastSyncedText {
+      lastSyncedText = bindingText
+      return .unmarkAndReplace(bindingText)
+    }
+
+    return .none
+  }
+}

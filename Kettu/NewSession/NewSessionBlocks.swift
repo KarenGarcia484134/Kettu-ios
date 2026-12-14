@@ -15,12 +15,22 @@ enum NewSessionAgentFormat {
   }
 
   /// Short line 2 shown on the compact agent card grid.
-  static func cardSubtitle(_ status: AgentStatus) -> (text: String, warning: Bool) {
-    if status.signIn == "required" {
+  @MainActor static func cardSubtitle(_ status: AgentStatus, host: HostModel) -> (text: String, warning: Bool) {
+    if host.requiresOfficialSignIn(status) {
       return (String(localized: "Sign in"), true)
     }
     if status.isOutdatedForNewSession {
       return (status.outdatedReason, true)
+    }
+    let bound = host.boundProviders(for: status.id)
+    if host.isOfficialDisabled(for: status.id) {
+      if bound.isEmpty {
+        return (String(localized: "No model sources"), true)
+      }
+      return (bound.map(\.provider.name).joined(separator: " · "), false)
+    }
+    if status.signIn == "required", !bound.isEmpty {
+      return (bound.map(\.provider.name).joined(separator: " · "), false)
     }
     if let account = status.account {
       if account.kind == "api-key" || account.kind == "api_key" {
@@ -43,12 +53,22 @@ enum NewSessionAgentFormat {
   }
 
   /// Detailed subtitle shown inside the "All agents" sheet (plan + email, or API key, or status).
-  static func sheetSubtitle(_ status: AgentStatus) -> (text: String, warning: Bool) {
-    if status.signIn == "required" {
+  @MainActor static func sheetSubtitle(_ status: AgentStatus, host: HostModel) -> (text: String, warning: Bool) {
+    if host.requiresOfficialSignIn(status) {
       return (String(localized: "Not signed in"), false)
     }
     if status.isOutdatedForNewSession {
       return (status.outdatedReason, true)
+    }
+    let bound = host.boundProviders(for: status.id)
+    if host.isOfficialDisabled(for: status.id) {
+      if bound.isEmpty {
+        return (String(localized: "No model sources"), true)
+      }
+      return (bound.map(\.provider.name).joined(separator: " · "), false)
+    }
+    if status.signIn == "required", !bound.isEmpty {
+      return (bound.map(\.provider.name).joined(separator: " · "), false)
     }
     if let account = status.account {
       if account.kind == "api-key" || account.kind == "api_key" {
@@ -524,8 +544,8 @@ struct NewSessionAgentBlock: View {
 
   private func agentCard(_ status: AgentStatus) -> some View {
     let selected = !agentNeedsChoice && status.id == selectedAgentId
-    let needsSignIn = status.signIn == "required"
-    let sub = NewSessionAgentFormat.cardSubtitle(status)
+    let needsSignIn = host.requiresOfficialSignIn(status)
+    let sub = NewSessionAgentFormat.cardSubtitle(status, host: host)
     let title = NewSessionAgentFormat.title(status, host: host)
     let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
     return Button {

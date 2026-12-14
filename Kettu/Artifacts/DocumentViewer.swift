@@ -1,6 +1,8 @@
+import CoreText
 import ImageIO
 import KettuKit
 import SwiftUI
+import UIKit
 
 // The document type drawn natively, as the desktop's viewer draws it with its chat's Markdown: the
 // same renderer as the agent's replies, in a reading column, with the document's tables and its
@@ -187,57 +189,49 @@ nonisolated struct DocumentBlock: Identifiable, Sendable {
 nonisolated struct DocumentTable: Equatable, Sendable {
   var header: [AttributedString]
   var rows: [[AttributedString]]
+  var alignments: [MarkdownTableColumnAlignment] = []
 }
 
-/// A clean editorial Markdown table without an outer box: horizontal rules only, right-aligned
-/// numeric columns, sideways scroll when wide, and a quiet copy action outside the bottom rule.
+/// A clean editorial Markdown table without an outer box: dedicated 2D layout with mobile column
+/// bounds, top-aligned cells, Markdown column alignment, selectable UIKit cell text when enabled,
+/// horizontal scroll edge fades with a swipe cue, and a quiet copy action below the bottom rule.
 struct DocumentTableView: View {
   let table: DocumentTable
-  @Environment(\.colorScheme) private var colorScheme
-  @ScaledMetric(relativeTo: .footnote) private var headerMathSize: CGFloat = 13
-  @ScaledMetric(relativeTo: .subheadline) private var bodyMathSize: CGFloat = 15
-  @State private var copied = false
+  var selectable = false
+  var onReply: ((String) -> Void)?
+  var context = ReferenceContext()
+  var pr: PullRequestRef?
 
-  private var numericColumns: Set<Int> {
-    guard !table.rows.isEmpty else { return [] }
-    let columnCount = max(table.header.count, table.rows.map(\.count).max() ?? 0)
-    var numeric: Set<Int> = []
-    for col in 0..<columnCount {
-      var sawValue = false
-      var allNumeric = true
-      for row in table.rows {
-        guard col < row.count else { continue }
-        let raw = String(row[col].characters).trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.isEmpty || raw == "-" || raw == "—" || raw == "N/A" { continue }
-        // 包含行内公式的单元格保持左对齐，避免与同表数学符号列错位。
-        if raw.contains(MathMarkup.inlineMark) {
-          allNumeric = false
-          break
-        }
-        sawValue = true
-        if !Self.isNumericCell(raw) {
-          allNumeric = false
-          break
-        }
-      }
-      if sawValue && allNumeric { numeric.insert(col) }
-    }
-    return numeric
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.threadMarks) private var marks
+  @State private var copied = false
+  @State private var containerWidth: CGFloat = 0
+  @State private var scrollEdges = MarkdownTableScrollEdgeState()
+
+  private var headerFont: UIFont {
+    Typography.system(13, .medium, like: .footnote)
+  }
+
+  private var bodyFont: UIFont {
+    Self.tabularDigits(Typography.system(14, .regular, like: .subheadline))
   }
 
   /// 收集表格表头与表体中的所有行内公式渲染键，确保单元格可见期间持续保活。
   private var inlineMathKeys: [BlockRenderer.Key] {
     let dark = colorScheme == .dark
+    let headerSize = headerFont.pointSize
+    let bodySize = bodyFont.pointSize
     var keys: [BlockRenderer.Key] = []
     for cell in table.header {
       for tex in Self.cellFormulas(cell) {
-        keys.append(InlineMath.key(tex, size: headerMathSize, dark: dark))
+        keys.append(InlineMath.key(tex, size: headerSize, dark: dark))
       }
     }
     for row in table.rows {
       for cell in row {
         for tex in Self.cellFormulas(cell) {
-          keys.append(InlineMath.key(tex, size: bodyMathSize, dark: dark))
+          keys.append(InlineMath.key(tex, size: bodySize, dark: dark))
         }
       }
     }
@@ -245,80 +239,223 @@ struct DocumentTableView: View {
   }
 
   var body: some View {
-    let numeric = numericColumns
-    let mathKeys = inlineMathKeys
-    VStack(alignment: .trailing, spacing: 2) {
-      ScrollView(.horizontal, showsIndicators: false) {
-        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-          GridRow {
-            ForEach(Array(table.header.enumerated()), id: \.offset) { col, cell in
-              let isNum = numeric.contains(col)
-              cellText(cell, size: headerMathSize)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Palette.ink3)
-                .multilineTextAlignment(isNum ? .trailing : .leading)
-                .modifier(TableCell(isFirst: col == 0, alignment: isNum ? .trailing : .leading))
-                .gridColumnAlignment(isNum ? .trailing : .leading)
+    let columnCount = max(table.header.count, table.rows.map(\.count).max() ?? 0)
+    if columnCount > 0 {
+      let alignments = MarkdownTableColumnAlignment.normalized(table.alignments, columnCount: columnCount)
+      let rowCount = 1 + table.rows.count
+      let headerUIFont = headerFont
+      let bodyUIFont = bodyFont
+      let mathKeys = inlineMathKeys
+
+      VStack(alignment: .leading, spacing: 2) {
+        ScrollView(.horizontal) {
+          TableGridLayout(
+            columnCount: columnCount,
+            rowCount: rowCount,
+            alignments: alignments,
+            availableWidth: containerWidth > 0 ? containerWidth : nil,
+            minRowHeight: ceil(bodyUIFont.lineHeight)
+          ) {
+            ForEach(0..<columnCount, id: \.self) { col in
+              let cell = col < table.header.count ? table.header[col] : AttributedString()
+              tableCellView(
+                cell,
+                isHeader: true,
+                alignment: alignments[col],
+                font: headerUIFont
+              )
             }
-          }
-          Rectangle()
-            .fill(Palette.line)
-            .frame(height: 1)
-            .gridCellUnsizedAxes(.horizontal)
-          ForEach(Array(table.rows.enumerated()), id: \.offset) { rowIndex, row in
-            if rowIndex > 0 {
-              Rectangle()
-                .fill(Palette.lineSubtle)
-                .frame(height: 0.5)
-                .gridCellUnsizedAxes(.horizontal)
-            }
-            GridRow {
-              ForEach(Array(row.enumerated()), id: \.offset) { col, cell in
-                let isNum = numeric.contains(col)
-                cellText(cell, size: bodyMathSize)
-                  .foregroundStyle(Palette.prose)
-                  .monospacedDigit()
-                  .multilineTextAlignment(isNum ? .trailing : .leading)
-                  .modifier(TableCell(isFirst: col == 0, alignment: isNum ? .trailing : .leading))
+            ForEach(0..<table.rows.count, id: \.self) { rowIndex in
+              let row = table.rows[rowIndex]
+              ForEach(0..<columnCount, id: \.self) { col in
+                let cell = col < row.count ? row[col] : AttributedString()
+                tableCellView(
+                  cell,
+                  isHeader: false,
+                  alignment: alignments[col],
+                  font: bodyUIFont
+                )
               }
+            }
+            Rectangle().fill(Palette.line)
+            ForEach(0..<table.rows.count, id: \.self) { rowIndex in
+              Rectangle().fill(rowIndex == table.rows.count - 1 ? Palette.line : Palette.lineSubtle)
             }
           }
         }
-        .font(.subheadline)
+        .scrollIndicators(.automatic)
+        .onScrollGeometryChange(for: MarkdownTableScrollEdgeState.self) { geo in
+          MarkdownTableScrollEdgeState.resolve(
+            offsetX: Double(geo.contentOffset.x),
+            contentWidth: Double(geo.contentSize.width),
+            containerWidth: Double(geo.containerSize.width),
+            leadingInset: Double(geo.contentInsets.leading)
+          )
+        } action: { _, next in
+          if scrollEdges != next {
+            scrollEdges = next
+          }
+        }
+        .mask { horizontalEdgeMask }
+
+        HStack(spacing: 8) {
+          if scrollEdges.isScrollable {
+            HStack(spacing: 4) {
+              if scrollEdges.canScrollLeft {
+                Image(icon: .chevronLeft)
+                  .font(Typography.icon(10))
+              }
+              Text("Swipe to view more")
+                .font(.caption2)
+              if scrollEdges.canScrollRight {
+                Image(icon: .chevronRight)
+                  .font(Typography.icon(10))
+              }
+            }
+            .foregroundStyle(Palette.threadFaint)
+            .accessibilityHidden(true)
+          }
+          Spacer(minLength: 0)
+          Button {
+            UIPasteboard.general.string = Self.markdown(table, alignments: alignments)
+            copied = true
+          } label: {
+            Image(icon: copied ? .check : .copy)
+              .font(Typography.icon(12))
+              .foregroundStyle(copied ? Palette.ok : Palette.threadFaint)
+              .frame(width: 28, height: 24)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(copied ? "Copied" : "Copy table")
+          .sensoryFeedback(.selection, trigger: copied)
+        }
       }
-      .textSelection(.enabled)
-      Button {
-        UIPasteboard.general.string = Self.markdown(table)
-        copied = true
-      } label: {
-        Image(icon: copied ? .check : .copy)
-          .font(Typography.icon(12))
-          .foregroundStyle(copied ? Palette.ok : Palette.threadFaint)
-          .frame(width: 28, height: 24)
-          .contentShape(Rectangle())
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .onGeometryChange(for: CGFloat.self) { proxy in
+        let width = proxy.size.width
+        return width.isFinite && width > 0 ? width : 0
+      } action: { newWidth in
+        if GeometrySafety.valueChangedMeaningfully(from: containerWidth, to: newWidth) {
+          containerWidth = newWidth
+        }
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel(copied ? "Copied" : "Copy table")
-      .sensoryFeedback(.selection, trigger: copied)
-    }
-    .task(id: mathKeys) {
-      guard !mathKeys.isEmpty else { return }
-      await BlockRenderer.shared.keepAlive(mathKeys)
+      .task(id: mathKeys) {
+        guard !mathKeys.isEmpty else { return }
+        await BlockRenderer.shared.keepAlive(mathKeys)
+      }
+      .task(id: copied) {
+        guard copied else { return }
+        try? await Task.sleep(for: .seconds(1.5))
+        if !Task.isCancelled { copied = false }
+      }
     }
   }
 
-  /// 渲染表格单元格内容：普通文本与链接保持原样式，标记为行内公式的代码段使用离线 KaTeX 渲染。
-  private func cellText(_ cell: AttributedString, size: CGFloat) -> Text {
-    let linkedCell = Self.linked(cell)
+  /// Renders a table cell with `ReplyAttributes` + `SelectableReplyText` when interactive selection
+  /// is enabled, or lightweight styled SwiftUI `Text` for non-selectable previews/thumbnails.
+  @ViewBuilder private func tableCellView(
+    _ cell: AttributedString,
+    isHeader: Bool,
+    alignment: MarkdownTableColumnAlignment,
+    font: UIFont
+  ) -> some View {
+    if selectable {
+      SelectableReplyText(
+        text: selectableCellText(cell, isHeader: isHeader, alignment: alignment, font: font),
+        onReply: onReply
+      )
+    } else {
+      lightweightCellText(cell, isHeader: isHeader, font: font)
+        .font(Font(font))
+        .foregroundStyle(isHeader ? Palette.ink3 : Palette.prose)
+        .lineSpacing(isHeader ? 3 : 4)
+        .multilineTextAlignment(alignment.swiftUITextAlignment)
+    }
+  }
+
+  private func selectableCellText(
+    _ cell: AttributedString,
+    isHeader: Bool,
+    alignment: MarkdownTableColumnAlignment,
+    font: UIFont
+  ) -> NSAttributedString {
+    let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
+    let attributed = ReplyAttributes(
+      font: font,
+      color: UIColor(isHeader ? Palette.ink3 : Palette.prose),
+      alignment: alignment.nsTextAlignment,
+      lineSpacing: isHeader ? 3 : 4,
+      pr: pr,
+      references: context,
+      traits: traits
+    ).make(cell)
+    return marks.apply(to: attributed)
+  }
+
+  /// Soft horizontal alpha mask driven by `onScrollGeometryChange`, fading overhanging left/right
+  /// content cleanly over any surface or theme background.
+  private var horizontalEdgeMask: some View {
+    GeometryReader { proxy in
+      let width = max(1, proxy.size.width)
+      let fadeFraction = min(0.18, 24 / width)
+      let stops: [Gradient.Stop] =
+        switch (scrollEdges.canScrollLeft, scrollEdges.canScrollRight) {
+        case (false, false):
+          [.init(color: .black, location: 0), .init(color: .black, location: 1)]
+        case (false, true):
+          [
+            .init(color: .black, location: 0),
+            .init(color: .black, location: max(0, 1 - fadeFraction)),
+            .init(color: .clear, location: 1),
+          ]
+        case (true, false):
+          [
+            .init(color: .clear, location: 0),
+            .init(color: .black, location: min(1, fadeFraction)),
+            .init(color: .black, location: 1),
+          ]
+        case (true, true):
+          [
+            .init(color: .clear, location: 0),
+            .init(color: .black, location: min(1, fadeFraction)),
+            .init(color: .black, location: max(0, 1 - fadeFraction)),
+            .init(color: .clear, location: 1),
+          ]
+        }
+      LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing)
+    }
+  }
+
+  /// Lightweight SwiftUI `Text` renderer used when `selectable == false` (such as thumbnails),
+  /// keeping inline code, bold, links, and KaTeX formulas styled consistently with prose.
+  private func lightweightCellText(_ cell: AttributedString, isHeader: Bool, font: UIFont) -> Text {
+    let linkedCell = marks.apply(to: Self.linked(cell))
     let dark = colorScheme == .dark
+    let size = font.pointSize
+    let codeFont = Font(ReplyType.mono((size * 0.9 * 2).rounded() / 2))
     var parts: [Text] = []
     for run in linkedCell.runs {
-      let piece = AttributedString(linkedCell[run.range])
+      var piece = AttributedString(linkedCell[run.range])
       if run.inlinePresentationIntent?.contains(.code) == true,
         let tex = MathMarkup.tex(String(piece.characters))
       {
         parts.append(InlineMath.text(tex, size: size, dark: dark))
+      } else if run.inlinePresentationIntent?.contains(.code) == true {
+        piece.font = codeFont
+        piece.backgroundColor = Palette.codeInlineBg
+        piece.foregroundColor = Palette.codeInline
+        parts.append(Text(piece))
       } else {
+        if run.link != nil {
+          piece.foregroundColor = Palette.ink
+          piece.underlineStyle = Text.LineStyle(pattern: .solid, color: Palette.lineStrong)
+        } else if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
+          piece.foregroundColor = Palette.ink
+          if isHeader {
+            piece.font = Font(Typography.system(13, .semibold, like: .footnote))
+          }
+        }
         parts.append(Text(piece))
       }
     }
@@ -326,7 +463,7 @@ struct DocumentTableView: View {
     return parts.dropFirst().reduce(head) { Text("\($0)\($1)") }
   }
 
-  /// 提取单元格内所有行内公式的 LaTeX 源码。
+  /// Extracts every inline LaTeX formula inside a cell for `BlockRenderer` keep-alive.
   private static func cellFormulas(_ cell: AttributedString) -> [String] {
     cell.runs.compactMap { run in
       run.inlinePresentationIntent?.contains(.code) == true
@@ -334,17 +471,14 @@ struct DocumentTableView: View {
     }
   }
 
-  private static let numericRegex = try? NSRegularExpression(
-    pattern: #"^[~≈±+\-$€£¥]?\d[\d,_.\s]*(?:[%kKmMbBgGtT]|ms|s|px|pt|dp|KB|MB|GB|TB|GiB|MiB)?(?:\s*/\s*\w+)?$"#
-  )
-
-  private static func isNumericCell(_ raw: String) -> Bool {
-    guard let numericRegex else { return false }
-    let range = NSRange(raw.startIndex..., in: raw)
-    return numericRegex.firstMatch(in: raw, range: range) != nil
+  private static func tabularDigits(_ font: UIFont) -> UIFont {
+    let feature: [UIFontDescriptor.FeatureKey: Int] = [
+      .type: kNumberSpacingType, .selector: kMonospacedNumbersSelector,
+    ]
+    return UIFont(descriptor: font.fontDescriptor.addingAttributes([.featureSettings: [feature]]), size: 0)
   }
 
-  private static func markdown(_ table: DocumentTable) -> String {
+  private static func markdown(_ table: DocumentTable, alignments: [MarkdownTableColumnAlignment]) -> String {
     func escape(_ cell: AttributedString) -> String {
       // 复制表格时将行内公式还原为 `$...$`，避免私用区哨兵字符写入剪贴板。
       var raw = ""
@@ -358,9 +492,13 @@ struct DocumentTableView: View {
       }
       return raw.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ")
     }
-    let header = "| " + table.header.map(escape).joined(separator: " | ") + " |"
-    let sep = "| " + table.header.map { _ in "---" }.joined(separator: " | ") + " |"
-    let body = table.rows.map { row in "| " + row.map(escape).joined(separator: " | ") + " |" }
+    let columnCount = alignments.count
+    let pad = { (row: [AttributedString]) -> [AttributedString] in
+      (0..<columnCount).map { $0 < row.count ? row[$0] : AttributedString() }
+    }
+    let header = "| " + pad(table.header).map(escape).joined(separator: " | ") + " |"
+    let sep = "| " + alignments.map(\.markdownSeparator).joined(separator: " | ") + " |"
+    let body = table.rows.map { row in "| " + pad(row).map(escape).joined(separator: " | ") + " |" }
     return ([header, sep] + body).joined(separator: "\n")
   }
 
@@ -381,45 +519,187 @@ struct DocumentTableView: View {
     }
     return out
   }
+}
 
-  private struct TableCell: ViewModifier {
-    var isFirst = false
-    var alignment: Alignment = .leading
+/// Dedicated 2D SwiftUI `Layout` for Markdown tables: measures natural column widths across all
+/// rows, allocates mobile-bounded column widths via `MarkdownTableLayout`, top-aligns every cell,
+/// preserves Markdown column alignment, and places full-width horizontal rules between rows.
+private struct TableGridLayout: Layout {
+  struct Cache {
+    var availableWidth: CGFloat?
+    var columnWidths: [CGFloat] = []
+    var rowHeights: [CGFloat] = []
+    var cellSizes: [[CGSize]] = []
+    var totalWidth: CGFloat = 0
+    var totalHeight: CGFloat = 0
+    var isValid = false
+  }
 
-    func body(content: Content) -> some View {
-      CellWidth(max: 280) {
-        content.frame(maxWidth: .infinity, alignment: alignment)
+  let columnCount: Int
+  let rowCount: Int
+  let alignments: [MarkdownTableColumnAlignment]
+  let availableWidth: CGFloat?
+  let minRowHeight: CGFloat
+  var columnSpacing: CGFloat = 16
+  var leadingInset: CGFloat = 4
+  var trailingOverflowInset: CGFloat = 20
+  var headerTopPadding: CGFloat = 6
+  var headerBottomPadding: CGFloat = 8
+  var bodyVerticalPadding: CGFloat = 9
+  var headerRuleHeight: CGFloat = 1
+  var rowRuleHeight: CGFloat = 0.5
+
+  func makeCache(subviews: Subviews) -> Cache {
+    Cache()
+  }
+
+  func updateCache(_ cache: inout Cache, subviews: Subviews) {
+    cache.isValid = false
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+    measure(subviews: subviews, cache: &cache)
+    return CGSize(width: cache.totalWidth, height: cache.totalHeight)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+    measure(subviews: subviews, cache: &cache)
+    guard columnCount > 0, rowCount > 0 else { return }
+
+    let totalCells = rowCount * columnCount
+    var y = bounds.minY
+
+    for row in 0..<rowCount {
+      let topPad = row == 0 ? headerTopPadding : bodyVerticalPadding
+      let bottomPad = row == 0 ? headerBottomPadding : bodyVerticalPadding
+      let contentY = y + topPad
+      var x = bounds.minX + leadingInset
+
+      for col in 0..<columnCount {
+        let index = row * columnCount + col
+        guard index < subviews.count, col < cache.columnWidths.count else { continue }
+        let colWidth = cache.columnWidths[col]
+        let cellSize = cache.cellSizes[row][col]
+        let placedWidth = min(colWidth, cellSize.width)
+        let alignment = col < alignments.count ? alignments[col] : .leading
+        let cellX: CGFloat =
+          switch alignment {
+          case .leading: x
+          case .center: x + (colWidth - placedWidth) / 2
+          case .trailing: x + (colWidth - placedWidth)
+          }
+        subviews[index].place(
+          at: CGPoint(x: cellX, y: contentY),
+          anchor: .topLeading,
+          proposal: ProposedViewSize(width: colWidth, height: cellSize.height)
+        )
+        x += colWidth + columnSpacing
       }
-      .padding(.leading, isFirst ? 0 : 14)
-      .padding(.trailing, 10)
-      .padding(.vertical, 8)
+
+      y += topPad + cache.rowHeights[row] + bottomPad
+
+      let dividerIndex = totalCells + row
+      if dividerIndex < subviews.count {
+        let ruleHeight = row == 0 ? headerRuleHeight : rowRuleHeight
+        subviews[dividerIndex].place(
+          at: CGPoint(x: bounds.minX, y: y),
+          anchor: .topLeading,
+          proposal: ProposedViewSize(width: bounds.width, height: ruleHeight)
+        )
+        y += ruleHeight
+      }
     }
   }
 
-  /// A cell at most `max` wide, as tall as its text wrapped at that width. The sideways scroll
-  /// measures cells without a width, where a capped frame reports one line's height and the
-  /// wrapped text then spills over the rows around it.
-  private struct CellWidth: Layout {
-    let max: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-      guard let cell = subviews.first else { return .zero }
-      let cap = GeometrySafety.nonNegativeFinite(max)
-      let rawWidth =
-        GeometrySafety.proposalWidth(proposal.width)
-        ?? GeometrySafety.nonNegativeFinite(cell.sizeThatFits(.unspecified).width)
-      let width = GeometrySafety.clamped(rawWidth, min: 0, max: cap)
-      let height = GeometrySafety.nonNegativeFinite(
-        cell.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
-      )
-      return CGSize(width: width, height: height)
+  private func measure(subviews: Subviews, cache: inout Cache) {
+    if cache.isValid, cache.availableWidth == availableWidth {
+      return
+    }
+    guard columnCount > 0, rowCount > 0 else {
+      cache = Cache(availableWidth: availableWidth, isValid: true)
+      return
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-      subviews.first?.place(
-        at: bounds.origin,
-        proposal: ProposedViewSize(width: GeometrySafety.nonNegativeFinite(bounds.width), height: nil)
-      )
+    var naturalWidths = Array(repeating: 0.0, count: columnCount)
+    for row in 0..<rowCount {
+      for col in 0..<columnCount {
+        let index = row * columnCount + col
+        guard index < subviews.count else { continue }
+        let measured = GeometrySafety.nonNegativeFinite(subviews[index].sizeThatFits(.unspecified).width)
+        naturalWidths[col] = max(naturalWidths[col], Double(measured))
+      }
+    }
+
+    let baseInsets = Double(leadingInset * 2)
+    let effectiveAvailable: Double? = availableWidth.flatMap { width in
+      width.isFinite && width > 0 ? max(0, Double(width) - baseInsets) : nil
+    }
+    let resolvedWidths = MarkdownTableLayout.columnWidths(
+      naturalWidths: naturalWidths,
+      availableWidth: effectiveAvailable,
+      columnSpacing: Double(columnSpacing)
+    ).map { CGFloat($0) }
+
+    var rowHeights = Array(repeating: CGFloat(0), count: rowCount)
+    var cellSizes = Array(repeating: Array(repeating: CGSize.zero, count: columnCount), count: rowCount)
+    for row in 0..<rowCount {
+      var tallest: CGFloat = 0
+      for col in 0..<columnCount {
+        let index = row * columnCount + col
+        guard index < subviews.count else { continue }
+        let colWidth = resolvedWidths[col]
+        let size = subviews[index].sizeThatFits(ProposedViewSize(width: colWidth, height: nil))
+        let safeSize = CGSize(
+          width: min(colWidth, GeometrySafety.nonNegativeFinite(size.width)),
+          height: GeometrySafety.nonNegativeFinite(size.height)
+        )
+        cellSizes[row][col] = safeSize
+        tallest = max(tallest, safeSize.height)
+      }
+      rowHeights[row] = tallest > 0 ? tallest : minRowHeight
+    }
+
+    let contentWidth = resolvedWidths.reduce(0, +) + CGFloat(max(0, columnCount - 1)) * columnSpacing
+    let fitsContainer =
+      availableWidth.map { $0.isFinite && $0 > 0 && leadingInset + contentWidth + leadingInset <= $0 }
+      ?? true
+    let trailingInset = fitsContainer ? leadingInset : trailingOverflowInset
+    let totalWidth = leadingInset + contentWidth + trailingInset
+
+    var totalHeight: CGFloat = 0
+    for row in 0..<rowCount {
+      let topPad = row == 0 ? headerTopPadding : bodyVerticalPadding
+      let bottomPad = row == 0 ? headerBottomPadding : bodyVerticalPadding
+      let ruleHeight = row == 0 ? headerRuleHeight : rowRuleHeight
+      totalHeight += topPad + rowHeights[row] + bottomPad + ruleHeight
+    }
+
+    cache = Cache(
+      availableWidth: availableWidth,
+      columnWidths: resolvedWidths,
+      rowHeights: rowHeights,
+      cellSizes: cellSizes,
+      totalWidth: GeometrySafety.nonNegativeFinite(totalWidth),
+      totalHeight: GeometrySafety.nonNegativeFinite(totalHeight),
+      isValid: true
+    )
+  }
+}
+
+private extension MarkdownTableColumnAlignment {
+  var nsTextAlignment: NSTextAlignment {
+    switch self {
+    case .leading: .left
+    case .center: .center
+    case .trailing: .right
+    }
+  }
+
+  var swiftUITextAlignment: TextAlignment {
+    switch self {
+    case .leading: .leading
+    case .center: .center
+    case .trailing: .trailing
     }
   }
 }

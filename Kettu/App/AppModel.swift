@@ -1,4 +1,5 @@
 import KettuKit
+import KettuP2P
 import Network
 import Observation
 import SwiftUI
@@ -156,9 +157,11 @@ final class AppModel {
   var chosenDeviceName = UserDefaults.standard.string(forKey: "deviceName") {
     didSet { defaults.set(chosenDeviceName, forKey: "deviceName") }
   }
-  /// 本机已保存的自建中继发现配置摘要（不含完整访问密钥，密钥仅保存在 Keychain）。
-  private(set) var ownRelayDiscovery: OwnRelayDiscoverySummary?
-  /// 自建中继发现配置变更版本号，用于触发首页与发现页刷新。
+  /// Non-sensitive summaries of saved self-hosted relay discovery entries (keys stay isolated in Keychain).
+  private(set) var ownRelayDiscoveries: [OwnRelayDiscoverySummary] = []
+  /// Primary saved self-hosted discovery summary for compatibility.
+  var ownRelayDiscovery: OwnRelayDiscoverySummary? { ownRelayDiscoveries.first }
+  /// Revision counter incremented whenever saved self-hosted discovery entries change.
   private(set) var ownRelayDiscoveryRevision = 0
   /// Local, chosen in the onboarding: this device goes through none of Kettu's servers, so it
   /// signs in to no account and gives its hosts no push target. Signing in ends it.
@@ -173,6 +176,7 @@ final class AppModel {
   @ObservationIgnored let knownHosts = KnownHostStore()
   @ObservationIgnored let ownRelayDiscoveryStore = OwnRelayDiscoveryStore()
   @ObservationIgnored private let deviceKeys = DeviceKeyStore.shared
+  @ObservationIgnored private var peerSystem: LibDataChannelPeerSystem?
   @ObservationIgnored let deviceCache = DeviceCache()
   @ObservationIgnored let draftStore = DraftStore()
   @ObservationIgnored private let network = NWPathMonitor()
@@ -230,9 +234,13 @@ final class AppModel {
 
   init() {
     pairingRequests.app = self
+    let regions = account.regions
+    peerSystem = LibDataChannelPeerSystem {
+      await regions.stunServers()
+    }
     LegacyDefaults.remove(from: defaults)
     ShownLanguage.show(language.localization)
-    ownRelayDiscovery = try? ownRelayDiscoveryStore.summary()
+    ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     if defaults.bool(forKey: "welcomeFinished") { phase = .main }
     startKnownHosts()
     followAccount()
@@ -310,15 +318,15 @@ final class AppModel {
     account.preferredRelay = preference
   }
 
-  /// Registers paired host own-relay endpoints with the region service for latency probing.
+  /// Registers all paired host own-relay endpoints with the region service for latency probing.
   func syncOwnRelays() {
-    let endpoints = allHosts.compactMap(\.ownRelayEndpoint)
+    let endpoints = allHosts.flatMap(\.ownRelayEndpoints)
     Task { await account.regions.registerOwnRelays(endpoints) }
   }
 
   /// Refreshes latency measurements across all official regions and known owner-hosted relays.
   func refreshRelaySpeeds() async {
-    let endpoints = allHosts.compactMap(\.ownRelayEndpoint)
+    let endpoints = allHosts.flatMap(\.ownRelayEndpoints)
     await account.regions.registerOwnRelays(endpoints)
     await account.regions.measureAll()
   }
@@ -431,7 +439,7 @@ final class AppModel {
     allHosts = known.map { host in
       let channel = RemoteChannel(
         host: host, client: client, deviceKey: { try deviceKeys.key() }, store: knownHosts,
-        relay: account.relayAccess, account: account.signedInId.read, cellularOnly: cellularOnly)
+        relay: account.relayAccess, account: account.signedInId.read, cellularOnly: cellularOnly, peers: peerSystem)
       let model = HostModel(
         info: host.info, channel: channel, deviceName: host.deviceName, deviceCache: deviceCache,
         drafts: draftStore)
@@ -481,7 +489,7 @@ final class AppModel {
     return RemoteChannel(
       pairing: code, device: PairingDevice(name: deviceName, model: UIDevice.current.model), client: client,
       deviceKey: { try deviceKeys.key() }, store: knownHosts, relay: account.relayAccess,
-      account: account.signedInId.read, cellularOnly: cellularOnly)
+      account: account.signedInId.read, cellularOnly: cellularOnly, peers: peerSystem)
   }
 
   /// 为未登录 daemon 代签发并挂载账号凭证的执行结果。
@@ -625,26 +633,63 @@ final class AppModel {
     )
   }
 
-  /// 保存本机用于自建中继免账号发现的连接链接（密钥安全写入 Keychain，仅对外暴露非敏感摘要）。
+  /// Saves or updates the primary self-hosted relay discovery link (keys stay isolated in Keychain).
   func saveOwnRelayDiscovery(_ link: OwnRelay.Link) throws {
-    ownRelayDiscovery = try ownRelayDiscoveryStore.save(link)
+    _ = try ownRelayDiscoveryStore.save(link)
+    ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     ownRelayDiscoveryRevision += 1
   }
 
-  /// 清除本机保存在 Keychain 中的自建中继发现凭据。
+  /// Adds a new self-hosted relay discovery entry to Keychain (up to 8 entries, isolated per-relay keys).
+  @discardableResult
+  func addOwnRelayDiscovery(_ link: OwnRelay.Link, alias: String? = nil) throws -> OwnRelayDiscoverySummary {
+    let added = try ownRelayDiscoveryStore.add(link, alias: alias)
+    ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
+    ownRelayDiscoveryRevision += 1
+    return added
+  }
+
+  /// Updates an existing self-hosted relay discovery entry by `id`.
+  @discardableResult
+  func updateOwnRelayDiscovery(
+    id: String,
+    link: OwnRelay.Link? = nil,
+    alias: String?? = nil
+  ) throws -> OwnRelayDiscoverySummary {
+    let updated = try ownRelayDiscoveryStore.update(id: id, link: link, alias: alias)
+    ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
+    ownRelayDiscoveryRevision += 1
+    return updated
+  }
+
+  /// Removes a single saved self-hosted relay discovery entry and deletes its isolated Keychain key.
+  func removeOwnRelayDiscovery(id: String) {
+    try? ownRelayDiscoveryStore.remove(id: id)
+    ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
+    ownRelayDiscoveryRevision += 1
+  }
+
+  /// Clears all saved self-hosted relay discovery entries from Keychain.
   func clearOwnRelayDiscovery() {
-    try? ownRelayDiscoveryStore.clear()
-    ownRelayDiscovery = nil
+    try? ownRelayDiscoveryStore.clearAll()
+    ownRelayDiscoveries = []
     ownRelayDiscoveryRevision += 1
   }
 
-  /// 使用本机 Keychain 中保存的自建中继链接查询在线可发现电脑（免登录、不受官方中继开关限制）。
-  /// 严禁将自建中继发现结果传入官方 `healOfflineHosts`，以免污染官方中继 `urls`。
-  func ownRelayHosts(includePaired: Bool = false) async -> OwnRelayHosts {
-    guard let link = try? ownRelayDiscoveryStore.read() else { return .unreachable }
+  /// Queries all saved self-hosted discovery relays independently (sending each relay ONLY its own
+  /// access key) and deduplicates discovered hosts by `relayId`.
+  func multiOwnRelayHosts(includePaired: Bool = false) async -> MultiOwnRelayHosts {
+    let saved = (try? ownRelayDiscoveryStore.links()) ?? []
+    guard !saved.isEmpty else { return MultiOwnRelayHosts() }
     let paired: Set<Data> =
       includePaired ? [] : Set(knownHosts.hosts.filter { !$0.wasRemoved }.map(\.publicKey))
-    return await Discovery.ownRelayHosts(link: link, paired: paired)
+    return await Discovery.ownRelayHosts(links: saved.map(\.link), paired: paired)
+  }
+
+  /// Queries saved self-hosted discovery relays and returns the aggregated `OwnRelayHosts` summary.
+  func ownRelayHosts(includePaired: Bool = false) async -> OwnRelayHosts {
+    let multi = await multiOwnRelayHosts(includePaired: includePaired)
+    return multi.summary
   }
 
   /// Pairs with one of the account's computers through the relay, comparing a code; the computer
@@ -665,7 +710,7 @@ final class AppModel {
     let deviceKeys = deviceKeys
     let channel = RemoteChannel(
       host: host, client: client, deviceKey: { try deviceKeys.key() }, store: knownHosts, relay: account.relayAccess,
-      account: account.signedInId.read, cellularOnly: cellularOnly)
+      account: account.signedInId.read, cellularOnly: cellularOnly, peers: peerSystem)
     return added(host, on: channel)
   }
 
@@ -1226,7 +1271,7 @@ final class AppModel {
     agentInbox.removeHost(host.id)
     allHosts.removeAll { $0.id == host.id }
     let removedId = host.id
-    let remainingOwnRelays = allHosts.compactMap(\.ownRelayEndpoint)
+    let remainingOwnRelays = allHosts.flatMap(\.ownRelayEndpoints)
     Task {
       await account.regions.removeHost(removedId)
       await account.regions.registerOwnRelays(remainingOwnRelays)

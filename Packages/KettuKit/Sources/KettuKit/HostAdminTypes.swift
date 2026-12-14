@@ -139,8 +139,20 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var direct: Direct
     /// Devices may use the host's terminals, which run any command.
     public var terminal: Bool
-    /// Use the official Kettu relay while the host is signed in to a Kettu account.
+    /// Whether the official Kettu relay is selected (kept synchronized with `officialRelay || communityRelay`).
     public var relay: Bool
+    /// Host-level routing mode across configured relays (`priority` or `auto`); absent from older hosts.
+    public var relayMode: RelayRoutingMode?
+    /// Whether the paid Official Relay (Pro) pool is enabled in the host chain; absent from older hosts.
+    public var officialRelay: Bool?
+    /// Whether the free Community Sponsored Pool is enabled in the host chain; absent from older hosts.
+    public var communityRelay: Bool?
+    /// Saved self-hosted relays (up to 8 saved, up to 5 enabled); absent from older hosts.
+    public var ownRelays: [OwnRelayConfig]?
+    /// Ordered routing slots (`"official"`, `"community"`, `"own:<id>"`); absent from older hosts.
+    public var relayOrder: [String]?
+    /// Optional explicit self-hosted relay ID bound for Bot webhooks (`nil` = auto).
+    public var webhookRelayId: String?
     /// Whether the owner's own relay is enabled independently of `relay`. Absent from older hosts
     /// that encoded both choices exclusively in `relayChoice`.
     public var ownRelayEnabled: Bool?
@@ -162,20 +174,77 @@ public struct HostSettings: Codable, Hashable, Sendable {
     /// Explicit official relay region ids for the host; nil means automatic selection.
     public var relayRegions: [String]?
 
-    /// Whether the official Kettu relay is selected, compatible with both dual-relay and legacy hosts.
+    /// Whether any cloud relay pool (official or community) is enabled, compatible with multi-, dual-, and legacy hosts.
     public var kettuRelayEnabled: Bool {
+      if officialRelay != nil || communityRelay != nil {
+        return (officialRelay ?? false) || (communityRelay ?? false)
+      }
       if ownRelayEnabled != nil { return relay }
       return relayChoice.map { $0 == .kettu } ?? relay
     }
 
-    /// Whether the owner's own relay is active, compatible with both dual-relay and legacy hosts.
+    /// Whether the paid Official Relay (Pro) tier is enabled on this host.
+    public var isOfficialRelayEnabled: Bool {
+      officialRelay ?? false
+    }
+
+    /// Whether the Community Sponsored Pool tier is enabled on this host.
+    public var isCommunityRelayEnabled: Bool {
+      communityRelay ?? kettuRelayEnabled
+    }
+
+    /// Effective host routing mode (`priority` by default on multi-relay hosts).
+    public var effectiveRelayMode: RelayRoutingMode {
+      relayMode ?? .priority
+    }
+
+    /// Effective saved self-hosted relay entries, synthesizing a legacy single entry if `ownRelays` is absent.
+    public var effectiveOwnRelays: [OwnRelayConfig] {
+      if let ownRelays { return ownRelays }
+      if let ownRelay {
+        return [
+          OwnRelayConfig(
+            id: "own",
+            name: nil,
+            url: ownRelay.url,
+            pin: ownRelay.pin,
+            enabled: isOwnRelayEnabled)
+        ]
+      }
+      return []
+    }
+
+    /// Effective normalized priority slot order (`"official"`, `"community"`, `"own:<id>"`).
+    public var effectiveRelayOrder: [String] {
+      RelayUIModel.normalizeRelayOrder(relayOrder ?? [], ownRelays: effectiveOwnRelays)
+    }
+
+    /// Whether at least one owner's own relay is active, compatible with multi-, dual-, and legacy hosts.
     public var isOwnRelayEnabled: Bool {
+      if let ownRelays { return ownRelays.contains(where: \.enabled) }
       if let ownRelayEnabled { return ownRelayEnabled && ownRelay != nil }
       return relayChoice == .own && ownRelay != nil
     }
 
     /// Legacy summary choice for compatibility.
     public var choice: RelayChoice { relayChoice ?? (relay ? .kettu : isOwnRelayEnabled ? .own : .off) }
+  }
+
+  /// One saved self-hosted relay entry in `settings.remote.ownRelays` (access keys never cross this API).
+  public struct OwnRelayConfig: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var name: String?
+    public var url: String
+    public var pin: String?
+    public var enabled: Bool
+
+    public init(id: String, name: String? = nil, url: String, pin: String? = nil, enabled: Bool = true) {
+      self.id = id
+      self.name = name
+      self.url = url
+      self.pin = pin
+      self.enabled = enabled
+    }
   }
 
   /// The relay a host uses: Kettu's, the owner's own, or none.
@@ -506,6 +575,20 @@ public struct HostSettingsPatch: Hashable, Sendable {
   public func hostName(_ name: String?) -> Self { remote(["name": name.map(JSONValue.string) ?? .null]) }
   public func terminal(_ on: Bool) -> Self { remote(["terminal": .bool(on)]) }
   public func relay(_ on: Bool) -> Self { remote(["relay": .bool(on)]) }
+  /// Sets the host routing mode (`priority` or `auto`).
+  public func relayMode(_ mode: RelayRoutingMode) -> Self { remote(["relayMode": .string(mode.rawValue)]) }
+  /// Enables or disables the paid Official Relay (Pro) cloud tier on multi-relay hosts.
+  public func officialRelay(_ on: Bool) -> Self { remote(["officialRelay": .bool(on)]) }
+  /// Enables or disables the Community Sponsored Pool cloud tier on multi-relay hosts.
+  public func communityRelay(_ on: Bool) -> Self { remote(["communityRelay": .bool(on)]) }
+  /// Sets the host's ordered relay priority slots (`"official"`, `"community"`, `"own:<id>"`).
+  public func relayOrder(_ order: [String]) -> Self {
+    remote(["relayOrder": .array(order.map(JSONValue.string))])
+  }
+  /// Binds a specific self-hosted relay ID for Bot webhooks, or nil for automatic selection.
+  public func webhookRelayId(_ id: String?) -> Self {
+    remote(["webhookRelayId": id.map(JSONValue.string) ?? .null])
+  }
   /// Enables or disables the host's configured own relay without affecting the official relay.
   public func ownRelayEnabled(_ on: Bool) -> Self { remote(["ownRelayEnabled": .bool(on)]) }
   /// The relay by name, for legacy hosts that accept only a single exclusive choice.
@@ -596,18 +679,27 @@ public struct RelayRegionStatus: Hashable, Sendable, Identifiable {
   public var names: [String: String]
   /// Host-measured round-trip latency in milliseconds, if measured.
   public var rtt: Int?
+  /// Optional cloud relay tier group (`"official"` or `"community"`).
+  public var group: RelayGroup?
   public var connection: RelayLink
 
   public init(
     id: String, url: String, name: String? = nil, names: [String: String] = [:], rtt: Int? = nil,
-    connection: RelayLink
+    group: RelayGroup? = nil, connection: RelayLink
   ) {
     self.id = id
     self.url = url
     self.name = name
     self.names = names
     self.rtt = rtt
+    self.group = group
     self.connection = connection
+  }
+
+  /// Effective relay pool tier (`main` for `"main"`, `.official` when declared, else `.community`).
+  public var effectiveGroup: RelayPoolTier {
+    if id == "main" { return .main }
+    return group == .official ? .official : .community
   }
 
   /// Localized display name using host-provided localized names when available, falling back to
@@ -615,6 +707,31 @@ public struct RelayRegionStatus: Hashable, Sendable, Identifiable {
   public func localizedName(for language: String? = nil) -> String? {
     guard let fallback = name, !fallback.isEmpty else { return nil }
     return RelayRegions.localizedName(fallback: fallback, names: names, language: language)
+  }
+
+  static func parseList(_ value: JSONValue?) -> [RelayRegionStatus]? {
+    guard case .array(let relays)? = value else { return nil }
+    return relays.compactMap { item in
+      guard let id = item["id"]?.stringValue else { return nil }
+      let connObj = item["connection"]
+      let state = connObj?["state"]?.stringValue ?? (item["connected"]?.boolValue == true ? "connected" : "idle")
+      var localizedNames: [String: String] = [:]
+      if case .object(let rawNames)? = item["names"] {
+        for (locale, val) in rawNames {
+          if let label = val.stringValue, !label.isEmpty { localizedNames[locale] = label }
+        }
+      }
+      let rtt = item["rtt"]?.numberValue.map { Int($0.rounded()) }
+      let group = item["group"]?.stringValue.flatMap(RelayGroup.init(rawValue:))
+      return RelayRegionStatus(
+        id: id,
+        url: item["url"]?.stringValue ?? "",
+        name: item["name"]?.stringValue,
+        names: localizedNames,
+        rtt: rtt,
+        group: group,
+        connection: RelayLink(state: state, error: connObj?["error"]?.stringValue))
+    }
   }
 }
 
@@ -640,9 +757,15 @@ public enum RelayReport: Hashable, Sendable {
   }
 }
 
-/// The owner's own relay as the host's Settings show it.
+/// One self-hosted relay entry as the host's Settings show it.
 public struct OwnRelayReport: Hashable, Sendable {
+  /// Stable self-hosted relay ID on multi-relay hosts (`nil` on legacy single-own hosts).
+  public var id: String?
+  /// Optional user-assigned friendly display name (`nil` when unnamed).
+  public var name: String?
   public var url: String
+  /// Whether this saved self-hosted relay is enabled in the host chain (defaults to true).
+  public var enabled: Bool
   /// Its certificate is trusted by its pin alone.
   public var pinned: Bool
   /// The relay program's version, nil until it says.
@@ -655,10 +778,15 @@ public struct OwnRelayReport: Hashable, Sendable {
   public var keyEnd: String?
   /// The host's own-relay control connection status when reported independently of Kettu's relays.
   public var connection: RelayLink?
+  /// Optional advertised features reported by the relay's `GET /v1` (e.g., `["webhooks", "web"]`).
+  public var features: [String]?
 
   init?(json: JSONValue?) {
     guard let json, let url = json["url"]?.stringValue else { return nil }
+    id = json["id"]?.stringValue
+    name = json["name"]?.stringValue
     self.url = url
+    enabled = json["enabled"]?.boolValue ?? true
     pinned = json["pinned"]?.boolValue ?? false
     version = json["version"]?.stringValue
     rtt = json["rtt"]?.numberValue.map { Int($0.rounded()) }
@@ -667,25 +795,41 @@ public struct OwnRelayReport: Hashable, Sendable {
     if let conn = json["connection"], let state = conn["state"]?.stringValue {
       connection = RelayLink(state: state, error: conn["error"]?.stringValue)
     }
+    if case .array(let list)? = json["features"] {
+      features = list.compactMap(\.stringValue)
+    }
   }
 
   public init(
-    url: String, pinned: Bool, version: String?, rtt: Int?, web: Bool, keyEnd: String?,
-    connection: RelayLink? = nil
+    url: String,
+    pinned: Bool,
+    version: String?,
+    rtt: Int?,
+    web: Bool,
+    keyEnd: String?,
+    connection: RelayLink? = nil,
+    id: String? = nil,
+    name: String? = nil,
+    enabled: Bool = true,
+    features: [String]? = nil
   ) {
+    self.id = id
+    self.name = name
     self.url = url
+    self.enabled = enabled
     self.pinned = pinned
     self.version = version
     self.rtt = rtt
     self.web = web
     self.keyEnd = keyEnd
     self.connection = connection
+    self.features = features
   }
 }
 
-/// How checking the owner's own relay ended, before the host switches to it.
+/// How checking the owner's own relay ended, before the host adds or switches to it.
 public enum OwnRelayCheck: Hashable, Sendable {
-  case ok(url: String, pin: String?, version: String?)
+  case ok(url: String, pin: String?, version: String?, id: String? = nil, features: [String]? = nil)
   case failed(OwnRelayProblem)
 }
 
@@ -711,6 +855,14 @@ public enum OwnRelayProblem: String, Hashable, Sendable {
   case noAccessKey = "no_access_key"
   /// It refused the key.
   case keyRefused = "key_refused"
+  /// A self-hosted relay with this URL is already configured on the host.
+  case duplicate
+  /// Maximum saved (8) or enabled (5) self-hosted relays reached.
+  case limitReached = "limit_reached"
+  /// Referenced self-hosted relay ID does not exist.
+  case notFound = "not_found"
+  /// Display name exceeds bounds or contains control characters.
+  case invalidName = "invalid_name"
   /// A reason this side does not know.
   case other
 }
@@ -732,10 +884,54 @@ public struct RemoteAccessStatus: Hashable, Sendable {
   public var direct: DirectStatus
   /// Nil from older daemons.
   public var relay: RelayReport?
-  /// The owner's own relay while it is the one in use; its connection is the one of `relay`.
+  /// The owner's primary own relay while in use; its connection is reported independently when present.
   public var ownRelay: OwnRelayReport?
+  /// Multi-relay: all saved self-hosted relay reports in host order (nil on legacy hosts).
+  public var ownRelays: [OwnRelayReport]?
+  /// Multi-relay: active host routing mode (`priority` or `auto`).
+  public var relayMode: RelayRoutingMode?
+  /// Multi-relay: host slot order (`"official"`, `"community"`, `"own:<id>"`).
+  public var relayOrder: [String]?
+  /// Multi-relay: whether the paid Official Relay (Pro) pool is enabled.
+  public var officialRelayEnabled: Bool?
+  /// Multi-relay: whether the Community Sponsored Pool is enabled.
+  public var communityRelayEnabled: Bool?
+  /// Multi-relay: paid Official Relay (Pro) region connections.
+  public var officialRelays: [RelayRegionStatus]?
+  /// Multi-relay: Community Sponsored Pool and fallback main relay connections.
+  public var communityRelays: [RelayRegionStatus]?
+  /// Multi-relay: every usable cloud region from the signed list with connection state and RTT.
+  public var availableRelays: [RelayRegionStatus]?
   /// The Kettu account the host is signed in to; nil for none, and from hosts before it.
   public var account: String?
+
+  /// Effective summary across both cloud relays and enabled self-hosted relays.
+  public var relaySummary: String? {
+    guard let relay else { return nil }
+    var states: [String] = []
+    if case .on(let relays) = relay {
+      states.append(contentsOf: relays.map(\.connection.state))
+    }
+    let activeOwn: [OwnRelayReport]
+    if let ownRelays, !ownRelays.isEmpty {
+      activeOwn = ownRelays.filter(\.enabled)
+    } else if let ownRelay {
+      activeOwn = [ownRelay]
+    } else {
+      activeOwn = []
+    }
+    for own in activeOwn {
+      if let state = own.connection?.state { states.append(state) }
+    }
+    if states.isEmpty && !activeOwn.isEmpty {
+      return activeOwn.contains(where: { $0.rtt != nil }) ? "connected" : "connecting"
+    }
+    if states.contains("connected") { return "connected" }
+    if states.contains("conflict") { return "conflict" }
+    if states.contains(where: { $0 == "retrying" || $0 == "refused" }) { return "failed" }
+    if !states.isEmpty { return "connecting" }
+    return relay.summary
+  }
 
   /// Whether a device belongs to another account than the host's: both set, and not the same. It
   /// cannot connect until the host signs in to that account again.
@@ -812,34 +1008,27 @@ extension RemoteAccessStatus: Decodable {
     }
     let relay = try container.decodeIfPresent(JSONValue.self, forKey: .relay)
     ownRelay = OwnRelayReport(json: relay?["own"])
+    if case .array(let rawOwnList)? = relay?["ownRelays"] {
+      ownRelays = rawOwnList.compactMap(OwnRelayReport.init(json:))
+    } else {
+      ownRelays = nil
+    }
+    relayMode = relay?["mode"]?.stringValue.flatMap(RelayRoutingMode.init(rawValue:))
+    if case .array(let rawOrder)? = relay?["order"] {
+      relayOrder = rawOrder.compactMap(\.stringValue)
+    } else {
+      relayOrder = nil
+    }
+    officialRelayEnabled = relay?["officialEnabled"]?.boolValue
+    communityRelayEnabled = relay?["communityEnabled"]?.boolValue
+    officialRelays = RelayRegionStatus.parseList(relay?["officialRelays"])
+    communityRelays = RelayRegionStatus.parseList(relay?["communityRelays"])
+    availableRelays = RelayRegionStatus.parseList(relay?["available"])
     switch relay?["state"]?.stringValue {
     case "off": self.relay = .off
     case "signed_out": self.relay = .signedOut
     case "on":
-      guard case .array(let relays) = relay?["relays"] else {
-        self.relay = .on([])
-        break
-      }
-      self.relay = .on(
-        relays.compactMap { item in
-          guard let id = item["id"]?.stringValue, let state = item["connection"]?["state"]?.stringValue else {
-            return nil
-          }
-          var localizedNames: [String: String] = [:]
-          if case .object(let rawNames)? = item["names"] {
-            for (locale, value) in rawNames {
-              if let label = value.stringValue, !label.isEmpty { localizedNames[locale] = label }
-            }
-          }
-          let rtt = item["rtt"]?.numberValue.map { Int($0.rounded()) }
-          return RelayRegionStatus(
-            id: id,
-            url: item["url"]?.stringValue ?? "",
-            name: item["name"]?.stringValue,
-            names: localizedNames,
-            rtt: rtt,
-            connection: RelayLink(state: state, error: item["connection"]?["error"]?.stringValue))
-        })
+      self.relay = .on(RelayRegionStatus.parseList(relay?["relays"]) ?? [])
     default: self.relay = nil
     }
   }
@@ -1040,6 +1229,8 @@ public struct HostDetails: Codable, Hashable, Sendable {
   public var ownRelay: Bool?
   /// Supporting independent official and own relay switches; absent from older hosts.
   public var dualRelay: Bool?
+  /// Supporting multi-relay combinations (Official/Community pools + up to 5 own relays); absent from older hosts.
+  public var multiRelay: Bool?
   /// Supporting host-side official relay speed testing (`remote.measureRelays`); absent from older hosts.
   public var relayMeasure: Bool?
   /// Listing a Windows host's drives with `paths.drives`; absent from hosts before it.
@@ -1062,8 +1253,9 @@ public struct HostDetails: Codable, Hashable, Sendable {
   public init(
     name: String, version: String, system: String, sharing: Bool, updates: Bool, remoteUpdateFlow: Bool? = nil,
     remoteSwitch: Bool, remoteReset: Bool, ownRelay: Bool? = nil, dualRelay: Bool? = nil,
-    relayMeasure: Bool? = nil, drives: Bool? = nil, computerUse: Bool? = nil, logsPath: String? = nil,
-    diagnostics: Bool? = nil, remoteDataControl: Bool? = nil, configSync: Bool? = nil, sshVault: Bool? = nil
+    multiRelay: Bool? = nil, relayMeasure: Bool? = nil, drives: Bool? = nil, computerUse: Bool? = nil,
+    logsPath: String? = nil, diagnostics: Bool? = nil, remoteDataControl: Bool? = nil,
+    configSync: Bool? = nil, sshVault: Bool? = nil
   ) {
     self.name = name
     self.version = version
@@ -1075,6 +1267,7 @@ public struct HostDetails: Codable, Hashable, Sendable {
     self.remoteReset = remoteReset
     self.ownRelay = ownRelay
     self.dualRelay = dualRelay
+    self.multiRelay = multiRelay
     self.relayMeasure = relayMeasure
     self.drives = drives
     self.computerUse = computerUse

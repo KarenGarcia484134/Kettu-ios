@@ -80,6 +80,38 @@ public actor RemoteChannel: HostChannel {
     }
   }
 
+  /// Snapshot of connection parameters needed by `ClientDataLane` to dial an independent `role: "data"` lane.
+  public struct DataLaneContext: Sendable {
+    public let host: KnownHost
+    public let client: ClientInfo
+    public let deviceKey: @Sendable () throws -> NoiseKeyPair
+    public let addresses: [DirectAddress]
+    public let connect: Connect
+    public let relay: RelayAccess?
+    public let ownRelay: RelayEndpoint?
+    /// All enabled self-hosted relays for this host in priority order (`sendsToken: false`).
+    public let ownRelays: [RelayEndpoint]
+    /// Relays permitted for Remote Desktop Data Lanes (self-hosted and paid Official Relay Pro
+    /// ONLY; strictly excludes Community Sponsored Pool and primary fallback main relay).
+    public let allowedRdRelays: [RelayEndpoint]
+    /// Effective relay dialing mode for permitted Remote Desktop relays.
+    public let rdRelayMode: RelayRoutingMode
+    public let currentReach: HostReach?
+    public let isOnOfficialRelay: Bool
+    /// Whether the Control Lane is currently on a relay tier blocked for Remote Desktop
+    /// (Community Sponsored Pool or primary fallback main relay). False on direct, self-hosted,
+    /// and paid Official Relay (Pro).
+    public let isOnBlockedRdRelay: Bool
+    public let hostFeatures: Set<String>
+    public let hasLocalPeers: Bool
+    public let isConnected: Bool
+
+    public var supportsDataLane: Bool { hostFeatures.contains(dataLaneFeature) }
+    public var supportsP2p: Bool {
+      hasLocalPeers && (hostFeatures.contains(P2PConstants.dataFeature) || hostFeatures.contains(P2PConstants.feature))
+    }
+  }
+
   /// One round's way to the host through the relay.
   private typealias RelayRoute = @Sendable () async throws -> (any Transport, HostReach)
 
@@ -131,6 +163,9 @@ public actor RemoteChannel: HostChannel {
     /// How long a drop after coming back to the foreground, or one in the background, stays out of
     /// sight while the session resumes, counted from the later of the two.
     public var returning: Duration = .seconds(2)
+    /// Anti-flap cooldown before failing back to a recovered higher-priority relay tier in
+    /// priority routing mode (default 60 seconds).
+    public var failbackCooldown: Duration = .seconds(60)
 
     public init() {}
   }
@@ -291,6 +326,7 @@ public actor RemoteChannel: HostChannel {
   private let store: KnownHostStore?
   private let connect: Connect
   private let relay: RelayAccess?
+  private let peers: (any PeerSystem)?
   private let timing: Timing
 
   private let stream: AsyncStream<ChannelMessage>
@@ -396,6 +432,10 @@ public actor RemoteChannel: HostChannel {
   private var comparing = false
   private var compareTimer: Task<Void, Never>?
   private var compareAt: ContinuousClock.Instant?
+  /// Timestamp of the latest connect or route move, for 60s anti-flap priority failback.
+  private var lastMoveAt: ContinuousClock.Instant = .now
+  /// Scheduled timer to probe higher-priority relay tiers once `timing.failbackCooldown` elapses.
+  private var failbackTimer: Task<Void, Never>?
   /// When the last ping on the connection went, until its answer, which times the path.
   private var pingSentAt: ContinuousClock.Instant?
   /// The relay connection a move left, until the host makes it the standby or it ends.
@@ -408,6 +448,12 @@ public actor RemoteChannel: HostChannel {
   private var regionWatch: Task<Void, Never>?
   /// The `relay.prefer` sent on this connection, sent again only once it changes.
   private var sentPrefer: JSONValue?
+  /// Active outbound P2P signaling offers keyed by attempt id.
+  private var p2pOffers: [String: PeerOffer] = [:]
+  /// Reusable established PeerConnection for single-PC dual-channel sharing.
+  private var activePeer: PeerOffer?
+  /// Exponential backoff after failed P2P punches (15s -> 30s -> 60s -> 120s).
+  private var p2pBackoff = P2pBackoff()
 
   /// - Parameters:
   ///   - deviceKey: the device's key, read for each connection, so it is made on first use.
@@ -418,12 +464,12 @@ public actor RemoteChannel: HostChannel {
   public init(
     host: KnownHost, client: ClientInfo, deviceKey: @escaping @Sendable () throws -> NoiseKeyPair,
     store: KnownHostStore? = nil, relay: RelayAccess? = nil, account: @escaping @Sendable () -> String? = { nil },
-    timing: Timing = Timing(), cellularOnly: Bool = false,
+    timing: Timing = Timing(), cellularOnly: Bool = false, peers: (any PeerSystem)? = nil,
     connect: @escaping Connect = { try await TCPTransport.connect(to: $0) }
   ) {
     self.init(
       host: host, pairing: nil, client: client, deviceKey: deviceKey, store: store, relay: relay, account: account,
-      timing: timing, cellularOnly: cellularOnly, connect: connect)
+      timing: timing, cellularOnly: cellularOnly, peers: peers, connect: connect)
   }
 
   /// A channel that pairs with the host of `code` on its first connection; `pair()` follows it.
@@ -434,19 +480,20 @@ public actor RemoteChannel: HostChannel {
     pairing code: PairingCode, device: PairingDevice, client: ClientInfo,
     deviceKey: @escaping @Sendable () throws -> NoiseKeyPair, store: KnownHostStore? = nil,
     relay: RelayAccess? = nil, account: @escaping @Sendable () -> String? = { nil }, timing: Timing = Timing(),
-    cellularOnly: Bool = false, connect: @escaping Connect = { try await TCPTransport.connect(to: $0) }
+    cellularOnly: Bool = false, peers: (any PeerSystem)? = nil,
+    connect: @escaping Connect = { try await TCPTransport.connect(to: $0) }
   ) {
     self.init(
       host: KnownHost(name: "", publicKey: code.hostKey, addresses: code.addresses, relay: code.relay),
       pairing: Pairing(secret: code.secret, device: device, addresses: code.addresses, relay: code.relay),
       client: client, deviceKey: deviceKey, store: store, relay: relay, account: account, timing: timing,
-      cellularOnly: cellularOnly, connect: connect)
+      cellularOnly: cellularOnly, peers: peers, connect: connect)
   }
 
   private init(
     host: KnownHost, pairing: Pairing?, client: ClientInfo, deviceKey: @escaping @Sendable () throws -> NoiseKeyPair,
     store: KnownHostStore?, relay: RelayAccess?, account: @escaping @Sendable () -> String?, timing: Timing,
-    cellularOnly: Bool, connect: @escaping Connect
+    cellularOnly: Bool, peers: (any PeerSystem)?, connect: @escaping Connect
   ) {
     self.host = host
     self.pairing = pairing
@@ -455,6 +502,7 @@ public actor RemoteChannel: HostChannel {
     self.deviceKey = deviceKey
     self.store = store
     self.relay = relay
+    self.peers = peers
     self.timing = timing
     self.cellularOnly = cellularOnly
     self.compareSchedule = CompareSchedule(slowGap: timing.slowCompareGap)
@@ -533,9 +581,13 @@ public actor RemoteChannel: HostChannel {
   public func setForeground(_ foreground: Bool) {
     guard self.foreground != foreground else { return }
     self.foreground = foreground
-    guard foreground else { return sendPace() }
+    guard foreground else {
+      closeP2pConnections()
+      return sendPace()
+    }
     cameForwardAt = .now
     failures = 0
+    p2pBackoff.reset()
     if let session, session.version >= keepaliveVersion, ContinuousClock.now - sentAt >= timing.hostSilence {
       // The host gave the connection up while the app was away, whatever the socket says; the
       // session it keeps resumes on the next one.
@@ -562,6 +614,7 @@ public actor RemoteChannel: HostChannel {
   public func networkChanged(cellularOnly: Bool? = nil) {
     if let cellularOnly { self.cellularOnly = cellularOnly }
     guard !stopped, !ended else { return }
+    p2pBackoff.reset()
     aside?.verify(quiet: timing.waitingQuiet, answer: timing.waitingAnswer)
     standby?.verify(quiet: timing.waitingQuiet, answer: timing.waitingAnswer)
     guard let session else {
@@ -630,6 +683,9 @@ public actor RemoteChannel: HostChannel {
   public func setRelayRoutePreference(_ preference: RelayRoutePreference) async {
     guard host.relayRoutePreference != preference else { return }
     host.relayRoutePreference = preference
+    // Explicit user route changes take effect immediately rather than waiting for anti-flap failback.
+    lastMoveAt = .now - timing.failbackCooldown
+    clearFailbackTimer()
     keep()
     continuation.yield(.host(host))
     guard !stopped, !ended else { return }
@@ -669,8 +725,15 @@ public actor RemoteChannel: HostChannel {
       trustedUrls = [effectiveMain]
     }
     let knownOfficial = await relay?.regions?.officialOrigins() ?? []
-    let preservedOwn = host.relay?.ownEndpoint(main: effectiveMain, officialOrigins: knownOfficial)
-    let nextRelay = HostRelay(id: discovered.relayId, urls: trustedUrls, pin: nil, own: preservedOwn)
+    let preservedOwns = host.relay?.ownEndpoints(main: effectiveMain, officialOrigins: knownOfficial) ?? []
+    let nextRelay = HostRelay(
+      id: discovered.relayId,
+      urls: trustedUrls,
+      pin: nil,
+      own: preservedOwns.first,
+      owns: preservedOwns.isEmpty ? nil : preservedOwns,
+      groups: host.relay?.groups,
+      policy: host.relay?.policy)
     var updated = false
     if host.relay != nextRelay {
       host.relay = nextRelay
@@ -772,9 +835,11 @@ public actor RemoteChannel: HostChannel {
     regionWatch?.cancel()
     regionWatch = nil
     compareTimer?.cancel()
+    clearFailbackTimer()
     moved?.session.transport.close()
     moved = nil
     closeAsides()
+    closeP2pConnections()
     reconnectingTimer?.cancel()
     quietTimer?.cancel()
     drop()
@@ -879,6 +944,8 @@ public actor RemoteChannel: HostChannel {
         if !resumed { closeAsides() }
         self.session = session
         connection += 1
+        lastMoveAt = .now
+        clearFailbackTimer()
         // The hello just went.
         sentAt = .now
         missed = nil
@@ -905,7 +972,9 @@ public actor RemoteChannel: HostChannel {
         // On the relay the other paths are tried a moment later; off it, the relay joins as standby.
         if session.reach.isRelay {
           compareSoon(timing.compareAfter)
+          Task { await scheduleFailbackCheck() }
         } else {
+          clearFailbackTimer()
           Task { await joinStandby() }
         }
         let ending = await serve()
@@ -1086,6 +1155,7 @@ public actor RemoteChannel: HostChannel {
     let addresses = dialableAddresses
     let relay = await relayRoute()
     let regions = self.relay?.regions != nil
+    let hasP2p = self.peers != nil
     guard !addresses.isEmpty || relay != nil else { return .failed(relay: nil) }
     let pairing = pairing.map { (secret: $0.secret, device: $0.device) }
     let limit = pairing == nil ? timing.attempt : min(timing.attempt, pairingTimeLeft)
@@ -1105,7 +1175,8 @@ public actor RemoteChannel: HostChannel {
       }
       do {
         var channel = NoiseChannel(ciphers: ciphers)
-        let hello = helloMessage(client, pairing: pairing?.device, resume: resume, regions: regions)
+        let hello = helloMessage(
+          client, pairing: pairing?.device, resume: resume, regions: regions, deviceListWatch: true, p2p: hasP2p)
         for frame in try channel.seal(.json(hello)) {
           try transport.send(frame)
         }
@@ -1166,14 +1237,32 @@ public actor RemoteChannel: HostChannel {
     }
   }
 
-  /// Builds the relay dial route for this round, combining allowed official relays and the host's
-  /// own relay endpoint (dialed strictly without any account token).
-  private func relayRoute(excluding: String? = nil) async -> RelayRoute? {
+  /// Builds the relay dial route for this round, combining allowed cloud relay tiers and all
+  /// enabled self-hosted own relays (dialed strictly without any account token), honoring host
+  /// routing policy and per-host route override.
+  private func relayRoute(
+    excluding: String? = nil,
+    maxTier: Int? = nil,
+    exactTier: Int? = nil,
+    skipDisconnectedOwn: Bool = false
+  ) async -> RelayRoute? {
     guard let hostRelay = host.relay, let access = relay else { return nil }
     let knownOfficial = await access.regions?.officialOrigins() ?? []
-    let own = hostRelay.ownEndpoint(main: access.main, officialOrigins: knownOfficial)
-    let hasOfficial = !hostRelay.isOwn(main: access.main, officialOrigins: knownOfficial) && access.allowed()
-    guard hasOfficial || (own != nil && own?.url != excluding) else { return nil }
+    let owns: [OwnRelayEndpoint]
+    if let regions = access.regions {
+      owns = await regions.effectiveOwnEndpoints(for: host.id, hostRelay: hostRelay)
+    } else {
+      owns = hostRelay.ownEndpoints(main: access.main, officialOrigins: knownOfficial)
+    }
+    let usableOwns = owns.filter { $0.url != excluding }
+    let activeGroups = hostRelay.groups
+    let cloudAllowedByGroups = activeGroups == nil || !(activeGroups?.isEmpty ?? true)
+    let hasOfficial =
+      cloudAllowedByGroups
+      && (!hostRelay.isOwn(main: access.main, officialOrigins: knownOfficial)
+        || (activeGroups != nil && !(activeGroups?.isEmpty ?? true)))
+      && access.allowed()
+    guard hasOfficial || !usableOwns.isEmpty else { return nil }
 
     let (hostId, timeout, main, lastRelay) = (host.id, timing.attempt, access.main, host.lastRelay)
     let isPairing = pairing != nil
@@ -1193,7 +1282,7 @@ public actor RemoteChannel: HostChannel {
       let token: String? = hasOfficial ? await access.token(nil) : nil
       let allowOfficialWithToken = hasOfficial && token != nil
 
-      if hasOfficial && token == nil && (own == nil || own?.url == excluding) {
+      if hasOfficial && token == nil && usableOwns.isEmpty {
         throw Missed(relay: .signedOut)
       }
 
@@ -1213,99 +1302,113 @@ public actor RemoteChannel: HostChannel {
         }.map(\.element)
       }
 
-      let resolveEndpoints: @Sendable () async -> [RelayEndpoint] = {
+      let resolvePlan: @Sendable () async -> (endpoints: [RelayEndpoint], mode: RelayRoutingMode) = {
+        var resolved: [RelayEndpoint]
+        var mode: RelayRoutingMode
         if let regions {
-          let combined = await regions.rankedEndpoints(
+          let plan = await regions.rankedPlan(
             for: hostId,
             hostRelay: hostRelay,
             includeOfficial: allowOfficialWithToken,
             excluding: excluding,
             routePreference: routePreference,
             forPairing: isPairing)
-          if !combined.isEmpty { return combined }
+          resolved = plan.endpoints
+          mode = plan.mode
+        } else {
+          let fallback = Self.fallbackRelayPlan(
+            hostRelay: hostRelay,
+            officialNamed: allowOfficialWithToken ? officialNamed : [],
+            ownEndpoints: usableOwns,
+            routePreference: routePreference,
+            main: main,
+            excluding: excluding,
+            pathTimes: pathTimes,
+            sortFallback: sortFallback)
+          resolved = fallback.endpoints
+          mode = fallback.mode
         }
-        var officialEndpoints: [RelayEndpoint] = []
-        if allowOfficialWithToken {
-          officialEndpoints = sortFallback(officialNamed.map { RelayEndpoint(origin: $0) })
+
+        // Propagate local `PathTimes` cooldown state into endpoint metadata for priority tiering.
+        let at = ContinuousClock.now
+        resolved = resolved.map { endpoint in
+          var updated = endpoint
+          if pathTimes.isCoolingDown("relay \(endpoint.origin)", at: at) {
+            updated.coolingDown = true
+          }
+          return updated
         }
-        let ownEndpoint: RelayEndpoint? =
-          own.flatMap { info in
-            info.url == excluding ? nil : RelayEndpoint(origin: info.url, pin: info.pin, sendsToken: false)
+
+        // Optional tier filters for priority-mode background compare & failback probes.
+        if let exactTier {
+          resolved = resolved.filter { $0.tier == exactTier }
+        } else if let maxTier {
+          resolved = resolved.filter { endpoint in
+            guard let tier = endpoint.tier else { return false }
+            return tier <= maxTier
           }
-        switch routePreference {
-        case .own:
-          if let ownEndpoint {
-            let other = officialEndpoints.filter { $0.origin != ownEndpoint.origin }
-            let at = ContinuousClock.now
-            if !pathTimes.isCoolingDown("relay \(ownEndpoint.origin)", at: at) {
-              return [ownEndpoint] + other
-            }
-            let healthyOfficial = other.filter { !pathTimes.isCoolingDown("relay \($0.origin)", at: at) }
-            let restOfficial = other.filter { pathTimes.isCoolingDown("relay \($0.origin)", at: at) }
-            return healthyOfficial + [ownEndpoint] + restOfficial
-          }
-          return officialEndpoints
-        case .official:
-          if !officialEndpoints.isEmpty {
-            if excluding == nil, let ownEndpoint,
-              !officialEndpoints.contains(where: { $0.origin == ownEndpoint.origin })
+        }
+        if skipDisconnectedOwn {
+          var filtered: [RelayEndpoint] = []
+          for endpoint in resolved {
+            if endpoint.coolingDown { continue }
+            if !endpoint.sendsToken, let regions,
+              await regions.isOwnRelayConnected(hostId: hostId, origin: endpoint.origin) == false
             {
-              return officialEndpoints + [ownEndpoint]
+              continue
             }
-            return officialEndpoints
+            filtered.append(endpoint)
           }
-          return ownEndpoint.map { [$0] } ?? []
-        case .auto:
-          var endpoints = officialEndpoints
-          if let ownEndpoint, !endpoints.contains(where: { $0.origin == ownEndpoint.origin }) {
-            endpoints.append(ownEndpoint)
-          }
-          return sortFallback(endpoints)
+          resolved = filtered
         }
+        return (resolved, mode)
       }
 
-      var relays = await resolveEndpoints()
-      guard !relays.isEmpty else {
+      var plan = await resolvePlan()
+      guard !plan.endpoints.isEmpty else {
         throw Missed(relay: hasOfficial && token == nil ? .signedOut : .unreachable)
       }
-      Logger.remote.debug("Relays to try, in order: \(relays.map(\.origin), privacy: .public)")
+      Logger.remote.debug(
+        "Relays to try (\(plan.mode.rawValue, privacy: .public)): \(plan.endpoints.map(\.origin), privacy: .public)")
 
-      // Race all pairing relay candidates (fastest verified regions, advertised URLs, and own)
-      // concurrently alongside direct LAN addresses; keep staggered dialing for normal reconnects.
+      // Race all pairing relay candidates concurrently alongside direct LAN addresses;
+      // use tiered staggered failover in priority mode and standard stagger in auto mode.
       let dialStagger: Duration = isPairing ? .zero : access.stagger
-      let dial: @Sendable ([RelayEndpoint], String?) async throws -> RelayDialResult = { relays, token in
+      let dial: @Sendable ([RelayEndpoint], RelayRoutingMode, String?) async throws -> RelayDialResult = {
+        relays, mode, token in
         let officialOrigins = Set(relays.filter(\.sendsToken).map(\.origin))
         return try await Relay.dial(
           relays: relays, id: hostRelay.id, token: token, timeout: timeout, stagger: dialStagger,
+          mode: isPairing ? .auto : mode,
           open: access.open,
           attempted: { origin, attempt in
             let isOfficial = officialOrigins.contains(origin)
             if attempt == .unreachable {
               dialUnreachable(origin, isOfficial)
             }
-            // Count all official endpoints (including bare-IP pinned regions), never owner-run relays.
+            // Count all cloud endpoints (including bare-IP pinned regions), never owner-run relays.
             guard isOfficial else { return }
             Task { await regions?.dialed(origin, attempt) }
           })
       }
 
-      var result = try await dial(relays, token)
+      var result = try await dial(plan.endpoints, plan.mode, token)
       // Refresh the relay token once on a 4401/4403 auth refusal from an official endpoint.
       if result.isOfficialAuthRefusal,
         let currentToken = token, let fresh = await access.token(currentToken), fresh != currentToken
       {
-        relays = await resolveEndpoints()
-        result = try await dial(relays, fresh)
+        plan = await resolvePlan()
+        result = try await dial(plan.endpoints, plan.mode, fresh)
       }
       switch result {
       case .joined(let socket, let origin):
-        let joinedEndpoint = relays.first { $0.origin == origin }
+        let joinedEndpoint = plan.endpoints.first { $0.origin == origin }
         let isOwn: Bool
         if let joinedEndpoint {
           isOwn = !joinedEndpoint.sendsToken
         } else {
           let isOfficial = await regions?.isOfficialOrigin(origin) ?? false
-          isOwn = !isOfficial && own?.url == origin && Relay.isOwn(origin, main: main)
+          isOwn = !isOfficial && owns.contains(where: { $0.url == origin }) && Relay.isOwn(origin, main: main)
         }
         Logger.remote.info("Joined the host through \(origin, privacy: .public)")
         // Read through a handoff, so the connection can pass to the standby and back.
@@ -1316,10 +1419,218 @@ public actor RemoteChannel: HostChannel {
         return (transport, await Self.officialReach(origin: origin, main: main, regions: regions))
       case .offline: throw Missed(relay: .hostOffline)
       case .forbidden, .unauthorized:
-        throw Missed(relay: relays.contains(where: \.sendsToken) ? .wrongAccount : .unreachable)
+        throw Missed(relay: plan.endpoints.contains(where: \.sendsToken) ? .wrongAccount : .unreachable)
       case .refused, .unreachable: throw Missed(relay: .unreachable)
       }
     }
+  }
+
+  /// Fallback policy + endpoint planner when no `RelayRegionService` is attached (e.g. direct unit tests).
+  private static func fallbackEffectivePolicy(
+    hostRelay: HostRelay,
+    ownEndpoints: [OwnRelayEndpoint],
+    routePreference: RelayRoutePreference,
+    main: String
+  ) -> RelayRegionService.EffectiveRelayPolicy {
+    let hostPolicy = hostRelay.policy
+    let activeGroups = hostRelay.groups
+    let hasCloud = !hostRelay.isOwn(main: main) || !(activeGroups?.isEmpty ?? true)
+    var base: [String] = []
+    func appendUnique(_ slot: String) {
+      if !base.contains(slot) { base.append(slot) }
+    }
+    if let declared = hostPolicy?.order {
+      for slot in declared where Relay.isPolicySlot(slot) { appendUnique(slot) }
+    }
+    if let activeGroups {
+      if activeGroups.contains(.official) { appendUnique("official") }
+      if activeGroups.contains(.community) { appendUnique("community") }
+    } else if hasCloud {
+      appendUnique("official")
+      appendUnique("community")
+    }
+    for ep in ownEndpoints { appendUnique("own:\(ep.url)") }
+
+    switch routePreference {
+    case .auto:
+      return RelayRegionService.EffectiveRelayPolicy(mode: .auto, order: base, hasHostPolicy: false)
+    case .preferOfficial:
+      return RelayRegionService.EffectiveRelayPolicy(
+        mode: .priority, order: ["official"] + base.filter { $0 != "official" }, hasHostPolicy: true)
+    case .preferCommunity:
+      return RelayRegionService.EffectiveRelayPolicy(
+        mode: .priority, order: ["community"] + base.filter { $0 != "community" }, hasHostPolicy: true)
+    case .preferOwn(let origin):
+      let slot = "own:\(Relay.origin(of: origin) ?? origin)"
+      return RelayRegionService.EffectiveRelayPolicy(
+        mode: .priority, order: [slot] + base.filter { $0 != slot }, hasHostPolicy: true)
+    case .own:
+      return RelayRegionService.EffectiveRelayPolicy(
+        mode: .priority,
+        order: base.filter { $0.hasPrefix("own:") } + base.filter { !$0.hasPrefix("own:") },
+        hasHostPolicy: true)
+    case .official:
+      return RelayRegionService.EffectiveRelayPolicy(
+        mode: .priority,
+        order: base.filter { $0 == "official" || $0 == "community" }
+          + base.filter { $0 != "official" && $0 != "community" },
+        hasHostPolicy: true)
+    case .follow:
+      if let hostPolicy {
+        return RelayRegionService.EffectiveRelayPolicy(mode: hostPolicy.mode, order: base, hasHostPolicy: true)
+      }
+      return RelayRegionService.EffectiveRelayPolicy(mode: .auto, order: base, hasHostPolicy: false)
+    }
+  }
+
+  private static func fallbackSlotTier(
+    origin: String,
+    isOwn: Bool,
+    main: String,
+    order: [String]
+  ) -> Int {
+    if isOwn {
+      return order.firstIndex(of: "own:\(origin)") ?? order.count
+    }
+    let normalizedMain = Relay.origin(of: main) ?? main
+    if origin != normalizedMain, order.contains("official"), !order.contains("community") {
+      return order.firstIndex(of: "official") ?? order.count
+    }
+    if let comm = order.firstIndex(of: "community") { return comm }
+    if let off = order.firstIndex(of: "official") { return off }
+    return order.count
+  }
+
+  private static func fallbackRelayPlan(
+    hostRelay: HostRelay,
+    officialNamed: [String],
+    ownEndpoints: [OwnRelayEndpoint],
+    routePreference: RelayRoutePreference,
+    main: String,
+    excluding: String?,
+    pathTimes: PathTimes,
+    sortFallback: ([RelayEndpoint]) -> [RelayEndpoint]
+  ) -> (endpoints: [RelayEndpoint], mode: RelayRoutingMode) {
+    let effective = fallbackEffectivePolicy(
+      hostRelay: hostRelay, ownEndpoints: ownEndpoints, routePreference: routePreference, main: main)
+    let normalizedMain = Relay.origin(of: main) ?? main
+    let cloudEndpoints = sortFallback(
+      officialNamed.map { origin in
+        RelayEndpoint(
+          origin: origin,
+          group: origin == normalizedMain ? .main : .community)
+      })
+    let rawOwn = ownEndpoints.map {
+      RelayEndpoint(origin: $0.url, pin: $0.pin, sendsToken: false, group: nil)
+    }
+    let includedOwn =
+      (routePreference == .official && excluding != nil && !cloudEndpoints.isEmpty)
+      ? []
+      : rawOwn.filter { own in !cloudEndpoints.contains(where: { $0.origin == own.origin }) }
+    let combined = cloudEndpoints + includedOwn
+    if effective.mode == .priority {
+      let at = ContinuousClock.now
+      let annotated = combined.enumerated().map { idx, ep -> (ep: RelayEndpoint, tier: Int, cooling: Bool, idx: Int) in
+        let tier = fallbackSlotTier(origin: ep.origin, isOwn: !ep.sendsToken, main: main, order: effective.order)
+        let cooling = pathTimes.isCoolingDown("relay \(ep.origin)", at: at)
+        var tagged = ep
+        tagged.tier = tier
+        tagged.coolingDown = cooling
+        return (tagged, tier, cooling, idx)
+      }
+      let sorted = annotated.sorted { a, b in
+        if a.cooling != b.cooling { return !a.cooling }
+        if a.tier != b.tier { return a.tier < b.tier }
+        return a.idx < b.idx
+      }
+      return (sorted.map(\.ep), .priority)
+    }
+    return (sortFallback(combined), .auto)
+  }
+
+  /// Resolves the effective routing policy and current relay's 0-based priority tier (nil in auto mode).
+  private func effectivePolicyAndTier(
+    for origin: String?
+  ) async -> (policy: RelayRegionService.EffectiveRelayPolicy, currentTier: Int?) {
+    guard let hostRelay = host.relay else {
+      return (RelayRegionService.EffectiveRelayPolicy(mode: .auto, order: [], hasHostPolicy: false), nil)
+    }
+    let main = relay?.main ?? Relay.main
+    if let regions = relay?.regions {
+      let policy = await regions.resolveEffectivePolicy(
+        for: host.id, hostRelay: hostRelay, routePreference: host.relayRoutePreference)
+      let tier: Int?
+      if let origin, policy.mode == .priority {
+        tier = await regions.relayTier(
+          for: origin, hostId: host.id, hostRelay: hostRelay, routePreference: host.relayRoutePreference)
+      } else {
+        tier = nil
+      }
+      return (policy, tier)
+    }
+    let owns = hostRelay.ownEndpoints(main: main)
+    let policy = Self.fallbackEffectivePolicy(
+      hostRelay: hostRelay, ownEndpoints: owns, routePreference: host.relayRoutePreference, main: main)
+    let tier: Int?
+    if let origin, policy.mode == .priority {
+      let normalized = Relay.origin(of: origin) ?? origin
+      let isOwn = owns.contains(where: { $0.url == normalized }) || Relay.isOwn(normalized, main: main)
+      tier = Self.fallbackSlotTier(origin: normalized, isOwn: isOwn, main: main, order: policy.order)
+    } else {
+      tier = nil
+    }
+    return (policy, tier)
+  }
+
+  private func tierFor(origin: String, policy: RelayRegionService.EffectiveRelayPolicy) async -> Int? {
+    guard policy.mode == .priority, let hostRelay = host.relay else { return nil }
+    let main = relay?.main ?? Relay.main
+    if let regions = relay?.regions {
+      return await regions.relayTier(
+        for: origin, hostId: host.id, hostRelay: hostRelay, routePreference: host.relayRoutePreference)
+    }
+    let normalized = Relay.origin(of: origin) ?? origin
+    let owns = hostRelay.ownEndpoints(main: main)
+    let isOwn = owns.contains(where: { $0.url == normalized }) || Relay.isOwn(normalized, main: main)
+    return Self.fallbackSlotTier(origin: normalized, isOwn: isOwn, main: main, order: policy.order)
+  }
+
+  private func clearFailbackTimer() {
+    failbackTimer?.cancel()
+    failbackTimer = nil
+  }
+
+  /// Schedules a background failback probe when running on a lower-priority relay tier in
+  /// `.priority` mode, enforcing the anti-flap cooldown (`timing.failbackCooldown`, default 60s)
+  /// since the last route transition.
+  private func scheduleFailbackCheck() async {
+    guard !stopped, !ended, foreground, let session, case .relay(let origin, _, _, _) = session.reach else {
+      clearFailbackTimer()
+      return
+    }
+    let (policy, currentTier) = await effectivePolicyAndTier(for: origin)
+    guard policy.mode == .priority, let currentTier, currentTier > 0 else {
+      clearFailbackTimer()
+      return
+    }
+    let elapsed = ContinuousClock.now - lastMoveAt
+    if elapsed >= timing.failbackCooldown {
+      clearFailbackTimer()
+      compareSoon(.zero)
+      return
+    }
+    guard failbackTimer == nil else { return }
+    let wait = timing.failbackCooldown - elapsed
+    failbackTimer = Task { [weak self] in
+      guard (try? await Task.sleep(for: wait)) != nil else { return }
+      await self?.fireFailbackCheck()
+    }
+  }
+
+  private func fireFailbackCheck() {
+    failbackTimer = nil
+    guard !stopped, !ended, foreground, session?.reach.isRelay == true else { return }
+    compareSoon(.zero)
   }
 
   /// Builds the official `HostReach` for `origin`, using `nil` / empty names for the main relay
@@ -1348,6 +1659,11 @@ public actor RemoteChannel: HostChannel {
   private func currentPreferredOrigin() async -> String? {
     let main = relay?.main ?? Relay.main
     let knownOfficial = await relay?.regions?.officialOrigins() ?? []
+    if case .preferOwn(let targetOrigin) = host.relayRoutePreference {
+      let normalized = Relay.origin(of: targetOrigin) ?? targetOrigin
+      let owns = host.relay?.ownEndpoints(main: main, officialOrigins: knownOfficial) ?? []
+      return owns.contains(where: { $0.url == normalized }) ? normalized : nil
+    }
     if host.relayRoutePreference == .own {
       return host.relay?.ownEndpoint(main: main, officialOrigins: knownOfficial)?.url
     }
@@ -1441,6 +1757,7 @@ public actor RemoteChannel: HostChannel {
     let at = ContinuousClock.now + delay
     if compareTimer != nil, let compareAt, compareAt <= at { return }
     compareTimer?.cancel()
+    clearFailbackTimer()
     compareAt = at
     compareTimer = Task { [weak self] in
       guard (try? await Task.sleep(until: at)) != nil else { return }
@@ -1475,6 +1792,8 @@ public actor RemoteChannel: HostChannel {
     let preferredOrigin: String? = suspect ? nil : await currentPreferredOrigin()
     let knownOfficial = await relay?.regions?.officialOrigins() ?? []
     let currentOrigin: String? = if case .relay(let origin, _, _, _) = current { origin } else { nil }
+    let (effectivePolicy, currentTier) = await effectivePolicyAndTier(for: currentOrigin)
+    let failbackReady = ContinuousClock.now - lastMoveAt >= timing.failbackCooldown
     let lockedOnPreferred = !suspect && current.isRelay && preferredOrigin != nil && currentOrigin == preferredOrigin
     let preferOfficialOverOwn =
       !suspect && host.relayRoutePreference == .official && (relay?.allowed() ?? false)
@@ -1486,8 +1805,25 @@ public actor RemoteChannel: HostChannel {
         Candidate { (try await connect(address), .direct(address)) })
     }
     if case .relay(let origin, _, _, _) = current {
-      if !lockedOnPreferred, let route = await relayRoute(excluding: origin) {
-        candidates.append(Candidate(open: route))
+      if !lockedOnPreferred {
+        if !suspect, effectivePolicy.mode == .priority, let currentTier {
+          if currentTier > 0 {
+            if failbackReady {
+              if let higherRoute = await relayRoute(
+                excluding: origin, maxTier: currentTier - 1, skipDisconnectedOwn: true)
+              {
+                candidates.append(Candidate(open: higherRoute))
+              }
+            } else {
+              await scheduleFailbackCheck()
+            }
+          }
+          if let sameTierRoute = await relayRoute(excluding: origin, exactTier: currentTier) {
+            candidates.append(Candidate(open: sameTierRoute))
+          }
+        } else if let route = await relayRoute(excluding: origin) {
+          candidates.append(Candidate(open: route))
+        }
       }
     } else if standby == nil, let route = await relayRoute() {
       candidates.append(Candidate(open: route))
@@ -1555,6 +1891,50 @@ public actor RemoteChannel: HostChannel {
       chosen = target.flatMap { target in
         opened.firstIndex { $0.reach.pathKey == target.key && !$0.reach.isRelay }
       }
+    } else if !effectiveFailing, effectivePolicy.mode == .priority, let currentTier, current.isRelay {
+      // Priority mode anti-flap auto-failback + same-tier RTT improvement without downgrading tiers.
+      var picked: Int?
+      if currentTier > 0, ContinuousClock.now - lastMoveAt >= timing.failbackCooldown {
+        var higherCandidates: [(index: Int, tier: Int, pathRef: PathRef)] = []
+        for (idx, path) in opened.enumerated() {
+          guard case .relay(let candOrigin, _, _, _) = path.reach,
+            let candTier = await tierFor(origin: candOrigin, policy: effectivePolicy),
+            candTier < currentTier
+          else { continue }
+          higherCandidates.append((idx, candTier, makePathRef(path.reach)))
+        }
+        if let bestTier = higherCandidates.map(\.tier).min() {
+          let bestTierItems = higherCandidates.filter { $0.tier == bestTier }
+          let rankedBest = times.rank(bestTierItems.map(\.pathRef))
+          if let fastest = rankedBest.first,
+            let matched = bestTierItems.first(where: { $0.pathRef.key == fastest.key })
+          {
+            picked = matched.index
+          } else {
+            picked = bestTierItems.first?.index
+          }
+        }
+      }
+      if picked == nil {
+        var sameTierPaths: [(index: Int, pathRef: PathRef)] = []
+        for (idx, path) in opened.enumerated() {
+          guard case .relay(let candOrigin, _, _, _) = path.reach,
+            let candTier = await tierFor(origin: candOrigin, policy: effectivePolicy),
+            candTier == currentTier
+          else { continue }
+          sameTierPaths.append((idx, makePathRef(path.reach)))
+        }
+        if !sameTierPaths.isEmpty {
+          let rankedSame = times.rank([currentPath] + sameTierPaths.map(\.pathRef))
+          if let bestSame = rankedSame.first,
+            times.shouldMove(from: currentPath, to: bestSame, failing: false),
+            let matched = sameTierPaths.first(where: { $0.pathRef.key == bestSame.key })
+          {
+            picked = matched.index
+          }
+        }
+      }
+      chosen = picked
     } else if !effectiveFailing, preferOfficialOverOwn, current.isRelay, onKettuRelay(current) {
       chosen = target.flatMap { target in
         opened.firstIndex { $0.reach.pathKey == target.key && (!$0.reach.isRelay || onKettuRelay($0.reach)) }
@@ -1639,7 +2019,7 @@ public actor RemoteChannel: HostChannel {
     moving = true
     let greeted = await Self.greet(
       target.transport, target.ciphers, client: helloClient(), resume: resume, regions: relay?.regions != nil,
-      standby: keep ? .keep : nil, limit: timing.attempt)
+      standby: keep ? .keep : nil, p2p: peers != nil, limit: timing.attempt)
     guard let (channel, welcome) = greeted, !stopped, self.connection == connection, session != nil else {
       target.transport.close()
       times.failed(target.reach.pathKey)
@@ -1797,7 +2177,7 @@ public actor RemoteChannel: HostChannel {
     var channel = NoiseChannel(ciphers: opened.ciphers)
     let hello = helloMessage(
       helloClient(), resume: ResumeRequest(token: resumeToken ?? token, received: received),
-      regions: relay?.regions != nil, standby: .join)
+      regions: relay?.regions != nil, standby: .join, deviceListWatch: true, p2p: peers != nil)
     do {
       for frame in try channel.seal(.json(hello)) { try transport.send(frame) }
     } catch {
@@ -1866,11 +2246,12 @@ public actor RemoteChannel: HostChannel {
   /// connection ends, the host answers with anything else, or `limit` passes.
   private static func greet(
     _ transport: any Transport, _ ciphers: NoiseTransportCiphers, client: ClientInfo, resume: ResumeRequest?,
-    regions: Bool, standby: StandbyRequest? = nil, limit: Duration
+    regions: Bool, standby: StandbyRequest? = nil, p2p: Bool = false, limit: Duration
   ) async -> (NoiseChannel, Welcome)? {
     var channel = NoiseChannel(ciphers: ciphers)
     do {
-      let hello = helloMessage(client, resume: resume, regions: regions, standby: standby)
+      let hello = helloMessage(
+        client, resume: resume, regions: regions, standby: standby, deviceListWatch: true, p2p: p2p)
       for frame in try channel.seal(.json(hello)) { try transport.send(frame) }
     } catch {
       return nil
@@ -2025,16 +2406,44 @@ public actor RemoteChannel: HostChannel {
         let knownOfficial = await relay?.regions?.officialOrigins() ?? []
         if let message = RelayOwnMessage(json: value, main: mainOrigin, officialOrigins: knownOfficial) {
           let hostId = host.id
-          if message.own != host.relay?.own, var updated = host.relay {
-            updated.own = message.own
-            host.relay = updated
-            keep()
-            continuation.yield(.host(host))
+          if var updated = host.relay {
+            var changedHost = false
+            let nextOwns = message.owns?.map(\.endpoint)
+            if message.own != updated.own {
+              updated.own = message.own
+              changedHost = true
+            }
+            if let nextOwns {
+              let normalizedOwns: [OwnRelayEndpoint]? = nextOwns.isEmpty ? nil : nextOwns
+              if normalizedOwns != updated.owns {
+                updated.owns = normalizedOwns
+                changedHost = true
+              }
+            } else if message.own == nil && updated.owns != nil {
+              updated.owns = nil
+              changedHost = true
+            }
+            if let nextGroups = message.groups, nextGroups != updated.groups {
+              updated.groups = nextGroups
+              changedHost = true
+            }
+            if let nextPolicy = message.policy, nextPolicy != updated.policy {
+              updated.policy = nextPolicy
+              changedHost = true
+            }
+            if changedHost {
+              host.relay = updated
+              keep()
+              continuation.yield(.host(host))
+            }
           }
           if let regions = relay?.regions {
             Task { await regions.hostOwnRelay(hostId, message: message) }
           }
-          if session?.reach.isRelay == true { compareSoon(timing.compareAfter) }
+          if session?.reach.isRelay == true {
+            compareSoon(timing.compareAfter)
+            Task { await scheduleFailbackCheck() }
+          }
         }
       case "ping":
         if session?.version ?? 0 >= keepaliveVersion { sendJSON(["type": "pong"]) }
@@ -2050,6 +2459,12 @@ public actor RemoteChannel: HostChannel {
         // A reason this side does not know yet reconnects as after a drop.
         return .closing(value["reason"]?.stringValue.flatMap(ClosingReason.init(rawValue:)))
       default:
+        if P2pMessage.isP2pMessage(value) {
+          if let signal = P2pMessage(json: value) {
+            p2pOffers[signal.id]?.signal(signal)
+          }
+          continue
+        }
         // What a newer host adds is ignored.
         continue
       }
@@ -2109,7 +2524,9 @@ public actor RemoteChannel: HostChannel {
     if let standby {
       let standbyOrigin: String? = if case .relay(let origin, _, _, _) = standby.reach { origin } else { nil }
       let violatesOfficialPreference =
-        host.relayRoutePreference == .official && (relay?.allowed() ?? false)
+        (host.relayRoutePreference == .official || host.relayRoutePreference == .preferOfficial
+          || host.relayRoutePreference == .preferCommunity)
+        && (relay?.allowed() ?? false)
         && host.relay?.isOwn(main: relay?.main ?? Relay.main, officialOrigins: knownOfficial) == false
         && !onKettuRelay(standby.reach)
       if (preferred != nil && standbyOrigin != preferred) || violatesOfficialPreference {
@@ -2663,6 +3080,7 @@ public actor RemoteChannel: HostChannel {
     closeConnection()
     // A connection kept beside it goes with the session, and with a path that failed with it.
     closeAsides()
+    closeP2pConnections()
     guard keep else { return endSession() }
     let kept = foreground ? timing.resume : timing.backgroundResume
     keptUntil = ContinuousClock.now + kept
@@ -2770,6 +3188,170 @@ public actor RemoteChannel: HostChannel {
     if let address, !addresses.contains(where: { $0.key == address.key }) { addresses.append(address) }
     host.addresses = addresses
     keep()
+  }
+
+  // MARK: Data Lane & WebRTC P2P
+
+  /// Returns a snapshot of connection parameters for dialing an independent `role: "data"` lane.
+  public func dataLaneContext() async -> DataLaneContext {
+    let main = relay?.main ?? Relay.main
+    let knownOfficial = await relay?.regions?.officialOrigins() ?? []
+    let ownEndpoints: [RelayEndpoint]
+    let allowedRdRelays: [RelayEndpoint]
+    let rdRelayMode: RelayRoutingMode
+    if let hostRelay = host.relay {
+      if let regions = relay?.regions {
+        let owns = await regions.effectiveOwnEndpoints(for: host.id, hostRelay: hostRelay)
+        ownEndpoints = owns.map { RelayEndpoint(origin: $0.url, pin: $0.pin, sendsToken: false, group: nil) }
+        let includeCloud = relay?.allowed() ?? false
+        let rdPlan = await regions.dataLaneRelayEndpoints(
+          for: host.id,
+          hostRelay: hostRelay,
+          includeOfficial: includeCloud,
+          policy: .noCommunity,
+          routePreference: host.relayRoutePreference)
+        allowedRdRelays = rdPlan.endpoints
+        rdRelayMode = rdPlan.mode
+      } else {
+        let owns = hostRelay.ownEndpoints(main: main, officialOrigins: knownOfficial)
+        ownEndpoints = owns.map { RelayEndpoint(origin: $0.url, pin: $0.pin, sendsToken: false, group: nil) }
+        allowedRdRelays = ownEndpoints
+        rdRelayMode = hostRelay.policy?.mode ?? .auto
+      }
+    } else {
+      ownEndpoints = []
+      allowedRdRelays = []
+      rdRelayMode = .auto
+    }
+    let isOnCloud = onKettuRelay(session?.reach)
+    let isOnBlockedRdRelay: Bool
+    if case .relay(let origin, _, _, false)? = session?.reach {
+      if let regions = relay?.regions {
+        isOnBlockedRdRelay = await regions.cloudRelayGroup(for: origin) != .official
+      } else {
+        isOnBlockedRdRelay = true
+      }
+    } else {
+      isOnBlockedRdRelay = false
+    }
+    return DataLaneContext(
+      host: host,
+      client: helloClient(),
+      deviceKey: deviceKey,
+      addresses: dialableAddresses,
+      connect: connect,
+      relay: relay,
+      ownRelay: ownEndpoints.first,
+      ownRelays: ownEndpoints,
+      allowedRdRelays: allowedRdRelays,
+      rdRelayMode: rdRelayMode,
+      currentReach: session?.reach,
+      isOnOfficialRelay: isOnCloud,
+      isOnBlockedRdRelay: isOnBlockedRdRelay,
+      hostFeatures: session?.features ?? [],
+      hasLocalPeers: peers != nil,
+      isConnected: !stopped && !ended && session != nil
+    )
+  }
+
+  /// Opens a WebRTC `kettu-data` DataChannel transport over the active encrypted Control Lane.
+  /// Reuses an established PeerConnection when possible and records anonymous daily P2P punch stats.
+  public func openP2pDataTransport(bypassBackoff: Bool = false) async throws -> DataChannelTransport {
+    guard !stopped, !ended, let session else {
+      throw P2pPunchError(reason: .closed, message: "Host session is offline")
+    }
+    let features = session.features
+    guard features.contains(P2PConstants.dataFeature) || features.contains(P2PConstants.feature) else {
+      throw P2pPunchError(reason: .unsupported, message: "Host does not support WebRTC P2P")
+    }
+    guard let system = peers else {
+      throw P2pPunchError(reason: .unsupported, message: "Peer-to-peer transport is unavailable")
+    }
+    try Task.checkCancellation()
+
+    if let active = activePeer, active.isReusable {
+      do {
+        let transport = try await active.openChannel(.data)
+        if Task.isCancelled {
+          transport.close()
+          throw CancellationError()
+        }
+        p2pBackoff.recordSuccess()
+        await relay?.regions?.recordP2pPunch(opened: true)
+        return transport
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch {
+        activePeer = nil
+      }
+    }
+
+    if bypassBackoff {
+      p2pBackoff.reset()
+    } else if !p2pBackoff.canAttempt() {
+      let waitMs = p2pBackoff.retryAfterMs()
+      throw P2pPunchError(
+        reason: .rateLimited,
+        message: "P2P punch cooling down (\(waitMs)ms)",
+        retryAfterMs: waitMs
+      )
+    }
+
+    let currentConnection = connection
+    let (signalStream, signalContinuation) = AsyncStream.makeStream(of: P2pMessage.self)
+    let forwarder = Task { [weak self] in
+      for await message in signalStream {
+        await self?.sendP2pMessage(message, onConnection: currentConnection)
+      }
+    }
+    let offer = PeerOffer(system: system, label: .data) { message in
+      signalContinuation.yield(message)
+    }
+    p2pOffers[offer.id] = offer
+
+    defer {
+      p2pOffers[offer.id] = nil
+      signalContinuation.finish()
+    }
+
+    do {
+      let transport = try await offer.waitForOpen()
+      if Task.isCancelled {
+        transport.close()
+        offer.close()
+        forwarder.cancel()
+        throw CancellationError()
+      }
+      activePeer = offer
+      p2pBackoff.recordSuccess()
+      await relay?.regions?.recordP2pPunch(opened: true)
+      return transport
+    } catch is CancellationError {
+      offer.close()
+      forwarder.cancel()
+      throw CancellationError()
+    } catch {
+      let punchError =
+        (error as? P2pPunchError)
+        ?? P2pPunchError(reason: .iceFailed, message: error.localizedDescription)
+      p2pBackoff.recordFailure(reason: punchError.reason)
+      await relay?.regions?.recordP2pPunch(opened: false, reason: punchError.reason)
+      throw punchError
+    }
+  }
+
+  /// Closes any active or in-flight WebRTC P2P connections (e.g. on backgrounding or disconnect).
+  public func closeP2pConnections() {
+    let pending = Array(p2pOffers.values)
+    p2pOffers.removeAll()
+    for offer in pending { offer.close() }
+    activePeer?.close()
+    activePeer = nil
+  }
+
+  private func sendP2pMessage(_ message: P2pMessage, onConnection expected: Int) {
+    guard !stopped, !ended, connection == expected, session != nil else { return }
+    sendJSON(message.json)
   }
 
   // MARK: Notifications
@@ -2909,11 +3491,6 @@ public actor RemoteChannel: HostChannel {
   public static var tooLarge: String { text("Larger than 20 MB, the most a computer takes.") }
 
   private static func hostError(_ error: JSONValue?) -> HostRequestError {
-    guard let code = error?["code"]?.stringValue, let message = error?["message"]?.stringValue else {
-      return HostRequestError(code: "internal", message: text("The host sent a malformed error."))
-    }
-    return HostRequestError(
-      code: code, message: message, reason: error?["data"]?["reason"]?.stringValue,
-      problems: (try? (error?["data"]?["problems"] ?? []).decode()) ?? [])
+    HostRequestError.from(hostError: error, fallbackMessage: text("The host sent a malformed error."))
   }
 }

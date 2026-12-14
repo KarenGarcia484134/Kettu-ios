@@ -150,20 +150,26 @@ private struct PlainTextView: UIViewRepresentable {
   func updateUIView(_ view: KeyTextView, context: Context) {
     let coordinator = context.coordinator
     coordinator.parent = self
-    let isComposing = view.markedTextRange != nil
+    var isComposing = view.markedTextRange != nil
 
-    // Text being composed with an input method is in the view only; setting it would end that.
+    // Preserve active IME composition during typing, but unmark and replace whenever the SwiftUI
+    // binding changes externally (e.g. Send clears the draft while marked text is still active).
+    let syncAction = coordinator.syncState.reconcile(
+      viewText: view.text ?? "",
+      bindingText: text,
+      isComposing: isComposing
+    )
     var textReplacedExternally = false
-    if view.text != text && !isComposing {
-      view.text = text
+    switch syncAction {
+    case .none:
+      break
+    case .replace(let nextText):
+      coordinator.applyExternalText(nextText, to: view, endComposition: false)
       textReplacedExternally = true
-      coordinator.noteExternalTextReplacement()
-      if text.isEmpty {
-        let minOffsetY = -view.adjustedContentInset.top
-        if abs(view.contentOffset.y - minOffsetY) > 0.5 {
-          view.setContentOffset(CGPoint(x: view.contentOffset.x, y: minOffsetY), animated: false)
-        }
-      }
+    case .unmarkAndReplace(let nextText):
+      coordinator.applyExternalText(nextText, to: view, endComposition: true)
+      textReplacedExternally = true
+      isComposing = view.markedTextRange != nil
     }
 
     let enabled = context.environment.isEnabled
@@ -796,6 +802,9 @@ private struct PlainTextView: UIViewRepresentable {
     }
 
     var parent: PlainTextView
+    var syncState = PlainTextSyncState()
+    /// Suppresses delegate echo while `updateUIView` programmatically unmarks or replaces text.
+    var isApplyingExternalText = false
     var lastBaseStyle: PlainTextBaseStyle?
     var hasAppliedSpecialSpans = false
     var currentChipCount = 0
@@ -816,6 +825,46 @@ private struct PlainTextView: UIViewRepresentable {
       cachedSize = nil
       hadDeletionSinceSizeCache = true
       hasRecentEdit = false
+    }
+
+    /// Replaces `view.text` from the SwiftUI binding, ending any active IME composition first so
+    /// unconfirmed marked text is discarded cleanly without echoing stale text back to the binding.
+    func applyExternalText(_ nextText: String, to view: KeyTextView, endComposition: Bool) {
+      isApplyingExternalText = true
+      defer { isApplyingExternalText = false }
+
+      if endComposition, view.markedTextRange != nil {
+        view.unmarkText()
+      }
+      view.text = nextText
+      if endComposition, view.markedTextRange != nil {
+        view.unmarkText()
+      }
+      let endOffset = (nextText as NSString).length
+      let targetRange = NSRange(location: endOffset, length: 0)
+      if view.selectedRange != targetRange {
+        view.selectedRange = targetRange
+      }
+
+      noteExternalTextReplacement()
+      view.cancelPendingCaretScroll()
+      if nextText.isEmpty {
+        let minOffsetY = -view.adjustedContentInset.top
+        if abs(view.contentOffset.y - minOffsetY) > 0.5 {
+          view.setContentOffset(CGPoint(x: view.contentOffset.x, y: minOffsetY), animated: false)
+        }
+      }
+      view.invalidateIntrinsicContentSize()
+
+      if let caret = parent.caret, caret.wrappedValue != endOffset {
+        DispatchQueue.main.async { [weak self, weak view] in
+          guard let self, let view, view.markedTextRange == nil else { return }
+          let location = view.selectedRange.location
+          if self.parent.caret?.wrappedValue != location {
+            self.parent.caret?.wrappedValue = location
+          }
+        }
+      }
     }
 
     func textLayoutManager(
@@ -849,12 +898,16 @@ private struct PlainTextView: UIViewRepresentable {
     }
 
     func textViewDidChange(_ textView: UITextView) {
+      guard !isApplyingExternalText else { return }
       hasRecentEdit = true
-      parent.text = textView.text
+      let currentText = textView.text ?? ""
+      syncState.noteViewTextChanged(currentText)
+      parent.text = currentText
       (textView as? KeyTextView)?.scheduleEnsureCaretVisible()
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
+      guard !isApplyingExternalText else { return }
       guard textView.markedTextRange == nil else { return }
       if let font = baseTypingFont ?? textView.font,
         let color = baseTypingColor ?? textView.textColor
@@ -910,13 +963,16 @@ private struct PlainTextView: UIViewRepresentable {
       {
         textView.replace(textRange, withText: "")
         textView.selectedRange = NSRange(location: reference.location, length: 0)
-        parent.text = textView.text
+        let currentText = textView.text ?? ""
+        syncState.noteViewTextChanged(currentText)
+        parent.text = currentText
       } else {
         let savedOffset = textView.contentOffset
         let next = (textView.text as NSString).replacingCharacters(in: reference, with: "")
         textView.text = next
         textView.selectedRange = NSRange(location: reference.location, length: 0)
         textView.setContentOffset(savedOffset, animated: false)
+        syncState.noteViewTextChanged(next)
         parent.text = next
         noteExternalTextReplacement()
         hasRecentEdit = true

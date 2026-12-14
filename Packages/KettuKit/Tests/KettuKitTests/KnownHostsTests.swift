@@ -102,7 +102,7 @@ final class MemorySecrets: SecretStore {
     #expect(KnownHostStore(file: file).hosts.isEmpty)
   }
 
-  @Test func persistsRelayRoutePreferenceAndDefaultsLegacyEntriesToAuto() throws {
+  @Test func persistsRelayRoutePreferenceAndDefaultsLegacyEntriesToFollow() throws {
     let file = file()
     let store = KnownHostStore(file: file)
     var host = KnownHost(
@@ -114,14 +114,31 @@ final class MemorySecrets: SecretStore {
     try store.save(host)
     #expect(KnownHostStore(file: file).hosts.first?.relayRoutePreference == .official)
 
-    // Legacy file written before relayRoutePreference existed defaults to `.auto`.
+    host.relayRoutePreference = .preferOfficial
+    try store.save(host)
+    #expect(KnownHostStore(file: file).hosts.first?.relayRoutePreference == .preferOfficial)
+
+    host.relayRoutePreference = .preferCommunity
+    try store.save(host)
+    #expect(KnownHostStore(file: file).hosts.first?.relayRoutePreference == .preferCommunity)
+
+    host.relayRoutePreference = .preferOwn(origin: "https://relay.example.com")
+    try store.save(host)
+    #expect(
+      KnownHostStore(file: file).hosts.first?.relayRoutePreference == .preferOwn(origin: "https://relay.example.com"))
+
+    host.relayRoutePreference = .auto
+    try store.save(host)
+    #expect(KnownHostStore(file: file).hosts.first?.relayRoutePreference == .auto)
+
+    // Legacy file written before relayRoutePreference existed defaults to `.follow`.
     let legacyFile = self.file()
     try FileManager.default.createDirectory(
       at: legacyFile.deletingLastPathComponent(), withIntermediateDirectories: true)
     let key = Data(repeating: 2, count: 32).base64EncodedString()
     let json = #"{"version":1,"hosts":[{"name":"Legacy","publicKey":"\#(key)","addresses":[]}]}"#
     try Data(json.utf8).write(to: legacyFile)
-    #expect(KnownHostStore(file: legacyFile).hosts.first?.relayRoutePreference == .auto)
+    #expect(KnownHostStore(file: legacyFile).hosts.first?.relayRoutePreference == .follow)
   }
 
   @Test func classifiesOfficialRelayUsageWithoutMisclassifyingDirectOrOwnOnlyHosts() {

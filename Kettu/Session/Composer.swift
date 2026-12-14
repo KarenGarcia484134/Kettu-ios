@@ -87,8 +87,16 @@ struct ComposerArea: View {
   /// The agent the next message goes to: the one picked to take over, or the session's own.
   private var agentId: String { model.switchingTo ?? session.agentId }
   private var agentName: String { model.host.agentName(agentId) }
+  private var switchingOtherAgent: Bool {
+    model.switchingTo != nil && model.switchingTo != session.agentId
+  }
   /// Active custom provider shown in the composer model chip and model sheet.
   private var activeProvider: SessionProviderView? { model.effectiveProvider }
+  private var hideOfficialModel: Bool {
+    activeProvider == nil
+      && model.host.isOfficialDisabled(for: agentId)
+      && (switchingOtherAgent || !model.hasTurns)
+  }
   private var activeProviderName: String? {
     activeProvider.map { view in
       model.host.provider(id: view.providerId)?.name ?? view.providerId
@@ -460,8 +468,8 @@ struct ComposerArea: View {
         options: options,
         running: running,
         activeProvider: activeProvider,
-        baseProvider: model.baseProvider,
-        hasTurns: model.hasTurns,
+        baseProvider: switchingOtherAgent ? activeProvider : model.baseProvider,
+        hasTurns: switchingOtherAgent ? false : model.hasTurns,
         providers: model.host.providers,
         agentProviders: model.host.agentProviders,
         startsOnAgents: model.choosingAgent,
@@ -610,7 +618,8 @@ struct ComposerArea: View {
           fallback: agentName,
           online: connected,
           providerName: activeProviderName,
-          modelOverride: activeProviderModelName
+          modelOverride: activeProviderModelName,
+          hideOfficialModel: hideOfficialModel
         )
       }
       .buttonStyle(ComposerChipStyle(open: modelSheetOpen, inset: 10))
@@ -621,7 +630,8 @@ struct ComposerArea: View {
           options,
           fallback: agentName,
           providerName: activeProviderName,
-          modelOverride: activeProviderModelName
+          modelOverride: activeProviderModelName,
+          hideOfficialModel: hideOfficialModel
         ))
       // While the computer is reached again only Send works, and what it sends is held here.
       actionControls
@@ -963,10 +973,14 @@ struct ComposerArea: View {
       PromptCacheClock(expiry: cacheSnapshot.expiry) { nowMs in
         let cacheAlert = CacheTrayIndicator.showsAlert(snapshot: cacheSnapshot, running: running, nowMs: nowMs)
         HStack(spacing: 8) {
+          let showOfficialLimit =
+            activeProvider == nil
+            && (!model.host.isOfficialDisabled(for: agentId) || (!switchingOtherAgent && model.hasTurns))
           let modelOption =
             options.first { $0.category == .model }
             ?? (model.switchingTo == nil ? ConfigOption.modelOption(nil, value: model.summary?.model) : nil)
-          if let agent = model.host.agents.first(where: { $0.id == agentId }),
+          if showOfficialLimit,
+            let agent = model.host.agents.first(where: { $0.id == agentId }),
             let window = model.host.planLimits(of: agent).holding(modelOption)
               .tightest(now: nowMs)
           {
@@ -1345,9 +1359,13 @@ private struct ProviderSwitchTab: View {
       AgentMark(agentId, size: 16)
       Group {
         if notice.mode == .handoff {
-          Text("Next message hands off to \(Text(verbatim: targetLabel).fontWeight(.semibold).foregroundStyle(Palette.ink)).")
+          Text(
+            "Next message hands off to \(Text(verbatim: targetLabel).fontWeight(.semibold).foregroundStyle(Palette.ink))."
+          )
         } else {
-          Text("Switches to \(Text(verbatim: targetLabel).fontWeight(.semibold).foregroundStyle(Palette.ink)) on next turn.")
+          Text(
+            "Switches to \(Text(verbatim: targetLabel).fontWeight(.semibold).foregroundStyle(Palette.ink)) on next turn."
+          )
         }
       }
       .foregroundStyle(Palette.ink2)

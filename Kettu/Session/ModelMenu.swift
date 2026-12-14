@@ -102,22 +102,32 @@ struct ModelMenu: View {
   private var modelOption: ConfigOption? { options.first { $0.category == .model } }
   private var rawEffort: ConfigOption? { options.first { $0.category == .thoughtLevel && !$0.isBoolean } }
   private var effort: ConfigOption? {
-    guard let activeProvider else { return rawEffort }
-    let knownLevels = host.agentOptions.first { $0.agentId == agentId }?.levels
-    return AgentProviderRouting.resolveEffortOption(
-      agentId: agentId,
-      providerView: activeProvider,
-      providerRecord: activeProviderRecord,
-      knownLevels: knownLevels,
-      fallbackOption: rawEffort
-    )
+    if let activeProvider {
+      let knownLevels = host.agentOptions.first { $0.agentId == agentId }?.levels
+      return AgentProviderRouting.resolveEffortOption(
+        agentId: agentId,
+        providerView: activeProvider,
+        providerRecord: activeProviderRecord,
+        knownLevels: knownLevels,
+        fallbackOption: rawEffort
+      )
+    }
+    if officialDisabled && !keepLegacyOfficialCurrent { return nil }
+    return rawEffort
   }
   private var canSwitch: Bool { switchTo != nil || choose != nil }
-  private var ultracode: Bool { ComposerOptions.ultracodeOn(options) }
+  private var ultracode: Bool {
+    if officialDisabled && activeProvider == nil && !keepLegacyOfficialCurrent { return false }
+    return ComposerOptions.ultracodeOn(options)
+  }
   private func idleOnly(_ option: ConfigOption) -> Bool { option.idleOnly == true && running }
 
   private var providerCapable: Bool {
     onPickProvider != nil && AgentProviderRouting.supportsModelProviders(agentId)
+  }
+
+  private var officialDisabled: Bool {
+    providerCapable && host.isOfficialDisabled(for: agentId)
   }
 
   private var boundProviders: [(provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String)] {
@@ -128,8 +138,14 @@ struct ModelMenu: View {
     baseProvider ?? activeProvider
   }
 
+  /// Keeps only the active official model on an existing official session with turns so history stays identifiable.
+  private var keepLegacyOfficialCurrent: Bool {
+    officialDisabled && activeProvider == nil && effectiveBaseProvider == nil && hasTurns
+  }
+
   private var useGroupedMenu: Bool {
-    providerCapable && (!boundProviders.isEmpty || activeProvider != nil || effectiveBaseProvider != nil)
+    providerCapable
+      && (!boundProviders.isEmpty || activeProvider != nil || effectiveBaseProvider != nil || officialDisabled)
   }
 
   private var activeProviderRecord: HostModelProvider? {
@@ -219,8 +235,9 @@ struct ModelMenu: View {
           ? String(localized: "Auth error")
           : balance
 
-      let enabled = provider.models.filter(\.enabled)
-      var candidates = enabled.isEmpty ? provider.models : enabled
+      let available = provider.models.filter { $0.missingUpstream != true }
+      let enabled = available.filter(\.enabled)
+      var candidates = enabled.isEmpty ? (available.isEmpty ? provider.models : available) : enabled
       let ensureIds = [
         activeProvider?.providerId == provider.id ? activeProvider?.model : nil,
         candidates.isEmpty && !bound.mainModel.isEmpty ? bound.mainModel : nil,
@@ -286,7 +303,19 @@ struct ModelMenu: View {
       )
     }
 
-    let officialChoices = modelOption?.choices ?? []
+    let allOfficialChoices = (modelOption?.choices ?? []).filter { !$0.value.hasPrefix("kettu_") }
+    let officialChoices: [ConfigOption.Choice] =
+      if officialDisabled {
+        if keepLegacyOfficialCurrent,
+          let activeValue = modelOption?.stringValue, !activeValue.isEmpty
+        {
+          allOfficialChoices.filter { $0.value == activeValue }
+        } else {
+          []
+        }
+      } else {
+        allOfficialChoices
+      }
     if !officialChoices.isEmpty {
       let officialMode = AgentProviderRouting.classifySwitch(
         agentId: agentId,
@@ -399,8 +428,7 @@ struct ModelMenu: View {
 
   /// Shortcut models shown on the Main level when grouped multi-provider mode is active:
   /// top 4 from the currently active source (active provider, or official, or first bound provider).
-  private var mainGroupedEntries: [GroupedEntry] {
-    let sections = groupedSections
+  private func mainGroupedEntries(from sections: [GroupedSection]) -> [GroupedEntry] {
     let sourceEntries: [GroupedEntry] =
       if let activeProvider, let section = sections.first(where: { $0.id == activeProvider.providerId }) {
         section.entries
@@ -417,13 +445,8 @@ struct ModelMenu: View {
     return Array(first.prefix(Self.mainRows - 1)) + [chosen]
   }
 
-  private var moreGroupedTotalCount: Int {
-    groupedSections.reduce(0) { $0 + $1.entries.count }
-  }
-
-  private var litGrouped: GroupedEntry? {
-    let shown = mainGroupedEntries
-    return shown.first { $0.id == pointed } ?? shown.first { $0.id == activeGroupedSelectionId }
+  private func litGrouped(in shown: [GroupedEntry]) -> GroupedEntry? {
+    shown.first { $0.id == pointed } ?? shown.first { $0.id == activeGroupedSelectionId }
   }
 
   private func pickGroupedEntry(_ entry: GroupedEntry) {
@@ -493,7 +516,9 @@ struct ModelMenu: View {
 
   /// Sheet header shown when presented as a bottom sheet from the session composer (`g3-session/model.html`).
   private var sheetHeader: some View {
-    let secondary = activeProviderName ?? agent?.account?.planTier ?? agent?.account?.label
+    let officialSecondary =
+      (officialDisabled && !keepLegacyOfficialCurrent) ? nil : (agent?.account?.planTier ?? agent?.account?.label)
+    let secondary = activeProviderName ?? officialSecondary
     let subtitleParts = [
       host.agentName(agentId),
       secondary,
@@ -570,19 +595,21 @@ struct ModelMenu: View {
 
   private var main: some View {
     let grouped = useGroupedMenu
-    let groupedShown = grouped ? mainGroupedEntries : []
-    let groupedTotal = grouped ? moreGroupedTotalCount : 0
+    let sections = grouped ? groupedSections : []
+    let groupedShown = grouped ? mainGroupedEntries(from: sections) : []
+    let groupedTotal = grouped ? sections.reduce(0) { $0 + $1.entries.count } : 0
+    let hasNoModelSources = grouped && officialDisabled && sections.isEmpty
     let shown = grouped ? [] : shownModels
     let rated =
       grouped
       ? groupedShown.contains { $0.rating != nil }
       : shown.contains { ModelFacts.of($0, agentId: agentId).rating != nil }
-    let litValue = grouped ? litGrouped?.id : self.lit?.value
+    let litValue = grouped ? litGrouped(in: groupedShown)?.id : self.lit?.value
     let footerLine: String =
       if let hint {
         hint
       } else if grouped {
-        litGrouped?.footCaption ?? " "
+        litGrouped(in: groupedShown)?.footCaption ?? " "
       } else {
         lit.map { ModelFacts.of($0, agentId: agentId).line ?? $0.name } ?? " "
       }
@@ -596,6 +623,8 @@ struct ModelMenu: View {
                 groupedMainRow(entry, rated: rated, lit: litValue)
               }
             }
+          } else if hasNoModelSources {
+            noModelSourcesEmptyView
           }
           if groupedTotal > 0 {
             moreModelsButton(count: groupedTotal)
@@ -609,7 +638,7 @@ struct ModelMenu: View {
             moreModelsButton(count: moreModels.count)
           }
         }
-        settings
+        settings(hideOfficialControls: hasNoModelSources)
         foot(Text(verbatim: footerLine))
       }
       .padding(6)
@@ -642,15 +671,31 @@ struct ModelMenu: View {
     .buttonStyle(PickerRowStyle())
   }
 
+  private var noModelSourcesEmptyView: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text("No model sources enabled")
+        .font(Self.name)
+        .foregroundStyle(Palette.ink)
+      Text("Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.")
+        .font(Self.small)
+        .foregroundStyle(Palette.ink3)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 14)
+  }
+
   /// Effort, model-config selects, the agent's switches and Switch agent, under a hairline.
-  @ViewBuilder private var settings: some View {
-    let selects = options.modelConfigSelects
-    let switches = options.switches
-    let effortDial = effort?.effortDial
+  @ViewBuilder private func settings(hideOfficialControls: Bool) -> some View {
+    let selects = hideOfficialControls ? [] : options.modelConfigSelects
+    let switches = hideOfficialControls ? [] : options.switches
+    let effortOption = hideOfficialControls ? nil : effort
+    let effortDial = effortOption?.effortDial
     let hasEffort = effortDial?.stops.isEmpty == false
     if hasEffort || !selects.isEmpty || !switches.isEmpty || canSwitch {
       VStack(alignment: .leading, spacing: 0) {
-        if let effort, let effortDial, !effortDial.stops.isEmpty { effortRow(effort, dial: effortDial) }
+        if let effortOption, let effortDial, !effortDial.stops.isEmpty { effortRow(effortOption, dial: effortDial) }
         ForEach(selects) { selectRow($0) }
         ForEach(switches) { switchRow($0) }
         if canSwitch { switchAgentRow }
@@ -1471,13 +1516,17 @@ struct ModelMenu: View {
     return order.map { ($0, by[$0] ?? []) }
   }
 
-  /// 返回智能体行尾的状态提示标签：未登录、限额已用完，或已用量达到 90% 及以上（按当前展示模式显示已用或剩余百分比）。
+  /// Returns the trailing status tag for an agent row: missing model sources, sign-in required,
+  /// exhausted limit, or tightest plan window at or above 90%.
   static func tag(
     _ item: AgentStatus,
     host: HostModel,
     displayMode: PlanLimitDisplayMode = .used
   ) -> (text: LocalizedStringKey, bad: Bool)? {
-    if item.signIn == "required" { return ("Sign in", false) }
+    if host.isOfficialDisabled(for: item.id) {
+      return host.hasUsableBoundProvider(for: item.id) ? nil : ("No sources", false)
+    }
+    if host.requiresOfficialSignIn(item) { return ("Sign in", false) }
     guard let window = host.planLimits(of: item).tightest(now: Date.now.timeIntervalSince1970 * 1000) else {
       return nil
     }
