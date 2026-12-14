@@ -30,7 +30,9 @@ concurrency:
 jobs:
   build-ipa:
     name: Build Unsigned IPA
-    runs-on: macos-15-intel
+    # Match upstream testflight.yml: use GitHub's Xcode 27 (macOS 27, arm64) runner so we link
+    # iOS 27+ SDK and avoid Xcode 26.3 Swift 6.2.4 concurrency/inliner compiler bugs.
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - name: Checkout repository
@@ -39,22 +41,31 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Select Xcode 26
+      - name: Select Xcode 27+
         run: |
           set -euo pipefail
-          ls -d /Applications/Xcode*.app || true
-          if [ -d /Applications/Xcode_26.3.app ]; then
-            selected="/Applications/Xcode_26.3.app"
-          else
-            selected="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          best_app=""
+          best_ver=""
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app/Contents/Developer" ] || continue
+            case "$(basename "$app")" in
+              *[Bb]eta*) continue ;;
+            esac
+            plist="$app/Contents/Info.plist"
+            [ -f "$plist" ] || continue
+            ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist" 2>/dev/null || true)
+            [ -n "$ver" ] || continue
+            if [ -z "$best_ver" ] || { [ "$ver" != "$best_ver" ] && [ "$(printf '%s\n%s\n' "$best_ver" "$ver" | sort -V | tail -n 1)" = "$ver" ]; }; then
+              best_ver="$ver"
+              best_app="$app"
+            fi
+          done
+          if [ -n "$best_app" ]; then
+            echo "Selecting ${best_app} (Xcode ${best_ver})"
+            sudo xcode-select -s "${best_app}/Contents/Developer"
           fi
-          if [ -z "$selected" ]; then
-            echo "::error::No Xcode 26 installation found"
-            exit 1
-          fi
-          echo "Selecting $selected"
-          sudo xcode-select -s "$selected"
           xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
           swift --version
 
       - name: Resolve version and build number
@@ -83,8 +94,6 @@ jobs:
           xcodebuild -showComponent MetalToolchain | grep -q 'Status: installed'
           || xcodebuild -downloadComponent MetalToolchain
 
-      # Workaround for swiftlang/swift#87462 & #88173 (Xcode 26.3-26.6): EarlyPerfInliner crashes
-      # under -O on isolated deinit of generic @MainActor classes when targeting iOS 18.0.
       - name: Archive unsigned Release app
         env:
           VERSION: ${{ steps.meta.outputs.version }}
@@ -105,7 +114,6 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=NO \
-            SWIFT_OPTIMIZATION_LEVEL=-Onone \
             archive
 
           app_bin="$archive_path/Products/Applications/Kettu.app/Kettu"
