@@ -25,7 +25,15 @@ extension HostClient {
 
   public func runs(_ routineId: String, before: Double? = nil) async throws -> RunPage {
     var params: JSONObject = ["routineId": .string(routineId)]
-    if let before { params["before"] = .double(before) }
+    if let before {
+      if before.isFinite, before.rounded(.towardZero) == before,
+        before >= Double(Int.min), before <= Double(Int.max)
+      {
+        params["before"] = .int(Int(before))
+      } else {
+        params["before"] = .double(before)
+      }
+    }
     return try await call("routines.runs", .object(params))
   }
 

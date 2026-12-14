@@ -93,7 +93,9 @@ private struct HostPageContent: View {
     .task(id: online) {
       if isOwner { admin.start() }
       guard online else { return }
+      async let rdRefresh: Void = host.refreshRemoteDesktopStatus()
       await readSummaries()
+      await rdRefresh
     }
     .task(id: online ? host.projects.filter { !$0.missing }.map(\.path) : []) { await readFolders() }
   }
@@ -124,7 +126,7 @@ private struct HostPageContent: View {
     }
   }
 
-  /// "● Online · Direct (LAN)", "● Online · Official relay · Shanghai", or "○ Offline · last seen yesterday, 18:20".
+  /// "● Online · Local network", "● Online · Official relay · Shanghai", or "○ Offline · last seen yesterday, 18:20".
   private var stateLine: Text {
     let signal = host.signal
     let main = app.account.services.relay
@@ -135,7 +137,7 @@ private struct HostPageContent: View {
       switch signal {
       case .online:
         switch host.reach {
-        case .direct?: String(localized: "Online · Direct (LAN)")
+        case .direct?: String(localized: "Online · Local network")
         case .relay(let origin, _, _, true)?:
           String(localized: "Online · Own relay · \(OwnRelay.name(origin))")
         case .relay(let origin, let region, let regionNames, false)?:
@@ -191,6 +193,7 @@ private struct HostPageContent: View {
     load
     agents
     projects
+    if isOwner { onThisComputer }
     manage
     relayPreferenceSection
     connectionSection
@@ -233,7 +236,7 @@ private struct HostPageContent: View {
   private var relayPreferenceDescription: Text {
     switch host.relayRoutePreference {
     case .auto:
-      Text("Direct LAN comes first; otherwise picks the fastest path between official and own relay.")
+      Text("Local network comes first; otherwise picks the fastest path between official and own relay.")
     case .own:
       Text("Prefers \(host.displayName)'s own relay and falls back to the official relay if unavailable.")
     case .official:
@@ -296,7 +299,7 @@ private struct HostPageContent: View {
     guard host.state.isConnected else { return host.statusLabel }
     switch host.reach {
     case .direct?:
-      return String(localized: "Direct (LAN)")
+      return String(localized: "Local network")
     case .relay(let origin, _, _, true)?:
       if let rtt = regions.ownRoundTrip(origin) {
         return String(localized: "Own relay · \(rtt)")
@@ -333,7 +336,7 @@ private struct HostPageContent: View {
     if host.usesKettuRelay {
       return String(localized: "Official Kettu relay")
     }
-    return String(localized: "Direct (LAN / VPN)")
+    return String(localized: "Local network / VPN")
   }
 
   private var shownDirectAddress: DirectAddress? {
@@ -352,7 +355,7 @@ private struct HostPageContent: View {
           Label("Name", image: UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .phone)
         }
       }
-      NavigationLink(value: AppRoute.hostNotifications(host.id)) {
+      NavigationLink(value: AppRoute.manage(host.id, .notifications)) {
         LabeledContent {
           if let notificationsValue { notificationsValue }
         } label: {
@@ -443,7 +446,7 @@ private struct HostPageContent: View {
       .labelStyle(TintedLabelStyle())
       .disabled(!online)
     } header: {
-      if list.count > Self.projectsShown {
+      if !list.isEmpty {
         LinkHeader(title: Text("Projects"), count: list.count, link: Text("All")) {
           app.open(.hostProjects(host.id))
         }
@@ -501,11 +504,93 @@ private struct HostPageContent: View {
       .max { $0.updatedAt < $1.updatedAt }?.branch
   }
 
+  @ViewBuilder private var onThisComputer: some View {
+    Section {
+      RemoteDesktopEntryRow(host: host)
+
+      manageLink(.manage(host.id, .providers), "Model providers", .plug) {
+        if let count = admin.providers?.count {
+          Text(count, format: .number).monospacedDigit()
+        }
+      }
+      .disabled(!online)
+
+      manageLink(.manage(host.id, .sshServers), "SSH servers", .server) {
+        if let vault = admin.sshVault {
+          let count = vault.activeServers.count
+          if !vault.enabled {
+            Text("Off")
+          } else if !admin.sshLeases.isEmpty {
+            HStack(spacing: 6) {
+              Pill(Text("\(admin.sshLeases.count) leased"), tone: .blue)
+              Text(count, format: .number).monospacedDigit()
+            }
+          } else {
+            Text(count, format: .number).monospacedDigit()
+          }
+        }
+      }
+      .disabled(!online)
+
+      if admin.supportsConfigSync || admin.syncState != nil {
+        manageLink(.manage(host.id, .cloudSync), "Cloud sync", .cloud) {
+          cloudSyncValue
+        }
+        .disabled(!online)
+      }
+
+      manageLink(.manage(host.id, .memory), "Memory", .memory) {
+        if let on = admin.memoryOn {
+          if !on {
+            Text("Off")
+          } else if let count = admin.memoryEntryCount {
+            Text("^[\(count) entry](inflect: true)")
+          } else {
+            Text("On")
+          }
+        }
+      }
+      .disabled(!online)
+
+      manageLink(.manage(host.id, .remote), "Remote access", .devices) {
+        if let devices = admin.remote?.devices.count {
+          Text("^[\(devices) device](inflect: true)")
+        }
+      }
+      .disabled(!online)
+    } header: {
+      Text("On this computer")
+    }
+  }
+
+  @ViewBuilder private var cloudSyncValue: some View {
+    if let sync = admin.syncState {
+      let pending = sync.pendingAttentionCount
+      if pending > 0 {
+        Pill(Text("\(pending) pending"), tone: .fox)
+      } else if !sync.keyInitialized {
+        Text("Not set up")
+      } else if !sync.enabled {
+        Text("Off")
+      } else if sync.status == "error" {
+        Pill("Error", tone: .bad)
+      } else {
+        HStack(spacing: 5) {
+          Circle().fill(Palette.online).frame(width: 6, height: 6)
+          Text(sync.status == "syncing" ? "Syncing" : "Synced")
+        }
+      }
+    }
+  }
+
   @ViewBuilder private var manage: some View {
     Section {
       if isOwner {
         NavigationLink(value: AppRoute.marketplace(hostId: host.id, tab: .all)) {
-          Label("Marketplace", image: .marketplace)
+          TwoLineLabel(
+            title: Text("Marketplace"),
+            note: Text("Skills, MCP, plugins"),
+            icon: .marketplace)
         }
         .disabled(!online)
       }
@@ -526,12 +611,12 @@ private struct HostPageContent: View {
       }
       .disabled(!online)
       if isOwner {
-        manageLink(.manage(host.id, .remote), "Remote access and devices", .devices) {
-          if let devices = admin.remote?.devices.count { Text("^[\(devices) device](inflect: true)") }
+        NavigationLink {
+          HostFileBrowserPage(host: host)
+        } label: {
+          Label("Browse files", image: .folderOpen)
         }
         .disabled(!online)
-        manageLink(.hostSettings(host.id), "Settings", .settings) { EmptyView() }
-          .disabled(!online)
         // A daemon updates itself from its terminal, but its harnesses' updates are here too.
         manageLink(.manage(host.id, .updates), "Updates", .download) {
           if let badge = host.updateBadge {
@@ -542,6 +627,13 @@ private struct HostPageContent: View {
           }
         }
         .disabled(!online && !host.isRestartingForUpdate)
+        NavigationLink(value: AppRoute.hostSettings(host.id)) {
+          TwoLineLabel(
+            title: Text("Settings"),
+            note: Text("Git, terminal, archived…"),
+            icon: .settings)
+        }
+        .disabled(!online)
         manageLink(.manage(host.id, .report), "Report a problem", .bug) { EmptyView() }
           .disabled(!online)
       }
@@ -644,6 +736,13 @@ private struct HostPageContent: View {
         Label("New session here", image: .newSession)
       }
       .disabled(!online)
+      if isOwner, online, host.remoteDesktopStatus?.isReadyToConnect == true {
+        Button {
+          app.remoteDesktop = RemoteDesktopTarget(hostId: host.id)
+        } label: {
+          Label("Remote Desktop", image: .computer)
+        }
+      }
       if isOwner {
         Button {
           renaming = true
@@ -732,38 +831,121 @@ struct ProjectListRow: View {
   }
 }
 
-/// Every project on a computer, each opening its page.
+/// Every project on a computer, searchable with full path and recent activity.
 struct HostProjectsPage: View {
   let host: HostModel
+  @State private var query = ""
   @State private var iconPickerProject: Project?
+  @State private var openingFolder = false
+
+  private var allProjects: [Project] {
+    host.projects.filter { !$0.missing }.sorted { $0.lastOpenedAt > $1.lastOpenedAt }
+  }
+
+  private var filteredProjects: [Project] {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return allProjects }
+    return allProjects.filter {
+      $0.name.localizedCaseInsensitiveContains(trimmed) || $0.path.localizedCaseInsensitiveContains(trimmed)
+    }
+  }
 
   var body: some View {
-    let list = host.projects.filter { !$0.missing }.sorted {
-      $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-    }
+    let model = UIDevice.current.model
     Form {
       Section {
-        ForEach(list) { project in
-          NavigationLink(value: AppRoute.project(hostId: host.id, path: project.path)) {
-            ProjectListRow(host: host, project: project, branch: nil)
-          }
-          .contextMenu {
-            Button {
-              iconPickerProject = project
-            } label: {
-              Label("Customize icon…", image: .paint)
+        SearchField(prompt: Text("Filter projects"), text: $query)
+      }
+      .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+
+      Section {
+        if filteredProjects.isEmpty {
+          Text(query.isEmpty ? "No projects yet." : "No matching projects.")
+            .font(Typography.scaled(14.5, relativeTo: .subheadline))
+            .foregroundStyle(Palette.ink3)
+        } else {
+          ForEach(filteredProjects) { project in
+            NavigationLink(value: AppRoute.project(hostId: host.id, path: project.path)) {
+              projectDetailRow(project)
             }
-            .disabled(!host.state.isConnected)
+            .contextMenu {
+              Button {
+                iconPickerProject = project
+              } label: {
+                Label("Customize icon…", image: .paint)
+              }
+              .disabled(!host.state.isConnected)
+            }
           }
         }
+        Button {
+          openingFolder = true
+        } label: {
+          Label("Open a project…", image: .folderAdd)
+            .foregroundStyle(Palette.primaryInk)
+            .fontWeight(.medium)
+        }
+        .labelStyle(TintedLabelStyle())
+        .disabled(!host.state.isConnected)
       } header: {
-        CountedHeader(title: Text("Projects"), count: list.count)
+        CountedHeader(title: Text("Projects"), count: filteredProjects.count)
       }
     }
     .formPage(Text("Projects"), computer: host, density: .compact)
     .sheet(item: $iconPickerProject) { project in
       ProjectIconPickerSheet(host: host, project: project)
     }
+    .sheet(isPresented: $openingFolder) {
+      HostFolderBrowser(
+        host: host,
+        note: Text(
+          "The project stays on \(host.displayName) and is not copied to this \(model); the agent reads and writes it there."
+        )
+      ) { path in
+        _ = try await host.client.addProject(path)
+      }
+    }
+  }
+
+  private func projectDetailRow(_ project: Project) -> some View {
+    let sessionsCount = host.visibleSessions.count { $0.projectPath == project.path }
+    let lastActive: String? =
+      project.lastOpenedAt > 0
+      ? Date(timeIntervalSince1970: project.lastOpenedAt / 1000).formatted(
+        .relative(presentation: .named, unitsStyle: .abbreviated))
+      : nil
+    return HStack(alignment: .top, spacing: 12) {
+      ProjectIconMark(
+        icon: project.icon,
+        size: 20,
+        fallback: .line(Palette.iconInk),
+        defaultIconTint: Palette.iconInk
+      )
+      .frame(width: 30)
+      .padding(.top, 2)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(verbatim: project.name)
+          .font(Typography.scaled(16, .medium, relativeTo: .callout))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+        Text(verbatim: NewSessionView.shortPath(project.path))
+          .font(Typography.mono(12.5, relativeTo: .caption))
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+          .truncationMode(.middle)
+        HStack(spacing: 5) {
+          Text("^[\(sessionsCount) session](inflect: true)")
+          if let lastActive {
+            Text(verbatim: "·")
+            Text(verbatim: lastActive)
+          }
+        }
+        .font(Typography.scaled(12.5, relativeTo: .caption))
+        .foregroundStyle(Palette.faint)
+        .lineLimit(1)
+      }
+    }
+    .padding(.vertical, 2.5)
   }
 }
 
@@ -934,7 +1116,20 @@ private struct HostLoadSection: View {
       }
     } header: {
       LinkHeader(title: Text("Load"), link: Text("Details"), action: openDetails) {
-        headerMarks(load: reading?.load)
+        HStack(spacing: 8) {
+          headerMarks(load: reading?.load)
+          if reading != nil {
+            HStack(spacing: 5) {
+              Circle().fill(Palette.online).frame(width: 6, height: 6)
+                .background(Circle().fill(Palette.online.opacity(0.18)).padding(-3))
+              Text("Live").fontWeight(.regular)
+            }
+            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+            .padding(.trailing, 4)
+            .fixedSize()
+          }
+        }
       }
     }
     .followsLoad(host)

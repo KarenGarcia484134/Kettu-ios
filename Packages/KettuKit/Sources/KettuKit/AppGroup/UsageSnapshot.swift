@@ -8,6 +8,8 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
     public var hostId: String
     public var agentId: String
     public var agentName: String
+    /// 底层智能体框架标识（如 "codex"、"claude-code"），用于自定义账号 ID 时稳定解析供应商图标；旧快照中可能为空。
+    public var harnessId: String?
     /// 账号邮箱或自定义标签，用于区分同一智能体的多个账号。
     public var account: String?
     /// 跨电脑唯一账号键，旧版本快照中可能为空。
@@ -29,14 +31,21 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
       return [limit]
     }
 
+    /// 用于绘制供应商图标的标识：优先使用明确的 `harnessId`，缺失时回退为 `agentId`。
+    public var markAgentId: String {
+      if let harnessId, !harnessId.isEmpty { return harnessId }
+      return agentId
+    }
+
     init(
-      hostId: String, agentId: String, agentName: String, account: String?, accountKey: String? = nil,
-      plan: String? = nil, tier: String? = nil, limit: PlanLimit, limits: [PlanLimit]? = nil,
-      resetsCount: Int? = nil
+      hostId: String, agentId: String, agentName: String, harnessId: String? = nil, account: String?,
+      accountKey: String? = nil, plan: String? = nil, tier: String? = nil, limit: PlanLimit,
+      limits: [PlanLimit]? = nil, resetsCount: Int? = nil
     ) {
       self.hostId = hostId
       self.agentId = agentId
       self.agentName = agentName
+      self.harnessId = harnessId
       self.account = account
       self.accountKey = accountKey
       self.plan = plan
@@ -52,8 +61,8 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
       let all = agent.limits.filter { $0.usedPercent != nil }
       let resets = agent.resets.flatMap { $0.count > 0 ? $0.count : nil }
       self.init(
-        hostId: hostId, agentId: agent.id, agentName: agent.name, account: account, accountKey: agent.accountKey,
-        plan: agent.account?.planName, tier: agent.account?.planTier, limit: limit,
+        hostId: hostId, agentId: agent.id, agentName: agent.name, harnessId: agent.harnessId, account: account,
+        accountKey: agent.accountKey, plan: agent.account?.planName, tier: agent.account?.planTier, limit: limit,
         limits: all.isEmpty ? nil : all, resetsCount: resets)
     }
 

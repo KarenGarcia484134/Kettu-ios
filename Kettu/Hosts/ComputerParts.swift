@@ -140,12 +140,15 @@ struct UsageColumns: View {
   let window: CardWindow
   @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
 
-  @ScaledMetric(relativeTo: .footnote) private var name: CGFloat = 17
+  @ScaledMetric(relativeTo: .footnote) private var name: CGFloat = 24
   @ScaledMetric(relativeTo: .footnote) private var percent: CGFloat = 32
 
   var body: some View {
     HStack(spacing: 6) {
-      Text(verbatim: window.limit.barName).foregroundStyle(Palette.ink3).frame(width: name, alignment: .leading)
+      Text(verbatim: window.limit.barName)
+        .foregroundStyle(Palette.ink3)
+        .minimumScaleFactor(0.85)
+        .frame(width: name, alignment: .trailing)
       LimitBar(share: window.shownShare(in: displayMode), level: window.level, height: 5).frame(width: 38)
       Text(verbatim: window.formattedPercent(in: displayMode)).fontWeight(.medium).foregroundStyle(Palette.ink)
         .frame(width: percent, alignment: .trailing)

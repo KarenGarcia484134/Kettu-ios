@@ -11,14 +11,27 @@ struct DeviceStage: View {
   let model: MobileDevicesModel
   let device: MobileDevice
   let sessionId: String
+  var agentName: String = ""
   @Binding var keyboard: Bool
+  var onAgentTap: ((CGPoint) -> Void)?
+
+  private var agentUsing: Bool { device.operatedBy?.user == false }
 
   var body: some View {
-    VStack(spacing: 0) {
-      checklist
-      stage
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.vertical, 8)
+    if !device.problems.isEmpty && device.kind == .physical {
+      DeviceSetupChecklist(
+        host: host,
+        environment: model.environment,
+        device: device,
+        agentName: agentName.isEmpty ? String(localized: "the agent") : agentName
+      )
+    } else {
+      VStack(spacing: 0) {
+        checklist
+        stage
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .padding(.vertical, 8)
+      }
     }
   }
 
@@ -27,7 +40,8 @@ struct DeviceStage: View {
       if let stream = model.stream, stream.deviceId == device.id {
         DeviceScreenView(
           stream: stream, device: device, pictureSize: stream.pictureSize, seed: stream.decoded ? nil : stream.seed,
-          orientation: stream.orientation, chrome: stream.chrome, chromeRead: stream.chromeRead, keyboard: $keyboard
+          orientation: stream.orientation, chrome: stream.chrome, chromeRead: stream.chromeRead, keyboard: $keyboard,
+          agentUsing: agentUsing, onAgentTap: onAgentTap
         )
         // A stream draws into its own view, so another tab or a reopened device gets a new one.
         .id(ObjectIdentifier(stream))
@@ -115,6 +129,274 @@ struct DeviceStage: View {
     }
   }
 
+}
+
+/// Sectioned physical phone setup checklist (`g6-live/device-setup.html`): collapsible `This Mac`
+/// host readiness card + numbered device setup steps with progress bar and external Apple steps link.
+struct DeviceSetupChecklist: View {
+  let host: HostModel
+  let environment: MobileDeviceEnvironment?
+  let device: MobileDevice
+  let agentName: String
+  @State private var hostExpanded = false
+  @Environment(\.openURL) private var openURL
+
+  private struct Step: Identifiable {
+    let id: String
+    let title: LocalizedStringKey
+    let detail: LocalizedStringKey?
+    let done: Bool
+    let linkTitle: LocalizedStringKey?
+    let linkURL: URL?
+  }
+
+  private var hostReady: Bool {
+    if device.platform == .ios {
+      return (environment?.ios ?? true) && !device.problems.contains(.xcodeMissing)
+    }
+    return (environment?.android ?? true) && !device.problems.contains(.androidSDKMissing)
+  }
+
+  private var steps: [Step] {
+    let problems = Set(device.problems)
+    if device.platform == .ios {
+      return [
+        Step(
+          id: "cable",
+          title: "Connect with a cable",
+          detail: "Connect \(device.name) to \(host.displayName) with a USB cable.",
+          done: !problems.contains(.usbRequired) && !problems.contains(.offline),
+          linkTitle: nil, linkURL: nil),
+        Step(
+          id: "trust-computer",
+          title: "Trust this computer",
+          detail: "Unlock the device and tap Trust on the prompt about \(host.displayName).",
+          done: !problems.contains(.notPaired),
+          linkTitle: nil, linkURL: nil),
+        Step(
+          id: "developer-mode",
+          title: "Developer Mode",
+          detail: "Turn on Developer Mode on the device: Settings › Privacy & Security › Developer Mode.",
+          done: !problems.contains(.developerModeOff),
+          linkTitle: nil, linkURL: nil),
+        Step(
+          id: "ddi",
+          title: "Developer disk image",
+          detail: "Keep the device unlocked while Kettu mounts the developer disk image.",
+          done: !problems.contains(.ddiNotMounted),
+          linkTitle: nil, linkURL: nil),
+        Step(
+          id: "sign-runner",
+          title: "Sign the runner",
+          detail: "Sign in to Xcode on \(host.displayName) with your Apple ID so Kettu can sign the automation app.",
+          done: !problems.contains(.runnerUnsigned),
+          linkTitle: nil, linkURL: nil),
+        Step(
+          id: "trust-developer",
+          title: "Trust the developer",
+          detail: "On the device, trust the developer in Settings › General › VPN & Device Management.",
+          done: !problems.contains(.runnerUntrusted),
+          linkTitle: nil, linkURL: nil),
+        Step(
+          id: "ui-automation",
+          title: "Enable UI Automation",
+          detail: "On the device, turn on Settings › Developer › Enable UI Automation.",
+          done: !problems.contains(.uiAutomationOff),
+          linkTitle: "Apple’s steps",
+          linkURL: URL(string: "https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device")),
+      ]
+    } else {
+      return [
+        Step(
+          id: "cable",
+          title: "Connect with a cable",
+          detail: "Connect \(device.name) to \(host.displayName) with a USB cable.",
+          done: !problems.contains(.usbRequired) && !problems.contains(.offline),
+          linkTitle: nil, linkURL: nil),
+        Step(
+          id: "usb-debugging",
+          title: "Allow USB debugging",
+          detail: "Unlock the phone and allow USB debugging for \(host.displayName).",
+          done: !problems.contains(.usbDebuggingUnauthorized),
+          linkTitle: nil, linkURL: nil),
+      ]
+    }
+  }
+
+  private var completedCount: Int { steps.count(where: \.done) }
+
+  private var deviceSubtitle: String {
+    var parts = [device.name]
+    if let model = device.model, !model.isEmpty, model != device.name { parts.append(model) }
+    if let os = device.osVersion, !os.isEmpty {
+      parts.append((device.platform == .ios ? "iOS " : "Android ") + os)
+    }
+    return parts.joined(separator: " \u{00B7} ")
+  }
+
+  var body: some View {
+    let allSteps = steps
+    let firstPendingId = allSteps.first(where: { !$0.done })?.id
+    let progress = allSteps.isEmpty ? 0 : Double(completedCount) / Double(allSteps.count)
+
+    ScrollView {
+      VStack(alignment: .leading, spacing: 0) {
+        HStack {
+          Text("Get \(device.name) ready")
+            .font(Typography.section)
+            .foregroundStyle(Palette.ink3)
+          Spacer(minLength: 8)
+          Text(verbatim: "\(completedCount) / \(allSteps.count)")
+            .font(Typography.scaled(13, .medium, relativeTo: .footnote).monospacedDigit())
+            .foregroundStyle(Palette.ink3)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+
+        GeometryReader { geo in
+          ZStack(alignment: .leading) {
+            Capsule().fill(Palette.ringTrack)
+            Capsule().fill(Palette.control)
+              .frame(width: max(0, geo.size.width * progress))
+          }
+        }
+        .frame(height: 5)
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
+
+        // Collapsible This Mac / Host section
+        VStack(spacing: 0) {
+          Button {
+            withAnimation(.snappy(duration: 0.2)) { hostExpanded.toggle() }
+          } label: {
+            HStack(spacing: 12) {
+              Image(icon: .laptop).font(Typography.icon(20)).foregroundStyle(Palette.iconInk)
+              VStack(alignment: .leading, spacing: 2) {
+                Text(device.platform == .ios ? "This Mac" : host.displayName)
+                  .font(Typography.body.weight(.medium))
+                  .foregroundStyle(Palette.ink)
+                Text(
+                  hostReady
+                    ? (device.platform == .ios ? "Xcode is installed." : "Android SDK is installed.")
+                    : (device.platform == .ios
+                      ? "Install Xcode from the App Store." : "Install the Android SDK on \(host.displayName).")
+                )
+                .font(Typography.scaled(13, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink3)
+              }
+              Spacer(minLength: 8)
+              Image(icon: hostReady ? .checkCircle : .alertCircle)
+                .font(Typography.icon(20))
+                .foregroundStyle(hostReady ? Palette.ok : Palette.warning)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+
+          if hostExpanded && !hostReady {
+            Rectangle().fill(Palette.lineSubtle).frame(height: 0.5).padding(.leading, 48)
+            Text(
+              device.platform == .ios
+                ? "Install Xcode from the App Store on \(host.displayName), open it once to finish setup, then reconnect."
+                : "Install Android Studio or its command-line platform tools on \(host.displayName)."
+            )
+            .font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+          }
+        }
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+        .padding(.horizontal, 16)
+
+        Text(verbatim: deviceSubtitle)
+          .font(Typography.section)
+          .foregroundStyle(Palette.ink3)
+          .padding(.horizontal, 20)
+          .padding(.top, 18)
+          .padding(.bottom, 8)
+
+        VStack(spacing: 0) {
+          ForEach(Array(allSteps.enumerated()), id: \.element.id) { idx, step in
+            if idx > 0 {
+              Rectangle().fill(Palette.lineSubtle).frame(height: 0.5).padding(.leading, 50)
+            }
+            let isCurrent = step.id == firstPendingId
+            HStack(alignment: .top, spacing: 12) {
+              stepBadge(done: step.done, current: isCurrent)
+                .padding(.top, 1)
+              VStack(alignment: .leading, spacing: 3) {
+                Text(step.title)
+                  .font(Typography.scaled(15, step.done ? .regular : .semibold, relativeTo: .body))
+                  .strikethrough(step.done, color: Palette.ink3)
+                  .foregroundStyle(step.done ? Palette.ink3 : Palette.ink)
+                if !step.done, let detail = step.detail {
+                  Text(detail)
+                    .font(Typography.scaled(13, relativeTo: .footnote))
+                    .foregroundStyle(Palette.ink3)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                if !step.done, let linkTitle = step.linkTitle, let url = step.linkURL {
+                  Button {
+                    openURL(url)
+                  } label: {
+                    HStack(spacing: 4) {
+                      Text(linkTitle)
+                      Image(icon: .external).font(Typography.icon(12))
+                    }
+                    .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+                    .foregroundStyle(Palette.primaryInk)
+                    .padding(.top, 2)
+                  }
+                  .buttonStyle(.plain)
+                }
+              }
+              Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+          }
+        }
+        .background(Palette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+        .padding(.horizontal, 16)
+
+        Text(
+          "Kettu checks again as you go. You can already see and touch the screen; until the runner is signed, \(agentName) can’t read it."
+        )
+        .font(Typography.scaled(12.5, relativeTo: .footnote))
+        .foregroundStyle(Palette.ink3)
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 24)
+      }
+    }
+    .background(Palette.desk)
+  }
+
+  @ViewBuilder private func stepBadge(done: Bool, current: Bool) -> some View {
+    if done {
+      Circle()
+        .fill(Palette.ok)
+        .frame(width: 22, height: 22)
+        .overlay {
+          Image(icon: .check).font(Typography.icon(12)).foregroundStyle(.white)
+        }
+    } else if current {
+      Circle()
+        .strokeBorder(Palette.control, lineWidth: 2)
+        .frame(width: 22, height: 22)
+    } else {
+      Circle()
+        .strokeBorder(Palette.lineStrong, lineWidth: 1.5)
+        .frame(width: 22, height: 22)
+    }
+  }
 }
 
 /// Opening a device while the session holds none: what the computer has, or why it has none.

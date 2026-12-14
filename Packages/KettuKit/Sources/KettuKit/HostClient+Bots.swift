@@ -148,10 +148,11 @@ extension HostClient {
     return try await call("bots.sendChat", .object(params))
   }
 
-  /// 向 Bot 主对话发送消息，必要时自动懒创建主会话（`bots.sendMain`）。
+  /// Sends a message to a Bot's main chat, creating the main session lazily when needed (`bots.sendMain`).
+  /// Supports rich `content` blocks (attachments) and optional first-message `start` overrides.
   public func sendBotMain(
     botId: String, text: String, content: [UserContent]? = nil, sourceSessionId: String? = nil,
-    sourceHostId: String? = nil
+    sourceHostId: String? = nil, start: BotChatStart? = nil
   ) async throws -> BotSendMainResult {
     var params: JSONObject = [
       "botId": .string(botId),
@@ -160,6 +161,7 @@ extension HostClient {
     if let content { params["content"] = try JSONValue(encoding: content) }
     if let sourceSessionId { params["sourceSessionId"] = .string(sourceSessionId) }
     if let sourceHostId { params["sourceHostId"] = .string(sourceHostId) }
+    if let start { params["start"] = try JSONValue(encoding: start) }
     return try await call("bots.sendMain", .object(params))
   }
 

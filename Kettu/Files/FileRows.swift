@@ -84,18 +84,24 @@ struct TreeMark: View {
   }
 }
 
-/// A project file read from the host only when the share sheet asks for it.
+/// A project or host file read from the host only when the share sheet asks for it.
+/// Prefers `file.read` (works for arbitrary binary, PDF, Office, media and large files), falling
+/// back to `files.read` / `media.read` for older hosts.
 struct HostFileExport: Transferable {
   let client: HostClient
-  let projectPath: String
+  let projectPath: String?
   let path: String
 
-  /// Media is read in parts; a larger file is not shared from the phone.
-  private static let mediaLimit = 64 * 1024 * 1024
+  private static let legacyMediaLimit = 128 * 1024 * 1024
 
   static var transferRepresentation: some TransferRepresentation {
     FileRepresentation(exportedContentType: .data) { file in
-      let data = try await file.read()
+      if let downloaded = try? await file.client.downloadFileToTemp(
+        path: file.path, projectPath: file.projectPath)
+      {
+        return SentTransferredFile(downloaded.url)
+      }
+      let data = try await file.readLegacy()
       let folder = FileManager.default.temporaryDirectory.appending(
         path: UUID().uuidString, directoryHint: .isDirectory)
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -105,11 +111,15 @@ struct HostFileExport: Transferable {
     }
   }
 
-  private func read() async throws -> Data {
+  private func readLegacy() async throws -> Data {
+    guard let projectPath else {
+      throw HostRequestError(
+        code: "unsupported", message: String(localized: "Update Kettu on the host to download this file."))
+    }
     switch try await client.readFile(projectPath, path: path) {
     case .text(_, _, let text, _, _):
       return Data(text.utf8)
-    case .media(_, let media) where media.size <= Self.mediaLimit:
+    case .media(_, let media) where media.size <= Self.legacyMediaLimit:
       let reader = MediaRangeReader(client: client, projectPath: projectPath, path: path)
       var data = Data()
       while data.count < media.size {
@@ -124,6 +134,32 @@ struct HostFileExport: Transferable {
     default:
       throw HostRequestError(
         code: "unsupported", message: String(localized: "This file can't be shared from the phone."))
+    }
+  }
+}
+
+/// Streams a remote folder (or path list) from the host as a live ZIP archive via `file.archive`.
+struct HostFolderArchiveExport: Transferable {
+  let client: HostClient
+  let projectPath: String?
+  let paths: [String]
+  let archiveName: String?
+
+  static var transferRepresentation: some TransferRepresentation {
+    FileRepresentation(exportedContentType: .zip) { archive in
+      let result = try await archive.client.archiveFiles(
+        paths: archive.paths, projectPath: archive.projectPath, name: archive.archiveName)
+      guard case .granted(let name, _, _, let bytes) = result else {
+        throw HostRequestError(
+          code: "unavailable", message: String(localized: "Couldn't archive this folder on the host."))
+      }
+      let folder = FileManager.default.temporaryDirectory.appending(
+        path: "kettu-zip-\(UUID().uuidString)", directoryHint: .isDirectory)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let safeName = name.hasSuffix(".zip") ? name : "\(name).zip"
+      let url = folder.appending(path: safeName)
+      try bytes.write(to: url)
+      return SentTransferredFile(url)
     }
   }
 }

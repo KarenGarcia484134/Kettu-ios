@@ -11,6 +11,7 @@ struct RecentlyDeletedView: View {
 
   @Environment(AppModel.self) private var app
   @State private var opened: ArtifactRef?
+  @State private var permanentDeleteTarget: (host: HostModel, artifact: ArtifactSummary)?
 
   private func list(_ host: HostModel) -> [ArtifactSummary] {
     (model.deleted[host.id] ?? []).filter {
@@ -58,6 +59,20 @@ struct RecentlyDeletedView: View {
     }
     // The page below stops following while this one covers it.
     .task(id: hosts.map(\.id)) { await model.follow(hosts) }
+    .alert(
+      permanentDeleteTarget.map { String(localized: "Delete \u{201C}\($0.artifact.title)\u{201D} permanently?") } ?? "",
+      isPresented: Binding(get: { permanentDeleteTarget != nil }, set: { if !$0 { permanentDeleteTarget = nil } })
+    ) {
+      Button("Delete permanently", role: .destructive) {
+        if let target = permanentDeleteTarget {
+          permanentDeleteTarget = nil
+          deletePermanently(target.host, target.artifact)
+        }
+      }
+      Button("Cancel", role: .cancel) { permanentDeleteTarget = nil }
+    } message: {
+      Text("This removes the artifact and all its versions immediately and cannot be undone.")
+    }
   }
 
   /// A deleted artifact (`.drow`): its kind's tile, faded, the title, its kind and version with the
@@ -103,6 +118,15 @@ struct RecentlyDeletedView: View {
     .padding(.vertical, 9)
     .contextMenu {
       Button {
+        opened = ArtifactRef(hostId: host.id, id: artifact.id)
+      } label: {
+        Label {
+          Text("Open")
+        } icon: {
+          Image(icon: .eye)
+        }
+      }
+      Button {
         restore(host, artifact)
       } label: {
         Label {
@@ -111,10 +135,25 @@ struct RecentlyDeletedView: View {
           Image(icon: .undo)
         }
       }
+      Divider()
+      Button(role: .destructive) {
+        permanentDeleteTarget = (host, artifact)
+      } label: {
+        Label {
+          Text("Delete permanently…")
+        } icon: {
+          Image(icon: .trash)
+        }
+      }
+      .destructiveMenuIcon()
     }
   }
 
   private func restore(_ host: HostModel, _ artifact: ArtifactSummary) {
     model.run { try await host.client.undeleteArtifact(artifact.id) }
+  }
+
+  private func deletePermanently(_ host: HostModel, _ artifact: ArtifactSummary) {
+    model.run { try await host.client.deleteArtifact(artifact.id, permanently: true) }
   }
 }

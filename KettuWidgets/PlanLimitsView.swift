@@ -256,6 +256,11 @@ struct LimitCardModel: Identifiable {
     return visible.contains(where: \.reached)
   }
 
+  /// True when this card should surface the High / Full alert badge (exhausted or >= 85% used).
+  var showsHighBadge: Bool {
+    severity == .bad || (severity == .warn && (tightest?.percent ?? 0) >= 85)
+  }
+
   /// Caption beneath the Small widget headline figure: "5h reached", "5-hour used", or "5-hour left".
   func primaryCaption(metric: LimitMetricMode = .used) -> String {
     guard let primary = primaryWindow else { return String(localized: "Plan limits") }
@@ -387,7 +392,7 @@ private struct SmallLimit: View {
     if let card {
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 5) {
-          AgentMark(card.account.agentId, size: 15, mono: accented)
+          AgentMark(card.account.markAgentId, size: 15, mono: accented)
           Text(
             verbatim: card.multiPoolSections.isEmpty
               ? (card.scopedLabel.map { "\(card.title) · \($0)" } ?? card.title) : card.title
@@ -396,7 +401,7 @@ private struct SmallLimit: View {
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
           Spacer(minLength: 4)
-          if card.severity == .bad && !accented {
+          if card.showsHighBadge && !accented {
             LimitAlertPill(reached: card.isReached)
           } else if let tier = card.tier {
             TierPill(text: tier, accented: accented)
@@ -644,7 +649,7 @@ struct CompactAccountBarRow: View {
     }()
 
     HStack(spacing: 7) {
-      AgentMark(card.account.agentId, size: 14, mono: accented)
+      AgentMark(card.account.markAgentId, size: 14, mono: accented)
       Text(verbatim: card.tier.map { "\(card.title) \($0)" } ?? card.title)
         .font(.system(size: 12, weight: .semibold))
         .foregroundStyle(Palette.ink)
@@ -811,13 +816,13 @@ private struct AccountLimitCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 5) {
-        AgentMark(card.account.agentId, size: 15, mono: accented)
+        AgentMark(card.account.markAgentId, size: 15, mono: accented)
         Text(verbatim: card.title)
           .font(.system(size: 12.5, weight: .semibold))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
         Spacer(minLength: 3)
-        if card.severity == .bad && !accented {
+        if card.showsHighBadge && !accented {
           LimitAlertPill(reached: card.isReached)
         } else if let tier = card.tier {
           TierPill(text: tier, accented: accented, onSubtle: true)
@@ -962,17 +967,16 @@ private struct TierPill: View {
 private struct NoLimits: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
-      HStack {
+      HStack(spacing: 6) {
+        Image(.kettuIcon)
+          .resizable()
+          .frame(width: 15, height: 15)
+          .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
         Text("Plan limits").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.ink)
-        Spacer()
-        Text(verbatim: "Kettu").font(.system(size: 11)).foregroundStyle(Palette.faint)
+        Spacer(minLength: 4)
       }
       Spacer(minLength: 0)
-      Circle()
-        .stroke(Palette.ringTrack, lineWidth: 3)
-        .frame(width: 24, height: 24)
-        .padding(.bottom, 2)
-      Text("No plan limits yet").font(.system(size: 13.5, weight: .semibold)).foregroundStyle(Palette.ink)
+      Text("No plan limits yet").font(.system(size: 14, weight: .semibold)).foregroundStyle(Palette.ink)
       Text("Open Kettu once an agent on your computer reports its limits.")
         .font(.system(size: 11.5))
         .foregroundStyle(Palette.ink3)
@@ -997,7 +1001,7 @@ private struct RectangularLimit: View {
           let first = card.detailWindows[0]
           let second = card.detailWindows[1]
           HStack(spacing: 4) {
-            AgentMark(card.account.agentId, size: 12, mono: true)
+            AgentMark(card.account.markAgentId, size: 12, mono: true)
             Text(verbatim: card.displayHeaderTitle)
               .font(.system(size: 11.5, weight: .semibold))
               .lineLimit(1)
@@ -1021,7 +1025,7 @@ private struct RectangularLimit: View {
             opacity: 1.0)
         } else {
           HStack(spacing: 5) {
-            AgentMark(card.account.agentId, size: 13, mono: true)
+            AgentMark(card.account.markAgentId, size: 13, mono: true)
             Text(verbatim: card.displayHeaderTitle)
               .font(.system(size: 12.5, weight: .semibold))
               .lineLimit(1)
@@ -1174,7 +1178,7 @@ private struct CircularLimit: View {
             .padding(innerInset)
         }
 
-        AgentMark(card.account.agentId, size: 15.5, mono: true)
+        AgentMark(card.account.markAgentId, size: 15.5, mono: true)
           .offset(y: -1)
       } else {
         let inset = Self.singleStroke / 2 + 1.0
@@ -1195,7 +1199,7 @@ private struct CircularLimit: View {
         }
 
         if let card {
-          AgentMark(card.account.agentId, size: 19, mono: true)
+          AgentMark(card.account.markAgentId, size: 19, mono: true)
             .offset(y: -1)
         } else {
           Text(verbatim: "—")

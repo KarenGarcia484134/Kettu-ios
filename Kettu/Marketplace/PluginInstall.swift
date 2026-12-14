@@ -218,7 +218,8 @@ struct PluginConsentSheet: View {
     Section {
       MarketRow(
         tile: MarketTile(
-          art: .kettuPlugin(name: contents.name, title: contents.shownTitle(locale: WorkflowLocale.code), icon: contents.icon),
+          art: .kettuPlugin(
+            name: contents.name, title: contents.shownTitle(locale: WorkflowLocale.code), icon: contents.icon),
           size: .list),
         title: contents.shownTitle(locale: WorkflowLocale.code), tight: true
       ) {

@@ -1864,6 +1864,106 @@
     },
     "%lld": {
       "shouldTranslate": false
+    },
+    "No word from %@ for 30 min. Dismiss it, or open Kettu to sync.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已 30 分钟无消息。可以关闭，或打开 Kettu 同步。"
+          }
+        }
+      }
+    },
+    "No word from your computer for 30 min. Dismiss it, or open Kettu to sync.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑已 30 分钟无消息。可以关闭，或打开 Kettu 同步。"
+          }
+        }
+      }
+    },
+    "Finished · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成 · %@"
+          }
+        }
+      }
+    },
+    "Requests": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求"
+          }
+        }
+      }
+    },
+    "See how many agent requests need you and open them in Kettu.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看有多少智能体请求等你处理，并在 Kettu 中打开。"
+          }
+        }
+      }
+    },
+    "Open waiting requests": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开等待中的请求"
+          }
+        }
+      }
+    },
+    "Opens Kettu to the requests waiting for you.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Kettu 查看等待你处理的请求。"
+          }
+        }
+      }
+    },
+    "New session": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建会话"
+          }
+        }
+      }
+    },
+    "Start a new agent session in Kettu.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Kettu 中开始新的智能体会话。"
+          }
+        }
+      }
+    },
+    "Opens Kettu to start a new agent session.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Kettu 开始新的智能体会话。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

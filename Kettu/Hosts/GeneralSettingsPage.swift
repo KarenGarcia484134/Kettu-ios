@@ -14,6 +14,25 @@ struct GeneralSettingsPage: View {
     Form {
       if let settings = admin.settings {
         Section {
+          if !host.setUpAgents.isEmpty {
+            Picker(
+              selection: Binding(
+                get: { settings.general.defaultAgent ?? "" },
+                set: { next in setDefaultAgent(next.isEmpty ? nil : next) })
+            ) {
+              Text("Ask each time").tag("")
+              ForEach(host.setUpAgents) { agent in
+                Text(verbatim: agent.name).tag(agent.id)
+              }
+            } label: {
+              VStack(alignment: .leading, spacing: 1) {
+                Text("Default agent")
+                Text("Pre-selected when starting a new session on \(host.displayName).")
+                  .font(Typography.facts)
+                  .foregroundStyle(Palette.ink3)
+              }
+            }
+          }
           HostSettingSwitch(
             host: host, title: String(localized: "Write titles for new sessions"),
             detail: String(localized: "A short title from the first message."), value: settings.general.sessionTitles
@@ -80,6 +99,8 @@ struct GeneralSettingsPage: View {
         )
         Text("Language, appearance and how you send are set on each device, so they are not here.")
           .padding(.top, 12)
+        Text("Idle sessions and workflows are under Agents.")
+          .padding(.top, 4)
       }
     }
   }
@@ -134,6 +155,14 @@ struct GeneralSettingsPage: View {
   private func set(_ model: HostSettings.LightModel) {
     Task {
       do { try await admin.update(HostSettingsPatch().lightModel(model)) } catch {
+        failure = error.localizedDescription
+      }
+    }
+  }
+
+  private func setDefaultAgent(_ agentId: String?) {
+    Task {
+      do { try await admin.update(HostSettingsPatch().defaultAgent(agentId)) } catch {
         failure = error.localizedDescription
       }
     }

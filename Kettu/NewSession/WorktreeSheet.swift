@@ -129,8 +129,9 @@ struct WorktreeSheet: View {
   @State private var branches: BranchRead?
   private var choice: WorktreeChoice { .shared }
 
-  enum Page: Hashable { case base, branch }
+  enum Page: Hashable { case base, branch, settings }
 
+  private var project: Project? { host.projects.first { $0.path == place.project } }
   private var worktree: Bool { choice.inWorktree(host: place.host, project: place.project) }
   /// As tall as the first page, which opens whole.
   private var fit: PresentationDetent {
@@ -150,6 +151,8 @@ struct WorktreeSheet: View {
             WorktreeBasePage(host: host, place: place, read: $branches) { path = [] }
           case .branch:
             WorktreeBranchPage(place: place) { path = [] }
+          case .settings:
+            if let project { WorktreeSettingsPage(host: host, project: project) }
           }
         }
     }
@@ -159,7 +162,7 @@ struct WorktreeSheet: View {
     .onChange(of: fit) { if path.isEmpty { detent = fit } }
     .task(id: worktree) {
       // The branch named here goes into the project's template, which may have changed.
-      if worktree { await choice.readTemplate(host.client, host: place.host, project: place.project) }
+      await choice.readTemplate(host.client, host: place.host, project: place.project)
     }
   }
 
@@ -240,6 +243,36 @@ struct WorktreeSheet: View {
         )
       }
     }
+    if project != nil {
+      worktreeSettingsRow
+    }
+  }
+
+  private var worktreeSettingsRow: some View {
+    let template = choice.template(host: place.host, project: place.project) ?? ProjectWorktreeSettings.defaultTemplate
+    return NavigationLink(value: Page.settings) {
+      HStack(spacing: 10) {
+        Image(icon: .gitFork).font(Typography.icon(18)).foregroundStyle(Palette.iconInk)
+        Text("Worktree settings…")
+          .font(Typography.scaled(15, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+        Spacer(minLength: 6)
+        Text(verbatim: template)
+          .font(Typography.mono(13, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+          .truncationMode(.middle)
+        Image(icon: .chevronRight).font(Typography.icon(15)).foregroundStyle(Palette.faint)
+      }
+      .padding(.horizontal, 14)
+      .frame(minHeight: 48)
+      .background(Palette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+      .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .padding(.top, 2)
   }
 
   /// A row of the card: its label, the value at its end and the chevron, as the kit's `.frow`.

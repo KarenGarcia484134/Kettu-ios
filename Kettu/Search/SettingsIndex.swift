@@ -40,8 +40,8 @@ struct SettingsEntry: Identifiable {
         detail: String(localized: "What Kettu tells you about, and how"), icon: .bell,
         target: .route(.you(.notifications))),
       .init(
-        id: "lock", title: String(localized: "Face ID"),
-        detail: String(localized: "Lock Kettu and open it with Face ID"), icon: .face,
+        id: "lock", title: AppLock.biometryTitleString,
+        detail: AppLock.settingsSearchDetail, icon: AppLock.biometryIcon,
         target: .route(.you(.lock))),
       .init(
         id: "input", title: String(localized: "Input"),
@@ -49,7 +49,7 @@ struct SettingsEntry: Identifiable {
         target: .route(.you(.input))),
       .init(
         id: "appearance", title: String(localized: "Appearance"),
-        detail: String(localized: "Color mode and text size"), icon: .appearance,
+        detail: String(localized: "Theme, color mode and text size"), icon: .appearance,
         target: .route(.you(.appearance))),
       .init(
         id: "app-icon", title: String(localized: "App icon"),

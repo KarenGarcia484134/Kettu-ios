@@ -14,6 +14,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
     /// The model Kettu's own requests ask: titles, branch names, outline titles, commit messages
     /// and report drafts; nil from hosts before 0.1.13.
     public var lightModel: LightModel?
+    /// The agent new sessions start with by default; nil asks each time.
+    public var defaultAgent: String?
   }
 
   /// `small`: a small model of the task's agent, else the session's; `session`: the session's
@@ -149,6 +151,16 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var relayChoice: RelayChoice?
     /// The owner's own relay, kept while turned off; never its access key.
     public var ownRelay: OwnRelaySettings?
+    /// Whether paired devices may open loopback port forwards (defaults true on hosts with remoteDataControl).
+    public var allowUserForwards: Bool?
+    /// Whether paired devices may also forward LAN hosts via this computer (defaults false).
+    public var allowLanForwards: Bool?
+    /// Built-in streaming file inbox settings on the host; absent from older hosts.
+    public var inbox: RemoteInboxSettings?
+    /// Whether this computer blocks idle system sleep while remote access is on: `off`, `ac`, or `always`.
+    public var preventSleep: String?
+    /// Explicit official relay region ids for the host; nil means automatic selection.
+    public var relayRegions: [String]?
 
     /// Whether the official Kettu relay is selected, compatible with both dual-relay and legacy hosts.
     public var kettuRelayEnabled: Bool {
@@ -403,6 +415,10 @@ public struct HostSettingsPatch: Hashable, Sendable {
   public func lightModel(_ model: HostSettings.LightModel) -> Self {
     setting("general", ["lightModel": (try? JSONValue(encoding: model)) ?? .null])
   }
+  /// The default agent for new sessions; nil asks each time.
+  public func defaultAgent(_ agentId: String?) -> Self {
+    setting("general", ["defaultAgent": agentId.map(JSONValue.string) ?? .null])
+  }
   /// Whether Kettu's own install of the harness updates by itself; from 0.1.9.
   public func autoUpdate(_ harnessId: String, _ on: Bool) -> Self {
     setting("agents", [harnessId: ["autoUpdate": .bool(on)]])
@@ -425,6 +441,9 @@ public struct HostSettingsPatch: Hashable, Sendable {
   }
   public func usageFromComputer(_ on: Bool) -> Self { setting("usage", ["fromComputer": .bool(on)]) }
   public func automaticUpdates(_ mode: String) -> Self { setting("updates", ["automatic": .string(mode)]) }
+  public func allowUserForwards(_ on: Bool) -> Self { setting("remote", ["allowUserForwards": .bool(on)]) }
+  public func allowLanForwards(_ on: Bool) -> Self { setting("remote", ["allowLanForwards": .bool(on)]) }
+  public func inboxRequireConfirm(_ on: Bool) -> Self { setting("remote", ["inbox": ["requireConfirm": .bool(on)]]) }
   /// Turns detailed records on until `until` (Unix milliseconds), or off when nil.
   public func verboseUntil(_ until: Double?) -> Self {
     let value: JSONValue
@@ -494,10 +513,18 @@ public struct HostSettingsPatch: Hashable, Sendable {
   public func discoverable(_ on: Bool) -> Self { remote(["discoverable": .bool(on)]) }
   /// The host holds direct connections on while devices have no relay to use, whatever this says.
   public func directEnabled(_ on: Bool) -> Self { direct(["enabled": .bool(on)]) }
+  /// Serves the local web client over HTTP on the direct port.
+  public func directWeb(_ on: Bool) -> Self { direct(["web": .bool(on)]) }
   /// From 1024: below it a port may need privileges.
   public func directPort(_ port: Int) -> Self { direct(["port": .int(port)]) }
   public func directAddresses(_ addresses: [DirectAddress]) -> Self {
     direct(["addresses": .array(addresses.map { ["host": .string($0.host), "port": .int($0.port)] })])
+  }
+  /// Prevents idle system sleep while remote access is on (`off`, `ac`, or `always`).
+  public func preventSleep(_ mode: String) -> Self { remote(["preventSleep": .string(mode)]) }
+  /// Explicit official relay region ids for the host, or nil for automatic selection.
+  public func relayRegions(_ ids: [String]?) -> Self {
+    remote(["relayRegions": ids.map { .array($0.map(JSONValue.string)) } ?? .null])
   }
 
   private func remote(_ value: JSONObject) -> Self { setting("remote", value) }
@@ -1025,12 +1052,18 @@ public struct HostDetails: Codable, Hashable, Sendable {
   /// Reaching the host's diagnostics (`diagnostics.*` RPCs, `diagnostics.verboseUntil` and
   /// `diagnostics.changed` events); absent from hosts before it.
   public var diagnostics: Bool?
+  /// Supports remote control of port forwards & file inbox (`forwards.*`, `inbox.status`, writable `allowUserForwards`/`inbox`).
+  public var remoteDataControl: Bool?
+  /// Supports remote E2EE Cloud Sync management (`sync.*`, `sync.changed`).
+  public var configSync: Bool?
+  /// Supports managed SSH Vault (`sshVault.*`, `ssh.*`); absent from older hosts.
+  public var sshVault: Bool?
 
   public init(
     name: String, version: String, system: String, sharing: Bool, updates: Bool, remoteUpdateFlow: Bool? = nil,
     remoteSwitch: Bool, remoteReset: Bool, ownRelay: Bool? = nil, dualRelay: Bool? = nil,
     relayMeasure: Bool? = nil, drives: Bool? = nil, computerUse: Bool? = nil, logsPath: String? = nil,
-    diagnostics: Bool? = nil
+    diagnostics: Bool? = nil, remoteDataControl: Bool? = nil, configSync: Bool? = nil, sshVault: Bool? = nil
   ) {
     self.name = name
     self.version = version
@@ -1047,6 +1080,9 @@ public struct HostDetails: Codable, Hashable, Sendable {
     self.computerUse = computerUse
     self.logsPath = logsPath
     self.diagnostics = diagnostics
+    self.remoteDataControl = remoteDataControl
+    self.configSync = configSync
+    self.sshVault = sshVault
   }
 }
 
@@ -1906,6 +1942,10 @@ public enum HostAdminEvent: Hashable, Sendable {
   case sharingChanged(SharingStatus)
   case updatesChanged(HostUpdateStatus)
   case diagnosticsChanged(HostDiagnosticsStatus)
+  case forwardsChanged(UserForwardsStatus)
+  case inboxChanged(HostInboxStatus)
+  case syncChanged(HostConfigSyncState)
+  case themesChanged(HostThemes)
   /// A device of the account asks to join the host, or its request ended.
   case discovery(DiscoveryRequest)
   /// A device joined the host, by any path; not to the device that joined.
@@ -1934,6 +1974,18 @@ public enum HostAdminEvent: Hashable, Sendable {
     case "diagnostics.changed":
       guard let status = try? (json["status"] ?? .null).decode(as: HostDiagnosticsStatus.self) else { return nil }
       self = .diagnosticsChanged(status)
+    case "forwards.changed":
+      guard let status = try? (json["status"] ?? .null).decode(as: UserForwardsStatus.self) else { return nil }
+      self = .forwardsChanged(status)
+    case "inbox.changed":
+      guard let status = try? (json["status"] ?? .null).decode(as: HostInboxStatus.self) else { return nil }
+      self = .inboxChanged(status)
+    case "sync.changed":
+      guard let state = try? (json["state"] ?? .null).decode(as: HostConfigSyncState.self) else { return nil }
+      self = .syncChanged(state)
+    case "themes.changed":
+      guard let themes = try? (json["themes"] ?? .null).decode(as: HostThemes.self) else { return nil }
+      self = .themesChanged(themes)
     case "remote.discovery":
       guard let request = DiscoveryRequest(json: json["event"] ?? .null) else { return nil }
       self = .discovery(request)

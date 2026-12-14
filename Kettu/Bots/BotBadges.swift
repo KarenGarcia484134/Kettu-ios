@@ -242,16 +242,25 @@ struct BotRequestStatusPill: View {
   }
 }
 
-/// 归档 `bot_work` 行与 NeedsYouCard 中展示的 Bot 归属小标。
+/// Compact Bot origin badge shown on project `bot_work` rows, archived rows, and NeedsYouCard.
 struct BotOriginBadge: View {
   let ref: BotSessionRef
   var bot: BotView? = nil
+  var botHost: HostModel? = nil
   var sourceLabel: String? = nil
+  var compact: Bool = false
 
   var body: some View {
-    HStack(spacing: 4) {
+    HStack(spacing: compact ? 3 : 4) {
       if let bot {
-        BotAvatarView(avatar: bot.avatar, size: 15, fallbackName: bot.name)
+        BotAvatarView(
+          avatar: bot.avatar,
+          size: compact ? 14 : 15,
+          host: botHost,
+          botId: bot.id,
+          fallbackName: bot.name,
+          showStatusDot: false
+        )
       } else {
         Image(icon: .bot)
           .font(Typography.icon(11))
@@ -261,7 +270,9 @@ struct BotOriginBadge: View {
         .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
         .foregroundStyle(Palette.ink2)
         .lineLimit(1)
-      if let source = ref.sourceKind, source.isExternal {
+        .truncationMode(.tail)
+        .frame(maxWidth: compact ? 68 : nil, alignment: .leading)
+      if !compact, let source = ref.sourceKind, source.isExternal {
         BotSourceBadge(kind: source, label: sourceLabel, compact: true)
       }
     }
@@ -433,33 +444,91 @@ enum BotDisplay {
     count == 1 ? "1 \(singular)" : "\(count) \(plural)"
   }
 
-  /// Compact managed scope label shown in the composer tray and Bot header.
+  /// Compact workspace label shown in the Bot chat composer tray (`<Bot>'s workspace`).
   static func projectsChipText(for bot: BotView) -> String {
-    if let authorizedHosts = bot.authorizedHosts {
-      if authorizedHosts.isEmpty {
-        return String(localized: "0 computers")
+    String(localized: "\(bot.name)’s workspace")
+  }
+
+  /// Extracts the first readable sentence from `ROLE.md`, falling back to `bot.description`.
+  static func roleFirstSentence(for bot: BotView) -> String {
+    let lines = bot.roleMarkdown.components(separatedBy: .newlines)
+    for raw in lines {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty { continue }
+      // Skip bare markdown headings like `# Role` when a body line follows.
+      if trimmed.hasPrefix("#") {
+        let headingBody = trimmed.replacingOccurrences(of: #"^#{1,6}\s+"#, with: "", options: .regularExpression)
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = headingBody.lowercased()
+        if lower == "role" || lower == "delivery" || lower == bot.name.lowercased() {
+          continue
+        }
+        if !headingBody.isEmpty { return firstSentence(of: headingBody) }
+        continue
       }
-      if authorizedHosts.count == 1, authorizedHosts[0].hostId == nil, authorizedHosts[0].projectMode == .allProjects {
-        return String(localized: "This computer")
+      let cleaned =
+        trimmed
+        .replacingOccurrences(of: #"^[-*+]\s+"#, with: "", options: .regularExpression)
+        .replacingOccurrences(of: "**", with: "")
+        .replacingOccurrences(of: "`", with: "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      if !cleaned.isEmpty {
+        return firstSentence(of: cleaned)
       }
-      let hasAllProjectsHost = authorizedHosts.contains { $0.projectMode == .allProjects }
-      if hasAllProjectsHost {
-        return pluralized(authorizedHosts.count, singular: "computer", plural: "computers")
-      }
-      let totalProjects = authorizedHosts.reduce(0) { $0 + $1.projects.count }
-      return pluralized(totalProjects, singular: "project", plural: "projects")
     }
-    if bot.targetMode == .local {
-      return String(localized: "This computer")
+    return bot.description.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private static func firstSentence(of text: String) -> String {
+    if let range = text.range(of: #"[.!?。！？](?:\s|$)"#, options: .regularExpression) {
+      let sentence = String(text[..<range.upperBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !sentence.isEmpty { return sentence }
     }
-    if bot.targetMode == .selected, bot.targets.isEmpty {
-      return String(localized: "0 projects")
+    return text
+  }
+
+  /// Human-readable model name for a Bot (falls back to agent name when default).
+  @MainActor
+  static func modelDisplayName(for bot: BotView, on host: HostModel) -> String {
+    guard let model = bot.model, !model.isEmpty else {
+      return host.agentName(bot.agentId)
     }
-    let count = bot.targets.count
-    if count == 0 {
-      return String(localized: "Any project")
+    let entry = host.agentOptions.first { $0.agentId == bot.agentId }
+    let choices = entry?.config.first { $0.category == .model && !$0.isBoolean }?.choices ?? []
+    return choices.first { $0.value == model }?.name ?? model
+  }
+
+  /// Human-readable reasoning effort label for a Bot (`nil` when model default).
+  @MainActor
+  static func effortDisplayName(for bot: BotView, on host: HostModel) -> String? {
+    guard let effort = bot.effort, !effort.isEmpty else { return nil }
+    let entry = host.agentOptions.first { $0.agentId == bot.agentId }
+    let modelOpt = entry?.config.first { $0.category == .model && !$0.isBoolean }
+    let selectedModel = (bot.model?.isEmpty == false ? bot.model : nil) ?? modelOpt?.stringValue
+    if let stop = entry?.effortOption(for: selectedModel)?.effortStops.first(where: { $0.value == effort }) {
+      return stop.name
     }
-    return pluralized(count, singular: "project", plural: "projects")
+    return effort.prefix(1).uppercased() + effort.dropFirst()
+  }
+
+  /// Single-line Bot status phrase used in the A·V profile header and panel navigation subtitle.
+  @MainActor
+  static func statusSubtitle(
+    for bot: BotView, host: HostModel, waitingCount: Int, activeCount: Int
+  ) -> String {
+    if !host.state.isConnected {
+      return String(localized: "Offline · \(host.displayName)")
+    }
+    if bot.paused {
+      return String(localized: "Paused · \(host.displayName)")
+    }
+    if waitingCount > 0 {
+      return String(localized: "Waiting for you · \(host.displayName)")
+    }
+    if activeCount > 0 {
+      return String(localized: "Working on \(activeCount) · \(host.displayName)")
+    }
+    return String(localized: "Idle · \(host.displayName)")
   }
 
   /// Combines `host.botTargets` with locally cached `app.hosts` so local and paired remote hosts

@@ -15,16 +15,18 @@ struct WorkflowSections: View {
     let shown = library.entries.filter { needle.isEmpty || Self.matches($0, needle) }
     if needle.isEmpty {
       Section {
-        Text("A workflow is a flowchart that has several agents carry out one piece of work. Steps in amber wait for you.")
-          .font(Typography.scaled(13.5, relativeTo: .footnote))
-          .tracking(-0.14)
-          .foregroundStyle(Palette.ink3)
-          .lineSpacing(2)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 16)
-          // 14 under the tabs (`.mk-intro`), inside the section's own spacing.
-          .padding(.top, -8)
-          .formBareRow()
+        Text(
+          "A workflow is a flowchart that has several agents carry out one piece of work. Steps in amber wait for you."
+        )
+        .font(Typography.scaled(13.5, relativeTo: .footnote))
+        .tracking(-0.14)
+        .foregroundStyle(Palette.ink3)
+        .lineSpacing(2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        // 14 under the tabs (`.mk-intro`), inside the section's own spacing.
+        .padding(.top, -8)
+        .formBareRow()
       }
     }
     let official = shown.filter { $0.group == .official }
@@ -50,7 +52,8 @@ struct WorkflowSections: View {
           sheet = .addWorkflow
         } label: {
           MarketRow(
-            tile: MarketTile(art: .glyph(.link), size: .list), title: String(localized: "Add a workflow someone shared"),
+            tile: MarketTile(art: .glyph(.link), size: .list),
+            title: String(localized: "Add a workflow someone shared"),
             tight: true
           ) {
             Text("Paste a GitHub file URL or choose a .yaml file")

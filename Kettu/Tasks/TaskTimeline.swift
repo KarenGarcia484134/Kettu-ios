@@ -279,7 +279,7 @@ struct TaskRoundCard: View {
             .lineSpacing(2)
             .lineLimit(4)
             .padding(.leading, 10)
-            .overlay(alignment: .leading) { Rectangle().fill(Palette.limitWarn).frame(width: 2) }
+            .overlay(alignment: .leading) { Rectangle().fill(Palette.line).frame(width: 2) }
             .padding(.top, 8)
         }
       }

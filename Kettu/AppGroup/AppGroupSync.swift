@@ -72,21 +72,23 @@ extension AppModel {
     }
   }
 
-  /// What waits and runs on the hosts, as Home counts it, with what waiting requests ask, read
-  /// from their hosts as Home reads them.
+  /// What waits and runs on the hosts, including active Bot conversations (`bot_main`) and
+  /// running Bot work sessions (`bot_work`), with what waiting requests ask.
   private func keepSessions(_ file: AppGroupFile<SessionsSnapshot>) async {
     var written = await Self.readFile(file)
     let asks = PendingAsks()
     var lastNeedsCount = -1
     while !Task.isCancelled {
-      let nodes = hosts.filter { !$0.wasRemoved && $0.loaded }.flatMap(\.homeTree)
-      let needs = NeedItem.items(nodes.filter(\.needsYou), asks: asks)
+      let initialHosts = hosts.filter { !$0.wasRemoved && $0.loaded }
+      let initialNodes = initialHosts.flatMap(\.homeTree)
+      let initialBotWaiting = waitingBotMainSessions(on: initialHosts)
+      let initialNeeds = NeedItem.items(initialNodes.filter(\.needsYou), botWaiting: initialBotWaiting, asks: asks)
       // Fetch details for all waiting sessions (capped at 12) rather than only the first 4 widget
       // rows so the Live Activity always has `requestId`, `actions`, and `quickOptions`.
       var sources: [AskSource] = []
       var seenSessions: Set<SessionRef> = []
       if let focused = focusedSession,
-        let focusedHost = hosts.first(where: { $0.id == focused.hostId && !$0.wasRemoved && $0.loaded }),
+        let focusedHost = initialHosts.first(where: { $0.id == focused.hostId }),
         let summary = focusedHost.summaries[focused.sessionId],
         summary.archivedAt == nil && summary.prepared == nil && summary.origin != .botWork
           && summary.permissionCount > 0
@@ -94,7 +96,7 @@ extension AppModel {
         seenSessions.insert(focused)
         sources.append(AskSource(host: focusedHost, sessionId: summary.id, changedAt: summary.updatedAt))
       }
-      for host in hosts where !host.wasRemoved && host.loaded {
+      for host in initialHosts {
         let waitingSessions = host.summaries.values
           .filter { $0.archivedAt == nil && $0.prepared == nil && $0.origin != .botWork && $0.permissionCount > 0 }
           .sorted { $0.updatedAt > $1.updatedAt }
@@ -108,7 +110,7 @@ extension AppModel {
         if sources.count >= 12 { break }
       }
       if sources.count < 12 {
-        for item in needs.prefix(SessionsSnapshot.shown) {
+        for item in initialNeeds.prefix(SessionsSnapshot.shown) {
           guard case .session(let summary) = item.kind else { continue }
           let ref = SessionRef(hostId: item.host.id, sessionId: summary.id)
           if seenSessions.insert(ref).inserted {
@@ -117,6 +119,10 @@ extension AppModel {
         }
       }
       await asks.refresh(sources)
+      let loadedHosts = hosts.filter { !$0.wasRemoved && $0.loaded }
+      let nodes = loadedHosts.flatMap(\.homeTree)
+      let botWaiting = waitingBotMainSessions(on: loadedHosts)
+      let needs = NeedItem.items(nodes.filter(\.needsYou), botWaiting: botWaiting, asks: asks)
       let activeHosts = hosts.filter { !$0.wasRemoved }
       let onlineHosts = activeHosts.count { host in
         if case .connected = host.state { return true }
@@ -128,16 +134,53 @@ extension AppModel {
         uniquingKeysWith: { a, _ in a })
       let requireFaceIDToAllow = UserDefaults.standard.bool(forKey: AppLock.allowKey)
       let startOfDay = Calendar.current.startOfDay(for: .now).timeIntervalSince1970 * 1000
-      let finishedToday = nodes.count { node in
-        !node.running && !node.needsYou && node.updatedAt >= startOfDay
+      let waitingSessionRefs = Set(
+        needs.compactMap { item -> SessionRef? in
+          guard case .session(let summary) = item.kind else { return nil }
+          return SessionRef(hostId: item.host.id, sessionId: summary.id)
+        })
+      var runningBotRows: [SessionsSnapshot.Row] = []
+      var runningBotCount = 0
+      var finishedBotToday = 0
+      for (host, summary) in activeBotSessions(on: loadedHosts) {
+        guard let bucket = SessionsSnapshot.classifyBotSession(summary, startOfDayMs: startOfDay) else { continue }
+        switch bucket {
+        case .waiting:
+          break
+        case .running:
+          let ref = SessionRef(hostId: host.id, sessionId: summary.id)
+          guard !waitingSessionRefs.contains(ref) else { continue }
+          runningBotCount += 1
+          let botName = botDisplayName(for: summary, on: host)
+          let title = botSessionTitle(for: summary, on: host, botName: botName)
+          runningBotRows.append(
+            SessionsSnapshot.Row(running: summary, on: host, title: title, isBot: true, botName: botName))
+        case .finishedToday:
+          finishedBotToday += 1
+        case .idle:
+          break
+        }
       }
-      let needsCount = nodes.reduce(0) { $0 + $1.requests }
+      let finishedToday =
+        nodes.count { node in
+          !node.running && !node.needsYou && node.updatedAt >= startOfDay
+        } + finishedBotToday
+      let needsCount = widgetNeedsCount(nodes: nodes, botWaiting: botWaiting)
+      let runningCount = nodes.count(where: \.running) + runningBotCount
+      let waitingRows = needs.map { item -> SessionsSnapshot.Row in
+        if case .session(let summary) = item.kind, summary.origin == .botMain || summary.origin == .botWork {
+          let botName = botDisplayName(for: summary, on: item.host)
+          let title = botSessionTitle(for: summary, on: item.host, botName: botName)
+          return SessionsSnapshot.Row(
+            item, asks: asks, signingHostId: signingIds[item.host.id], requireFaceIDToAllow: requireFaceIDToAllow,
+            titleOverride: title, isBot: true, botName: botName)
+        }
+        return SessionsSnapshot.Row(
+          item, asks: asks, signingHostId: signingIds[item.host.id], requireFaceIDToAllow: requireFaceIDToAllow)
+      }
       let snapshot = SessionsSnapshot(
-        needs: needsCount, running: nodes.count(where: \.running),
-        rows: needs.map {
-          SessionsSnapshot.Row(
-            $0, asks: asks, signingHostId: signingIds[$0.host.id], requireFaceIDToAllow: requireFaceIDToAllow)
-        } + nodes.filter { $0.running && !$0.needsYou }.map(SessionsSnapshot.Row.init),
+        needs: needsCount, running: runningCount,
+        rows: waitingRows + nodes.filter { $0.running && !$0.needsYou }.map(SessionsSnapshot.Row.init) + runningBotRows,
         onlineHosts: onlineHosts,
         finishedToday: finishedToday > 0 ? finishedToday : nil,
         syncedAt: Date.now.timeIntervalSince1970 * 1000,
@@ -160,22 +203,96 @@ extension AppModel {
           _ = host.summaries
           _ = host.tasks
           _ = host.agents
+          _ = host.bots
           _ = host.state
           _ = host.loaded
           _ = host.cachedAt
           _ = host.wasRemoved
         }
       }
-      let nextNeedsCount = hosts.filter { !$0.wasRemoved && $0.loaded }.reduce(0) { sum, host in
-        sum
-          + host.summaries.values.reduce(0) {
-            $0 + ($1.archivedAt == nil && $1.prepared == nil ? $1.permissionCount : 0)
-          }
-      }
+      let nextHosts = hosts.filter { !$0.wasRemoved && $0.loaded }
+      let nextNeedsCount = widgetNeedsCount(
+        nodes: nextHosts.flatMap(\.homeTree), botWaiting: waitingBotMainSessions(on: nextHosts))
       // Refresh immediately whenever pending requests appear or resolve so approval buttons never lag.
       if nextNeedsCount != lastNeedsCount { continue }
       try? await Task.sleep(for: .seconds(2))
     }
+  }
+
+  /// Active (non-archived, non-prepared) Bot main and work sessions on loaded hosts, excluding
+  /// archived Bot chats.
+  private func activeBotSessions(on loadedHosts: [HostModel]) -> [(host: HostModel, summary: SessionSummary)] {
+    var result: [(host: HostModel, summary: SessionSummary)] = []
+    for host in loadedHosts {
+      for summary in host.summaries.values {
+        guard summary.archivedAt == nil, summary.prepared == nil, !host.isArchived(summary.id),
+          summary.origin == .botMain || summary.origin == .botWork
+        else { continue }
+        if summary.origin == .botMain,
+          let bot = resolvedBot(for: summary, on: host),
+          bot.chat(forSessionId: summary.id)?.archived == true
+        {
+          continue
+        }
+        result.append((host: host, summary: summary))
+      }
+    }
+    return result
+  }
+
+  /// Waiting Bot main sessions on loaded hosts eligible for widget approval rows (excluding
+  /// read-only `bot_work` sessions and archived Bot chats).
+  private func waitingBotMainSessions(on loadedHosts: [HostModel]) -> [(host: HostModel, summary: SessionSummary)] {
+    loadedHosts.flatMap { host in
+      host.waitingBotMainSessions
+        .filter { summary in
+          summary.prepared == nil && !host.isArchived(summary.id)
+            && resolvedBot(for: summary, on: host)?.chat(forSessionId: summary.id)?.archived != true
+        }
+        .map { (host: host, summary: $0) }
+    }
+  }
+
+  /// Counts total waiting requests across Home nodes and waiting Bot main sessions.
+  private func widgetNeedsCount(
+    nodes: [HomeNode], botWaiting: [(host: HostModel, summary: SessionSummary)]
+  ) -> Int {
+    nodes.reduce(0) { $0 + $1.requests }
+      + botWaiting.reduce(0) { total, entry in
+        if case .waiting(let count) = SessionsSnapshot.classifyBotSession(entry.summary, startOfDayMs: 0) {
+          return total + count
+        }
+        return total
+      }
+  }
+
+  private func resolvedBot(for summary: SessionSummary, on host: HostModel) -> BotView? {
+    guard let ref = summary.bot else { return nil }
+    let homeId = ref.homeHostId ?? host.id
+    return self.host(homeId)?.bot(ref.botId) ?? host.bot(ref.botId)
+  }
+
+  private func botDisplayName(for summary: SessionSummary, on host: HostModel) -> String? {
+    let candidate = resolvedBot(for: summary, on: host)?.name ?? summary.bot?.botName
+    let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines)
+    return (trimmed?.isEmpty == false) ? trimmed : nil
+  }
+
+  private func botSessionTitle(for summary: SessionSummary, on host: HostModel, botName: String?) -> String {
+    let bot = resolvedBot(for: summary, on: host)
+    let chat = summary.origin == .botMain ? bot?.chat(forSessionId: summary.id) : nil
+    let sessionTitle: String? =
+      if let channelTitle = chat?.channel?.chatTitle, !channelTitle.isEmpty {
+        channelTitle
+      } else if let title = chat?.title, !title.isEmpty {
+        title
+      } else if let title = summary.title, !title.isEmpty {
+        title
+      } else {
+        nil
+      }
+    let composed = SessionsSnapshot.botRowTitle(botName: botName, sessionTitle: sessionTitle)
+    return composed.isEmpty ? summary.shownTitle : composed
   }
 
   /// Returns once anything `read` touches changes, or immediately if the calling task is cancelled.
@@ -244,7 +361,8 @@ extension Logger {
 extension SessionsSnapshot.Row {
   /// Home 中等待用户处理的请求条目，附带电脑归属、命令标记以及桌面小组件安全内联审批字段。
   fileprivate init(
-    _ item: NeedItem, asks: PendingAsks, signingHostId: String?, requireFaceIDToAllow: Bool
+    _ item: NeedItem, asks: PendingAsks, signingHostId: String?, requireFaceIDToAllow: Bool,
+    titleOverride: String? = nil, isBot: Bool? = nil, botName: String? = nil
   ) {
     let hostName = item.host.displayName
     let platform = item.host.info.system
@@ -290,10 +408,11 @@ extension SessionsSnapshot.Row {
       }
 
       self.init(
-        hostId: item.host.id, itemId: summary.id, title: item.title, agentId: summary.agentId, waits: true,
-        line: line, since: item.askedAt, hostName: hostName, platform: platform, isCommand: isCommand,
+        hostId: item.host.id, itemId: summary.id, title: titleOverride ?? item.title, agentId: summary.agentId,
+        waits: true, line: line, since: item.askedAt, hostName: hostName, platform: platform, isCommand: isCommand,
         signingHostId: signingHostId, requestId: requestId, allowOptionId: allowOptionId,
-        denyOptionId: denyOptionId, isQuestion: isQuestion ? true : nil, optionsCount: optionsCount)
+        denyOptionId: denyOptionId, isQuestion: isQuestion ? true : nil, optionsCount: optionsCount,
+        isBot: isBot, botName: botName)
     case .task(let task):
       let step = task.steps.first { $0.state == .needsYou }
       self.init(
@@ -336,30 +455,37 @@ extension SessionsSnapshot.Row {
     }
   }
 
+  /// Running session row for either a Home user session or an active Bot session.
+  fileprivate init(
+    running summary: SessionSummary, on host: HostModel, title: String? = nil,
+    isBot: Bool? = nil, botName: String? = nil
+  ) {
+    let activityText = summary.activity?.displayText
+    let planStep = summary.plan?.current?.text
+    let fallbackPhase = Self.runningPhaseText(
+      summary.phase, planAllDone: summary.plan.map { $0.total > 0 && $0.done >= $0.total } ?? false)
+    let line = (planStep?.isEmpty == false ? planStep : nil) ?? activityText ?? fallbackPhase
+    let isCommand =
+      (planStep == nil || planStep?.isEmpty == true) && summary.activity?.toolKind == .execute && activityText != nil
+    self.init(
+      hostId: host.id, itemId: summary.id, title: title ?? summary.shownTitle, agentId: summary.agentId, waits: false,
+      line: line, since: summary.turnStartedAt ?? summary.updatedAt,
+      hostName: host.displayName, platform: host.info.system, isCommand: isCommand ? true : nil,
+      planDone: summary.plan?.done, planTotal: summary.plan?.total,
+      isBot: isBot, botName: botName)
+  }
+
   /// 正在运行中的会话或任务条目，携带计划步数与电脑归属供进度环展示。
   fileprivate init(_ node: HomeNode) {
-    let hostName = node.host.displayName
-    let platform = node.host.info.system
     switch node.kind {
     case .session(let summary):
-      let activityText = summary.activity?.displayText
-      let planStep = summary.plan?.current?.text
-      let fallbackPhase = Self.runningPhaseText(
-        summary.phase, planAllDone: summary.plan.map { $0.total > 0 && $0.done >= $0.total } ?? false)
-      let line = (planStep?.isEmpty == false ? planStep : nil) ?? activityText ?? fallbackPhase
-      let isCommand =
-        (planStep == nil || planStep?.isEmpty == true) && summary.activity?.toolKind == .execute && activityText != nil
-      self.init(
-        hostId: node.host.id, itemId: summary.id, title: summary.shownTitle, agentId: summary.agentId, waits: false,
-        line: line, since: summary.turnStartedAt ?? summary.updatedAt,
-        hostName: hostName, platform: platform, isCommand: isCommand ? true : nil,
-        planDone: summary.plan?.done, planTotal: summary.plan?.total)
+      self.init(running: summary, on: node.host)
     case .task(let task):
       let step = task.steps.first { $0.state == .running }
       self.init(
         hostId: node.host.id, itemId: task.id, isTask: true, title: task.title, steps: task.steps.map(\.state),
         waits: false, line: step?.name, since: step?.startedAt ?? task.updatedAt,
-        hostName: hostName, platform: platform)
+        hostName: node.host.displayName, platform: node.host.info.system)
     }
   }
 }

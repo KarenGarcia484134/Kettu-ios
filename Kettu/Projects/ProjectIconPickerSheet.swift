@@ -17,9 +17,13 @@ struct ProjectIconPickerSheet: View {
 
   let host: HostModel
   let project: Project
+  /// Optional draft callback: when provided, tapping Save returns the picked icon to the caller
+  /// (e.g. `EditProjectSheet`) without firing an immediate RPC.
+  var onPick: ((ProjectIcon?) -> Void)? = nil
   @Environment(\.dismiss) private var dismiss
 
   @State private var draft: ProjectIcon?
+  @State private var initialIcon: ProjectIcon?
   @State private var tab: PickerTab
   @State private var selectedColor: ProjectIconColor?
   @State private var query = ""
@@ -29,16 +33,19 @@ struct ProjectIconPickerSheet: View {
   @State private var saveError: String?
   @State private var selectionTick = 0
 
-  init(host: HostModel, project: Project) {
+  init(host: HostModel, project: Project, initialIcon: ProjectIcon? = nil, onPick: ((ProjectIcon?) -> Void)? = nil) {
     self.host = host
     self.project = project
-    _draft = State(initialValue: project.icon)
-    if case .emoji = project.icon {
+    self.onPick = onPick
+    let starting = onPick != nil ? initialIcon : project.icon
+    _initialIcon = State(initialValue: starting)
+    _draft = State(initialValue: starting)
+    if case .emoji = starting {
       _tab = State(initialValue: .emoji)
     } else {
       _tab = State(initialValue: .icons)
     }
-    if case .icon(_, let color) = project.icon {
+    if case .icon(_, let color) = starting {
       _selectedColor = State(initialValue: color)
     } else {
       _selectedColor = State(initialValue: nil)
@@ -54,7 +61,7 @@ struct ProjectIconPickerSheet: View {
   private var filteredIcons: [ProjectIconCatalogEntry] {
     ProjectIconCatalog.filterIcons(query: query) { $0.localizedName }
   }
-  private var hasChanges: Bool { draft != project.icon }
+  private var hasChanges: Bool { draft != initialIcon }
 
   private static let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 6)
 
@@ -106,11 +113,11 @@ struct ProjectIconPickerSheet: View {
               Text("Saving…")
             }
           } else {
-            Text("Save")
+            Text(onPick != nil ? "Done" : "Save")
           }
         }
         .buttonStyle(.primary(.large, fill: true))
-        .disabled(!online || saving || !hasChanges)
+        .disabled(onPick == nil && (!online || saving || !hasChanges))
       }
     }
     .kettuSheet()
@@ -364,6 +371,11 @@ struct ProjectIconPickerSheet: View {
   }
 
   private func save() {
+    if let onPick {
+      onPick(draft)
+      dismiss()
+      return
+    }
     guard online, !saving, hasChanges else { return }
     saving = true
     saveError = nil

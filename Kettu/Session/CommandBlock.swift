@@ -359,7 +359,14 @@ private struct RunState: View {
         case .ended:
           if let code = info?.exitCode {
             Image(icon: .terminal).font(Typography.icon(13)).foregroundStyle(.secondary)
-            Text("Shell exited with code \(code)").fontWeight(.semibold)
+            if name.isEmpty {
+              Text("Shell exited with code \(code)").fontWeight(.semibold)
+            } else {
+              Text(
+                "\(Text("Shell exited with code \(code)").fontWeight(.semibold)) \(Text(verbatim: "·").foregroundStyle(.tertiary)) \(Text(verbatim: name).foregroundStyle(.secondary))"
+              )
+              .lineLimit(1)
+            }
           } else {
             Image(icon: .checkCircle).font(Typography.icon(13)).foregroundStyle(
               Palette.ok)

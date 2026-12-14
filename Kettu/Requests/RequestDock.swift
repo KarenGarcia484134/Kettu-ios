@@ -46,7 +46,7 @@ struct RequestDock: View {
       case .sshRollout(let entry):
         SshRolloutDock(
           entry: entry, answerer: answerer, trail: { trail }, answered: $answered)
-      case .mcpAsk, .publish, .report, .suggestion, .genui:
+      case .mcpAsk, .publish, .report, .suggestion, .genui, .decision:
         own?(request) ?? AnyView(EmptyView())
       default:
         AnswerDock(waiting: !request.calm) {
@@ -131,12 +131,43 @@ struct RequestDock: View {
       DockScroll { BotChangeDock(entry: entry, host: answerer.host) }
     case .botTargetAccess(let entry):
       DockScroll {
+        let allowedLevels = BotGrantLevel.upTo(entry.requestedLevel)
+        let chosenLevel = drafts.botTargetLevel(for: entry)
         VStack(alignment: .leading, spacing: 6) {
           HStack {
             Text(verbatim: entry.requestedProjectName ?? entry.hostName)
               .font(Typography.scaled(14, .semibold, relativeTo: .callout))
             Spacer()
-            BotGrantLevelPill(level: entry.requestedLevel, compact: true)
+            if entry.registerProjectOnly {
+              BotMiniTag("Register project")
+            } else if allowedLevels.count > 1 {
+              Menu {
+                ForEach(allowedLevels, id: \.self) { lvl in
+                  Button {
+                    drafts.botTargetLevels[entry.id] = lvl
+                  } label: {
+                    if chosenLevel == lvl {
+                      Label(BotV2Labels.grantLevelTitle(lvl), image: .check)
+                    } else {
+                      Text(verbatim: BotV2Labels.grantLevelTitle(lvl))
+                    }
+                  }
+                }
+              } label: {
+                HStack(spacing: 4) {
+                  Text(verbatim: BotV2Labels.grantLevelTitle(chosenLevel))
+                    .font(Typography.scaled(12, .medium, relativeTo: .caption))
+                    .foregroundStyle(Palette.ink)
+                  Image(icon: .chevronDown).font(Typography.icon(10, .semibold)).foregroundStyle(Palette.ink3)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Palette.subtle, in: Capsule())
+              }
+              .menuOrder(.fixed)
+            } else {
+              BotGrantLevelPill(level: entry.requestedLevel, compact: true)
+            }
           }
           if !entry.reason.isEmpty {
             Text(verbatim: entry.reason)
@@ -200,7 +231,7 @@ struct RequestDock: View {
   /// The main answer across, the others under it, and any option of another kind on a row of its
   /// own, so no name is cut.
   @ViewBuilder private var actions: some View {
-    let answers = request.answers(answerer)
+    let answers = resolvedAnswers
     let main = answers.first { $0.role == .main }
     let others = answers.filter { $0.role == .decline || $0.role == .more }
     let extras = answers.filter { $0.role == .extra }
@@ -216,6 +247,45 @@ struct RequestDock: View {
         }
       }
     }
+  }
+
+  /// Resolves dock answers, honoring any downgraded Bot target access level picked in `drafts`.
+  private var resolvedAnswers: [RequestAnswer] {
+    if case .botTargetAccess(let e) = request, !e.registerProjectOnly {
+      let chosenLevel = drafts.botTargetLevel(for: e)
+      let mode: BotHostProjectMode = e.requestedProjectPath == nil ? .allProjects : .selectedProjects
+      let paths: [String]? = e.requestedProjectPath.map { [$0] }
+      var items: [RequestAnswer] = [
+        RequestAnswer(id: "once", title: Text("Just this once"), icon: .check, role: .main) {
+          answerer.botTargetAccess(
+            e.id, decision: .allowOnce, projectMode: mode, projectPaths: paths, level: chosenLevel)
+        },
+        RequestAnswer(id: "decline", title: Text("Deny"), icon: .close, role: .decline, tint: Palette.dangerStrong) {
+          answerer.botTargetAccess(e.id, decision: .decline)
+        },
+        RequestAnswer(
+          id: "perm",
+          title: e.requestedFolder == true ? Text("Add folder to grants") : Text("Add to grants"),
+          icon: .checkDouble, role: .more, tint: Palette.ok
+        ) {
+          answerer.botTargetAccess(
+            e.id, decision: .allowPermanent, projectMode: mode, projectPaths: paths, level: chosenLevel)
+        },
+      ]
+      if e.canPromoteLocalFolderToProject {
+        items.append(
+          RequestAnswer(
+            id: "promote", title: Text("Add as project & allow"), icon: .folderAdd, role: .extra,
+            tint: Palette.primaryInk
+          ) {
+            answerer.botTargetAccess(
+              e.id, decision: .allowPermanent, projectMode: mode, projectPaths: paths, level: chosenLevel,
+              registerProject: true)
+          })
+      }
+      return items
+    }
+    return request.answers(answerer)
   }
 
   private func answer(_ item: RequestAnswer, kind: KettuButtonStyle.Kind = .secondary) -> some View {

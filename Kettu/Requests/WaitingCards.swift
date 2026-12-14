@@ -89,19 +89,71 @@ struct SurfaceAccessCard: View {
       RequestHeading(
         agentId: agentId,
         text: Text("\(Text(verbatim: agentName).fontWeight(.semibold)) wants to \(what)"))
-      HStack(spacing: 9) {
-        Image(icon: terminal ? .terminal : .browser).font(Typography.icon(15)).foregroundStyle(.secondary)
-        Text(verbatim: entry.targetName)
-          .font(terminal ? Typography.mono(14, relativeTo: .footnote) : .system(size: 14, weight: .medium))
-          .foregroundStyle(Palette.ink)
-          .lineLimit(1)
-        Spacer(minLength: 6)
-        Text("Opened by you").threadFont(13, relativeTo: .footnote).foregroundStyle(Palette.ink3).fixedSize()
+
+      if let upload = entry.browserUpload {
+        HStack(spacing: 9) {
+          Image(icon: .globe).font(Typography.icon(15)).foregroundStyle(.secondary)
+          Text(verbatim: upload.url)
+            .font(Typography.mono(13.5, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+            .truncationMode(.middle)
+          Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 38)
+        .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+
+        if !upload.files.isEmpty {
+          VStack(alignment: .leading, spacing: 6) {
+            Text(
+              upload.files.count == 1
+                ? "File to upload (\(upload.files.count))"
+                : "Files to upload (\(upload.files.count))"
+            )
+            .threadFont(12, .medium, relativeTo: .caption)
+            .foregroundStyle(Palette.ink3)
+            VStack(alignment: .leading, spacing: 5) {
+              ForEach(Array(upload.files.enumerated()), id: \.offset) { _, file in
+                HStack(spacing: 8) {
+                  Image(icon: .file).font(Typography.icon(13)).foregroundStyle(Palette.ink3).accessibilityHidden(true)
+                  Text(verbatim: file.name)
+                    .font(Typography.mono(13, relativeTo: .footnote))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                  Spacer(minLength: 6)
+                  Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
+                    .threadFont(12, relativeTo: .caption)
+                    .foregroundStyle(Palette.ink3)
+                    .monospacedDigit()
+                }
+              }
+            }
+            .padding(10)
+            .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.lineSubtle, lineWidth: 0.5))
+          }
+        }
+      } else {
+        HStack(spacing: 9) {
+          Image(icon: terminal ? .terminal : .browser).font(Typography.icon(15)).foregroundStyle(.secondary)
+          Text(verbatim: entry.targetName)
+            .font(terminal ? Typography.mono(14, relativeTo: .footnote) : .system(size: 14, weight: .medium))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+          Spacer(minLength: 6)
+          if entry.browserTarget != true {
+            Text("Opened by you").threadFont(13, relativeTo: .footnote).foregroundStyle(Palette.ink3).fixedSize()
+          }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 38)
+        .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
       }
-      .padding(.horizontal, 12)
-      .frame(minHeight: 38)
-      .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-      .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+
       entry.reason
         .threadFont(14, relativeTo: .footnote)
         .foregroundStyle(.secondary)
@@ -113,26 +165,49 @@ struct SurfaceAccessCard: View {
     .requestCard()
     .waitingCard(true)
     .accessibilityElement(children: .contain)
-    .accessibilityLabel(terminal ? Text("Terminal request") : Text("Tab request"))
+    .accessibilityLabel(
+      entry.browserUpload != nil
+        ? Text("Browser upload request")
+        : (terminal ? Text("Terminal request") : Text("Tab request"))
+    )
   }
 
   private var terminal: Bool { entry.surface == .terminal }
 
   private var what: Text {
     let words: LocalizedStringKey =
-      if entry.rename != nil { "rename your terminal" } else if terminal { "use your terminal" } else { "use your tab" }
+      if entry.browserUpload != nil {
+        "upload local files to"
+      } else if entry.browserTarget == true {
+        "switch to your browser"
+      } else if entry.rename != nil {
+        "rename your terminal"
+      } else if terminal {
+        "use your terminal"
+      } else {
+        "use your tab"
+      }
     return Text(words).fontWeight(.semibold)
   }
 }
 
 extension SurfaceAccessEntry {
-  /// What the agent would do with the terminal or tab.
+  /// What the agent would do with the terminal, browser tab, profile, or file upload.
   var reason: Text {
+    if let upload = browserUpload {
+      let count = upload.files.count
+      return count == 1
+        ? Text("Uploads \(count) local file from this computer to \(upload.url)")
+        : Text("Uploads \(count) local files from this computer to \(upload.url)")
+    }
+    if browserTarget == true {
+      return Text("Opens and controls pages in this browser profile, using its sign-ins")
+    }
     if let rename { return Text("Renames it to \(rename).") }
     if surface == .terminal {
-      return readOnly == true
-        ? Text("Reads its recent output.")
-        : Text("Reads its recent output and types commands into it. Passwords stay yours to type.")
+      if readOnly == true { return Text("Reads its recent output.") }
+      if passwords == true { return Text("Reads its recent output and types commands into it.") }
+      return Text("Reads its recent output and types commands into it. Passwords stay yours to type.")
     }
     return readOnly == true
       ? Text("Reads the page.")
@@ -143,11 +218,24 @@ extension SurfaceAccessEntry {
 extension SettingsChangeEntry {
   /// The phone's page for the computer's settings this change is in, where it has one.
   var hostPage: HostPage? {
-    switch items.first?.section {
-    case "agents": .agents
-    case "harnesses": .harnesses
-    case "remote": .remote
-    default: nil
+    guard let first = items.first else { return nil }
+    let itemId = first.item?.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch first.section {
+    case "agents":
+      if let itemId, !itemId.isEmpty { return .agent(itemId) }
+      return .agents
+    case "harnesses":
+      if let itemId, !itemId.isEmpty { return .harness(itemId) }
+      return .harnesses
+    case "remote": return .remote
+    case "providers", "model-providers": return .providers
+    case "ssh", "ssh-servers": return .sshServers
+    case "memory": return .memory
+    case "sync", "cloud": return .cloudSync
+    case "notifications": return .notifications
+    case "updates": return .updates
+    case "advanced": return .advanced
+    default: return nil
     }
   }
 }

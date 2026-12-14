@@ -37,7 +37,7 @@ struct UsageFilterSheet: View {
             title(Text("Agent"))
             agentList
           }
-          if model.status?.fromComputer == true {
+          if model.displayStatus(for: hosts)?.fromComputer == true {
             title(Text("Source"))
             Segmented(selection: $model.scope, options: [.computer, .kettu], large: true) { scope in
               scope == .computer ? Text("This computer") : Text("Only Kettu")
@@ -66,10 +66,10 @@ struct UsageFilterSheet: View {
   }
 
   /// The agents the figures can be narrowed to.
-  private var agents: [String] { model.page?.summary.agents ?? [] }
+  private var agents: [String] { model.displayPage(for: hosts)?.summary.agents ?? [] }
 
   private var computers: some View {
-    let all = app.hosts.compactMap { model.todayTotal($0.id) }
+    let all = app.hosts.filter { $0.state.isConnected }.compactMap { model.todayTotal($0.id) }
     return OptionList {
       OptionRow(
         on: app.hostFilter == nil, value: all.isEmpty ? "—" : UsageFormat.count(all.reduce(0) { $0 + $1.total })
@@ -122,7 +122,7 @@ struct UsageFilterSheet: View {
 
   /// An agent's amount over the range in the metric, or a dash with none.
   private func total(_ agent: String?) -> String {
-    guard let page = model.page else { return "—" }
+    guard let page = model.displayPage(for: hosts) else { return "—" }
     let facts = page.calendar.figures(
       page.days(agent: agent), range: page.range, metric: model.metric, scope: model.scope)
     return facts.total > 0 ? UsageFormat.value(facts.total, kind) : "—"

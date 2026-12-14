@@ -46,11 +46,13 @@ final class SuggestionCards {
 
   /// The session's cards, the same for every view of it.
   static func of(_ host: HostModel, session sessionId: String) -> SuggestionCards {
-    let bucket = buckets.object(forKey: host) ?? {
-      let created = HostBucket()
-      buckets.setObject(created, forKey: host)
-      return created
-    }()
+    let bucket =
+      buckets.object(forKey: host)
+      ?? {
+        let created = HostBucket()
+        buckets.setObject(created, forKey: host)
+        return created
+      }()
     if let existing = bucket.bySession[sessionId] {
       bucket.order.removeAll { $0 == sessionId }
       bucket.order.append(sessionId)

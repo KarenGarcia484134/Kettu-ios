@@ -397,7 +397,10 @@ struct TerminalPage: View {
   /// Over the blurred output: Face ID, why it is locked, and Unlock.
   private var lockedView: some View {
     VStack(spacing: 6) {
-      Image(systemName: "faceid").font(.system(size: 32)).foregroundStyle(Palette.ink).padding(.bottom, 6)
+      Image(systemName: AppLock.biometrySystemImage)
+        .font(.system(size: 32))
+        .foregroundStyle(Palette.ink)
+        .padding(.bottom, 6)
       Text("Terminal locked").font(.headline).foregroundStyle(Palette.ink)
       Text("You were away for more than 5 minutes. The shells kept running on \(host.displayName).")
         .font(.subheadline)

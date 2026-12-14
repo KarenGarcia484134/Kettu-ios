@@ -10,6 +10,7 @@ struct TrendCard: View {
   let page: UsagePage
   let days: [DayTotal]
   let names: UsageNames
+  var scopeId = ""
   private var order: [String] { names.order }
   @State private var hidden: Set<String> = []
 
@@ -35,7 +36,7 @@ struct TrendCard: View {
     VStack(alignment: .leading, spacing: 0) {
       UsageCardHeader(
         title: Text("Trend"), note: Text("\(unitName(unit)) · \(UsageNaming.long(model.range, page: page))"))
-      if let picked {
+      if let picked, bars.indices.contains(picked) {
         pickedLine(bars[picked], unit: unit, series: shown, totals: totals)
           .padding(.top, 8)
       }
@@ -93,37 +94,51 @@ struct TrendCard: View {
   private func pickedLine(_ bar: TrendBar, unit: TrendUnit, series: [String], totals: [DayTotal]) -> some View {
     var parts = TokenParts()
     for total in totals where total.day >= bar.from && total.day < bar.to { parts.add(total.parts) }
-    let sum = series.reduce(0) { $0 + (bar.byAgent[$1] ?? 0) }
-    let used = series.filter { (bar.byAgent[$0] ?? 0) > 0 }.sorted { (bar.byAgent[$0] ?? 0) > (bar.byAgent[$1] ?? 0) }
+    let sum = series.reduce(0) { $0 + GeometrySafety.nonNegativeFinite(bar.byAgent[$1] ?? 0) }
+    let used = series.filter { GeometrySafety.nonNegativeFinite(bar.byAgent[$0] ?? 0) > 0 }.sorted {
+      GeometrySafety.nonNegativeFinite(bar.byAgent[$0] ?? 0) > GeometrySafety.nonNegativeFinite(bar.byAgent[$1] ?? 0)
+    }
     let turns = model.scope == .kettu
     let count = Double(turns ? parts.turns : parts.requests)
-    let tokens = Text(UsageFormat.count(parts.total)).fontWeight(.semibold).foregroundStyle(Palette.ink)
+    let tokens = Text(UsageFormat.figure(Double(parts.total))).fontWeight(.semibold).foregroundStyle(Palette.ink)
     let requests = Text(UsageFormat.whole(count))
     return Button {
       model.selected = nil
     } label: {
-      UsageFlow(spacing: 10, lineSpacing: 4) {
-        Text(label(bar, unit)).fontWeight(.semibold).foregroundStyle(Palette.ink)
-        Text("\(tokens) tokens")
-        if let cost = parts.cost { Text(UsageFormat.usd(cost)) }
-        Text(turns ? "\(requests) turns" : "\(requests) requests")
-        ForEach(used, id: \.self) { id in
-          HStack(spacing: 4) {
-            RoundedRectangle(cornerRadius: 2).fill(Palette.series(id, order: order)).frame(width: 7, height: 7)
-            Text(sum > 0 ? UsageFormat.share((bar.byAgent[id] ?? 0) / sum) : "—")
+      HStack(alignment: .top, spacing: 8) {
+        UsageFlow(spacing: 10, lineSpacing: 4) {
+          Text(label(bar, unit)).fontWeight(.semibold).foregroundStyle(Palette.ink)
+          Text("\(tokens) tokens")
+          if let cost = parts.cost { Text(UsageFormat.usd(cost)) }
+          Text(turns ? "\(requests) turns" : "\(requests) requests")
+          ForEach(used, id: \.self) { id in
+            HStack(spacing: 4) {
+              RoundedRectangle(cornerRadius: 2).fill(Palette.series(id, order: order)).frame(width: 7, height: 7)
+              Text(sum > 0 ? UsageFormat.share((bar.byAgent[id] ?? 0) / sum) : "—")
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(
+              Text(verbatim: "\(names.agentName(id)) \(sum > 0 ? UsageFormat.share((bar.byAgent[id] ?? 0) / sum) : "")")
+            )
           }
-          .accessibilityElement(children: .ignore)
-          .accessibilityLabel(
-            Text(verbatim: "\(names.agentName(id)) \(sum > 0 ? UsageFormat.share((bar.byAgent[id] ?? 0) / sum) : "")"))
         }
+        Spacer(minLength: 4)
+        Image(icon: .close)
+          .font(Typography.icon(11.5, .semibold))
+          .foregroundStyle(Palette.ink3)
+          .padding(.top, 2)
       }
       .font(Typography.scaled(12.5, relativeTo: .footnote).monospacedDigit())
       .foregroundStyle(Palette.ink2)
       .lineLimit(1)
-      .padding(.horizontal, 9)
-      .padding(.vertical, 7)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 8)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+      .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      .overlay {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .strokeBorder(Palette.lineSubtle, lineWidth: 0.5)
+      }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -132,7 +147,8 @@ struct TrendCard: View {
 
   private func label(_ bar: TrendBar, _ unit: TrendUnit) -> String {
     switch unit {
-    case .hour: UsageFormat.hours(bar.from, bar.to)
+    case .hour:
+      UsageFormat.hourSpan(Calendar.current.component(.hour, from: UsageFormat.date(bar.from)))
     case .day: UsageFormat.weekdayDay(bar.from)
     case .week, .month: UsageFormat.range(DayRange(from: bar.from, to: bar.to), calendar: page.calendar)
     }
@@ -142,68 +158,36 @@ struct TrendCard: View {
 
   private func chart(bars: [TrendBar], unit: TrendUnit, series: [String], picked: Int?, now: Double) -> some View {
     let dim = 0.35
-    var points: [TrendPoint] = []
-    var stubs: [Int] = []
-    for (index, bar) in bars.enumerated() {
-      let total = series.reduce(0) { $0 + (bar.byAgent[$1] ?? 0) }
-      // Hours yet to come show as a stub on the baseline; past periods with nothing stay empty.
-      guard bar.from <= now else {
-        stubs.append(index)
-        continue
-      }
-      guard total > 0 else { continue }
-      var base = 0.0
-      for id in series {
-        let value = bar.byAgent[id] ?? 0
-        guard value > 0 else { continue }
-        let color = Palette.series(id, order: order)
-        points.append(
-          TrendPoint(
-            index: index, agent: id, from: base, to: base + value,
-            color: picked == nil || picked == index ? color : color.opacity(dim)))
-        base += value
-      }
+    let layout = UsageChartSafety.trendLayout(bars: bars, series: series, now: now)
+    let points = layout.segments.map { segment in
+      let color = Palette.series(segment.agent, order: order)
+      return TrendPoint(
+        index: segment.index, agent: segment.agent, from: segment.from, to: segment.to,
+        color: picked == nil || picked == segment.index ? color : color.opacity(dim))
     }
-    let most = bars.map { bar in series.reduce(0) { $0 + (bar.byAgent[$1] ?? 0) } }.max() ?? 0
-    let top = UsageScale.top(most)
+    let top = layout.top
     let labels = axisLabels(bars, unit)
-    let stubSet = Set(stubs)
-    let pointIndices = Set(points.map(\.index))
-    let empty = bars.indices.filter { !stubSet.contains($0) && !pointIndices.contains($0) }
+    let stubColor = Palette.subtle
+    let lineColor = Palette.line
+    let inkColor = Palette.ink3
+    let chartIdentity = "\(scopeId)-\(unit)-\(bars.count)-\(layout.hasSelectableBars)-\(layout.stubs.isEmpty)"
     return Chart {
-      TrendMarks(points: points, stubs: stubs, stub: top * 0.015, gap: top * 0.008, stubColor: Palette.subtle)
+      TrendMarks(points: points, stubs: layout.stubs, stub: top * 0.015, gap: top * 0.008, stubColor: stubColor)
     }
-    .chartXScale(domain: -0.5...(Double(max(bars.count, 1)) - 0.5))
-    .chartYScale(domain: 0...top)
-    .chartYAxis { UsageScale.axis(top: top, kind: kind, line: Palette.line, ink: Palette.ink3) }
-    .chartXAxis { TrendAxes.x(labels, ink: Palette.ink3) }
+    .chartXScale(domain: layout.xDomain)
+    .chartYScale(domain: layout.yDomain)
+    .chartYAxis { UsageScale.axis(top: top, kind: kind, line: lineColor, ink: inkColor) }
+    .modifier(TrendXAxisModifier(labels: labels, ink: inkColor))
     .chartLegend(.hidden)
-    .chartXSelection(
-      value: Binding<Double?>(
-        get: { picked.map(Double.init) },
-        set: { value in
-          guard let value, value.isFinite, !bars.isEmpty else { return }
-          let index = GeometrySafety.safeInt(value, in: 0...(bars.count - 1))
-          pick(index, bars: bars, skip: stubs + empty, toggles: false)
+    .modifier(
+      TrendChartInteraction(
+        enabled: layout.hasSelectableBars, bars: bars, picked: picked, skip: layout.stubs + layout.empty,
+        onPick: { index, bars, skip, toggles in
+          pick(index, bars: bars, skip: skip, toggles: toggles)
         })
     )
-    // A tap picks a bar, or clears the pick on it or off the bars; a press and drag moves along
-    // them without taking the page's scroll.
-    .chartGesture { proxy in
-      SpatialTapGesture()
-        .onEnded { tap in
-          guard let value: Double = proxy.value(atX: tap.location.x), value.isFinite else { return }
-          guard !bars.isEmpty else { return }
-          let index = GeometrySafety.safeInt(value, in: 0...(bars.count - 1))
-          pick(index, bars: bars, skip: stubs + empty, toggles: true)
-        }
-        .exclusively(
-          before: LongPressGesture(minimumDuration: 0.25)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .onChanged { value in
-              if case .second(true, let drag?) = value { proxy.selectXValue(at: drag.location.x) }
-            })
-    }
+    .id(chartIdentity)
+    .transaction { $0.animation = nil }
     .frame(height: 146)
     .accessibilityLabel(Text("Trend"))
     .accessibilityHint(Text("Tap or drag to pick a bar"))
@@ -257,13 +241,14 @@ struct TrendCard: View {
 struct TimeOfDayCard: View {
   let model: UsagePageModel
   let page: UsagePage
+  var scopeId = ""
 
   var body: some View {
     let kind = model.metric.kind(model.scope)
     let values = UsageCalendar.hourValues(
       page.summary.clock, agent: model.agent, metric: model.metric, scope: model.scope)
     let most = values.max() ?? 0
-    let peak = most > 0 ? values.firstIndex(of: most) : nil
+    let peak = most.isFinite && most > 0 ? values.firstIndex(of: most) : nil
     let span =
       page.hours != nil ? String(localized: "Last 30 days") : UsageFormat.range(page.clock, calendar: page.calendar)
     VStack(alignment: .leading, spacing: 0) {
@@ -287,48 +272,43 @@ struct TimeOfDayCard: View {
   private func chart(_ values: [Double], peak: Int, kind: UsageMetric.Kind) -> some View {
     let top = UsageScale.top(values.max() ?? 0)
     let busiest = UsageCalendar.busiestHours(values)
+    let lineColor = Palette.line
+    let inkColor = Palette.ink3
+    let peakColor = Palette.todPeak
+    let barColor = Palette.todBar
+    let hourLabels = Dictionary(uniqueKeysWithValues: [0, 6, 12, 18].map { ($0, UsageFormat.axisHour($0)) })
     return Chart {
-      ForEach(Array(values.enumerated()), id: \.offset) { hour, value in
-        RectangleMark(
-          xStart: .value("Hour", Double(hour) - 0.33), xEnd: .value("Hour", Double(hour) + 0.33),
-          yStart: .value("Amount", 0), yEnd: .value("Amount", max(value, top * 0.018))
-        )
-        .foregroundStyle(hour == peak ? Palette.todPeak : Palette.todBar)
-        .cornerRadius(1.5)
-      }
+      TimeOfDayMarks(
+        values: values, peak: peak, floorHeight: top * 0.018, peakColor: peakColor, barColor: barColor)
     }
     .chartXScale(domain: -0.5...23.5)
     .chartYScale(domain: 0...top)
-    .chartYAxis { UsageScale.axis(top: top, kind: kind, line: Palette.line, ink: Palette.ink3) }
-    .chartXAxis {
-      TrendAxes.x(
-        Dictionary(uniqueKeysWithValues: [0, 6, 12, 18].map { ($0, UsageFormat.axisHour($0)) }), ink: Palette.ink3)
-    }
+    .chartYAxis { UsageScale.axis(top: top, kind: kind, line: lineColor, ink: inkColor) }
+    .chartXAxis { TrendAxes.x(hourLabels, ink: inkColor) }
     .chartOverlay { proxy in
       // The busiest nine hours, as a faint band under the baseline.
       GeometryReader { geometry in
         if let busiest, let plot = proxy.plotFrame.map({ geometry[$0] }) {
-          ForEach(bands(busiest.from), id: \.from) { band in
-            if let start = proxy.position(forX: Double(band.from) - 0.5),
-              let end = proxy.position(forX: Double(band.to) - 0.5)
-            {
+          ForEach(UsageChartSafety.hourBands(from: busiest.from), id: \.from) { band in
+            if let frame = UsageChartSafety.overlayBandFrame(
+              startX: proxy.position(forX: Double(band.from) - 0.5),
+              endX: proxy.position(forX: Double(band.to) - 0.5),
+              plotFrame: plot
+            ) {
               Capsule().fill(Palette.faint)
-                .frame(width: max(0, end - start - 2), height: 2)
-                .position(x: plot.minX + (start + end) / 2, y: plot.maxY + 4)
+                .frame(width: frame.width, height: 2)
+                .position(x: frame.centerX, y: frame.y)
             }
           }
         }
       }
       .allowsHitTesting(false)
     }
+    .id(scopeId)
+    .transaction { $0.animation = nil }
     .frame(height: 124)
     .accessibilityElement()
     .accessibilityLabel(Text("By hour of the day; the busiest is \(UsageFormat.hourSpan(peak))"))
-  }
-
-  /// The nine hours from `from`, split where they pass midnight.
-  private func bands(_ from: Int) -> [(from: Int, to: Int)] {
-    from + 9 <= 24 ? [(from, from + 9)] : [(from, 24), (0, from + 9 - 24)]
   }
 
   private func caption(_ busiest: (from: Int, share: Double), total: Double, kind: UsageMetric.Kind) -> some View {
@@ -358,22 +338,92 @@ struct TimeOfDayCard: View {
 nonisolated enum UsageScale {
   /// The largest bar rounded up to a figure that halves cleanly: 1.95M to 2M, 6.2M to 7M.
   static func top(_ most: Double) -> Double {
-    guard most.isFinite, most > 0 else { return 1 }
-    let magnitude = pow(10, floor(log10(most)))
-    let step = most / magnitude < 2 ? magnitude / 2 : magnitude
-    return max(ceil(most / step) * step, step)
+    UsageChartSafety.scaleTop(most)
   }
 
   static func axis(top: Double, kind: UsageMetric.Kind, line: Color, ink: Color) -> some AxisContent {
-    AxisMarks(position: .leading, values: [0, top / 2, top]) { value in
+    AxisMarks(position: .leading, values: UsageChartSafety.yTicks(top: top)) { value in
       AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(line)
       AxisValueLabel(horizontalSpacing: 6) {
         if let amount = value.as(Double.self) {
-          Text(amount == 0 ? "0" : UsageFormat.value(amount, kind))
+          Text(tickLabel(amount, kind: kind))
             .font(.system(size: 11))
             .foregroundStyle(ink)
         }
       }
+    }
+  }
+
+  private static func tickLabel(_ amount: Double, kind: UsageMetric.Kind) -> String {
+    if amount == 0 { return "0" }
+    if kind == .cost {
+      let safe = GeometrySafety.finite(amount)
+      if safe >= 1, safe.rounded(.towardZero) == safe {
+        return safe.formatted(.currency(code: "USD").precision(.fractionLength(0)))
+      }
+      return UsageFormat.usd(safe)
+    }
+    return UsageFormat.value(amount, kind)
+  }
+}
+
+/// Attaches chart X-axis labels only when at least one tick label exists, avoiding empty axis
+/// value arrays in Swift Charts.
+private struct TrendXAxisModifier: ViewModifier {
+  let labels: [Int: String]
+  let ink: Color
+
+  func body(content: Content) -> some View {
+    if labels.isEmpty {
+      content.chartXAxis(.hidden)
+    } else {
+      content.chartXAxis { TrendAxes.x(labels, ink: ink) }
+    }
+  }
+}
+
+/// Attaches interactive selection and tap/drag gestures only when selectable bars are present,
+/// preventing selection graph updates on empty or cached-offline charts.
+private struct TrendChartInteraction: ViewModifier {
+  let enabled: Bool
+  let bars: [TrendBar]
+  let picked: Int?
+  let skip: [Int]
+  let onPick: (Int, [TrendBar], [Int], Bool) -> Void
+
+  func body(content: Content) -> some View {
+    if enabled, !bars.isEmpty {
+      content
+        .chartXSelection(
+          value: Binding<Double?>(
+            get: { picked.map(Double.init) },
+            set: { value in
+              guard let value, value.isFinite, !bars.isEmpty else { return }
+              let index = GeometrySafety.safeInt(value, in: 0...(bars.count - 1))
+              onPick(index, bars, skip, false)
+            })
+        )
+        // A tap picks a bar, or clears the pick on it or off the bars; a press and drag moves along
+        // them without taking the page's scroll.
+        .chartGesture { proxy in
+          SpatialTapGesture()
+            .onEnded { tap in
+              guard tap.location.x.isFinite, !bars.isEmpty else { return }
+              guard let value: Double = proxy.value(atX: tap.location.x), value.isFinite else { return }
+              let index = GeometrySafety.safeInt(value, in: 0...(bars.count - 1))
+              onPick(index, bars, skip, true)
+            }
+            .exclusively(
+              before: LongPressGesture(minimumDuration: 0.25)
+                .sequenced(before: DragGesture(minimumDistance: 0))
+                .onChanged { value in
+                  if case .second(true, let drag?) = value, drag.location.x.isFinite {
+                    proxy.selectXValue(at: drag.location.x)
+                  }
+                })
+        }
+    } else {
+      content
     }
   }
 }
@@ -403,10 +453,14 @@ nonisolated struct TrendMarks: ChartContent {
   let stubColor: Color
 
   var body: some ChartContent {
+    let safeGap = GeometrySafety.nonNegativeFinite(gap)
+    let safeStub = GeometrySafety.nonNegativeFinite(stub)
     ForEach(points) { point in
+      let from = GeometrySafety.nonNegativeFinite(point.from)
+      let to = max(from, GeometrySafety.nonNegativeFinite(point.to, fallback: from) - safeGap)
       RectangleMark(
-        xStart: .value("Bar", point.start), xEnd: .value("Bar", point.end), yStart: .value("Amount", point.from),
-        yEnd: .value("Amount", max(point.from, point.to - gap))
+        xStart: .value("Bar", point.start), xEnd: .value("Bar", point.end),
+        yStart: .value("Amount", from), yEnd: .value("Amount", to)
       )
       .foregroundStyle(point.color)
       .cornerRadius(1.5)
@@ -414,10 +468,31 @@ nonisolated struct TrendMarks: ChartContent {
     ForEach(stubs, id: \.self) { index in
       RectangleMark(
         xStart: .value("Bar", Double(index) - 0.33), xEnd: .value("Bar", Double(index) + 0.33),
-        yStart: .value("Amount", 0), yEnd: .value("Amount", stub)
+        yStart: .value("Amount", 0), yEnd: .value("Amount", safeStub)
       )
       .foregroundStyle(stubColor)
       .cornerRadius(1)
+    }
+  }
+}
+
+nonisolated struct TimeOfDayMarks: ChartContent {
+  let values: [Double]
+  let peak: Int
+  let floorHeight: Double
+  let peakColor: Color
+  let barColor: Color
+
+  var body: some ChartContent {
+    let safeFloor = GeometrySafety.nonNegativeFinite(floorHeight)
+    ForEach(Array(values.enumerated()), id: \.offset) { hour, value in
+      let height = max(GeometrySafety.nonNegativeFinite(value), safeFloor)
+      RectangleMark(
+        xStart: .value("Hour", Double(hour) - 0.33), xEnd: .value("Hour", Double(hour) + 0.33),
+        yStart: .value("Amount", 0), yEnd: .value("Amount", height)
+      )
+      .foregroundStyle(hour == peak ? peakColor : barColor)
+      .cornerRadius(1.5)
     }
   }
 }

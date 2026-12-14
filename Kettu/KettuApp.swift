@@ -5,6 +5,7 @@ import SwiftUI
 struct KettuApp: App {
   @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
   @State private var app = AppModel()
+  @State private var themeStore = ThemeStore.shared
   @AppStorage("appearance") private var appearance = Appearance.system
   @AppStorage(TextSizeChoice.key) private var textSize = TextSizeChoice.followsIOS
   /// The text size the interface was last drawn at; a new one draws every page again, its stacks
@@ -22,13 +23,26 @@ struct KettuApp: App {
     WindowGroup {
       #if DEBUG
         if UserDefaults.standard.string(forKey: "KettuGallery") == "requests" {
-          RequestGallery().preferredColorScheme(appearance.colorScheme)
+          RequestGallery()
+            .environment(themeStore)
+            .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .onAppear { themeStore.syncWindowScenes() }
         } else if UserDefaults.standard.string(forKey: "KettuGallery") == "mcp" {
-          McpGallery().environment(app).preferredColorScheme(appearance.colorScheme)
+          McpGallery()
+            .environment(app)
+            .environment(themeStore)
+            .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .onAppear { themeStore.syncWindowScenes() }
         } else if UserDefaults.standard.string(forKey: "KettuGallery") == "thread" {
-          ThreadGallery().preferredColorScheme(appearance.colorScheme)
+          ThreadGallery()
+            .environment(themeStore)
+            .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .onAppear { themeStore.syncWindowScenes() }
         } else if UserDefaults.standard.bool(forKey: "KettuGallery") {
-          KitGallery().preferredColorScheme(appearance.colorScheme)
+          KitGallery()
+            .environment(themeStore)
+            .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .onAppear { themeStore.syncWindowScenes() }
         } else {
           root
         }
@@ -39,19 +53,33 @@ struct KettuApp: App {
   }
 
   private var root: some View {
-    RootView()
+    let _ = themeStore.generation
+    let onlineHostId = themeStore.targetHost(in: app)?.id
+    return RootView()
       .modifier(LanguageStage())
       .environment(app)
-      .preferredColorScheme(appearance.colorScheme)
+      .environment(themeStore)
+      .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
       .toggleStyle(.soft)
       .tint(Palette.control)
       // `.primary`, `.secondary` and `.tertiary` resolve to the kit's three text levels.
       .foregroundStyle(Palette.ink, Palette.ink2, Palette.ink3)
       .id(drawnTextSize)
-      .onAppear { TextSizeChoice.apply(textSize) }
+      .onAppear {
+        TextSizeChoice.apply(textSize)
+        themeStore.syncWindowScenes()
+      }
+      .onChange(of: themeStore.generation) { _, _ in
+        themeStore.syncWindowScenes()
+      }
       .onChange(of: textSize) { _, next in
         TextSizeChoice.apply(next)
         drawnTextSize = next
+      }
+      .task(id: onlineHostId) {
+        if let host = themeStore.targetHost(in: app) {
+          await themeStore.refresh(from: host)
+        }
       }
   }
 }

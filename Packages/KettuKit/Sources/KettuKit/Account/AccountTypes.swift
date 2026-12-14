@@ -59,8 +59,8 @@ public struct AccountPlan: Codable, Hashable, Sendable {
   public var id: String
   /// In the language the app asked in.
   public var name: String
-  /// How many clients may be signed in at once.
-  public var maxDevices: Int
+  /// How many clients may be signed in at once; nil when unlimited.
+  public var maxDevices: Int?
   public var storageBytes: Int64
 }
 
@@ -154,9 +154,17 @@ public struct AccountReading: Hashable, Sendable {
 
   private static func plan(_ value: JSONValue?) -> AccountPlan? {
     guard let id = value?["id"]?.stringValue, !id.isEmpty, let name = value?["name"]?.stringValue, !name.isEmpty,
-      let devices = count(value?["maxDevices"]), let storage = count(value?["storageBytes"])
+      let rawDevices = value?["maxDevices"], let storage = count(value?["storageBytes"])
     else { return nil }
-    return AccountPlan(id: id, name: name, maxDevices: Int(devices), storageBytes: storage)
+    let maxDevices: Int?
+    if rawDevices == .null {
+      maxDevices = nil
+    } else if let devices = count(rawDevices) {
+      maxDevices = Int(devices)
+    } else {
+      return nil
+    }
+    return AccountPlan(id: id, name: name, maxDevices: maxDevices, storageBytes: storage)
   }
 
   private static func usage(_ value: JSONValue?) -> AccountUsage? {

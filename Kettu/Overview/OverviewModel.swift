@@ -1,8 +1,42 @@
 import KettuKit
 import SwiftUI
 
-/// A row's state on the Overview, in the order the page lists them: what is done and waits to be
-/// taken comes first.
+/// Top-level tab of the unified Inbox screen (`Open` | `Done`).
+enum InboxTab: String, CaseIterable, Hashable {
+  case open
+  case done
+
+  var title: LocalizedStringResource {
+    switch self {
+    case .open: LocalizedStringResource("Inbox tab: Open", defaultValue: "Open")
+    case .done: LocalizedStringResource("Inbox tab: Done", defaultValue: "Done")
+    }
+  }
+}
+
+/// Which section an Inbox reading detail page is paging through.
+enum InboxDetailScope: Hashable {
+  case needsYou
+  case messages
+  case done
+}
+
+/// Navigation payload pushed when tapping any row in the Inbox list (or selected in iPad Column 3).
+enum InboxDetailRoute: Hashable {
+  case blocking(id: String)
+  case message(hostId: String, itemId: String)
+  case doneBlocking(id: String)
+
+  var scope: InboxDetailScope {
+    switch self {
+    case .blocking: .needsYou
+    case .message: .messages
+    case .doneBlocking: .done
+    }
+  }
+}
+
+/// A row's state on Home / Overview summaries (retained for Home greeting ready count & totals).
 enum OverviewState: CaseIterable, Hashable {
   case ready, you, running, stopped
 
@@ -25,15 +59,7 @@ enum OverviewState: CaseIterable, Hashable {
   }
 }
 
-enum OverviewLayout: String, CaseIterable {
-  case inbox, flow, timeline
-}
-
-enum OverviewGrouping: String {
-  case state, project
-}
-
-/// How a step looks on a row: as the desktop draws a task's steps and a session's plan.
+/// How a step looks on a row.
 enum StepLook: Hashable {
   case done, running, you, error, waiting, todo
 }
@@ -47,20 +73,7 @@ struct OverviewStep: Identifiable, Hashable {
   var endedAt: Double?
 }
 
-/// What a row made, to take: a pull request opens in Safari, an artifact in the viewer.
-enum OverviewOutput: Hashable, Identifiable {
-  case pullRequest(url: String, number: Int, state: String?)
-  case artifact(id: String, title: String)
-
-  var id: String {
-    switch self {
-    case .pullRequest(let url, _, _): url
-    case .artifact(let id, _): id
-    }
-  }
-}
-
-/// A task or a top-level session that has something to say, from Home's parents on every computer.
+/// A task or top-level session tracked across paired hosts (used by Home greeting & Running now).
 struct OverviewRow: Identifiable {
   let node: HomeNode
   let state: OverviewState
@@ -69,8 +82,6 @@ struct OverviewRow: Identifiable {
   var host: HostModel { node.host }
   var updatedAt: Double { node.updatedAt }
 
-  /// The desktop's rules: an ended task only while unread, a session that has nothing new to show
-  /// left out.
   static func state(_ node: HomeNode) -> OverviewState? {
     switch node.kind {
     case .task(let task):
@@ -91,7 +102,6 @@ struct OverviewRow: Identifiable {
     }
   }
 
-  /// Every computer's rows, by state and then the latest first.
   static func rows(_ hosts: [HostModel]) -> [OverviewRow] {
     let order = OverviewState.allCases
     return hosts.flatMap { host in
@@ -103,73 +113,31 @@ struct OverviewRow: Identifiable {
     }
   }
 
-  /// What is for the user, ready to take or waiting for an answer: legacy aggregate count.
-  static func badge(_ hosts: [HostModel]) -> Int {
-    hosts.reduce(0) { $0 + $1.cachedOverviewBadge }
-  }
-
-  /// Ready-to-deliver items across all hosts, used for the Overview badge fallback.
   static func readyCount(_ hosts: [HostModel]) -> Int {
     hosts.reduce(0) { $0 + $1.cachedReadyCount }
   }
 
-  /// A key that changes whenever a row or what it shows does.
   static func key(_ rows: [OverviewRow]) -> String {
     rows.map { "\($0.id)/\($0.updatedAt)/\($0.host.state.isConnected)" }.joined(separator: ",")
   }
 }
 
-/// A row's facts for every view: read from the summaries, a task's full view and a session's
-/// outputs on its computer.
-struct OverviewFacts {
-  var title: String
-  var project: String
-  /// The workflow's name, or the agent's.
-  var by: String
-  /// The computer's name, when more than one is paired.
-  var hostName: String?
-  /// Nil for a session without a plan.
-  var steps: [OverviewStep]?
-  var now: String
-  var outputs: [OverviewOutput]
-  /// When what it does now started, for a running row.
-  var since: Double
-  /// A session's outputs once read.
-  var read: SessionOutputs?
-  /// What a task waits on, short, such as "Design · your review".
-  var waitsOn: String?
-
-  /// "habit-tracker · Feature development · Mac mini", the project left out under its heading.
-  func sub(project shown: Bool = true) -> String {
-    [shown ? project : nil, by, hostName].compactMap { $0 }.joined(separator: " · ")
-  }
-
-  /// The step in front: the first that is neither done nor still to come.
-  var front: OverviewStep? {
-    steps?.first { $0.look != .done && $0.look != .todo }
-  }
-}
-
-/// What the Overview reads beyond the summaries: each listed session's outputs, again whenever it
-/// changes, and each listed task's full view, for its documents and its workflow's names.
+/// Cached session outputs & task views read on demand for Inbox task cards and last agent messages.
 @Observable
 final class OverviewReads {
   private var outputs: [String: (updatedAt: Double, value: SessionOutputs)] = [:]
   let views = TaskViews()
 
-  func outputs(_ row: OverviewRow) -> SessionOutputs? {
-    guard let summary = row.node.session else { return nil }
-    return outputs["\(row.host.id)/\(summary.id)"]?.value
+  func outputs(hostId: String, sessionId: String) -> SessionOutputs? {
+    outputs["\(hostId)/\(sessionId)"]?.value
   }
 
-  /// Cached last agent reply for a session when already read by Overview.
   func reply(hostId: String, sessionId: String) -> String? {
     let raw = outputs["\(hostId)/\(sessionId)"]?.value.reply?.trimmingCharacters(in: .whitespacesAndNewlines)
     return raw?.isEmpty == false ? raw : nil
   }
 
-  /// 并发拉取缺失或过期的会话输出并一次性合并写入，避免串行请求引发 N 次整页重建，同时限制缓存上限。
-  func refresh(_ rows: [OverviewRow]) async {
+  func refresh(hosts: [HostModel], rows: [OverviewRow]) async {
     await views.refresh(rows.map(\.node).filter(\.isTask))
     let targets: [(key: String, client: HostClient, sessionId: String, updatedAt: Double)] = rows.compactMap { row in
       guard let summary = row.node.session, row.host.state.isConnected else { return nil }
@@ -200,144 +168,226 @@ final class OverviewReads {
     outputs = next
   }
 
-  func facts(_ row: OverviewRow, hostCount: Int) -> OverviewFacts {
-    let host = row.host
-    let hostName = hostCount > 1 ? host.displayName : nil
-    switch row.node.kind {
-    case .task(let task):
-      let view = views.view(host, task.id)
-      let steps = task.steps.map { step in
-        OverviewStep(
-          id: step.id, name: view.map { TaskWords.step($0, step.id) } ?? step.name, look: Self.look(step.state),
-          agentId: step.agentId, startedAt: step.startedAt, endedAt: step.endedAt)
-      }
-      let front = steps.first { $0.look != .done && $0.look != .todo }
-      var documents: [OverviewOutput] = []
-      for round in view?.rounds ?? [] {
-        guard let document = round.document else { continue }
-        documents.removeAll { $0.id == document.artifactId }
-        documents.append(.artifact(id: document.artifactId, title: document.title))
-      }
-      return OverviewFacts(
-        title: task.title, project: host.projectName(task.projectPath), by: TaskWords.workflow(view, task),
-        hostName: hostName, steps: steps, now: Self.taskNow(row, task, view, front), outputs: documents.reversed(),
-        since: front?.startedAt ?? task.updatedAt, waitsOn: Self.taskWaitsOn(row, task, view))
-    case .session(let summary):
-      let read = outputs(row)
-      let steps = Self.planSteps(read, summary, row.state)
-      let front = steps?.first { $0.look != .done && $0.look != .todo }
-      let prs: [OverviewOutput] =
-        summary.prs.map { $0.map { .pullRequest(url: $0.url, number: $0.number, state: $0.state) } }
-        ?? summary.pr.map { [.pullRequest(url: $0.url, number: $0.number, state: $0.state)] } ?? []
-      let artifacts = (read?.artifacts ?? []).map { OverviewOutput.artifact(id: $0.id, title: $0.title) }
-      let now: String =
-        switch row.state {
-        case .you: String(localized: "\(row.node.requests) requests are waiting for your answer")
-        case .stopped: String(localized: "The last turn failed")
-        case .running: front?.name ?? String(localized: "Working")
-        case .ready: Self.replyLine(read?.reply) ?? String(localized: "Finished")
-        }
-      return OverviewFacts(
-        title: summary.shownTitle,
-        project: summary.scratch ? String(localized: "No project") : host.projectName(summary.projectPath),
-        by: host.agentName(summary.agentId), hostName: hostName, steps: steps, now: now, outputs: prs + artifacts,
-        since: read?.turnStartedAt ?? summary.turnStartedAt ?? summary.updatedAt, read: read)
-    }
+  /// Ensures one specific session's outputs are loaded when opening its Inbox reading detail page.
+  func loadSessionOutputs(host: HostModel, sessionId: String, updatedAt: Double) async {
+    guard host.state.isConnected else { return }
+    let key = "\(host.id)/\(sessionId)"
+    if outputs[key]?.updatedAt == updatedAt { return }
+    guard let read = try? await host.client.sessionOutputs(sessionId) else { return }
+    outputs[key] = (updatedAt, read)
   }
 
-  private static func look(_ state: StepState) -> StepLook {
-    switch state {
-    case .done: .done
-    case .running: .running
-    case .needsYou: .you
-    case .error: .error
-    case .waiting: .waiting
-    case .notReached, .unknown: .todo
+  /// Ensures one specific task's full view is loaded when opening its Inbox reading detail page.
+  func loadTaskView(host: HostModel, taskId: String) async {
+    guard host.state.isConnected else { return }
+    if let task = host.tasks[taskId] {
+      let node = HomeNode(host: host, kind: .task(task), children: [], subagents: [])
+      await views.refresh([node])
     }
-  }
-
-  /// What a task is at, in the words its row on Home uses.
-  private static func taskNow(_ row: OverviewRow, _ task: TaskSummary, _ view: TaskView?, _ front: OverviewStep?)
-    -> String
-  {
-    guard task.status == .running else { return TaskWords.ended(task.status) }
-    let name = { (id: String) in
-      view.map { TaskWords.step($0, id) } ?? task.steps.first { $0.id == id }?.name ?? id
-    }
-    if row.state == .you {
-      switch view?.needs.last {
-      case .review(let id, _): return String(localized: "\(name(id)) is waiting for your review")
-      case .person(let id, _): return String(localized: "Your turn: \(name(id))")
-      case .blocked(let id, _): return String(localized: "\(name(id)) can't start")
-      case .endMerge: return String(localized: "The task's branch didn't merge at the end")
-      case .asking: return String(localized: "\(row.node.requests) requests are waiting for your answer")
-      default: return String(localized: "Waiting for you")
-      }
-    }
-    if row.state == .stopped {
-      if case .stuck(let id, _, _, _) = view?.needs.last { return String(localized: "\(name(id)) is stuck") }
-      return front.map { String(localized: "\($0.name) is stuck") } ?? String(localized: "The last turn failed")
-    }
-    return front?.name ?? String(localized: "Working")
-  }
-
-  /// The step a waiting task is at and what it needs, for a line too short for `taskNow`.
-  private static func taskWaitsOn(_ row: OverviewRow, _ task: TaskSummary, _ view: TaskView?) -> String? {
-    guard row.state == .you, let view else { return nil }
-    switch view.needs.last {
-    case .review(let id, _): return String(localized: "\(TaskWords.step(view, id)) · your review")
-    case .person(let id, _): return String(localized: "\(TaskWords.step(view, id)) · your turn")
-    default: return nil
-    }
-  }
-
-  /// A session's latest plan as steps, the item in progress in the session's state; before its
-  /// outputs are read, the summary's count of the plan with the step in progress named.
-  private static func planSteps(_ read: SessionOutputs?, _ summary: SessionSummary, _ state: OverviewState)
-    -> [OverviewStep]?
-  {
-    let front: StepLook =
-      switch state {
-      case .you: .you
-      case .running: .running
-      case .stopped: .error
-      case .ready: .waiting
-      }
-    if let plan = read?.plan, !plan.isEmpty {
-      return plan.enumerated().map { index, item in
-        OverviewStep(
-          id: String(index), name: item.content,
-          look: item.status == .completed ? .done : item.status == .inProgress ? front : .todo)
-      }
-    }
-    guard read?.plan == nil, let plan = summary.plan, plan.total > 0 else { return nil }
-    return (0..<plan.total).map { index in
-      if index < plan.done { return OverviewStep(id: String(index), name: "", look: .done) }
-      if let current = plan.current, current.index == index {
-        return OverviewStep(id: String(index), name: current.text, look: front)
-      }
-      return OverviewStep(id: String(index), name: "", look: .todo)
-    }
-  }
-
-  /// The first line of a reply without its Markdown marks.
-  static func replyLine(_ reply: String?) -> String? {
-    reply?.split(separator: "\n").lazy.map { line in
-      line.replacing(/^[#>\-*\s]+/, with: "").replacing(/[*_`]/, with: "").trimmingCharacters(in: .whitespaces)
-    }
-    .first { !$0.isEmpty }
   }
 }
 
-/// How the Overview was last looked at on this iPhone.
-enum OverviewPrefs {
-  static var layout: OverviewLayout {
-    get { UserDefaults.standard.string(forKey: "overview.view").flatMap(OverviewLayout.init) ?? .inbox }
-    set { UserDefaults.standard.set(newValue.rawValue, forKey: "overview.view") }
+/// One live item shown in the Inbox **Running now** sheet (`Needs you` first, then `Running`).
+struct RunningNowItem: Identifiable {
+  enum Destination {
+    case task(TaskSummary)
+    case session(SessionSummary, bot: NeedBot?)
+    case routineRun(RoutineRunRef, routineId: String)
   }
 
-  static var grouping: OverviewGrouping {
-    get { UserDefaults.standard.string(forKey: "overview.groupBy").flatMap(OverviewGrouping.init) ?? .state }
-    set { UserDefaults.standard.set(newValue.rawValue, forKey: "overview.groupBy") }
+  let id: String
+  let host: HostModel
+  let group: InboxOrdering.RunningNowGroup
+  let title: String
+  let subtitleSubject: String
+  let agentId: String?
+  let bot: BotView?
+  let botFallbackName: String?
+  let ringStates: [StepState]
+  let stepProgressText: String?
+  let updatedAt: Double
+  let destination: Destination
+
+  /// Projects active workflow tasks, active top-level/waiting sessions, and running routine runs
+  /// across all hosts, ordered with `Needs you` first and `Running` second.
+  @MainActor
+  static func items(in app: AppModel) -> [RunningNowItem] {
+    var out: [RunningNowItem] = []
+    var seenSessions: Set<SessionRef> = []
+
+    for host in app.hosts {
+      // 1. Active workflow tasks & top-level sessions from Home's tree.
+      for node in host.homeTree {
+        switch node.kind {
+        case .task(let task):
+          guard task.archivedAt == nil, task.status == .running else { continue }
+          for step in task.steps {
+            if let sid = step.sessionId { seenSessions.insert(SessionRef(hostId: host.id, sessionId: sid)) }
+          }
+          let group: InboxOrdering.RunningNowGroup = node.needsYou ? .needsYou : .running
+          let stepStates = task.steps.map(\.state)
+          let activeAgent =
+            task.steps.first { $0.state == .needsYou || $0.state == .running }?.agentId
+            ?? task.steps.compactMap(\.agentId).first
+          let stepText: String? = {
+            guard !task.steps.isEmpty else { return nil }
+            let current = task.at ?? min(task.steps.count, task.steps.count { $0.state == .done } + 1)
+            return "\(current)/\(task.steps.count)"
+          }()
+          out.append(
+            RunningNowItem(
+              id: "task:\(host.id)/\(task.id)",
+              host: host,
+              group: group,
+              title: task.title,
+              subtitleSubject: host.projectName(task.projectPath),
+              agentId: activeAgent,
+              bot: nil,
+              botFallbackName: nil,
+              ringStates: stepStates.isEmpty ? [node.needsYou ? .needsYou : .running] : stepStates,
+              stepProgressText: group == .running ? stepText : nil,
+              updatedAt: task.updatedAt,
+              destination: .task(task)
+            )
+          )
+
+        case .session(let summary):
+          guard summary.archivedAt == nil else { continue }
+          let waiting = node.needsYou
+          let running = node.running || summary.status == .starting
+          guard waiting || running else { continue }
+          let ref = SessionRef(hostId: host.id, sessionId: summary.id)
+          guard seenSessions.insert(ref).inserted else { continue }
+          let group: InboxOrdering.RunningNowGroup = waiting ? .needsYou : .running
+          let botInfo = Self.resolveBot(for: summary, on: host, in: app)
+          let (ring, stepText) = Self.sessionProgress(summary: summary, waiting: waiting)
+          let subject =
+            botInfo?.name
+            ?? (summary.scratch ? String(localized: "No project") : host.projectName(summary.projectPath))
+          out.append(
+            RunningNowItem(
+              id: "session:\(host.id)/\(summary.id)",
+              host: host,
+              group: group,
+              title: summary.shownTitle,
+              subtitleSubject: subject,
+              agentId: summary.agentId,
+              bot: botInfo?.bot,
+              botFallbackName: botInfo?.name,
+              ringStates: ring,
+              stepProgressText: group == .running ? stepText : nil,
+              updatedAt: summary.updatedAt,
+              destination: .session(summary, bot: botInfo)
+            )
+          )
+        }
+      }
+
+      // 2. Waiting or running Bot main sessions not in Home's project tree.
+      for summary in host.summaries.values {
+        guard summary.archivedAt == nil, summary.origin == .botMain else { continue }
+        let waiting = summary.waits
+        let running = summary.working
+        guard waiting || running else { continue }
+        let ref = SessionRef(hostId: host.id, sessionId: summary.id)
+        guard seenSessions.insert(ref).inserted else { continue }
+        let botInfo = Self.resolveBot(for: summary, on: host, in: app)
+        if let bot = botInfo?.bot, bot.chat(forSessionId: summary.id)?.archived == true { continue }
+        let group: InboxOrdering.RunningNowGroup = waiting ? .needsYou : .running
+        let (ring, stepText) = Self.sessionProgress(summary: summary, waiting: waiting)
+        out.append(
+          RunningNowItem(
+            id: "bot:\(host.id)/\(summary.id)",
+            host: host,
+            group: group,
+            title: summary.shownTitle,
+            subtitleSubject: botInfo?.name ?? String(localized: "Bot"),
+            agentId: summary.agentId,
+            bot: botInfo?.bot,
+            botFallbackName: botInfo?.name,
+            ringStates: ring,
+            stepProgressText: group == .running ? stepText : nil,
+            updatedAt: summary.updatedAt,
+            destination: .session(summary, bot: botInfo)
+          )
+        )
+      }
+
+      // 3. Running or waiting routine runs whose session isn't already represented.
+      for routine in app.requests.routines.lists[host.id]?.routines ?? [] {
+        guard let run = routine.activeRun, run.status == .starting || run.status == .running else { continue }
+        if let sid = run.sessionId, seenSessions.contains(SessionRef(hostId: host.id, sessionId: sid)) { continue }
+        let waiting = run.sessionId.flatMap { host.summary($0)?.waits } == true
+        let group: InboxOrdering.RunningNowGroup = waiting ? .needsYou : .running
+        let subject = routine.projectPath.map { host.projectName($0) } ?? String(localized: "Routine")
+        let runRef = RoutineRunRef(host: host, routine: routine, run: run, sessionId: run.sessionId ?? "")
+        out.append(
+          RunningNowItem(
+            id: "routine:\(host.id)/\(routine.id)/\(run.id)",
+            host: host,
+            group: group,
+            title: routine.name.isEmpty ? String(localized: "Routine") : routine.name,
+            subtitleSubject: subject,
+            agentId: routine.agentId,
+            bot: nil,
+            botFallbackName: nil,
+            ringStates: [waiting ? .needsYou : .running],
+            stepProgressText: nil,
+            updatedAt: max(run.startedAt ?? 0, routine.updatedAt),
+            destination: .routineRun(runRef, routineId: routine.id)
+          )
+        )
+      }
+    }
+
+    return InboxOrdering.sortRunningNow(out, group: \.group, updatedAt: \.updatedAt, id: \.id)
+  }
+
+  @MainActor
+  private static func resolveBot(for summary: SessionSummary, on host: HostModel, in app: AppModel) -> NeedBot? {
+    guard summary.origin == .botMain || summary.origin == .botWork, let ref = summary.bot else { return nil }
+    let homeId = ref.homeHostId ?? host.id
+    let bot = app.host(homeId)?.bot(ref.botId) ?? host.bot(ref.botId)
+    let name = bot?.name ?? ref.botName ?? String(localized: "Bot")
+    let chatId = summary.origin == .botMain ? bot?.chat(forSessionId: summary.id)?.id : nil
+    return NeedBot(ref: BotRef(hostId: homeId, botId: ref.botId), bot: bot, name: name, chatId: chatId)
+  }
+
+  private static func sessionProgress(summary: SessionSummary, waiting: Bool) -> ([StepState], String?) {
+    if let plan = summary.plan, plan.total > 0 {
+      let currentIdx = plan.current?.index ?? min(plan.done, plan.total - 1)
+      let states: [StepState] = (0..<plan.total).map { idx in
+        if idx < plan.done { return .done }
+        if idx == currentIdx { return waiting ? .needsYou : .running }
+        return .notReached
+      }
+      let stepNum = min(plan.total, max(plan.done + (plan.done < plan.total ? 1 : 0), currentIdx + 1))
+      return (states, "\(stepNum)/\(plan.total)")
+    }
+    return ([waiting ? .needsYou : .running], nil)
+  }
+
+  @MainActor
+  func open(in app: AppModel, regular: Bool) {
+    switch destination {
+    case .task(let task):
+      app.open(TaskRef(hostId: host.id, taskId: task.id))
+    case .session(let summary, let bot):
+      if let bot, app.host(bot.ref.hostId) != nil {
+        if let chatId = bot.chatId {
+          app.open(.botChat(BotChatRoute(hostId: bot.ref.hostId, botId: bot.ref.botId, chatId: chatId)))
+        } else {
+          app.open(bot.ref)
+        }
+      } else {
+        app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: regular)
+      }
+    case .routineRun(let ref, let routineId):
+      if !ref.sessionId.isEmpty {
+        app.open(.routineRun(ref))
+      } else {
+        app.open(.routine(hostId: ref.hostId, routineId: routineId))
+      }
+    }
   }
 }

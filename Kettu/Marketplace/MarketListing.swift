@@ -560,18 +560,29 @@ struct MarketServerBeforeInstallSection: View {
   let title: String
   let publisher: String
   let spec: McpSpec
+  var website: String?
+
+  private var signInSite: String {
+    if let website, let host = URL(string: website)?.host(), !host.isEmpty {
+      return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+    if spec.isRemote, let host = URL(string: spec.runs)?.host(), !host.isEmpty {
+      return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+    return title
+  }
 
   var body: some View {
     Section {
       if let flow = spec.oauthFlow {
         MarketBeforeInstallRow(
           icon: .key,
-          title: Text("Signs in with your \(title) account"),
+          title: flow == "device"
+            ? Text("You sign in to \(title) with a code")
+            : Text("You sign in to \(title) on \(host.displayName)"),
           detail: flow == "device"
-            ? Text("Enters a short code at \(title). Kettu keeps the sign-in; no agent sees the token.")
-            : Text(
-              "Opens a browser on \(host.displayName) once to sign in. Kettu keeps the sign-in; no agent sees the token."
-            )
+            ? Text("Enter a short code at \(signInSite). Kettu keeps the sign-in; agents never see it.")
+            : Text("\(signInSite) opens in the browser there. Kettu keeps the sign-in; agents never see it.")
         )
       } else if !spec.inputs.isEmpty {
         MarketBeforeInstallRow(
@@ -591,8 +602,8 @@ struct MarketServerBeforeInstallSection: View {
         let endpoint = URL(string: spec.runs)?.host() ?? spec.runs
         MarketBeforeInstallRow(
           icon: .cloud,
-          title: Text("Runs on \(publisher)'s servers"),
-          detail: Text("Connects to \(endpoint) · runs nothing on \(host.displayName).")
+          title: Text("Nothing runs on your computer"),
+          detail: Text("Agents reach \(title) through Kettu, at \(endpoint).")
         )
       } else {
         MarketBeforeInstallRow(

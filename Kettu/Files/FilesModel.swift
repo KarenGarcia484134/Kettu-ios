@@ -267,4 +267,50 @@ final class FilesModel {
       .filter { FilePath.folder($0) == folder && [.image, .video].contains(FilePath.mediaKind($0)) }
       .sorted { FilePath.name($0).lowercased() < FilePath.name($1).lowercased() }
   }
+
+  /// Direct file and subfolder names inside `folder` (empty string for project root) for duplicate checks.
+  func existingNames(in folder: String) -> Set<String> {
+    var names: Set<String> = []
+    let prefix = folder.isEmpty ? "" : folder + "/"
+    for path in list?.paths ?? [] {
+      guard path.hasPrefix(prefix) else { continue }
+      let rest = path.dropFirst(prefix.count)
+      if let slash = rest.firstIndex(of: "/") {
+        names.insert(String(rest[..<slash]))
+      } else if !rest.isEmpty {
+        names.insert(String(rest))
+      }
+    }
+    return names
+  }
+
+  /// Creates an empty file or folder inside `folder`, reloads the tree, and returns its project-relative path.
+  func createItem(in folder: String, name: String, isFolder: Bool) async throws -> String {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let relative = folder.isEmpty ? trimmed : "\(folder)/\(trimmed)"
+    try await host.client.createFile(projectPath, path: relative, folder: isFolder)
+    if !folder.isEmpty { expanded.formUnion(FilePath.foldersAbove(relative)) }
+    if isFolder { expanded.insert(relative) }
+    await load()
+    return relative
+  }
+
+  /// Renames a file or folder in place (keeping the same parent directory) and reloads the tree.
+  func renameItem(at path: String, to newName: String) async throws -> String {
+    let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let parent = FilePath.folder(path)
+    let target = parent.isEmpty ? trimmed : "\(parent)/\(trimmed)"
+    guard target != path else { return path }
+    try await host.client.renameFile(projectPath, from: path, to: target)
+    if expanded.remove(path) != nil { expanded.insert(target) }
+    await load()
+    return target
+  }
+
+  /// Deletes a file or folder (moving to Trash by default, or permanently when `permanently` is true).
+  func deleteItem(at path: String, permanently: Bool = false) async throws {
+    try await host.client.deleteFiles(projectPath, paths: [path], permanently: permanently)
+    expanded.remove(path)
+    await load()
+  }
 }

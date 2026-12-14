@@ -90,11 +90,27 @@ struct ControlNoteDivider: View {
   let agentName: String
 
   var body: some View {
-    QuietLine(icon: entry.event.isHandedBack ? .hand : .cursor, text: text)
+    QuietLine(icon: icon, text: text)
       .frame(maxWidth: .infinity, alignment: .leading)
   }
 
+  private var icon: ImageResource {
+    switch entry.event {
+    case .handedBack: .hand
+    case .paused: .cursor
+    case .used:
+      switch entry.surface {
+      case .terminal: .terminal
+      case .browser: .browser
+      case .device: .phone
+      case .computer: .laptop
+      }
+    case .other: .cursor
+    }
+  }
+
   private var text: Text {
+    let agent = Text(verbatim: agentName).fontWeight(.medium).foregroundStyle(Palette.threadText)
     switch entry.event {
     case .handedBack(let ms):
       let time = Text(verbatim: Elapsed.text(ms / 1000)).fontWeight(.medium).foregroundStyle(Palette.threadText)
@@ -108,14 +124,16 @@ struct ControlNoteDivider: View {
       return Text(
         "You clicked in \(Text(verbatim: app).fontWeight(.medium).foregroundStyle(Palette.threadText)), so \(agentName) paused"
       )
+    case .used(let name):
+      let subject = Text(verbatim: name).fontWeight(.medium).foregroundStyle(Palette.threadText)
+      return switch entry.surface {
+      case .terminal: Text("\(agent) started using your terminal \(subject)")
+      case .browser: Text("\(agent) started using your tab \(subject)")
+      case .device, .computer: Text("\(agent) started using \(subject)")
+      }
+    case .other(let event):
+      return Text("\(agent) · \(Text(verbatim: event))")
     }
-  }
-}
-
-extension ControlNoteEntry.Event {
-  fileprivate var isHandedBack: Bool {
-    if case .handedBack = self { return true }
-    return false
   }
 }
 

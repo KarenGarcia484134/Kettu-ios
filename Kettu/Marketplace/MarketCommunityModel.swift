@@ -175,6 +175,7 @@ extension MarketplaceModel {
     case "skill": keptCommunitySkill(listingId) != nil
     case "workflow": listingWorkflow(listingId) != nil
     case "agent-plugin": kettuPlugins.plugin(ofListing: listingId) != nil
+    case "theme": ThemeStore.shared.installedTheme(forListingId: listingId) != nil
     default: keptCommunityServer(listingId) != nil
     }
   }
@@ -192,11 +193,82 @@ extension MarketplaceModel {
     case "agent-plugin":
       guard let plugin = kettuPlugins.plugin(ofListing: listingId) else { return nil }
       installed = plugin.contents.version
+    case "theme":
+      guard let theme = ThemeStore.shared.installedTheme(forListingId: listingId) else { return nil }
+      installed = theme.marketplace?.version ?? theme.theme.version
     default:
       guard let kept = keptCommunityServer(listingId) else { return nil }
       installed = kept.version
     }
     return communityInstalled?.standings[listingId]?.update(from: installed)
+  }
+
+  /// Installs or updates a Marketplace theme via `themes.installMarketplace`.
+  /// Returns a conflict prompt state when another theme already uses the same name.
+  @discardableResult
+  func installMarketplaceTheme(
+    listingId: String,
+    name: String,
+    update: Bool = false,
+    use: Bool = true
+  ) async -> ThemeConflictState? {
+    let key = "community:\(listingId)"
+    guard !busy.contains(key) else { return nil }
+    busy.insert(key)
+    defer { busy.remove(key) }
+    do {
+      let response = try await ThemeStore.shared.installMarketplace(
+        listingId: listingId, on: host, update: update, use: use)
+      switch response.status {
+      case "installed":
+        await loadCommunityInstalled(refresh: true)
+        show(
+          update
+            ? String(localized: "Updated \(name).")
+            : String(localized: "Installed \(name)."))
+        return nil
+      case "conflict":
+        if let token = response.token {
+          return ThemeConflictState(
+            token: token,
+            name: response.name ?? name,
+            installedName: response.installedName ?? name)
+        }
+        show(String(localized: "Couldn't install \(name)."), ok: false)
+        return nil
+      default:
+        let detail = response.error.map(ThemeStore.describeError) ?? String(localized: "Install failed.")
+        show(
+          update
+            ? String(localized: "Couldn't update \(name): \(detail)")
+            : String(localized: "Couldn't install \(name): \(detail)"),
+          ok: false)
+        return nil
+      }
+    } catch {
+      show(
+        update
+          ? String(localized: "Couldn't update \(name): \(error.localizedDescription)")
+          : String(localized: "Couldn't install \(name): \(error.localizedDescription)"),
+        ok: false)
+      return nil
+    }
+  }
+
+  /// Confirms replacing an existing theme after a name conflict.
+  func replaceThemeConflict(token: String, name: String) async {
+    do {
+      let response = try await ThemeStore.shared.replaceConflict(token: token, on: host, activate: true)
+      if response.status == "installed" {
+        await loadCommunityInstalled(refresh: true)
+        show(String(localized: "Installed \(name)."))
+      } else {
+        let detail = response.error.map(ThemeStore.describeError) ?? String(localized: "Replace failed.")
+        show(String(localized: "Couldn't replace \(name): \(detail)"), ok: false)
+      }
+    } catch {
+      show(String(localized: "Couldn't replace \(name): \(error.localizedDescription)"), ok: false)
+    }
   }
 
   /// The version a kept skill or server from a listing can update to.

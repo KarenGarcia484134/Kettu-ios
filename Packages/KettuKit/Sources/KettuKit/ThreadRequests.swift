@@ -12,11 +12,23 @@ public struct MemoryWriteEntry: Codable, Hashable, Sendable {
       self = Layer(rawValue: raw) ?? .project
     }
   }
-  public enum Action: String, Codable, Sendable { case remember, update, forget }
+  public enum Action: String, Codable, Sendable {
+    case remember, update, forget
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .remember)
+    }
+  }
 
   /// A project write is `written`, then `undone` if the user takes it back; a global one is
   /// `proposed` while its card waits, then `accepted` or `declined`.
-  public enum Status: String, Codable, Sendable { case written, undone, proposed, accepted, declined }
+  public enum Status: String, Codable, Sendable {
+    case written, undone, proposed, accepted, declined
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .written)
+    }
+  }
 
   public struct Draft: Codable, Hashable, Sendable {
     public var title: String
@@ -40,6 +52,10 @@ public struct MemoryWriteEntry: Codable, Hashable, Sendable {
 /// What a control card's surface is: the session's browser, a device, a terminal or the computer.
 public enum ControlSurface: String, Codable, Hashable, Sendable {
   case browser, device, terminal, computer
+
+  public init(from decoder: any Decoder) throws {
+    try self.init(lenient: decoder, or: .computer)
+  }
 }
 
 /// An agent asked the user to do a step on a surface that only a person can do: sign in, enter a
@@ -48,10 +64,20 @@ public struct ControlAskEntry: Codable, Hashable, Sendable {
   public enum Step: String, Codable, Sendable {
     case signIn = "sign_in"
     case code, check, other
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .other)
+    }
   }
 
   /// How it ended: Done or Skip, or `ended` when the turn ended first.
-  public enum Outcome: String, Codable, Sendable { case done, skipped, ended }
+  public enum Outcome: String, Codable, Sendable {
+    case done, skipped, ended
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .ended)
+    }
+  }
 
   /// What a client may answer.
   public enum Answer: String, Codable, Sendable { case done, skipped }
@@ -67,34 +93,43 @@ public struct ControlAskEntry: Codable, Hashable, Sendable {
   public var device: FromDevice?
 }
 
-/// Where the user took a surface over during the turn: handed back after a while, or paused by
-/// their own click in the app the agent used.
+/// Where the user took a surface over during the turn: handed back after a while, paused by
+/// their own click in the app the agent used, or where the agent started using a surface.
 public struct ControlNoteEntry: Decodable, Hashable, Sendable {
   public enum Event: Hashable, Sendable {
     case handedBack(durationMs: Double)
     case paused(app: String)
+    case used(name: String)
+    case other(event: String)
   }
 
   public var id: String
   public var surface: ControlSurface
   public var event: Event
 
-  enum CodingKeys: String, CodingKey { case id, surface, event, durationMs, app }
+  enum CodingKeys: String, CodingKey { case id, surface, event, durationMs, app, name }
+
+  public init(id: String, surface: ControlSurface, event: Event) {
+    self.id = id
+    self.surface = surface
+    self.event = event
+  }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     id = try c.decode(String.self, forKey: .id)
     surface = try c.decode(ControlSurface.self, forKey: .surface)
-    switch try c.decode(String.self, forKey: .event) {
-    case "handed_back": event = .handedBack(durationMs: try c.decode(Double.self, forKey: .durationMs))
-    case "paused": event = .paused(app: try c.decode(String.self, forKey: .app))
-    default:
-      throw DecodingError.dataCorruptedError(forKey: .event, in: c, debugDescription: "An event this app can't draw")
+    let rawEvent = try c.decode(String.self, forKey: .event)
+    switch rawEvent {
+    case "handed_back": event = .handedBack(durationMs: try c.decodeIfPresent(Double.self, forKey: .durationMs) ?? 0)
+    case "paused": event = .paused(app: try c.decodeIfPresent(String.self, forKey: .app) ?? "")
+    case "used": event = .used(name: try c.decodeIfPresent(String.self, forKey: .name) ?? "")
+    default: event = .other(event: rawEvent)
     }
   }
 }
 
-/// The hooks a session's folder declares in its own Claude Code settings, which the agent runs
+/// The hooks a session's folder declares in its own harness settings, which the agent runs
 /// only once the user allows them; any client that shows the session can answer.
 public struct ProjectHooksEntry: Codable, Hashable, Sendable {
   public struct Hook: Codable, Hashable, Sendable {
@@ -111,6 +146,10 @@ public struct ProjectHooksEntry: Codable, Hashable, Sendable {
   /// How the request ended: a client's choice, or `timeout` when none came.
   public enum Answer: String, Codable, Hashable, Sendable {
     case use, all, skip, timeout
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .skip)
+    }
   }
 
   public var id: String
@@ -173,14 +212,26 @@ public struct ProblemReportEntry: Decodable, Hashable, Sendable {
 private struct ReportOutcomeError: Error {}
 
 /// An agent asked to publish a folder to the Kettu Marketplace, as a new listing or a new version
-/// of one, or to unlist one; nothing goes to the service before the user answers.
+/// of one, to unlist one, or to delete a private listing; nothing goes to the service before the
+/// user answers.
 public struct MarketPublishEntry: Decodable, Hashable, Sendable {
-  public enum Action: String, Codable, Sendable { case publish, unlist }
+  public enum Action: String, Codable, Sendable {
+    case publish, unlist, delete
+    case other
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .other)
+    }
+  }
 
   public enum Visibility: String, Codable, Sendable {
     case everyone = "public"
     case onlyMe = "private"
     case unlisted
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .onlyMe)
+    }
   }
 
   public struct Item: Codable, Hashable, Sendable {
@@ -216,15 +267,86 @@ public struct MarketPublishEntry: Decodable, Hashable, Sendable {
     public var message: String
   }
 
+  /// Review finding attached to a held version outcome.
+  public struct Finding: Codable, Hashable, Sendable {
+    public var code: String?
+    public var severity: String?
+    public var path: String?
+    public var message: String
+
+    enum CodingKeys: String, CodingKey { case code, severity, path, message, detail }
+
+    public init(code: String? = nil, severity: String? = nil, path: String? = nil, message: String) {
+      self.code = code
+      self.severity = severity
+      self.path = path
+      self.message = message
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      code = try c.decodeIfPresent(String.self, forKey: .code)
+      severity = try c.decodeIfPresent(String.self, forKey: .severity)
+      path = try c.decodeIfPresent(String.self, forKey: .path)
+      message = try c.decodeIfPresent(String.self, forKey: .message)
+        ?? c.decodeIfPresent(String.self, forKey: .detail)
+        ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encodeIfPresent(code, forKey: .code)
+      try c.encodeIfPresent(severity, forKey: .severity)
+      try c.encodeIfPresent(path, forKey: .path)
+      try c.encode(message, forKey: .message)
+    }
+  }
+
+  /// Script and permission metadata attached when publishing a plugin.
+  public struct PluginMeta: Codable, Hashable, Sendable {
+    public struct Script: Codable, Hashable, Sendable {
+      public var entry: String
+      public var api: Int
+    }
+
+    public var script: Script?
+    public var permissions: [String]
+    public var notes: [String]
+
+    public init(script: Script? = nil, permissions: [String] = [], notes: [String] = []) {
+      self.script = script
+      self.permissions = permissions
+      self.notes = notes
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      script = try c.decodeIfPresent(Script.self, forKey: .script)
+      permissions = try c.decodeIfPresent([String].self, forKey: .permissions) ?? []
+      notes = try c.decodeIfPresent([String].self, forKey: .notes) ?? []
+    }
+  }
+
+  /// Task origin metadata when publishing a workflow generalized from a completed task.
+  public struct FromTask: Codable, Hashable, Sendable {
+    public var taskId: String
+    public var title: String
+    public var sameFlow: Bool
+    public var changes: String?
+    public var before: String
+    public var after: String
+  }
+
   /// What became of it: on its way, done, refused by the service, or not done; a publish not done
   /// is kept as a draft. `held` is a version the service stored and lists only after a review.
   public enum Outcome: Hashable, Sendable {
-    case publishing, unlisting
+    case publishing, unlisting, deleting
     case published(handle: String, version: String)
     case held(handle: String, version: String)
-    case unlisted
+    case unlisted, deleted
     case failed(message: String, problems: [Problem])
     case later, expired, ended, interrupted
+    case other(String)
   }
 
   /// What the user answers.
@@ -233,8 +355,14 @@ public struct MarketPublishEntry: Decodable, Hashable, Sendable {
   public var id: String
   public var action: Action
   public var item: Item
-  /// The listing it is a new version of, or the one to unlist; nil for a new listing.
+  /// The listing it is a new version of, or the one to unlist/delete; nil for a new listing.
   public var listingId: String?
+  /// Listing id returned on the published/held outcome, when present.
+  public var outcomeListingId: String?
+  /// Reason code when a published version is held for review.
+  public var holdReason: String?
+  /// Review findings attached when a published version is held for review.
+  public var findings: [Finding]?
   public var version: String?
   public var previous: String?
   /// How many people have the listing.
@@ -253,16 +381,26 @@ public struct MarketPublishEntry: Decodable, Hashable, Sendable {
   public var changes: [Change]?
   /// The publisher name a first publish suggests; nil once the account has one.
   public var suggestedPublisher: String?
+  /// Optional workflow flowchart definition when publishing a workflow.
+  public var workflow: Workflow?
+  /// Optional plugin script/permission summary when publishing a plugin.
+  public var plugin: PluginMeta?
+  /// Optional plugin conversion report payload.
+  public var converted: JSONValue?
+  /// Optional source task comparison when generalizing a task workflow.
+  public var fromTask: FromTask?
+  /// When an unanswered card counts as put off, in the host's milliseconds.
+  public var expiresAt: Double?
   public var outcome: Outcome?
   public var device: FromDevice?
 
-  /// A new listing, rather than a new version or an unlisting.
+  /// A new listing, rather than a new version, unlisting, or deletion.
   public var isNewListing: Bool { action == .publish && listingId == nil }
   public var isNewVersion: Bool { action == .publish && listingId != nil }
 
   enum CodingKeys: String, CodingKey {
     case id, action, item, listingId, version, previous, installs, visibility, notes, adds, runs, manifest, folder
-    case files, bytes, changes, publisher, outcome, device
+    case files, bytes, changes, publisher, workflow, plugin, converted, fromTask, expiresAt, outcome, device
   }
 
   public init(from decoder: any Decoder) throws {
@@ -274,33 +412,45 @@ public struct MarketPublishEntry: Decodable, Hashable, Sendable {
     version = try c.decodeIfPresent(String.self, forKey: .version)
     previous = try c.decodeIfPresent(String.self, forKey: .previous)
     installs = try c.decodeIfPresent(Int.self, forKey: .installs) ?? 0
-    visibility = try c.decode(Visibility.self, forKey: .visibility)
+    visibility = try c.decodeIfPresent(Visibility.self, forKey: .visibility) ?? .onlyMe
     notes = try c.decodeIfPresent(String.self, forKey: .notes)
     adds = try c.decodeIfPresent([Adds].self, forKey: .adds) ?? []
     runs = try c.decodeIfPresent([String].self, forKey: .runs) ?? []
     manifest = try c.decodeIfPresent(String.self, forKey: .manifest)
-    folder = try c.decode(String.self, forKey: .folder)
+    folder = try c.decodeIfPresent(String.self, forKey: .folder) ?? ""
     files = try c.decodeIfPresent([File].self, forKey: .files) ?? []
     bytes = try c.decodeIfPresent(Int.self, forKey: .bytes) ?? 0
     changes = try c.decodeIfPresent([Change].self, forKey: .changes)
     if let publisher = try c.decodeIfPresent(JSONValue.self, forKey: .publisher) {
       suggestedPublisher = publisher["suggested"]?.stringValue
     }
+    workflow = try? c.decodeIfPresent(Workflow.self, forKey: .workflow)
+    plugin = try? c.decodeIfPresent(PluginMeta.self, forKey: .plugin)
+    converted = try c.decodeIfPresent(JSONValue.self, forKey: .converted)
+    fromTask = try? c.decodeIfPresent(FromTask.self, forKey: .fromTask)
+    expiresAt = try c.decodeIfPresent(Double.self, forKey: .expiresAt)
     if let raw = try c.decodeIfPresent(JSONValue.self, forKey: .outcome), raw != .null {
-      outcome = try Self.outcome(raw)
+      outcomeListingId = raw["listingId"]?.stringValue
+      holdReason = raw["holdReason"]?.stringValue
+      findings = try? (raw["findings"] ?? .null).decode(as: [Finding].self)
+      outcome = Self.outcome(raw)
     }
     device = try c.decodeIfPresent(FromDevice.self, forKey: .device)
   }
 
-  private static func outcome(_ json: JSONValue) throws -> Outcome {
-    switch json["kind"]?.stringValue {
+  private static func outcome(_ json: JSONValue) -> Outcome {
+    let kind = json["kind"]?.stringValue ?? ""
+    switch kind {
     case "publishing": return .publishing
     case "unlisting": return .unlisting
+    case "deleting": return .deleting
     case "published":
-      guard let handle = json["handle"]?.stringValue, let version = json["version"]?.stringValue else { break }
+      let handle = json["handle"]?.stringValue ?? ""
+      let version = json["version"]?.stringValue ?? ""
       return json["held"]?.boolValue == true
         ? .held(handle: handle, version: version) : .published(handle: handle, version: version)
     case "unlisted": return .unlisted
+    case "deleted": return .deleted
     case "failed":
       return .failed(
         message: json["message"]?.stringValue ?? "", problems: (try? (json["problems"] ?? []).decode()) ?? [])
@@ -308,9 +458,8 @@ public struct MarketPublishEntry: Decodable, Hashable, Sendable {
     case "expired": return .expired
     case "ended": return .ended
     case "interrupted": return .interrupted
-    default: break
+    default: return .other(kind)
     }
-    throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "An outcome this app can't draw"))
   }
 }
 
@@ -596,12 +745,48 @@ public struct SettingsChangeEntry: Decodable, Hashable, Sendable {
 /// An agent asked to use a terminal or browser tab the user opened in its session. `decision` is
 /// nil while it waits, then the answer, `timeout` when none came. Hosts before 0.1.14 write none.
 public struct SurfaceAccessEntry: Codable, Hashable, Sendable {
-  public enum Surface: String, Codable, Hashable, Sendable { case terminal, browser }
+  public enum Surface: String, Codable, Hashable, Sendable {
+    case terminal, browser
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .browser)
+    }
+  }
 
   /// What a client may answer; an allow lasts for the session.
   public enum Choice: String, Codable, Hashable, Sendable, CaseIterable { case allow, deny }
 
-  public enum Answer: String, Codable, Hashable, Sendable { case allow, deny, timeout }
+  public enum Answer: String, Codable, Hashable, Sendable {
+    case allow, deny, timeout
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .deny)
+    }
+  }
+
+  /// Local file metadata attached to a browser file upload approval request.
+  public struct UploadFile: Codable, Hashable, Sendable {
+    public var path: String
+    public var name: String
+    public var size: Int
+
+    public init(path: String, name: String, size: Int) {
+      self.path = path
+      self.name = name
+      self.size = size
+    }
+  }
+
+  /// Target page URL and local file list for a browser file upload approval request.
+  public struct BrowserUpload: Codable, Hashable, Sendable {
+    public var url: String
+    public var files: [UploadFile]
+
+    public init(url: String, files: [UploadFile]) {
+      self.url = url
+      self.files = files
+    }
+  }
 
   public var id: String
   public var surface: Surface
@@ -610,8 +795,14 @@ public struct SurfaceAccessEntry: Codable, Hashable, Sendable {
   public var targetName: String
   /// The session planned when it asked, so the agent would only read it.
   public var readOnly: Bool?
+  /// True when agents are allowed to type passwords into the terminal.
+  public var passwords: Bool?
   /// The name it asked to give the terminal, which an allow does this once.
   public var rename: String?
+  /// True when asking to switch to an external browser profile rather than a single tab.
+  public var browserTarget: Bool?
+  /// Present when asking to upload local files to a browser page.
+  public var browserUpload: BrowserUpload?
   public var decision: Answer?
   /// When an unanswered request counts as denied, in the host's milliseconds.
   public var expiresAt: Double?
@@ -619,4 +810,34 @@ public struct SurfaceAccessEntry: Codable, Hashable, Sendable {
   public var revoked: Bool?
   /// The paired device that answered; nil when one of the host's own windows did.
   public var device: FromDevice?
+
+  public init(
+    id: String,
+    surface: Surface,
+    targetId: String,
+    targetName: String,
+    readOnly: Bool? = nil,
+    passwords: Bool? = nil,
+    rename: String? = nil,
+    browserTarget: Bool? = nil,
+    browserUpload: BrowserUpload? = nil,
+    decision: Answer? = nil,
+    expiresAt: Double? = nil,
+    revoked: Bool? = nil,
+    device: FromDevice? = nil
+  ) {
+    self.id = id
+    self.surface = surface
+    self.targetId = targetId
+    self.targetName = targetName
+    self.readOnly = readOnly
+    self.passwords = passwords
+    self.rename = rename
+    self.browserTarget = browserTarget
+    self.browserUpload = browserUpload
+    self.decision = decision
+    self.expiresAt = expiresAt
+    self.revoked = revoked
+    self.device = device
+  }
 }

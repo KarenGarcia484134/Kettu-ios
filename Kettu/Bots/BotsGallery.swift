@@ -466,7 +466,9 @@
             ["hostId": .null, "projectPath": "/Users/me/Dev/habits-plugins", "projectName": "habits-plugins"],
           ],
           "scope": ["level": "run", "web": true],
-          "limits": ["maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null, "maxUnattendedRounds": .null],
+          "limits": [
+            "maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null, "maxUnattendedRounds": .null,
+          ],
           "channels": [
             "plugin:telegram-bot:telegram": ["enabled": true, "replyMode": "summary"],
             "plugin:feishu-bot:feishu": ["enabled": true, "replyMode": "full"],
@@ -488,7 +490,9 @@
             ["hostId": .null, "projectPath": "/Users/me/Dev/habits-ios", "projectName": "habits-ios"],
           ],
           "scope": ["level": "read", "web": false],
-          "limits": ["maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null, "maxUnattendedRounds": .null],
+          "limits": [
+            "maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null, "maxUnattendedRounds": .null,
+          ],
           "channels": [
             "plugin:github-bot:github": [
               "enabled": true, "replyMode": "review_first", "scope": ["acme/habit-tracker", "acme/habits-ios"],
@@ -510,7 +514,9 @@
             ["hostId": "host-build-linux", "projectPath": "/srv/dev/relay-node", "projectName": "relay-node"],
           ],
           "scope": ["level": "edit", "web": true],
-          "limits": ["maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null, "maxUnattendedRounds": .null],
+          "limits": [
+            "maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null, "maxUnattendedRounds": .null,
+          ],
           "paused": false, "mainSessionId": .null,
           "createdAt": .double(now - 50_000_000), "updatedAt": .double(now - 10_800_000),
           "roleMarkdown": "# CI On-Call\n\nTriage nightly test flakes and propose minimal fixes.",

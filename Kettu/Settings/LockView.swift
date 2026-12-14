@@ -13,7 +13,7 @@ struct LockView: View {
     Form {
       Section {
         Toggle(isOn: $openKettu) {
-          Label("Require Face ID to open Kettu", image: .face)
+          Label(AppLock.requireToOpenTitle, image: AppLock.biometryIcon)
         }
       } footer: {
         FormFootnoteMark {
@@ -46,13 +46,27 @@ struct LockView: View {
         }
       } footer: {
         FormFootnoteMark {
-          Text(
-            "Allowing asks for Face ID each time, here and on a notification, where only Deny shows until you unlock. Denying never asks."
-          )
+          Text(AppLock.allowRequestsFooter)
+        }
+      }
+
+      Section {
+        LabeledContent {
+          Pill("Always on", tone: .ok)
+        } label: {
+          TwoLineLabel(
+            title: Text("Terminal lock"),
+            note: Text("Locks after 5 minutes away from a terminal"),
+            icon: .terminal)
+        }
+      } footer: {
+        FormFootnoteMark {
+          Text(AppLock.terminalLockFooter)
         }
       }
     }
-    .formPage(Text("Face ID"))
+    .formPage(Text(AppLock.biometryTitle))
+    .kettuProtectedSurface()
     .animation(.easeInOut(duration: 0.25), value: openKettu)
     .onChange(of: openKettu) { _, enabled in app?.lock.setEnabled(enabled) }
   }

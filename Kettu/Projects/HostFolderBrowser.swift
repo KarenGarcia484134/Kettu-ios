@@ -157,6 +157,9 @@ private struct HostFolderPage: View {
   @State private var showsNote = false
   /// What each folder's own entries say of it, by path, once read.
   @State private var marks: [String: LocalizedStringResource] = [:]
+  @State private var creatingFolder = false
+  @State private var newFolderName = ""
+  @State private var creatingBusy = false
 
   private enum Read {
     case listed(PathCompletion)
@@ -256,6 +259,20 @@ private struct HostFolderPage: View {
                 .padding()
                 .presentationCompactAdaptation(.popover)
             }
+            Spacer(minLength: 8)
+            Button {
+              newFolderName = ""
+              creatingFolder = true
+            } label: {
+              HStack(spacing: 4) {
+                Image(icon: .folderAdd).font(Typography.icon(15))
+                Text("New folder")
+              }
+              .font(Typography.scaled(14, .medium, relativeTo: .subheadline))
+              .foregroundStyle(Palette.primaryInk)
+            }
+            .buttonStyle(.plain)
+            .disabled(completion == nil || isUnreadable || creatingBusy || !host.state.isConnected)
           }
         }
         .font(.subheadline)
@@ -270,6 +287,7 @@ private struct HostFolderPage: View {
     }
     .background(Palette.app.ignoresSafeArea())
     .safeAreaInset(edge: .bottom, spacing: 0) { foot }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .kettuNavigationTitle(Text(verbatim: title), subtitle: atDrives ? host.displayName : shortPath(shown))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
@@ -285,6 +303,41 @@ private struct HostFolderPage: View {
       }
     }
     .task(id: "\(folder)#\(attempt)") { await list() }
+    .alert("New folder", isPresented: $creatingFolder) {
+      TextField("Folder name", text: $newFolderName)
+        .autocorrectionDisabled()
+        .textInputAutocapitalization(.never)
+      Button("Cancel", role: .cancel) {}
+      Button("Create") { createNewFolder() }
+        .disabled(!isValidNewFolderName(newFolderName))
+    } message: {
+      Text("Creates a folder in \(shortPath(shown)) on \(host.displayName).")
+    }
+  }
+
+  private func isValidNewFolderName(_ raw: String) -> Bool {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed != ".", trimmed != ".." else { return false }
+    return !trimmed.contains("/") && !trimmed.contains("\\") && !trimmed.contains("\0")
+  }
+
+  private func createNewFolder() {
+    guard let parentPath = completion?.folder else { return }
+    let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard isValidNewFolderName(trimmed) else { return }
+    let createdPath = HostFolderPath.join(parentPath, trimmed)
+    creatingBusy = true
+    failure = nil
+    Task {
+      defer { creatingBusy = false }
+      do {
+        try await host.client.fsMkdir(path: createdPath)
+        picked = createdPath
+        attempt += 1
+      } catch {
+        failure = error.localizedDescription
+      }
+    }
   }
 
   /// Horizontal quick-access chips for Home, Volumes/Drives, and Root so users can reach external

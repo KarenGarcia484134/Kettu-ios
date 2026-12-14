@@ -295,8 +295,10 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(off.state == .off)
 
     #expect(PluginPermission("bots.bridge").kind == .botsBridge && PluginPermission("bots.bridge").risk == .high)
-    #expect(PluginPermission("network.custom").kind == .networkCustom && PluginPermission("network.custom").risk == .high)
-    #expect(PluginPermission("kettu.connector").kind == .kettuConnector && PluginPermission("kettu.connector").risk == .high)
+    #expect(
+      PluginPermission("network.custom").kind == .networkCustom && PluginPermission("network.custom").risk == .high)
+    #expect(
+      PluginPermission("kettu.connector").kind == .kettuConnector && PluginPermission("kettu.connector").risk == .high)
   }
 }
 

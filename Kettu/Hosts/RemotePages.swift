@@ -2,17 +2,51 @@ import CoreImage.CIFilterBuiltins
 import KettuKit
 import SwiftUI
 
-/// Remote access on a host: read-only status of host-managed security controls (switch,
-/// permissions, relays, direct connections and local web client), paired devices, host rename,
-/// and connection retry. Security settings and device management are changed on the host itself.
+/// Remote access on a host: when this device belongs to the computer's owner, every setting
+/// (remote switch, host name, paired devices, pairing codes, permissions, relays, direct
+/// connections, port tunnels, file inbox, and reset keys) is editable directly with mandatory
+/// confirmation alerts before any action that would cut off this device's active connection.
+/// Non-owner paired devices view the same page read-only.
 struct RemoteAccessPage: View {
   let host: HostModel
   @Environment(AppModel.self) private var app
   @State private var failure: String?
+  @State private var confirm: Confirmation?
   @State private var renaming = false
+  @State private var ownRelayForm: OwnRelayForm?
+  @State private var editingPort = false
+  @State private var portDraft = ""
   @State private var measuringRelays = false
+  @State private var scannedPorts: [DiscoveredLoopbackPort] = []
+  @State private var scanningPorts = false
 
   private var admin: HostAdminModel { host.admin }
+  private var isOwner: Bool { host.info.sharedBy == nil }
+  private var model: String { UIDevice.current.model }
+
+  /// Whether this device's current connection is direct over LAN / VPN.
+  private var isUsingDirect: Bool {
+    if case .direct? = host.reach { return true }
+    return false
+  }
+
+  /// Whether this device's current connection runs through the official Kettu relay.
+  private var isUsingOfficialRelay: Bool {
+    if case .relay(_, _, _, false)? = host.reach { return true }
+    return false
+  }
+
+  /// Whether this device's current connection runs through the owner's own relay.
+  private var isUsingOwnRelay: Bool {
+    if case .relay(_, _, _, true)? = host.reach { return true }
+    return false
+  }
+
+  /// Normalized origin of the official relay currently carrying this device's connection.
+  private var activeOfficialOrigin: String? {
+    guard case .relay(let origin, _, _, false)? = host.reach else { return nil }
+    return Relay.origin(of: origin) ?? origin
+  }
 
   var body: some View {
     Form {
@@ -23,6 +57,11 @@ struct RemoteAccessPage: View {
       }
     }
     .formPage(Text("Remote access"), computer: host)
+    .task {
+      async let rd: Void = host.refreshRemoteDesktopStatus()
+      await admin.refreshForwardsAndInbox()
+      await rd
+    }
     .sheet(isPresented: $renaming) {
       NavigationStack {
         NameEditPage(
@@ -33,6 +72,19 @@ struct RemoteAccessPage: View {
         }
       }
     }
+    .sheet(item: $ownRelayForm) { form in
+      NavigationStack {
+        OwnRelayPage(host: host, form: form)
+      }
+    }
+    .alert(String(localized: "Direct port"), isPresented: $editingPort) {
+      TextField("1024 – 65535", text: $portDraft).keyboardType(.numberPad)
+      Button("Cancel", role: .cancel) {}
+      Button("Save") { savePort() }
+    } message: {
+      Text("Choose a TCP port from 1024 to 65535 for direct connections on \(host.displayName).")
+    }
+    .confirmation($confirm)
     .failureAlert($failure)
   }
 
@@ -43,20 +95,31 @@ struct RemoteAccessPage: View {
     let alwaysOn = admin.details?.remoteSwitch == false
     let main = app.account.services.relay
     let line = StatusLine(status: status) { app.account.regionStatus.name(for: $0, main: main) }
+
+    // MARK: Status & Name
     Section {
-      LabeledContent {
-        statusBadge(on: settings.remote.enabled)
-      } label: {
-        VStack(alignment: .leading, spacing: 1) {
-          Text("Remote access")
-          HStack(spacing: 5) {
-            ConnectionMark(signal: status.state == "on" ? .online : .offline, size: 8)
-            Text(verbatim: [line.title, line.detail].compactMap { $0 }.joined(separator: " · ")).lineLimit(2)
-          }
-          .font(Typography.facts)
-          .foregroundStyle(Palette.ink3)
+      if isOwner && !alwaysOn {
+        Toggle(
+          isOn: Binding(
+            get: { settings.remote.enabled },
+            set: { next in
+              if !next {
+                askTurnOffRemoteAccess(status)
+              } else {
+                change { try await admin.update(HostSettingsPatch().remoteAccess(true)) }
+              }
+            })
+        ) {
+          remoteStatusLabel(status: status, line: line)
+        }
+      } else {
+        LabeledContent {
+          statusBadge(on: settings.remote.enabled)
+        } label: {
+          remoteStatusLabel(status: status, line: line)
         }
       }
+
       if let retry = line.retry {
         Button {
           change {
@@ -69,27 +132,46 @@ struct RemoteAccessPage: View {
           Label("Retry", image: .refresh)
         }
       }
-      Button {
-        renaming = true
-      } label: {
-        ChevronRow {
-          Text("This computer’s name").foregroundStyle(Palette.ink)
-          Spacer()
-          Text(verbatim: status.hostName).foregroundStyle(Palette.ink2).lineLimit(1)
+
+      if isOwner {
+        Button {
+          renaming = true
+        } label: {
+          ChevronRow {
+            Text("This computer’s name").foregroundStyle(Palette.ink)
+            Spacer()
+            Text(verbatim: status.hostName).foregroundStyle(Palette.ink2).lineLimit(1)
+          }
         }
+      } else {
+        LabeledContent("This computer’s name", value: status.hostName)
       }
     } footer: {
       FormFootnoteMark {
-        if alwaysOn {
-          Text(
-            "\(host.displayName) runs as a daemon, which is always reachable. Security settings below are changed on \(host.displayName) itself."
-          )
+        if !isOwner {
+          Text("Only the owner of \(host.displayName) can change remote access settings.")
+        } else if alwaysOn {
+          Text("\(host.displayName) runs as a daemon, which keeps remote access on while it runs.")
         } else {
-          Text("Security settings below are changed on \(host.displayName) itself.")
+          Text("Changes apply on \(host.displayName) right away and appear on all your devices.")
         }
       }
     }
 
+    // MARK: Remote Desktop
+    if isOwner, !host.remoteDesktopUnsupported, host.remoteDesktopStatus?.supported == true {
+      Section {
+        RemoteDesktopEntryRow(host: host)
+      } header: {
+        Text("Remote Desktop")
+      } footer: {
+        FormFootnoteMark {
+          Text("Requires local authorization on \(host.displayName). At most one device can control at a time.")
+        }
+      }
+    }
+
+    // MARK: Paired Devices
     Section {
       ForEach(status.devices) { device in
         NavigationLink(value: AppRoute.manage(host.id, .device(device.id))) {
@@ -99,93 +181,26 @@ struct RemoteAccessPage: View {
       if status.devices.isEmpty {
         Text("No devices yet.").foregroundStyle(Palette.ink3)
       }
+      if isOwner {
+        NavigationLink(value: AppRoute.manage(host.id, .addDevice)) {
+          Label("Add a device…", image: .plus)
+            .foregroundStyle(Palette.primaryInk)
+            .fontWeight(.medium)
+        }
+        .labelStyle(TintedLabelStyle())
+      }
     } header: {
       CountedHeader(title: Text("Devices"), count: status.devices.count)
     } footer: {
       FormFootnoteMark {
-        if status.service {
-          Text(
-            "Add or manage devices on \(host.displayName) with kettu pair. A device that doesn’t connect for 90 days is removed."
-          )
-        } else {
-          Text(
-            "Add or manage devices on \(host.displayName) in Settings › Remote access or with kettu pair. A device that doesn’t connect for 90 days is removed."
-          )
-        }
+        Text("A device that doesn’t connect for 90 days is removed automatically.")
       }
     }
 
-    Section {
-      LabeledContent {
-        Text(settings.remote.terminal ? "On" : "Off")
-          .foregroundStyle(settings.remote.terminal ? Palette.warning : Palette.ink3)
-      } label: {
-        VStack(alignment: .leading, spacing: 1) {
-          Text("Allow terminal")
-          Text("Devices can run any command on \(host.displayName) as you.")
-            .font(Typography.facts)
-            .foregroundStyle(settings.remote.terminal ? Palette.warning : Palette.ink3)
-        }
-      }
-      if let discoverable = settings.remote.discoverable {
-        // 启用官方或自建任一中继时，电脑即可在对应中继上被发现。
-        let officialOn: Bool =
-          if admin.details?.dualRelay == true {
-            settings.remote.kettuRelayEnabled
-          } else if choosesRelay {
-            settings.remote.choice == .kettu
-          } else {
-            settings.remote.relay
-          }
-        let ownOn: Bool =
-          if admin.details?.dualRelay == true {
-            settings.remote.isOwnRelayEnabled
-          } else if choosesRelay {
-            settings.remote.choice == .own
-          } else {
-            false
-          }
-        let anyRelayOn = officialOn || ownOn
-        let isDiscoverable = discoverable && anyRelayOn
-        LabeledContent {
-          statusBadge(on: isDiscoverable)
-        } label: {
-          VStack(alignment: .leading, spacing: 1) {
-            if ownOn && !officialOn {
-              Text("Let devices on your relay find this computer")
-            } else if ownOn && officialOn {
-              Text("Let devices find this computer")
-            } else {
-              Text("Let devices on your account find this computer")
-            }
-            Group {
-              if !anyRelayOn {
-                Text("Turn on a relay on \(host.displayName) to let devices find it.")
-              } else if ownOn && !officialOn {
-                Text(
-                  "Devices with your relay's access key can ask to connect. Approve each one on \(host.displayName) or on a paired phone."
-                )
-              } else if ownOn && officialOn {
-                Text(
-                  "Devices on your account or with your relay's access key can ask to connect. Approve each one on \(host.displayName) or on a paired phone."
-                )
-              } else {
-                Text("They can ask to connect. Approve each one on \(host.displayName) or on a paired phone.")
-              }
-            }
-            .font(Typography.facts)
-            .foregroundStyle(Palette.ink3)
-          }
-        }
-      }
-    } header: {
-      Text("Permissions")
-    } footer: {
-      FormFootnoteMark {
-        Text("Change these permissions on \(host.displayName).")
-      }
-    }
+    // MARK: Permissions
+    permissionsSection(settings, status)
 
+    // MARK: Relays
     if admin.details?.dualRelay == true {
       dualRelaySections(settings, status)
     } else if choosesRelay {
@@ -194,7 +209,179 @@ struct RemoteAccessPage: View {
       kettuRelayOnly(settings, status)
     }
 
-    // Held on while devices have no relay to use, since they are then the only way in.
+    // MARK: Direct Connections
+    directConnectionsSection(settings, status)
+
+    // MARK: Port Tunnels & File Inbox
+    if admin.supportsRemoteDataControl {
+      remoteDataSections(settings)
+    }
+
+    // MARK: Reset Remote Access
+    if isOwner && admin.details?.remoteReset != false {
+      Section {
+        DestructiveRow(title: Text("Reset remote access…")) {
+          askResetRemoteAccess(status)
+        }
+      } footer: {
+        FormFootnoteMark {
+          Text(
+            "Disconnects every paired device, including this \(model), and gives \(host.displayName) a new identity key."
+          )
+        }
+      }
+    }
+  }
+
+  private func remoteStatusLabel(status: RemoteAccessStatus, line: StatusLine) -> some View {
+    VStack(alignment: .leading, spacing: 1) {
+      Text("Remote access")
+      HStack(spacing: 5) {
+        ConnectionMark(signal: status.state == "on" ? .online : .offline, size: 8)
+        Text(verbatim: [line.title, line.detail].compactMap { $0 }.joined(separator: " · ")).lineLimit(2)
+      }
+      .font(Typography.facts)
+      .foregroundStyle(Palette.ink3)
+    }
+  }
+
+  // MARK: Permissions Section
+
+  @ViewBuilder private func permissionsSection(_ settings: HostSettings, _ status: RemoteAccessStatus) -> some View {
+    let officialOn: Bool =
+      if admin.details?.dualRelay == true {
+        settings.remote.kettuRelayEnabled
+      } else if choosesRelay {
+        settings.remote.choice == .kettu
+      } else {
+        settings.remote.relay
+      }
+    let ownOn: Bool =
+      if admin.details?.dualRelay == true {
+        settings.remote.isOwnRelayEnabled
+      } else if choosesRelay {
+        settings.remote.choice == .own
+      } else {
+        false
+      }
+    let anyRelayOn = officialOn || ownOn
+
+    Section {
+      if isOwner {
+        Toggle(
+          isOn: Binding(
+            get: { settings.remote.terminal },
+            set: { on in change { try await admin.update(HostSettingsPatch().terminal(on)) } })
+        ) {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Allow terminal")
+            Text("Devices can run any command on \(host.displayName) as you.")
+              .font(Typography.facts)
+              .foregroundStyle(settings.remote.terminal ? Palette.warning : Palette.ink3)
+          }
+        }
+      } else {
+        LabeledContent {
+          Text(settings.remote.terminal ? "On" : "Off")
+            .foregroundStyle(settings.remote.terminal ? Palette.warning : Palette.ink3)
+        } label: {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Allow terminal")
+            Text("Devices can run any command on \(host.displayName) as you.")
+              .font(Typography.facts)
+              .foregroundStyle(settings.remote.terminal ? Palette.warning : Palette.ink3)
+          }
+        }
+      }
+
+      if let discoverable = settings.remote.discoverable {
+        let title: LocalizedStringKey =
+          if ownOn && !officialOn {
+            "Let devices on your relay find this computer"
+          } else if ownOn && officialOn {
+            "Let devices find this computer"
+          } else {
+            "Let devices on your account find this computer"
+          }
+        let subtitle: Text =
+          if !anyRelayOn {
+            Text("Turn on a relay to let devices find \(host.displayName).")
+          } else if ownOn && !officialOn {
+            Text(
+              "Devices with your relay's access key can ask to connect. Approve each one on \(host.displayName) or on a paired phone."
+            )
+          } else if ownOn && officialOn {
+            Text(
+              "Devices on your account or with your relay's access key can ask to connect. Approve each one on \(host.displayName) or on a paired phone."
+            )
+          } else {
+            Text("They can ask to connect. Approve each one on \(host.displayName) or on a paired phone.")
+          }
+
+        if isOwner {
+          Toggle(
+            isOn: Binding(
+              get: { discoverable && anyRelayOn },
+              set: { on in change { try await admin.update(HostSettingsPatch().discoverable(on)) } })
+          ) {
+            VStack(alignment: .leading, spacing: 1) {
+              Text(title)
+              subtitle.font(Typography.facts).foregroundStyle(Palette.ink3)
+            }
+          }
+          .disabled(!anyRelayOn)
+        } else {
+          LabeledContent {
+            statusBadge(on: discoverable && anyRelayOn)
+          } label: {
+            VStack(alignment: .leading, spacing: 1) {
+              Text(title)
+              subtitle.font(Typography.facts).foregroundStyle(Palette.ink3)
+            }
+          }
+        }
+      }
+
+      if let preventSleep = settings.remote.preventSleep {
+        if isOwner {
+          Picker(
+            selection: Binding(
+              get: { preventSleep },
+              set: { mode in change { try await admin.update(HostSettingsPatch().preventSleep(mode)) } })
+          ) {
+            Text("Off").tag("off")
+            Text("On power").tag("ac")
+            Text("Always").tag("always")
+          } label: {
+            VStack(alignment: .leading, spacing: 1) {
+              Text("Prevent idle sleep")
+              Text("Keep \(host.displayName) awake while remote access is on.")
+                .font(Typography.facts)
+                .foregroundStyle(Palette.ink3)
+            }
+          }
+        } else {
+          LabeledContent("Prevent idle sleep", value: preventSleepLabel(preventSleep))
+        }
+      }
+    } header: {
+      Text("Permissions")
+    }
+  }
+
+  private func preventSleepLabel(_ mode: String) -> String {
+    switch mode {
+    case "ac": String(localized: "On power")
+    case "always": String(localized: "Always")
+    default: String(localized: "Off")
+    }
+  }
+
+  // MARK: Direct Connections Section
+
+  @ViewBuilder private func directConnectionsSection(_ settings: HostSettings, _ status: RemoteAccessStatus)
+    -> some View
+  {
     let free: Bool =
       if admin.details?.dualRelay == true {
         settings.remote.kettuRelayEnabled || settings.remote.isOwnRelayEnabled
@@ -203,37 +390,96 @@ struct RemoteAccessPage: View {
       } else {
         false
       }
+
     Section {
-      LabeledContent {
-        if free {
-          statusBadge(on: settings.remote.direct.enabled)
-        } else {
-          Text("Always on").foregroundStyle(Palette.ink2)
+      if isOwner && free {
+        Toggle(
+          isOn: Binding(
+            get: { settings.remote.direct.enabled },
+            set: { next in
+              if !next && isUsingDirect {
+                askTurnOffDirect()
+              } else {
+                change { try await admin.update(HostSettingsPatch().directEnabled(next)) }
+              }
+            })
+        ) {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Direct connections")
+            Text("Devices on your local network or VPN connect without the relay.")
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink3)
+          }
         }
-      } label: {
-        VStack(alignment: .leading, spacing: 1) {
-          Text("Direct connections")
-          Text("Devices on your network or VPN connect without the relay.").font(Typography.facts)
-            .foregroundStyle(Palette.ink3)
+      } else {
+        LabeledContent {
+          if free {
+            statusBadge(on: settings.remote.direct.enabled)
+          } else {
+            Text("Always on").foregroundStyle(Palette.ink2)
+          }
+        } label: {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Direct connections")
+            Text("Devices on your local network or VPN connect without the relay.")
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink3)
+          }
         }
       }
-      LabeledContent {
-        statusBadge(on: settings.remote.direct.webEnabled)
-      } label: {
-        VStack(alignment: .leading, spacing: 1) {
-          Text("Local web client")
-          Text("Serve the web client on the direct port.").font(Typography.facts).foregroundStyle(Palette.ink3)
+
+      if isOwner {
+        Toggle(
+          isOn: Binding(
+            get: { settings.remote.direct.webEnabled },
+            set: { next in change { try await admin.update(HostSettingsPatch().directWeb(next)) } })
+        ) {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("LAN web client")
+            Text("Serve the web client over HTTP on the direct port.")
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink3)
+          }
+        }
+        .disabled(free && !settings.remote.direct.enabled)
+      } else {
+        LabeledContent {
+          statusBadge(on: settings.remote.direct.webEnabled)
+        } label: {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("LAN web client")
+            Text("Serve the web client over HTTP on the direct port.")
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink3)
+          }
         }
       }
-      LabeledContent {
-        Text(verbatim: settings.remote.direct.port.map(String.init) ?? "—")
-          .font(Typography.mono(14))
-          .foregroundStyle(Palette.ink2)
-      } label: {
-        Text("Port")
+
+      if isOwner {
+        Button {
+          portDraft = settings.remote.direct.port.map(String.init) ?? ""
+          editingPort = true
+        } label: {
+          ChevronRow {
+            Text("Port").foregroundStyle(Palette.ink)
+            Spacer()
+            Text(verbatim: settings.remote.direct.port.map(String.init) ?? "—")
+              .font(Typography.mono(14))
+              .foregroundStyle(Palette.ink2)
+          }
+        }
+      } else {
+        LabeledContent {
+          Text(verbatim: settings.remote.direct.port.map(String.init) ?? "—")
+            .font(Typography.mono(14))
+            .foregroundStyle(Palette.ink2)
+        } label: {
+          Text("Port")
+        }
       }
+
       NavigationLink {
-        AddressesPage(host: host, own: settings.remote.direct.addresses)
+        AddressesPage(host: host, own: settings.remote.direct.addresses, editable: isOwner)
       } label: {
         LabeledContent {
           Text(
@@ -248,30 +494,262 @@ struct RemoteAccessPage: View {
     } footer: {
       FormFootnoteMark {
         if free {
-          Text(
-            "Plain TCP, so a tunnel that only forwards HTTPS can't carry them. Change direct connection settings on \(host.displayName)."
-          )
+          Text("Plain TCP, so a tunnel that only forwards HTTPS can't carry them.")
         } else {
           Text(
-            "Always on while devices have no relay to use. Plain TCP, so a tunnel that only forwards HTTPS can't carry them. Change direct connection settings on \(host.displayName)."
+            "Always on while devices have no relay to use. Plain TCP, so a tunnel that only forwards HTTPS can't carry them."
           )
         }
       }
     }
+  }
 
-    if admin.details?.remoteReset != false {
-      Section {
-        Text("To reset remote access and replace keys, open Settings › Remote access on \(host.displayName).")
-          .font(Typography.facts)
-          .foregroundStyle(Palette.ink3)
-      } header: {
-        Text("Host-only settings")
+  private func savePort() {
+    guard let value = Int(portDraft.trimmingCharacters(in: .whitespacesAndNewlines)),
+      (1024...65535).contains(value)
+    else {
+      failure = String(localized: "Enter a port between 1024 and 65535.")
+      return
+    }
+    change { try await admin.update(HostSettingsPatch().directPort(value)) }
+  }
+
+  // MARK: Mandatory Safety Confirmations
+
+  private func askTurnOffRemoteAccess(_ status: RemoteAccessStatus) {
+    let count = status.devices.count
+    confirm = Confirmation(
+      title: String(localized: "Turn off remote access?"),
+      message: String(
+        localized:
+          "This \(model) and ^[\(max(0, count - 1)) other device](inflect: true) will disconnect from \(host.displayName) right away. To reconnect later, turn Remote access back on at \(host.displayName)."
+      ),
+      action: String(localized: "Turn off")
+    ) {
+      change { try await admin.update(HostSettingsPatch().remoteAccess(false)) }
+    }
+  }
+
+  private func askTurnOffOfficialRelay(ownWillRemainOn: Bool, legacyOff: Bool = false) {
+    let title =
+      legacyOff
+      ? String(localized: "Switch to no relay?")
+      : String(localized: "Turn off official Kettu relay?")
+    let message: String =
+      if ownWillRemainOn {
+        String(
+          localized:
+            "This \(model) is connected through the official Kettu relay right now. Turning it off will disconnect this \(model) immediately while it switches over to your own relay or local network."
+        )
+      } else {
+        String(
+          localized:
+            "This \(model) is connected through the official Kettu relay right now and will disconnect immediately. To reconnect, join the same local network or VPN as \(host.displayName), or turn the relay back on at \(host.displayName)."
+        )
       }
+    confirm = Confirmation(
+      title: title,
+      message: message,
+      action: legacyOff ? String(localized: "Switch to no relay") : String(localized: "Turn off")
+    ) {
+      change {
+        if legacyOff {
+          try await admin.update(HostSettingsPatch().relay(.off))
+        } else {
+          try await admin.update(HostSettingsPatch().relay(false))
+        }
+      }
+    }
+  }
+
+  private func askTurnOffOwnRelay(officialWillRemainOn: Bool, legacyChoice: HostSettings.RelayChoice? = nil) {
+    let message: String =
+      if officialWillRemainOn {
+        String(
+          localized:
+            "This \(model) is connected through your own relay right now. Turning it off will disconnect this \(model) immediately while it switches to the official Kettu relay or local network."
+        )
+      } else {
+        String(
+          localized:
+            "This \(model) is connected through your own relay right now and will disconnect immediately. To reconnect, join the same local network or VPN as \(host.displayName), or turn a relay back on at \(host.displayName)."
+        )
+      }
+    confirm = Confirmation(
+      title: String(localized: "Turn off your own relay?"),
+      message: message,
+      action: String(localized: "Turn off")
+    ) {
+      change {
+        if let legacyChoice {
+          try await admin.update(HostSettingsPatch().relay(legacyChoice))
+        } else {
+          try await admin.update(HostSettingsPatch().ownRelayEnabled(false))
+        }
+      }
+    }
+  }
+
+  private func askTurnOffDirect() {
+    confirm = Confirmation(
+      title: String(localized: "Turn off direct connections?"),
+      message: String(
+        localized:
+          "This \(model) is connected over the local network right now. Turning off direct connections will drop this connection immediately and reconnect through a relay if one is reachable."
+      ),
+      action: String(localized: "Turn off")
+    ) {
+      change { try await admin.update(HostSettingsPatch().directEnabled(false)) }
+    }
+  }
+
+  private func askResetRemoteAccess(_ status: RemoteAccessStatus) {
+    let count = status.devices.count
+    let reconnectHint: String =
+      if status.service {
+        String(localized: "Run kettu pair on \(host.displayName) or connect over SSH to pair again.")
+      } else {
+        String(localized: "Open Settings › Remote access on \(host.displayName) to pair devices again.")
+      }
+    confirm = Confirmation(
+      title: String(localized: "Reset remote access?"),
+      message: String(
+        localized:
+          "All ^[\(count) paired device](inflect: true) — including this \(model) — will be cut off immediately and \(host.displayName) will generate a new identity key. \(reconnectHint)"
+      ),
+      action: String(localized: "Reset")
+    ) {
+      change { try await host.client.resetRemoteAccess() }
     }
   }
 
   private func statusBadge(on: Bool) -> some View {
     Text(on ? "On" : "Off").foregroundStyle(on ? Palette.ink2 : Palette.ink3)
+  }
+
+  @ViewBuilder private func remoteDataSections(_ settings: HostSettings) -> some View {
+    Section {
+      NavigationLink {
+        HostFileBrowserPage(host: host)
+      } label: {
+        Label("Browse host files", image: .folderOpen)
+      }
+    } header: {
+      Text("Host files")
+    } footer: {
+      FormFootnoteMark {
+        Text("Browse, preview, edit, zip and download files anywhere on \(host.displayName).")
+      }
+    }
+
+    Section {
+      if isOwner {
+        HostSettingSwitch(
+          host: host,
+          title: String(localized: "Allow loopback port forwarding"),
+          detail: String(localized: "Paired devices can tunnel localhost ports on \(host.displayName)."),
+          value: settings.remote.allowUserForwards ?? true
+        ) { HostSettingsPatch().allowUserForwards($0) }
+
+        HostSettingSwitch(
+          host: host,
+          title: String(localized: "Allow LAN port forwarding"),
+          detail: String(localized: "Also allow forwarding private LAN targets reachable from \(host.displayName)."),
+          value: settings.remote.allowLanForwards ?? false
+        ) { HostSettingsPatch().allowLanForwards($0) }
+        .disabled(settings.remote.allowUserForwards == false)
+      } else {
+        LabeledContent("Allow loopback port forwarding") {
+          statusBadge(on: settings.remote.allowUserForwards ?? true)
+        }
+        LabeledContent("Allow LAN port forwarding") {
+          statusBadge(on: settings.remote.allowLanForwards ?? false)
+        }
+      }
+
+      if let fw = admin.forwards {
+        LabeledContent("Active tunnels", value: "\(fw.activeTunnels.count)")
+        if isOwner && !fw.activeTunnels.isEmpty {
+          Button(role: .destructive) {
+            change { try await admin.disconnectAllForwards() }
+          } label: {
+            Text("Disconnect all tunnels")
+          }
+        }
+      }
+
+      Button {
+        scanningPorts = true
+        Task {
+          defer { scanningPorts = false }
+          do {
+            scannedPorts = try await admin.listLoopbackPorts()
+          } catch {
+            failure = error.localizedDescription
+          }
+        }
+      } label: {
+        HStack {
+          Label("Scan listening ports", image: .network)
+          Spacer()
+          if scanningPorts { ProgressView().controlSize(.small) }
+        }
+      }
+      .disabled(scanningPorts || settings.remote.allowUserForwards == false)
+
+      ForEach(scannedPorts) { port in
+        LabeledContent {
+          Text(verbatim: port.process ?? port.label ?? port.address)
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+        } label: {
+          Text(verbatim: "\(port.address):\(port.port)").font(Typography.mono(13.5))
+        }
+      }
+    } header: {
+      Text("Port tunnels")
+    }
+
+    Section {
+      if let inbox = admin.inbox {
+        LabeledContent {
+          Text(verbatim: inbox.dir)
+            .font(Typography.mono(12.5))
+            .foregroundStyle(Palette.ink2)
+            .lineLimit(1)
+            .truncationMode(.head)
+        } label: {
+          Text("Inbox folder")
+        }
+        if let free = inbox.availableBytes {
+          LabeledContent("Free space", value: FilePreview.bytes(free))
+        }
+      }
+      if isOwner {
+        HostSettingSwitch(
+          host: host,
+          title: String(localized: "Confirm incoming files"),
+          detail: String(localized: "Ask before saving files pushed to \(host.displayName)’s inbox."),
+          value: settings.remote.inbox?.requireConfirm ?? false
+        ) { HostSettingsPatch().inboxRequireConfirm($0) }
+      } else {
+        LabeledContent("Confirm incoming files") {
+          statusBadge(on: settings.remote.inbox?.requireConfirm ?? false)
+        }
+      }
+      if let recent = admin.inbox?.recent, !recent.isEmpty {
+        ForEach(recent.prefix(5)) { item in
+          LabeledContent {
+            Text(verbatim: FilePreview.bytes(item.sizeBytes)).font(Typography.facts).foregroundStyle(Palette.ink3)
+          } label: {
+            Text(verbatim: item.fileName).lineLimit(1).truncationMode(.middle)
+          }
+        }
+      }
+    } header: {
+      Text("File inbox")
+    }
   }
 
   /// The device's tile, its name with This iPhone, how it is connected, and what it is.
@@ -299,7 +777,7 @@ struct RemoteAccessPage: View {
     .accessibilityElement(children: .combine)
   }
 
-  /// "Online · direct, local network", "Connected yesterday at 18:20", or that a device of another
+  /// "Online · Local network", "Connected yesterday at 18:20", or that a device of another
   /// account cannot connect.
   private func connectedLine(_ device: PairedDevice, online: Bool, me: Bool, otherAccount: Bool) -> String {
     if otherAccount { return String(localized: "Can't connect while signed in to another account") }
@@ -307,7 +785,7 @@ struct RemoteAccessPage: View {
       guard me else { return String(localized: "Online") }
       let main = app.account.services.relay
       switch host.reach {
-      case .direct?: return String(localized: "Online · direct, LAN")
+      case .direct?: return String(localized: "Online · Local network")
       case .relay(let origin, _, _, true)?:
         return String(localized: "Online · Own relay · \(OwnRelay.name(origin))")
       case .relay(let origin, let region, let regionNames, false)?:
@@ -366,19 +844,36 @@ struct RemoteAccessPage: View {
     }
   }
 
-  private var model: String { UIDevice.current.model }
-
   // MARK: Relay
 
-  /// The Kettu relay as a read-only row, on a host from before the owner's own relay.
+  /// The Kettu relay on an older host from before the owner's own relay.
   @ViewBuilder private func kettuRelayOnly(_ settings: HostSettings, _ status: RemoteAccessStatus) -> some View {
     Section {
-      LabeledContent {
-        statusBadge(on: settings.remote.relay)
-      } label: {
-        VStack(alignment: .leading, spacing: 1) {
-          Text("Use the Kettu relay")
-          relayNote(status).font(Typography.facts).foregroundStyle(Palette.ink3)
+      if isOwner {
+        Toggle(
+          isOn: Binding(
+            get: { settings.remote.relay },
+            set: { next in
+              if !next && isUsingOfficialRelay {
+                askTurnOffOfficialRelay(ownWillRemainOn: false)
+              } else {
+                change { try await admin.update(HostSettingsPatch().relay(next)) }
+              }
+            })
+        ) {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Use the Kettu relay")
+            relayNote(status).font(Typography.facts).foregroundStyle(Palette.ink3)
+          }
+        }
+      } else {
+        LabeledContent {
+          statusBadge(on: settings.remote.relay)
+        } label: {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Use the Kettu relay")
+            relayNote(status).font(Typography.facts).foregroundStyle(Palette.ink3)
+          }
         }
       }
       regionRows(status)
@@ -388,16 +883,14 @@ struct RemoteAccessPage: View {
       FormFootnoteMark {
         if case .on(let relays) = status.relay, !relays.isEmpty, status.ownRelay == nil {
           Text(
-            "Automatically connects to the main relay, the fastest regions for \(host.displayName), and regions preferred by your paired devices. Change relay settings on \(host.displayName)."
+            "Automatically connects to the main relay, the fastest regions for \(host.displayName), and regions preferred by your paired devices."
           )
-        } else {
-          Text("Change relay settings on \(host.displayName).")
         }
       }
     }
   }
 
-  /// Read-only status for the official Kettu relay and the owner's own relay.
+  /// Editable dual-relay controls for the official Kettu relay and the owner's own relay.
   @ViewBuilder private func dualRelaySections(_ settings: HostSettings, _ status: RemoteAccessStatus) -> some View {
     let officialOn = settings.remote.kettuRelayEnabled
     let ownOn = settings.remote.isOwnRelayEnabled
@@ -406,37 +899,105 @@ struct RemoteAccessPage: View {
       target: .official, officialEnabled: officialOn, ownEnabled: ownOn, status: status, excluding: app.deviceId)
 
     Section {
-      LabeledContent {
-        statusBadge(on: officialOn)
-      } label: {
-        VStack(alignment: .leading, spacing: 1) {
-          Text("Official Kettu relay")
-          Group {
-            if officialOn, case .signedOut = status.relay {
-              Text("\(host.displayName) is signed out of Kettu")
-            } else {
-              Text("Automatically joins the main relay and fastest regions.")
+      if isOwner {
+        Toggle(
+          isOn: Binding(
+            get: { officialOn },
+            set: { next in
+              if !next && isUsingOfficialRelay {
+                askTurnOffOfficialRelay(ownWillRemainOn: ownOn)
+              } else {
+                change { try await admin.update(HostSettingsPatch().relay(next)) }
+              }
+            })
+        ) {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Official Kettu relay")
+            Group {
+              if officialOn, case .signedOut = status.relay {
+                Text("\(host.displayName) is signed out of Kettu")
+              } else {
+                Text("Automatically joins the main relay and fastest regions.")
+              }
             }
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
           }
-          .font(Typography.facts)
-          .foregroundStyle(Palette.ink3)
         }
-      }
 
-      LabeledContent {
-        statusBadge(on: ownOn)
-      } label: {
-        VStack(alignment: .leading, spacing: 1) {
-          Text("Your own relay")
-          Group {
-            if let keptOwn {
-              Text(verbatim: OwnRelay.name(keptOwn.url))
-            } else {
-              Text("Not configured")
+        Toggle(
+          isOn: Binding(
+            get: { ownOn },
+            set: { next in
+              if next && keptOwn == nil {
+                ownRelayForm = OwnRelayForm(url: "", pin: nil, focus: .address)
+              } else if !next && isUsingOwnRelay {
+                askTurnOffOwnRelay(officialWillRemainOn: officialOn)
+              } else {
+                change { try await admin.update(HostSettingsPatch().ownRelayEnabled(next)) }
+              }
+            })
+        ) {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Your own relay")
+            Group {
+              if let keptOwn {
+                Text(verbatim: OwnRelay.name(keptOwn.url))
+              } else {
+                Text("Not configured")
+              }
+            }
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+          }
+        }
+
+        if keptOwn == nil || !ownOn {
+          Button {
+            ownRelayForm = OwnRelayForm(
+              url: keptOwn?.url ?? "", pin: keptOwn?.pin, focus: keptOwn == nil ? .address : .key)
+          } label: {
+            ChevronRow {
+              Text(keptOwn == nil ? "Set up your own relay…" : "Configure your own relay…")
+                .foregroundStyle(Palette.primaryInk)
+                .fontWeight(.medium)
+              Spacer()
             }
           }
-          .font(Typography.facts)
-          .foregroundStyle(Palette.ink3)
+        }
+      } else {
+        LabeledContent {
+          statusBadge(on: officialOn)
+        } label: {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Official Kettu relay")
+            Group {
+              if officialOn, case .signedOut = status.relay {
+                Text("\(host.displayName) is signed out of Kettu")
+              } else {
+                Text("Automatically joins the main relay and fastest regions.")
+              }
+            }
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+          }
+        }
+
+        LabeledContent {
+          statusBadge(on: ownOn)
+        } label: {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Your own relay")
+            Group {
+              if let keptOwn {
+                Text(verbatim: OwnRelay.name(keptOwn.url))
+              } else {
+                Text("Not configured")
+              }
+            }
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+          }
         }
       }
     } header: {
@@ -444,13 +1005,9 @@ struct RemoteAccessPage: View {
     } footer: {
       FormFootnoteMark {
         if officialOn && ownOn {
-          Text(
-            "Both relays run at once; pairing codes carry both routes. Change relay switches on \(host.displayName)."
-          )
+          Text("Both relays run at once; pairing codes carry both routes.")
         } else if !officialOn && !ownOn {
-          Text("Local network, a VPN or SSH only. Change relay settings on \(host.displayName).")
-        } else {
-          Text("Change relay settings on \(host.displayName).")
+          Text("Local network, a VPN or SSH only.")
         }
       }
     }
@@ -461,7 +1018,7 @@ struct RemoteAccessPage: View {
       Section {
         Banner(tone: .warn, icon: .alert) {
           Text(
-            "^[\(count) paired device](inflect: true) (\(names)) is currently offline. Before turning off either relay on \(host.displayName), let offline devices reconnect to sync both routes or update their pairing link."
+            "^[\(count) paired device](inflect: true) (\(names)) is currently offline. Before turning off either relay, let offline devices reconnect to sync both routes or update their pairing link."
           )
         }
         .formBareRow()
@@ -470,7 +1027,9 @@ struct RemoteAccessPage: View {
 
     if officialOn, case .on(let relays) = status.relay, !relays.isEmpty {
       Section {
-        ForEach(relays) { relay in RegionRow(relay: relay) }
+        ForEach(relays) { relay in
+          RegionRow(relay: relay, isActiveForThisDevice: isActiveRegion(relay))
+        }
       } header: {
         regionsHeader(showMeasure: admin.details?.relayMeasure != false)
       } footer: {
@@ -484,34 +1043,61 @@ struct RemoteAccessPage: View {
 
     if ownOn, let own = status.ownRelay {
       Section {
-        OwnRelayRow(report: own, link: own.connection ?? status.relay.flatMap(Self.ownLink))
-        LabeledContent {
-          Text(verbatim: "krk_••••\(own.keyEnd ?? "")")
-            .font(Typography.mono(12.5, relativeTo: .footnote))
-            .foregroundStyle(Palette.ink3)
-        } label: {
-          Text("Access key")
+        OwnRelayRow(
+          report: own,
+          link: own.connection ?? status.relay.flatMap(Self.ownLink),
+          change: isOwner
+            ? { ownRelayForm = OwnRelayForm(url: own.url, pin: settings.remote.ownRelay?.pin, focus: .address) }
+            : nil)
+        if isOwner {
+          Button {
+            ownRelayForm = OwnRelayForm(url: own.url, pin: settings.remote.ownRelay?.pin, focus: .key)
+          } label: {
+            ChevronRow {
+              Text("Access key").foregroundStyle(Palette.ink)
+              Spacer()
+              Text(verbatim: "krk_••••\(own.keyEnd ?? "")")
+                .font(Typography.mono(12.5, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink3)
+            }
+          }
+        } else {
+          LabeledContent {
+            Text(verbatim: "krk_••••\(own.keyEnd ?? "")")
+              .font(Typography.mono(12.5, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink3)
+          } label: {
+            Text("Access key")
+          }
         }
       } header: {
         Text("Your own relay")
-      } footer: {
-        FormFootnoteMark {
-          Text("Manage your own relay and access key on \(host.displayName).")
-        }
       }
     }
   }
 
-  /// Read-only summary of the single relay choice on legacy hosts before dual-relay support.
+  /// Legacy single-choice relay selector on hosts before dual-relay support.
   @ViewBuilder private func relayChoices(_ settings: HostSettings, _ status: RemoteAccessStatus) -> some View {
     let chosen = settings.remote.choice
     Section {
-      LabeledContent {
-        relayChoiceLabel(chosen).foregroundStyle(chosen == .off ? Palette.ink3 : Palette.ink2)
-      } label: {
-        VStack(alignment: .leading, spacing: 1) {
-          Text("Relay")
-          relayChoiceNote(chosen).font(Typography.facts).foregroundStyle(Palette.ink3)
+      if isOwner {
+        ForEach(HostSettings.RelayChoice.allCases, id: \.self) { option in
+          RadioRow(
+            title: relayChoiceLabel(option),
+            note: relayChoiceNote(option),
+            on: chosen == option
+          ) {
+            selectLegacyRelay(option, current: chosen, settings: settings)
+          }
+        }
+      } else {
+        LabeledContent {
+          relayChoiceLabel(chosen).foregroundStyle(chosen == .off ? Palette.ink3 : Palette.ink2)
+        } label: {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Relay")
+            relayChoiceNote(chosen).font(Typography.facts).foregroundStyle(Palette.ink3)
+          }
         }
       }
     } header: {
@@ -519,9 +1105,7 @@ struct RemoteAccessPage: View {
     } footer: {
       FormFootnoteMark {
         if chosen == .kettu, case .signedOut = status.relay {
-          Text("\(host.displayName) is signed out of Kettu. Change relay settings on \(host.displayName).")
-        } else {
-          Text("Change relay settings on \(host.displayName).")
+          Text("\(host.displayName) is signed out of Kettu.")
         }
       }
     }
@@ -539,7 +1123,12 @@ struct RemoteAccessPage: View {
     case .own:
       if let own = status.ownRelay {
         Section {
-          OwnRelayRow(report: own, link: status.relay.flatMap(Self.ownLink))
+          OwnRelayRow(
+            report: own,
+            link: status.relay.flatMap(Self.ownLink),
+            change: isOwner
+              ? { ownRelayForm = OwnRelayForm(url: own.url, pin: settings.remote.ownRelay?.pin, focus: .address) }
+              : nil)
           LabeledContent {
             Text(verbatim: "krk_••••\(own.keyEnd ?? "")")
               .font(Typography.mono(12.5, relativeTo: .footnote))
@@ -549,10 +1138,6 @@ struct RemoteAccessPage: View {
           }
         } header: {
           Text("Your own relay")
-        } footer: {
-          FormFootnoteMark {
-            Text("Manage your own relay and access key on \(host.displayName).")
-          }
         }
       }
     case .off:
@@ -560,9 +1145,38 @@ struct RemoteAccessPage: View {
     }
   }
 
+  private func selectLegacyRelay(
+    _ next: HostSettings.RelayChoice, current: HostSettings.RelayChoice, settings: HostSettings
+  ) {
+    guard next != current else { return }
+    if next == .own && settings.remote.ownRelay == nil {
+      ownRelayForm = OwnRelayForm(url: "", pin: nil, focus: .address)
+      return
+    }
+    if next == .off && isUsingOfficialRelay {
+      askTurnOffOfficialRelay(ownWillRemainOn: false, legacyOff: true)
+      return
+    }
+    if current == .own && isUsingOwnRelay {
+      askTurnOffOwnRelay(officialWillRemainOn: next == .kettu, legacyChoice: next)
+      return
+    }
+    change { try await admin.update(HostSettingsPatch().relay(next)) }
+  }
+
+  private func isActiveRegion(_ relay: KettuKit.RelayRegionStatus) -> Bool {
+    guard let active = activeOfficialOrigin else { return false }
+    if let origin = Relay.origin(of: relay.url), origin == active { return true }
+    let main = app.account.services.relay
+    if let mapped = app.account.regionStatus.origin(forOfficialId: relay.id, main: main), mapped == active {
+      return true
+    }
+    return false
+  }
+
   private func relayChoiceLabel(_ choice: HostSettings.RelayChoice) -> Text {
     switch choice {
-    case .kettu: Text("Kettu relay")
+    case .kettu: Text("Official Kettu relay")
     case .own: Text("Your own relay")
     case .off: Text("No relay")
     }
@@ -572,7 +1186,7 @@ struct RemoteAccessPage: View {
     switch choice {
     case .kettu: Text("Run by Kettu, with your Kettu account.")
     case .own: Text("One you run on your own server. No account needed.")
-    case .off: Text("Same network, a VPN or SSH only.")
+    case .off: Text("Local network, a VPN or SSH only.")
     }
   }
 
@@ -604,7 +1218,9 @@ struct RemoteAccessPage: View {
 
   @ViewBuilder private func regionRows(_ status: RemoteAccessStatus) -> some View {
     if case .on(let relays) = status.relay, status.ownRelay == nil {
-      ForEach(relays) { relay in RegionRow(relay: relay) }
+      ForEach(relays) { relay in
+        RegionRow(relay: relay, isActiveForThisDevice: isActiveRegion(relay))
+      }
     }
   }
 
@@ -632,9 +1248,11 @@ private func found(_ status: RemoteAccessStatus, own: [DirectAddress]) -> [Direc
 }
 
 /// One official relay region the host automatically connects to, showing only its localized
-/// display name, live connection state, and host-measured round-trip latency.
+/// display name, live connection state, host-measured round-trip latency, and whether this device
+/// currently routes through it.
 private struct RegionRow: View {
   let relay: KettuKit.RelayRegionStatus
+  var isActiveForThisDevice = false
   @Environment(AppModel.self) private var app
 
   var body: some View {
@@ -642,7 +1260,14 @@ private struct RegionRow: View {
     let title = app.account.regionStatus.name(for: relay, main: app.account.services.relay)
     HStack(spacing: 10) {
       Circle().fill(color).frame(width: 7, height: 7).frame(width: 20)
-      Text(verbatim: title).lineLimit(1)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: title).lineLimit(1)
+        if isActiveForThisDevice {
+          Text("Used by this \(UIDevice.current.model)")
+            .font(Typography.facts)
+            .foregroundStyle(Palette.primaryInk)
+        }
+      }
       Spacer(minLength: 8)
       if let rtt = relay.rtt, relay.connection.state == "connected" {
         Pill(Text(verbatim: "\(rtt) ms"), tone: rtt < 80 ? .ok : .neutral)
@@ -693,7 +1318,7 @@ private struct StatusLine {
       return
     default: break
     }
-    let ownConn = status.ownRelay?.connection ?? (status.relay?.summary != "off" ? nil : nil)
+    let ownConn = status.ownRelay?.connection
     if let own = status.ownRelay {
       let name = OwnRelay.name(own.url)
       let officialOn: Bool = if case .on = status.relay { true } else { false }
@@ -821,7 +1446,7 @@ struct DeviceIcon: View {
 // MARK: One device
 
 /// A device's page: its name, platform and dates, what it did on the host lately, and removing
-/// this device itself; removing other devices is restricted to the host computer.
+/// the device (with a dedicated disconnect warning when removing this device itself).
 struct DevicePage: View {
   let host: HostModel
   let deviceId: String
@@ -834,6 +1459,7 @@ struct DevicePage: View {
 
   private var device: PairedDevice? { host.admin.remote?.devices.first { $0.id == deviceId } }
   private var isThis: Bool { deviceId == app.deviceId }
+  private var isOwner: Bool { host.info.sharedBy == nil }
 
   var body: some View {
     Group {
@@ -861,6 +1487,7 @@ struct DevicePage: View {
 
   private func page(_ device: PairedDevice) -> some View {
     let online = host.admin.remote?.online.contains(device.id) == true
+    let model = UIDevice.current.model
     return Form {
       Section {
         HStack(spacing: 14) {
@@ -877,19 +1504,23 @@ struct DevicePage: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
-        Button {
-          renaming = true
-        } label: {
-          LabeledContent {
-            HStack(spacing: 6) {
-              Text(verbatim: device.name).lineLimit(1)
-              Image(icon: .chevronRight).font(Typography.icon(16)).foregroundStyle(Palette.faint)
-            }
+        if isOwner || isThis {
+          Button {
+            renaming = true
           } label: {
-            Label("Name", image: .edit)
+            LabeledContent {
+              HStack(spacing: 6) {
+                Text(verbatim: device.name).lineLimit(1)
+                Image(icon: .chevronRight).font(Typography.icon(16)).foregroundStyle(Palette.faint)
+              }
+            } label: {
+              Label("Name", image: .edit)
+            }
           }
+          .foregroundStyle(.primary)
+        } else {
+          fact("Name", .edit, device.name)
         }
-        .foregroundStyle(.primary)
         fact("Platform", .info, device.platformLine)
         fact(
           "Added", .calendar,
@@ -919,19 +1550,23 @@ struct DevicePage: View {
       }
       if isThis {
         Section {
-          DestructiveRow(title: Text("Remove this \(UIDevice.current.model)")) {
+          DestructiveRow(title: Text("Remove this \(model)…")) {
             askRemoveSelf(device)
           }
         } footer: {
           FormFootnoteMark {
-            Text("This \(UIDevice.current.model) is cut off at once and has to pair again.")
+            Text("This \(model) is cut off at once and has to pair again.")
           }
         }
-      } else {
+      } else if isOwner {
         Section {
-          Text("To remove \(device.name), open Settings › Remote access on \(host.displayName).")
-            .font(Typography.facts)
-            .foregroundStyle(Palette.ink3)
+          DestructiveRow(title: Text("Remove \(device.name)…")) {
+            askRemoveOther(device)
+          }
+        } footer: {
+          FormFootnoteMark {
+            Text("\(device.name) is disconnected immediately and must pair again to access \(host.displayName).")
+          }
         }
       }
     }
@@ -950,7 +1585,7 @@ struct DevicePage: View {
         return String(localized: "Online · Official relay · \(label)")
       }
       return String(localized: "Online · Official relay")
-    case .direct: return String(localized: "Online · Direct")
+    case .direct: return String(localized: "Online · Local network")
     default: return String(localized: "Online")
     }
   }
@@ -969,17 +1604,29 @@ struct DevicePage: View {
   }
 
   private func askRemoveSelf(_ device: PairedDevice) {
+    let model = UIDevice.current.model
     confirm = Confirmation(
-      title: String(localized: "Remove this \(UIDevice.current.model)?"),
+      title: String(localized: "Remove this \(model)?"),
       message: String(
         localized:
-          "This \(UIDevice.current.model) is cut off from \(host.displayName) at once. To use it here again, pair again."
+          "This \(model) will disconnect from \(host.displayName) right away and its saved sessions will be cleared. To use \(host.displayName) again, pair it from Settings › Remote access or with kettu pair."
       ),
       action: String(localized: "Remove")
-    ) { removeSelf(device) }
+    ) { removeDevice(device) }
   }
 
-  private func removeSelf(_ device: PairedDevice) {
+  private func askRemoveOther(_ device: PairedDevice) {
+    confirm = Confirmation(
+      title: String(localized: "Remove \(device.name)?"),
+      message: String(
+        localized:
+          "\(device.name) will be cut off from \(host.displayName) right away and will need a new pairing code to reconnect."
+      ),
+      action: String(localized: "Remove")
+    ) { removeDevice(device) }
+  }
+
+  private func removeDevice(_ device: PairedDevice) {
     Task {
       do {
         try await host.client.removeDevice(device.id)
@@ -1081,36 +1728,354 @@ struct DeviceActivityPage: View {
   }
 }
 
-// MARK: Adding a device
+// MARK: Adding a device (QR + 8-character short code + confirmation)
 
-/// Host-only guidance shown if this route is reached; pairing codes can only be opened on the
-/// host computer itself.
+/// Opens a live pairing code on the computer (especially useful for headless daemons), showing a
+/// scannable QR code, an optional 8-character short pairing code, a shareable link, and the final
+/// 6-digit approval step. Falls back cleanly to host-only guidance if the host restricts pairing
+/// to its own screen.
 struct AddDevicePage: View {
   let host: HostModel
+  @Environment(AppModel.self) private var app
+  @Environment(\.dismiss) private var dismiss
+  @State private var opening = false
+  @State private var hostOnly = false
+  @State private var failure: String?
+  @State private var shortCode: String?
+  @State private var copiedLink = false
+  @State private var copiedCode = false
+  @State private var deviceName = ""
+  @State private var answering = false
+
+  private var admin: HostAdminModel { host.admin }
 
   var body: some View {
     Form {
-      Section {
-        VStack(spacing: 10) {
-          Image(icon: .computer).font(Typography.icon(32)).foregroundStyle(Palette.ink2)
-          Text("Add devices on \(host.displayName)")
-            .font(.subheadline.weight(.semibold))
-            .multilineTextAlignment(.center)
-          Text(
-            "Open Settings › Remote access on \(host.displayName), or run kettu pair on it, to generate a pairing code."
-          )
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-          .multilineTextAlignment(.center)
-          .fixedSize(horizontal: false, vertical: true)
+      if hostOnly {
+        hostOnlySection
+      } else if let pairing = admin.pairing {
+        switch pairing {
+        case .waiting(let link, let expiresAt):
+          waitingSection(link: link, expiresAt: expiresAt)
+        case .confirm(let request, let code):
+          confirmSection(request: request, code: code)
+        case .added(let device):
+          addedSection(device: device)
+        case .void(let reason):
+          voidSection(reason: reason)
         }
-        .padding(.vertical, 16)
-        .frame(maxWidth: .infinity)
-      } header: {
-        ComputerHeader(info: host.info, name: host.displayName)
+      } else if opening {
+        Section {
+          HStack(spacing: 10) {
+            DotMatrix(phase: .think, size: 15, tint: Palette.ink3)
+            Text("Opening a pairing code on \(host.displayName)…")
+              .font(Typography.scaled(14.5, relativeTo: .subheadline))
+              .foregroundStyle(Palette.ink3)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.vertical, 8)
+        } header: {
+          ComputerHeader(info: host.info, name: host.displayName)
+        }
+      } else {
+        Section {
+          Button("Open a new code") { Task { await openCode() } }
+            .buttonStyle(.primary(fill: true))
+            .formBareRow()
+        } header: {
+          ComputerHeader(info: host.info, name: host.displayName)
+        }
       }
     }
     .formPage(Text("Add a device"))
+    .failureAlert($failure)
+    .task { await openCode() }
+    .onChange(of: admin.pairing) { _, next in
+      if case .waiting(let link, let expiresAt) = next {
+        Task { await mintShortCodeIfAllowed(link: link, expiresAt: expiresAt) }
+      } else if case .confirm(let request, _) = next {
+        if deviceName.isEmpty { deviceName = request.name }
+      }
+    }
+    .onDisappear {
+      let codeToRevoke = shortCode
+      shortCode = nil
+      admin.closePairing()
+      if let codeToRevoke {
+        let base = app.account.services.account
+        Task.detached { await ShortCodeMinter.revoke(code: codeToRevoke, base: base) }
+      }
+    }
+  }
+
+  private var hostOnlySection: some View {
+    Section {
+      VStack(spacing: 10) {
+        Image(icon: .computer).font(Typography.icon(32)).foregroundStyle(Palette.ink2)
+        Text("Add devices on \(host.displayName)")
+          .font(.subheadline.weight(.semibold))
+          .multilineTextAlignment(.center)
+        Text(
+          "Open Settings › Remote access on \(host.displayName), or run kettu pair on it, to generate a pairing code."
+        )
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(.vertical, 16)
+      .frame(maxWidth: .infinity)
+    } header: {
+      ComputerHeader(info: host.info, name: host.displayName)
+    }
+  }
+
+  private func waitingSection(link: String, expiresAt: Double) -> some View {
+    Group {
+      Section {
+        VStack(spacing: 14) {
+          QRCodeImage(text: link)
+            .frame(width: 200, height: 200)
+            .padding(14)
+            .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+
+          if let shortCode {
+            VStack(spacing: 4) {
+              Text("8-character code")
+                .font(Typography.facts)
+                .foregroundStyle(Palette.ink3)
+              Button {
+                UIPasteboard.general.string = shortCode
+                copiedCode = true
+              } label: {
+                HStack(spacing: 8) {
+                  Text(verbatim: shortCode)
+                    .font(Typography.mono(22, relativeTo: .title2, weight: .semibold))
+                    .tracking(2)
+                    .foregroundStyle(Palette.ink)
+                  Image(icon: copiedCode ? .check : .copy)
+                    .font(Typography.icon(15))
+                    .foregroundStyle(copiedCode ? Palette.ok : Palette.ink3)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+              }
+              .buttonStyle(.plain)
+            }
+          }
+
+          TimelineView(.periodic(from: .now, by: 1)) { context in
+            let remaining = max(0, Int((expiresAt / 1000) - context.date.timeIntervalSince1970))
+            let mins = remaining / 60
+            let secs = remaining % 60
+            HStack(spacing: 6) {
+              DotMatrix(phase: .think, size: 12, tint: Palette.ink3)
+              Text(String(format: String(localized: "Waiting for a device to scan · %d:%02d left"), mins, secs))
+                .monospacedDigit()
+            }
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+          }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+      } header: {
+        ComputerHeader(info: host.info, name: host.displayName)
+      } footer: {
+        FormFootnoteMark {
+          Text("Scan this code from Kettu on the new device, or enter the 8-character code.")
+        }
+      }
+
+      Section {
+        Button {
+          UIPasteboard.general.string = link
+          copiedLink = true
+        } label: {
+          Label(copiedLink ? "Pairing link copied" : "Copy pairing link", image: copiedLink ? .check : .copy)
+        }
+        ShareLink(item: link) {
+          Label("Share pairing link", image: .share)
+        }
+      }
+    }
+  }
+
+  private func confirmSection(request: PairingRequest, code: String?) -> some View {
+    Section {
+      VStack(alignment: .leading, spacing: 12) {
+        HStack(spacing: 12) {
+          MarkTile(size: .regular) {
+            Image(icon: request.kind == "ios" || request.kind == "android" ? .phone : .computer)
+              .font(Typography.icon(20))
+          }
+          VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: request.name)
+              .font(Typography.scaled(16, .semibold, relativeTo: .headline))
+              .foregroundStyle(Palette.ink)
+            Text(verbatim: [request.model, request.platform].filter { !$0.isEmpty }.joined(separator: " · "))
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink3)
+          }
+        }
+
+        if let code {
+          VStack(spacing: 4) {
+            Text("Check that both screens show this code")
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink3)
+            Text(verbatim: Self.spaced(code))
+              .font(Typography.mono(28, relativeTo: .title, weight: .semibold))
+              .tracking(3)
+              .foregroundStyle(Palette.ink)
+          }
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 10)
+          .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+
+        TextField("Device name", text: $deviceName)
+          .textFieldStyle(.roundedBorder)
+
+        HStack(spacing: 10) {
+          Button("Decline") {
+            Task { await answer(add: false) }
+          }
+          .buttonStyle(.secondary(fill: true))
+          .disabled(answering)
+
+          Button("Allow") {
+            Task { await answer(add: true) }
+          }
+          .buttonStyle(.primary(fill: true))
+          .disabled(answering || deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+      }
+      .padding(.vertical, 6)
+    } header: {
+      Text("Confirm new device")
+    } footer: {
+      FormFootnoteMark {
+        Text("Adding this device lets it access \(host.displayName) until you remove it.")
+      }
+    }
+  }
+
+  private func addedSection(device: PairedDevice) -> some View {
+    Section {
+      VStack(spacing: 10) {
+        Image(icon: .checkCircle).font(Typography.icon(34)).foregroundStyle(Palette.ok)
+        Text("\(device.name) added")
+          .font(Typography.scaled(17, .semibold, relativeTo: .headline))
+          .foregroundStyle(Palette.ink)
+        Text("It can now connect to \(host.displayName).")
+          .font(Typography.facts)
+          .foregroundStyle(Palette.ink3)
+        Button("Done") { dismiss() }
+          .buttonStyle(.primary())
+          .padding(.top, 6)
+      }
+      .frame(maxWidth: .infinity)
+      .padding(.vertical, 16)
+    }
+  }
+
+  private func voidSection(reason: String) -> some View {
+    Section {
+      VStack(spacing: 10) {
+        Image(icon: .alertCircle).font(Typography.icon(30)).foregroundStyle(Palette.ink3)
+        Text(voidMessage(reason))
+          .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink)
+          .multilineTextAlignment(.center)
+        Button("Open a new code") { Task { await openCode() } }
+          .buttonStyle(.primary())
+      }
+      .frame(maxWidth: .infinity)
+      .padding(.vertical, 14)
+    }
+  }
+
+  private func voidMessage(_ reason: String) -> String {
+    switch reason {
+    case "expired": String(localized: "This pairing code expired.")
+    case "rejected": String(localized: "Pairing request declined.")
+    case "attempts": String(localized: "Too many failed attempts; the code was closed.")
+    default: String(localized: "This pairing code is no longer active.")
+    }
+  }
+
+  private func openCode() async {
+    opening = true
+    hostOnly = false
+    shortCode = nil
+    copiedLink = false
+    copiedCode = false
+    defer { opening = false }
+    do {
+      let ok = try await admin.openPairing()
+      if !ok {
+        failure = String(localized: "Turn on Remote access on \(host.displayName) first.")
+      }
+    } catch let error as HostRequestError where error.code == "forbidden" {
+      hostOnly = true
+    } catch {
+      failure = error.localizedDescription
+    }
+  }
+
+  private func answer(add: Bool) async {
+    answering = true
+    defer { answering = false }
+    do {
+      let trimmed = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+      try await admin.answerPairing(add: add, name: trimmed.isEmpty ? "Device" : trimmed)
+    } catch {
+      failure = error.localizedDescription
+    }
+  }
+
+  private func mintShortCodeIfAllowed(link: String, expiresAt: Double) async {
+    guard admin.settings?.cloudEnabled != false else { return }
+    let base = app.account.services.account
+    let minted = await ShortCodeMinter.mint(link: link, expiresAt: expiresAt, base: base)
+    if let minted { shortCode = minted }
+  }
+
+  private static func spaced(_ code: String) -> String {
+    guard code.count == 6 else { return code }
+    let mid = code.index(code.startIndex, offsetBy: 3)
+    return "\(code[..<mid]) \(code[mid...])"
+  }
+}
+
+private enum ShortCodeMinter {
+  static func mint(link: String, expiresAt: Double, base: URL) async -> String? {
+    guard let url = URL(string: "/api/v1/pairing-codes", relativeTo: base) else { return nil }
+    var req = URLRequest(url: url, timeoutInterval: 8)
+    req.httpMethod = "POST"
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    let payload: [String: Any] = ["link": link, "expiresAt": Int(expiresAt)]
+    guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+    req.httpBody = body
+    guard let (data, response) = try? await URLSession.shared.data(for: req),
+      let http = response as? HTTPURLResponse,
+      (200...299).contains(http.statusCode),
+      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let raw = json["code"] as? String
+    else { return nil }
+    return ShortPairingCode.normalize(raw)
+  }
+
+  static func revoke(code: String, base: URL) async {
+    guard let url = URL(string: "/api/v1/pairing-codes/revoke", relativeTo: base) else { return }
+    var req = URLRequest(url: url, timeoutInterval: 5)
+    req.httpMethod = "POST"
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.httpBody = try? JSONEncoder().encode(["code": code])
+    _ = try? await URLSession.shared.data(for: req)
   }
 }
 
@@ -1145,17 +2110,27 @@ struct QRCodeImage: View {
 
 // MARK: Direct connections
 
-/// Read-only list of direct addresses reported by the host and custom addresses configured on it.
+/// List of direct addresses reported by the host and editable custom addresses configured on it.
 private struct AddressesPage: View {
   let host: HostModel
   let own: [DirectAddress]
+  var editable = false
+
+  @State private var adding = false
+  @State private var draftHost = ""
+  @State private var draftPort = ""
+  @State private var failure: String?
+
+  private var currentOwn: [DirectAddress] {
+    host.admin.settings?.remote.direct.addresses ?? own
+  }
 
   var body: some View {
     let status = host.admin.remote
     Form {
       Section {
         if let status, case .listening = status.direct {
-          let list = found(status, own: own)
+          let list = found(status, own: currentOwn)
           if list.isEmpty {
             Text("No private or VPN address found yet.").foregroundStyle(.secondary)
           }
@@ -1175,21 +2150,89 @@ private struct AddressesPage: View {
       }
 
       Section {
-        if own.isEmpty {
+        if currentOwn.isEmpty {
           Text("None configured.").foregroundStyle(.secondary)
         }
-        ForEach(own, id: \.self) { address in
-          Text(verbatim: "\(address.host):\(address.port)").font(Typography.mono(14.5, relativeTo: .body))
-            .textSelection(.enabled)
+        ForEach(currentOwn, id: \.self) { address in
+          HStack {
+            Text(verbatim: "\(address.host):\(address.port)")
+              .font(Typography.mono(14.5, relativeTo: .body))
+              .textSelection(.enabled)
+            Spacer()
+            if editable {
+              Button(role: .destructive) {
+                remove(address)
+              } label: {
+                Image(icon: .trash).font(Typography.icon(15)).foregroundStyle(Palette.dangerStrong)
+              }
+              .buttonStyle(.plain)
+              .accessibilityLabel("Remove address")
+            }
+          }
+        }
+        if editable {
+          Button {
+            draftHost = ""
+            draftPort = host.admin.settings?.remote.direct.port.map(String.init) ?? ""
+            adding = true
+          } label: {
+            Label("Add an address…", image: .plus)
+              .foregroundStyle(Palette.primaryInk)
+              .fontWeight(.medium)
+          }
+          .labelStyle(TintedLabelStyle())
         }
       } header: {
         Text("Your own addresses")
       } footer: {
         FormFootnoteMark {
-          Text("Such as a public address that frp forwards here. Edit custom addresses on \(host.displayName).")
+          Text(
+            "Such as a public hostname or IP that forwards to \(host.displayName). Tried before auto-detected addresses."
+          )
         }
       }
     }
     .formPage(Text("Addresses devices try"))
+    .alert(String(localized: "Add address"), isPresented: $adding) {
+      TextField("Host or IP", text: $draftHost)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+      TextField("Port", text: $draftPort).keyboardType(.numberPad)
+      Button("Cancel", role: .cancel) {}
+      Button("Add") { addAddress() }
+    } message: {
+      Text("Enter the hostname or IP and TCP port devices should try for \(host.displayName).")
+    }
+    .failureAlert($failure)
+  }
+
+  private func addAddress() {
+    let trimmedHost = draftHost.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedHost.isEmpty,
+      let port = Int(draftPort.trimmingCharacters(in: .whitespacesAndNewlines)),
+      (1...65535).contains(port)
+    else {
+      failure = String(localized: "Enter a valid host and port (1 – 65535).")
+      return
+    }
+    var next = currentOwn
+    let item = DirectAddress(host: trimmedHost, port: port)
+    if !next.contains(item) { next.append(item) }
+    save(next)
+  }
+
+  private func remove(_ item: DirectAddress) {
+    let next = currentOwn.filter { $0 != item }
+    save(next)
+  }
+
+  private func save(_ list: [DirectAddress]) {
+    Task {
+      do {
+        try await host.admin.update(HostSettingsPatch().directAddresses(list))
+      } catch {
+        failure = error.localizedDescription
+      }
+    }
   }
 }

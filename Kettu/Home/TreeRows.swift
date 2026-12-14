@@ -154,8 +154,23 @@ struct TreeChildRow: View {
             .font(.system(size: 15, weight: live ? .medium : .regular))
             .foregroundStyle(live ? AnyShapeStyle(.primary) : AnyShapeStyle(Palette.ink.opacity(0.86)))
             .lineLimit(1)
+          if child.startedHere {
+            Text("Started here")
+              .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
+              .foregroundStyle(Palette.ink3)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 2)
+              .background(Palette.subtle, in: Capsule())
+              .fixedSize()
+          }
           if let round {
-            Text(round).font(.system(size: 13)).foregroundStyle(.tertiary).fixedSize()
+            Text(round)
+              .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
+              .foregroundStyle(Palette.ink3)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 2)
+              .background(Palette.subtle, in: Capsule())
+              .fixedSize()
           }
           if !child.subagents.isEmpty {
             SubagentBadge(host: host, subagents: child.subagents).fixedSize()
@@ -186,9 +201,9 @@ struct TreeChildRow: View {
   }
 
   private var title: Text {
-    if child.startedHere { return Text("Started here") }
     switch child.kind {
-    case .session(let summary): return Text(verbatim: summary.shownTitle)
+    case .session(let summary):
+      return child.startedHere && summary.title == nil ? Text("Started here") : Text(verbatim: summary.shownTitle)
     case .step(let step, _):
       return Text(verbatim: view?.workflow.stepName(step.id, locale: TaskWords.locale) ?? step.name)
     }

@@ -6,40 +6,44 @@ import SwiftUI
 nonisolated enum UsageFormat {
   /// "980", "48.2K", "1.4M"; "4.8万", "1.4亿" in Chinese.
   static func count(_ value: Double) -> String {
-    value.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)))
+    GeometrySafety.finite(value).formatted(.number.notation(.compactName).precision(.fractionLength(0...1)))
   }
 
   static func count(_ value: Int) -> String { count(Double(value)) }
 
   /// A count in full with the locale's grouping: "1,284".
   static func whole(_ value: Double) -> String {
-    value < 100_000 ? value.formatted(.number.precision(.fractionLength(0))) : count(value)
+    let safe = GeometrySafety.finite(value)
+    return safe < 100_000 ? safe.formatted(.number.precision(.fractionLength(0))) : count(safe)
   }
 
   /// US dollars, with cents under $100.
   static func usd(_ amount: Double) -> String {
-    amount.formatted(.currency(code: "USD").precision(.fractionLength(amount < 100 ? 2 : 0)))
+    let safe = GeometrySafety.finite(amount)
+    return safe.formatted(.currency(code: "USD").precision(.fractionLength(safe < 100 ? 2 : 0)))
   }
 
   /// A balance in its own currency, with cents.
   static func money(_ amount: Double, _ currency: String) -> String {
-    amount.formatted(.currency(code: currency.isEmpty ? "USD" : currency).precision(.fractionLength(2)))
+    GeometrySafety.finite(amount).formatted(
+      .currency(code: currency.isEmpty ? "USD" : currency).precision(.fractionLength(2)))
   }
 
   /// A share with at most one decimal: "84.4%".
   static func percent(_ share: Double) -> String {
-    share.formatted(.percent.precision(.fractionLength(0...1)))
+    GeometrySafety.finite(share).formatted(.percent.precision(.fractionLength(0...1)))
   }
 
   /// A share as a whole percentage, or "<1%" for a sliver that would read as none.
   static func share(_ share: Double) -> String {
-    if share > 0 && share < 0.005 { return "<" + 0.01.formatted(.percent.precision(.fractionLength(0))) }
-    return share.formatted(.percent.precision(.fractionLength(0)))
+    let safe = GeometrySafety.nonNegativeFinite(share)
+    if safe > 0 && safe < 0.005 { return "<" + 0.01.formatted(.percent.precision(.fractionLength(0))) }
+    return safe.formatted(.percent.precision(.fractionLength(0)))
   }
 
   /// A whole percentage: "72%".
   static func wholePercent(_ percent: Double) -> String {
-    (percent / 100).formatted(.percent.precision(.fractionLength(0)))
+    (GeometrySafety.finite(percent) / 100).formatted(.percent.precision(.fractionLength(0)))
   }
 
   /// An amount in the metric: a compact count, or dollars.
@@ -47,7 +51,7 @@ nonisolated enum UsageFormat {
     kind == .cost ? usd(value) : count(value)
   }
 
-  static func date(_ at: Double) -> Date { Date(timeIntervalSince1970: at / 1000) }
+  static func date(_ at: Double) -> Date { Date(timeIntervalSince1970: GeometrySafety.finite(at) / 1000) }
 
   /// "just now", then the system's "3 minutes ago".
   static func ago(_ at: Double, now: Date) -> String {
@@ -58,7 +62,7 @@ nonisolated enum UsageFormat {
 
   /// Time left in its two largest units: "42 min", "2 hr, 40 min", "1 day, 5 hr".
   static func timeLeft(_ ms: Double) -> String {
-    let seconds = max(60, ms / 1000)
+    let seconds = max(60, GeometrySafety.nonNegativeFinite(ms) / 1000)
     return Duration.seconds(seconds).formatted(
       .units(allowed: [.days, .hours, .minutes], width: .abbreviated, maximumUnitCount: 2))
   }
@@ -88,7 +92,8 @@ nonisolated enum UsageFormat {
   /// An hour of the day alone: "9 AM", "21时".
   static func hour(_ hour: Int) -> String {
     let day = Calendar.current.startOfDay(for: .now)
-    return (Calendar.current.date(bySettingHour: hour % 24, minute: 0, second: 0, of: day) ?? day)
+    let normalized = ((hour % 24) + 24) % 24
+    return (Calendar.current.date(bySettingHour: normalized, minute: 0, second: 0, of: day) ?? day)
       .formatted(.dateTime.hour())
   }
 
@@ -119,27 +124,34 @@ nonisolated enum UsageFormat {
 
   /// An hour as a span, "10–11 AM", in the locale's own form.
   static func hours(_ from: Double, _ to: Double) -> String {
-    (date(from)..<date(to)).formatted(.interval.hour())
+    let safeFrom = GeometrySafety.finite(from)
+    let safeTo = GeometrySafety.finite(to, fallback: safeFrom)
+    let start = date(min(safeFrom, safeTo))
+    let end = date(max(safeFrom, safeTo))
+    return (start..<end).formatted(.interval.hour())
   }
 
   /// "Oct 1 – 30", or one day alone, for [from, to).
   static func range(_ range: DayRange, calendar: UsageCalendar) -> String {
-    let last = calendar.add(days: -1, to: range.to)
-    if last == range.from { return day(range.from) }
-    return (date(range.from)..<date(last).addingTimeInterval(1)).formatted(
+    let safeFrom = GeometrySafety.finite(range.from)
+    let safeTo = GeometrySafety.finite(range.to, fallback: safeFrom)
+    let last = calendar.add(days: -1, to: safeTo)
+    if last <= safeFrom { return day(safeFrom) }
+    return (date(safeFrom)..<date(last).addingTimeInterval(1)).formatted(
       .interval.month(.abbreviated).day())
   }
 
   /// Time left in its two largest units, as short as a card's line: "4d 23h", "2h 14m", "24m".
   static func left(_ ms: Double) -> String {
-    Duration.seconds(max(60, ms / 1000)).formatted(
+    Duration.seconds(max(60, GeometrySafety.nonNegativeFinite(ms) / 1000)).formatted(
       .units(allowed: [.days, .hours, .minutes], width: .narrow, maximumUnitCount: 2))
   }
 
   /// Time until a reset credit runs out: whole days from a day on, "21 days", else `left`.
   static func daysLeft(_ ms: Double) -> String {
-    guard ms >= 86_400_000 else { return left(ms) }
-    return Duration.seconds(ms / 1000).formatted(.units(allowed: [.days], width: .wide, fractionalPart: .hide))
+    let safe = GeometrySafety.nonNegativeFinite(ms)
+    guard safe >= 86_400_000 else { return left(safe) }
+    return Duration.seconds(safe / 1000).formatted(.units(allowed: [.days], width: .wide, fractionalPart: .hide))
   }
 
   /// "Dec 12, 14:05".
@@ -162,13 +174,14 @@ nonisolated enum UsageFormat {
   /// An hour of the day on a chart's axis: "6:00", or "6:00 AM" where the clock has twelve hours.
   static func axisHour(_ hour: Int) -> String {
     let day = Calendar.current.startOfDay(for: .now)
-    return (Calendar.current.date(bySettingHour: hour % 24, minute: 0, second: 0, of: day) ?? day)
+    let normalized = ((hour % 24) + 24) % 24
+    return (Calendar.current.date(bySettingHour: normalized, minute: 0, second: 0, of: day) ?? day)
       .formatted(.dateTime.hour(.defaultDigits(amPM: .abbreviated)).minute(.twoDigits))
   }
 
   /// A figure to three digits at most, as the overview's large numbers read: "1.95M", "840K".
   static func figure(_ value: Double) -> String {
-    value.formatted(.number.notation(.compactName).precision(.significantDigits(1...3)))
+    GeometrySafety.finite(value).formatted(.number.notation(.compactName).precision(.significantDigits(1...3)))
   }
 
   /// An hour of the day as a span: "9:00–10:00".

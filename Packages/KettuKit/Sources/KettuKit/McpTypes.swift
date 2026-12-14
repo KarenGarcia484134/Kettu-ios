@@ -251,6 +251,33 @@ extension MarketServer {
   public var startSeconds: Int { run?.startSeconds ?? (spec.isRemote ? 60 : McpRun.defaultStartSeconds) }
 }
 
+/// 单个 MCP 服务器“同时在终端中使用”开关（D5）的状态计算与切换动作，与桌面端 `mcp-server-page.tsx` 保持一致。
+public enum McpServerTerminalToggle {
+  /// 切换开关后应执行的动作。
+  public enum Action: Equatable, Sendable {
+    /// 已开启终端接管时，仅更新当前服务器的 `terminal` 字段。
+    case updateServer(terminal: Bool)
+    /// 尚未开启任何终端接管且用户打开开关时，按需先清除单服排除标志并跳转至终端接管管理页。
+    case openTerminalManagement(clearExclusion: Bool)
+    /// 无需动作（尚未开启任何终端接管且目标值为关闭）。
+    case none
+  }
+
+  /// 当前开关的勾选态：至少有一个终端接管已开启，且本服务器未显式设为 `false`。
+  public static func isOn(server: MarketServer, hasTakeover: Bool) -> Bool {
+    hasTakeover && server.terminal != false
+  }
+
+  /// 根据当前接管状态、服务器原状态与目标值，返回下一步动作。
+  public static func action(for server: MarketServer, hasTakeover: Bool, next: Bool) -> Action {
+    guard hasTakeover else {
+      guard next else { return .none }
+      return .openTerminalManagement(clearExclusion: server.terminal == false)
+    }
+    return .updateServer(terminal: next)
+  }
+}
+
 // MARK: Insight
 
 /// One tool of a server as it listed it last.

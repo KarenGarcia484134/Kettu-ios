@@ -105,6 +105,41 @@ extension NotificationsModel {
     }
   }
 
+  /// Submits a typed inline notification reply as the custom ("Something else") answer to a
+  /// waiting question without opening the app or waiting for a SwiftUI scene.
+  func answerQuestionText(_ notice: PushNotice, text: String) async {
+    guard let sessionId = notice.sessionId, let requestId = notice.requestId,
+      let answer = PushNotice.questionTextAnswer(from: text)
+    else { return }
+    let background = UIApplication.shared.beginBackgroundTask(withName: "Reply to a question")
+    defer { UIApplication.shared.endBackgroundTask(background) }
+
+    let heading = String(localized: "Answer sent")
+    let feedbackShownAt = ContinuousClock.now
+    let previousCount = await showFeedbackIfActive(
+      notice: notice, tone: "option", heading: heading, pill: String(localized: "Sending…"))
+
+    do {
+      try await BackgroundResponder.withHostClient(
+        signingHostId: notice.host, app: app, timeout: Self.answerLimit
+      ) { client, _ in
+        try await client.respondToQuestions(sessionId, requestId: requestId, answers: [answer])
+      }
+      await showFeedbackIfActive(
+        notice: notice, tone: "option", heading: heading, pill: String(localized: "Sent"))
+      await finishAnswered(
+        notice, sessionId: sessionId, feedbackShownAt: feedbackShownAt, previousWaitingCount: previousCount)
+    } catch let error as HostRequestError where error.code == "not_found" {
+      await finishAnswered(
+        notice, sessionId: sessionId, feedbackShownAt: feedbackShownAt, previousWaitingCount: previousCount)
+    } catch {
+      Logger.notifications.error("Could not send inline question reply: \(error.localizedDescription)")
+      syncLiveActivitiesNow(force: true)
+      await couldNotAnswer(
+        notice, because: String(localized: "\(notice.hostName) didn't get your answer. Open the request to answer it."))
+    }
+  }
+
   /// Mutes a session from a Lock Screen notification action without waiting for a SwiftUI scene.
   func muteFromNotification(_ notice: PushNotice) async {
     guard let sessionId = notice.sessionId else { return }
@@ -168,6 +203,7 @@ extension NotificationsModel {
     await removeDelivered(host: notice.host, sessionId: sessionId, kind: .permission)
     WidgetCenter.shared.reloadTimelines(ofKind: "sessions")
     WidgetCenter.shared.reloadTimelines(ofKind: "overview")
+    ControlCenter.shared.reloadControls(ofKind: "sh.kettu.ios.control.requests")
 
     let elapsed = ContinuousClock.now - feedbackShownAt
     if elapsed < Self.feedbackHold {
@@ -193,6 +229,8 @@ extension NotificationsModel {
     var opened = notice
     opened.allow = nil
     opened.deny = nil
+    opened.quickOptionIds = nil
+    opened.allowsTextReply = nil
     content.userInfo = opened.userInfo
     let request = UNNotificationRequest(identifier: notice.tag, content: content, trigger: nil)
     try? await UNUserNotificationCenter.current().add(request)

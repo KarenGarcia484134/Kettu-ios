@@ -83,7 +83,7 @@ extension HostClient {
       let answer = try await channel.request(
         "settings.update", ["patch": ["marketplace": ["mcpEdit": .object(edit)]]])
       return try (answer["marketplace"] ?? .null).decode()
-    } catch let error as HostRequestError where error.message.contains("marketplace.mcpEdit") {
+    } catch let error as HostRequestError where error.message.contains("Unknown setting \"marketplace.mcpEdit\"") {
       return try await setMarketServers(Self.applied(kept, put: put, remove: remove))
     }
   }

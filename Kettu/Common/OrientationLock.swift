@@ -1,42 +1,75 @@
 import UIKit
 
-/// 管理 iPhone 端的动态屏幕方向权限：App 其余页面锁定竖屏，仅在允许横屏的查看器内解锁横屏，
-/// 并支持在系统开启竖排方向锁定时由用户手动触发横竖屏切换。
+/// Manages dynamic interface orientations on compact iPhones: standard pages stay portrait,
+/// explicit viewers (Artifacts, video) temporarily unlock landscape, and unfolded dual-screen
+/// phones (`iPhone Duo` inner display) or iPads rotate freely in every orientation.
 @MainActor
 enum OrientationLock {
-  /// 当前声明允许横屏的视图令牌集合，避免页面切换时的竞态覆盖。
+  /// Minimum shortest-side length (pt) that identifies a tablet-class or unfolded dual-screen canvas
+  /// (e.g. iPhone Duo inner screen at 669×951 pt vs folded 466×678 pt and standard iPhones ≤440 pt).
+  private static let freeRotationMinSide: CGFloat = 600
+
+  /// Active viewer tokens that explicitly unlock landscape on compact portrait-locked phones.
   private static var landscapeTokens: Set<UUID> = []
 
-  /// 当前 iPhone 允许的界面方向掩码。
+  /// Interface orientations permitted on compact portrait-locked phone displays.
   static var allowed: UIInterfaceOrientationMask {
     landscapeTokens.isEmpty ? .portrait : .allButUpsideDown
   }
 
-  /// 当前主窗口是否处于横屏状态。
+  /// True when `window` (or the active scene) is on iPad or an unfolded regular-canvas phone
+  /// such as iPhone Duo's inner display, where all orientations should remain enabled.
+  static func supportsFreeRotation(in window: UIWindow? = nil) -> Bool {
+    if UIDevice.current.userInterfaceIdiom == .pad { return true }
+    let targetWindow = window ?? activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
+    if let traits = targetWindow?.traitCollection,
+      traits.horizontalSizeClass == .regular && traits.verticalSizeClass == .regular
+    {
+      return true
+    }
+    let bounds =
+      targetWindow?.windowScene?.screen.fixedCoordinateSpace.bounds
+      ?? targetWindow?.windowScene?.coordinateSpace.bounds
+      ?? targetWindow?.bounds
+      ?? .zero
+    return min(bounds.width, bounds.height) >= freeRotationMinSide
+  }
+
+  /// Resolved orientation mask returned from `UIApplicationDelegate`.
+  static func supportedOrientations(for window: UIWindow?) -> UIInterfaceOrientationMask {
+    supportsFreeRotation(in: window) ? .all : allowed
+  }
+
+  /// Re-evaluates supported orientations after a fold/unfold or size-class transition.
+  static func refreshSupportedOrientations() {
+    notifyOrientationUpdate()
+  }
+
+  /// Whether the active scene is currently in a landscape orientation.
   static var isLandscape: Bool {
     activeScene?.effectiveGeometry.interfaceOrientation.isLandscape ?? false
   }
 
-  /// 允许指定视图使用横屏方向。
+  /// Unlocks landscape rotation while a viewer holds `token`.
   static func allowLandscape(_ token: UUID) {
     let wasEmpty = landscapeTokens.isEmpty
     landscapeTokens.insert(token)
     if wasEmpty { notifyOrientationUpdate() }
   }
 
-  /// 撤销指定视图的横屏权限；若已无任何页面需要横屏，则自动恢复竖屏。
+  /// Revokes landscape permission for `token` and restores portrait on portrait-locked phones.
   static func disallowLandscape(_ token: UUID) {
     landscapeTokens.remove(token)
     guard landscapeTokens.isEmpty else { return }
     notifyOrientationUpdate()
-    if UIDevice.current.userInterfaceIdiom == .phone, isLandscape {
+    if !supportsFreeRotation(), isLandscape {
       request(.portrait)
     }
   }
 
-  /// 手动在横屏与竖屏之间切换（仅在 iPhone 且已解锁横屏时生效）。
+  /// Manually toggles landscape/portrait on portrait-locked phones inside landscape-enabled viewers.
   static func toggleOrientation() {
-    guard UIDevice.current.userInterfaceIdiom == .phone, !landscapeTokens.isEmpty else { return }
+    guard !supportsFreeRotation(), !landscapeTokens.isEmpty else { return }
     request(isLandscape ? .portrait : .landscapeRight)
   }
 

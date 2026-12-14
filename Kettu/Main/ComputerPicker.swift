@@ -20,28 +20,28 @@ extension HostModel {
   /// The computer closed the connection because its Kettu is older than this iPhone speaks.
   var needsKettuUpdate: Bool { closing == .updateHost && state != .connected }
 
-  /// How this iPhone reaches the computer, as the computer picker says it: "Same network",
-  /// "Kettu relay · Tokyo", "Your relay", "Reconnecting · 2 min", "Offline since yesterday, 22:14".
+  /// How this iPhone reaches the computer, as the computer picker says it: "Local network",
+  /// "Official relay · Tokyo", "Your relay", "Reconnecting · 2 min", "Offline since yesterday, 22:14".
   func pickerConnection(at now: Date = .now) -> String {
-    if needsKettuUpdate { return String(localized: "Needs a Kettu update") }
+    if needsKettuUpdate { return String(localized: "Update Kettu to connect") }
     if state != .connected && isRestartingForUpdate { return String(localized: "Restarting to install update…") }
     switch signal {
     case .online:
       switch reach {
-      case .direct?: return String(localized: "Same network")
+      case .direct?: return String(localized: "Local network")
       case .relay(_, _, _, true)?:
         return String(localized: "Your relay")
       case .relay(let origin, let region, let regionNames, false)?:
         if let label = officialRelayRegionLabel(for: origin, region: region, regionNames: regionNames) {
-          return String(localized: "Kettu relay · \(label)")
+          return String(localized: "Official relay · \(label)")
         }
-        return String(localized: "Kettu relay")
+        return String(localized: "Official relay")
       default: return HostSignal.online.name
       }
     case .connecting: return String(localized: "Connecting…")
     case .reconnecting:
       // `cachedAt` is when the connection dropped while the lists are not live.
-      guard let since = cachedAt, now.timeIntervalSince(since) >= 60 else { return String(localized: "Reconnecting…") }
+      guard let since = cachedAt, now.timeIntervalSince(since) >= 60 else { return String(localized: "Reconnecting") }
       let minutes = Int(now.timeIntervalSince(since) / 60)
       return [String(localized: "Reconnecting"), String(localized: "\(minutes) min")].joined(separator: " · ")
     case .failed: return closing?.notice ?? String(localized: "Can't connect")
@@ -179,6 +179,9 @@ struct ComputerPickerSheet: View {
                 ComputerPickerLabel(host: host, running: counts.running)
               }
               .opacity(host.signal == .offline ? 0.5 : 1)
+            }
+            .onMove { from, to in
+              withAnimation(.snappy) { app.moveHosts(from: from, to: to) }
             }
           } footer: {
             FormFootnoteMark {

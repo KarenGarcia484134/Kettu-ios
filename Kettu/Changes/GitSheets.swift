@@ -393,7 +393,8 @@ struct BranchSheet: View {
       switchTo(branch.name, create: false)
     } label: {
       HStack(spacing: 10) {
-        Image(icon: .branch).font(Typography.icon(17)).foregroundStyle(.secondary).frame(width: Typography.iconSpace(20))
+        Image(icon: .branch).font(Typography.icon(17)).foregroundStyle(.secondary).frame(
+          width: Typography.iconSpace(20))
         Text(verbatim: branch.name).foregroundStyle(Palette.ink).lineLimit(1)
         if branch.name == model.status?.defaultBranch {
           Text("default").font(.subheadline).foregroundStyle(.secondary)

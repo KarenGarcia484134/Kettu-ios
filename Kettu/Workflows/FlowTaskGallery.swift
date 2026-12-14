@@ -22,9 +22,10 @@
       let view = view(state, now: now)
       guard case .object(let fields) = view else { return }
       var summary = fields
-      for key in ["text", "pace", "paceReason", "workflow", "workflowHash", "pins", "notes", "rounds", "waiting",
-        "arrows", "needs", "deliverables"]
-      {
+      for key in [
+        "text", "pace", "paceReason", "workflow", "workflowHash", "pins", "notes", "rounds", "waiting",
+        "arrows", "needs", "deliverables",
+      ] {
         summary.removeValue(forKey: key)
       }
       answers["tasks.list"] = [.object(summary)]
@@ -256,7 +257,8 @@
           config.append([
             "id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "value": "high",
             "choices": [
-              ["value": "low", "name": "Low"], ["value": "medium", "name": "Medium"], ["value": "high", "name": "High"],
+              ["value": "low", "name": "Low"], ["value": "medium", "name": "Medium"],
+              ["value": "high", "name": "High"],
               ["value": "xhigh", "name": "Xhigh"],
             ],
           ])
@@ -388,8 +390,10 @@
         "startedAt": .double(start), "endedAt": minutes.map { .double(start + $0 * 60_000) } ?? nil,
         "outcome": outcome.map(JSONValue.string) ?? nil, "note": note.map(JSONValue.string) ?? nil,
         "document": document.map {
-          ["artifactId": .string("art_\($0.0.lowercased().replacingOccurrences(of: " ", with: "_"))"),
-          "version": .int($0.1), "title": .string($0.0)]
+          [
+            "artifactId": .string("art_\($0.0.lowercased().replacingOccurrences(of: " ", with: "_"))"),
+            "version": .int($0.1), "title": .string($0.0),
+          ]
         } ?? nil,
         "sentBack": sentBack ?? nil, "stuck": stuck ?? nil, "asking": false, "merge": nil,
       ]
@@ -462,7 +466,8 @@
           start: start + 19 * 60_000, minutes: 9, document: ("Design", 2), sentBack: backByYou)
         rounds = [
           research, design1, design2,
-          round("plan", by: by("claude-code", "fable"), pickedBy: picked("design"), start: start + 29 * 60_000, minutes: 5),
+          round(
+            "plan", by: by("claude-code", "fable"), pickedBy: picked("design"), start: start + 29 * 60_000, minutes: 5),
         ]
         var t = start + 35 * 60_000
         for n in 1...4 {
@@ -471,13 +476,15 @@
             ? nil
             : [
               "stepId": "code-review", "roundId": .string("r-code-review-\(n - 1)"), "outcome": "Changes needed",
-              "note": "The search box still swallows the shortcut.", "comments": [], "by": "agent", "count": .int(n - 1),
+              "note": "The search box still swallows the shortcut.", "comments": [], "by": "agent",
+              "count": .int(n - 1),
               "limit": 3,
             ]
           rounds.append(
             round(
               "build", n, state: n == 4 ? "stuck" : "done", by: by("claude-code", "fable"),
-              pickedBy: n == 1 ? picked("plan") : ["kind": "previous", "roundId": .string("r-build-\(n - 1)")], start: t,
+              pickedBy: n == 1 ? picked("plan") : ["kind": "previous", "roundId": .string("r-build-\(n - 1)")],
+              start: t,
               minutes: n == 4 ? nil : 3, outcome: n == 4 ? nil : "Done", sentBack: back,
               stuck: n == 4 ? ["reason": "send_back_limit", "detail": nil] : nil))
           t += 4 * 60_000
@@ -530,8 +537,10 @@
         ]
         rounds = [
           research, design1, design2,
-          round("plan", by: by("claude-code", "fable"), pickedBy: picked("design"), start: start + 29 * 60_000, minutes: 5),
-          round("build", by: by("claude-code", "fable"), pickedBy: picked("plan"), start: start + 34 * 60_000, minutes: 5),
+          round(
+            "plan", by: by("claude-code", "fable"), pickedBy: picked("design"), start: start + 29 * 60_000, minutes: 5),
+          round(
+            "build", by: by("claude-code", "fable"), pickedBy: picked("plan"), start: start + 34 * 60_000, minutes: 5),
           round(
             "code-review", by: by("codex", "gpt-5.5"), pickedBy: picked("build"), start: start + 39 * 60_000,
             minutes: 3, outcome: "Changes needed"),
@@ -541,12 +550,17 @@
           round(
             "code-review", 2, by: by("codex", "gpt-5.5"), pickedBy: ["kind": "previous", "roundId": "r-code-review-1"],
             start: start + 43 * 60_000, minutes: 3),
-          round("ship", by: by("claude-code", "fable"), pickedBy: picked("code-review"), start: start + 46 * 60_000, minutes: 2),
+          round(
+            "ship", by: by("claude-code", "fable"), pickedBy: picked("code-review"), start: start + 46 * 60_000,
+            minutes: 2),
         ]
         for step in feature { states[step.id] = "done" }
         deliverables = [
           ["kind": "pull_request", "url": .string(prURL)],
-          ["kind": "document", "artifactId": "art_export_shortcut_design", "version": 2, "title": "Export shortcut design"],
+          [
+            "kind": "document", "artifactId": "art_export_shortcut_design", "version": 2,
+            "title": "Export shortcut design",
+          ],
         ]
       case "step", "refused":
         at = 4
@@ -560,8 +574,10 @@
           round(
             "design", 2, by: by("claude-code", "fable"), pickedBy: ["kind": "previous", "roundId": "r-design-1"],
             start: start + 19 * 60_000, minutes: 9, document: ("Design", 2), sentBack: backByYou),
-          round("plan", by: by("claude-code", "fable"), pickedBy: picked("design"), start: start + 29 * 60_000, minutes: 5),
-          round("build", by: by("claude-code", "fable"), pickedBy: picked("plan"), start: start + 34 * 60_000, minutes: 5),
+          round(
+            "plan", by: by("claude-code", "fable"), pickedBy: picked("design"), start: start + 29 * 60_000, minutes: 5),
+          round(
+            "build", by: by("claude-code", "fable"), pickedBy: picked("plan"), start: start + 34 * 60_000, minutes: 5),
           round(
             "code-review", by: by("codex", "gpt-5.5"), pickedBy: picked("build"), start: start + 39 * 60_000,
             minutes: 3, outcome: "Changes needed"),
@@ -578,7 +594,8 @@
           round(
             "design", 2, by: by("claude-code", "fable"), pickedBy: ["kind": "previous", "roundId": "r-design-1"],
             start: start + 19 * 60_000, minutes: 9, document: ("Design", 2), sentBack: backByYou),
-          round("plan", by: by("claude-code", "fable"), pickedBy: picked("design"), start: start + 29 * 60_000, minutes: 5),
+          round(
+            "plan", by: by("claude-code", "fable"), pickedBy: picked("design"), start: start + 29 * 60_000, minutes: 5),
           round(
             "build", state: "working", by: by("claude-code", "fable"), pickedBy: picked("plan"),
             start: start + 34 * 60_000, minutes: nil, outcome: nil),
@@ -606,7 +623,9 @@
           let back = steps.firstIndex { JSONValue.string($0.id) == target }.map { $0 <= index } ?? false
           let taken = rounds.filter { round in
             // A round the person sent back did not go on.
-            let sentBack = rounds.contains { $0["sentBack"]?["roundId"] == round["id"] && $0["sentBack"]?["by"] == "person" }
+            let sentBack = rounds.contains {
+              $0["sentBack"]?["roundId"] == round["id"] && $0["sentBack"]?["by"] == "person"
+            }
             return round["stepId"] == .string(step.id) && round["outcome"] == name && !sentBack
               && (round["state"] == "done" || round["state"] == "picking")
           }.count

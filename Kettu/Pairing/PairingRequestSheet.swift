@@ -94,6 +94,7 @@ struct PairingRequestSheet: View {
     .safeAreaInset(edge: .bottom, spacing: 0) {
       footer
     }
+    .kettuProtectedSurface()
     .interactiveDismissDisabled(submitting)
     .animation(.easeInOut(duration: 0.25), value: card.confirmed)
     .animation(.easeInOut(duration: 0.2), value: inlineError)
@@ -220,11 +221,15 @@ struct PairingRequestSheet: View {
           HStack(spacing: 6) {
             if submitting && !submittingAdd {
               DotMatrix(phase: .chase, size: 14, tint: Palette.danger)
+            } else {
+              Image(icon: .close).font(Typography.icon(16))
             }
             Text("Decline")
+              .minimumScaleFactor(0.85)
           }
         }
         .buttonStyle(.danger(.large, fill: true))
+        .frame(minWidth: 108)
         .disabled(submitting)
 
         Button {
@@ -237,10 +242,10 @@ struct PairingRequestSheet: View {
               Image(icon: biometricIcon).font(Typography.icon(17))
             }
             Text("Allow")
+              .minimumScaleFactor(0.85)
           }
         }
         .buttonStyle(.primary(.large, fill: true))
-        .layoutPriority(1.3)
         .disabled(!canAllow)
       }
 
@@ -392,7 +397,7 @@ extension View {
         })
     ) { card in
       PairingRequestSheet(card: card)
-        .presentationDetents([.height(card.requests.count > 1 ? 640 : 610), .large])
+        .presentationDetents([.fraction(0.88), .large])
         .kettuSheet()
     }
   }

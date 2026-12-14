@@ -9,6 +9,7 @@ struct PermissionCard: View {
   @State private var answered = 0
   @State private var fullDiff = false
   @Environment(\.answersInDock) private var answersInDock
+  @Environment(\.requestAnswerer) private var envAnswerer
 
   private var connected: Bool { model.host.state.isConnected }
 
@@ -41,7 +42,7 @@ struct PermissionCard: View {
             let counts = tool.diffCounts
             LineCounts(added: counts.added, removed: counts.removed, size: 13)
           }
-          CompactDiff(oldText: diff.old, newText: diff.new, inset: 10)
+          CompactDiff(diff: diff, inset: 10)
             .frame(maxHeight: 190, alignment: .top)
             .clipped()
             .background(Palette.card)
@@ -83,7 +84,11 @@ struct PermissionCard: View {
             let option = tool.permission?.options.first(where: { $0.id == item.id })
           else { return }
           answered += 1
-          model.answer(requestId: requestId, optionId: option.id, allows: option.kind.allows)
+          if let envAnswerer {
+            envAnswerer.permission(requestId, option)
+          } else {
+            model.answer(requestId: requestId, optionId: option.id, allows: option.kind.allows)
+          }
         }
         // A saved copy shown offline can't answer; the request may be gone by now.
         .disabled(!connected)
@@ -99,7 +104,9 @@ struct PermissionCard: View {
         ScrollView {
           VStack(alignment: .leading, spacing: 14) {
             ForEach(Array(edits.enumerated()), id: \.offset) { _, edit in
-              CompactDiff(oldText: edit.oldText, newText: edit.newText, inset: 12)
+              CompactDiff(
+                oldText: edit.oldText, newText: edit.newText,
+                oldStart: edit.oldStart, newStart: edit.newStart, inset: 12)
             }
           }
           .padding(.vertical, 8)
@@ -112,14 +119,17 @@ struct PermissionCard: View {
   }
 
   private var edits: [FileChange.Edit] {
-    tool.content.compactMap {
-      if case .diff(_, let old, let new) = $0 { FileChange.Edit(oldText: old, newText: new) } else { nil }
+    tool.content.flatMap { content -> [FileChange.Edit] in
+      guard case .diff(let diff) = content else { return [] }
+      return diff.segments.map {
+        FileChange.Edit(oldText: $0.oldText, newText: $0.newText, oldStart: $0.oldStart, newStart: $0.newStart)
+      }
     }
   }
 
-  private var firstDiff: (old: String?, new: String)? {
+  private var firstDiff: ToolDiff? {
     for item in tool.content {
-      if case .diff(_, let old, let new) = item { return (old, new) }
+      if case .diff(let diff) = item { return diff }
     }
     return nil
   }
@@ -134,14 +144,25 @@ struct PermissionCard: View {
     let deny = options.first { !$0.kind.allows }
     let once = options.first { $0.kind == .allowOnce }
     let always = destructive ? nil : options.first { $0.kind == .allowAlways }
+    func localizedAllowLabel(_ option: PendingPermission.Option, fallback: String) -> String {
+      if option.id == kettuAllowBotMcpOptionId { return String(localized: "Always allow for this Bot") }
+      if option.id == kettuAllowSessionOptionId { return String(localized: "Always allow in this session") }
+      return fallback
+    }
     var answers: [AnswerButtons.Answer] = []
     if let deny { answers.append(.init(id: deny.id, title: String(localized: "Deny"), look: .deny)) }
     let shown = Set([deny?.id, once?.id, always?.id].compactMap(\.self))
     for option in options where !shown.contains(option.id) {
       if destructive && option.kind == .allowAlways { continue }
-      answers.append(.init(id: option.id, title: option.name, look: option.kind.allows ? .always : .deny))
+      let title = localizedAllowLabel(option, fallback: option.name)
+      answers.append(.init(id: option.id, title: title, look: option.kind.allows ? .always : .deny))
     }
-    if let always { answers.append(.init(id: always.id, title: String(localized: "Always allow"), look: .always)) }
+    if let always {
+      answers.append(
+        .init(
+          id: always.id, title: localizedAllowLabel(always, fallback: String(localized: "Always allow")), look: .always
+        ))
+    }
     if let once {
       answers.append(
         .init(id: once.id, title: String(localized: "Allow once"), look: destructive ? .destructiveAllow : .allow))
@@ -325,6 +346,10 @@ struct AnsweredLine: View {
         answer?.kind.allows == true
         ? (Self.planMode(answer?.optionId) ?? String(localized: "Approved"))
         : String(localized: "Sent feedback")
+    } else if answer?.optionId == kettuAllowBotMcpOptionId {
+      words = String(localized: "Always allowed for this Bot")
+    } else if answer?.optionId == kettuAllowSessionOptionId {
+      words = String(localized: "Always allowed in this session")
     } else if let name = answer?.details?.name {
       words = name
     } else {

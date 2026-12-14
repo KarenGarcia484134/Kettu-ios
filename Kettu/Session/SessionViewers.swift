@@ -9,25 +9,32 @@ struct ViewersMenu: View {
   let viewers: [SessionViewer]
   /// The session's worktree branch and its changed files, a row that opens the changes.
   var worktree: (branch: String, files: Int?)?
+  /// Optional pull request associated with the session branch.
+  var pr: PullRequestRef? = nil
   var maxHeight: CGFloat? = nil
   var width: CGFloat = 276
   var openChanges: () -> Void = {}
+  var openPR: ((PullRequestRef) -> Void)? = nil
   @State private var kinds: [String: String] = [:]
 
   init(
     host: HostModel,
     viewers: [SessionViewer],
     worktree: (branch: String, files: Int?)? = nil,
+    pr: PullRequestRef? = nil,
     maxHeight: CGFloat? = nil,
     width: CGFloat = 276,
-    openChanges: @escaping () -> Void = {}
+    openChanges: @escaping () -> Void = {},
+    openPR: ((PullRequestRef) -> Void)? = nil
   ) {
     self.host = host
     self.viewers = viewers
     self.worktree = worktree
+    self.pr = pr
     self.maxHeight = maxHeight
     self.width = width
     self.openChanges = openChanges
+    self.openPR = openPR
   }
 
   private func name(_ viewer: SessionViewer) -> String {
@@ -36,12 +43,14 @@ struct ViewersMenu: View {
 
   var body: some View {
     MenuCard(maxHeight: maxHeight) {
-      row(icon: .phone, name: String(localized: "This iPhone"), note: nil)
+      row(icon: .phone, name: String(localized: "This iPhone"), note: Text("Kettu on iPhone"))
       ForEach(Array(viewers.enumerated()), id: \.offset) { _, viewer in
         row(icon: icon(viewer), name: name(viewer), note: note(viewer))
       }
-      if let worktree {
+      if worktree != nil || pr != nil {
         MenuRule()
+      }
+      if let worktree {
         Button(action: openChanges) {
           HStack(spacing: 0) {
             row(icon: .branch, name: worktree.branch, note: worktreeNote(worktree.files))
@@ -50,6 +59,19 @@ struct ViewersMenu: View {
           .contentShape(Rectangle())
         }
         .buttonStyle(MenuCardRowStyle())
+      }
+      if let pr {
+        Button {
+          openPR?(pr)
+        } label: {
+          HStack(spacing: 0) {
+            prRow(pr)
+            Image(icon: .chevronRight).font(Typography.icon(14)).foregroundStyle(Palette.ink3).padding(.trailing, 12)
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(MenuCardRowStyle())
+        .disabled(openPR == nil)
       }
     } header: {
       Text("Open on \(viewers.count + 1) devices")
@@ -74,6 +96,32 @@ struct ViewersMenu: View {
       VStack(alignment: .leading, spacing: 1) {
         Text(verbatim: name).font(.system(size: 15)).foregroundStyle(Palette.ink)
         if let note { note.font(.system(size: 12)).foregroundStyle(Palette.ink3) }
+      }
+      .lineLimit(1)
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, 12)
+    .frame(minHeight: 44)
+    .accessibilityElement(children: .combine)
+  }
+
+  private func prRow(_ pr: PullRequestRef) -> some View {
+    let prLabel = String(localized: "Pull request #\(pr.number)")
+    let stateNote: Text =
+      switch pr.state {
+      case "merged": Text("Merged pull request")
+      case "closed": Text("Closed pull request")
+      case "draft": Text("Draft pull request")
+      default: Text("Open pull request")
+      }
+    return HStack(spacing: 11) {
+      Image(icon: PullRequestLook.icon(pr.state))
+        .font(Typography.icon(19))
+        .foregroundStyle(PullRequestLook.color(pr.state))
+        .frame(width: Typography.iconSpace(22))
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: prLabel).font(.system(size: 15)).foregroundStyle(Palette.ink)
+        stateNote.font(.system(size: 12)).foregroundStyle(Palette.ink3)
       }
       .lineLimit(1)
       Spacer(minLength: 0)
@@ -116,6 +164,10 @@ struct ViewersMenu: View {
 struct OutlineRow: Identifiable, Hashable {
   let entryId: String
   let text: String
+  /// Full prompt text when provided by `sessions.outline` or read from the thread.
+  var body: String? = nil
+  /// When the message was sent, in epoch ms.
+  var at: Double? = nil
   /// Position in the host's full thread, used to load earlier pages directly on jump.
   var pos: Int?
 
@@ -129,13 +181,27 @@ final class SessionOutline {
   private(set) var rows: [OutlineRow] = []
 
   func refresh(_ model: SessionModel) async {
-    if let entries = try? await model.host.client.outline(model.id) {
-      rows = entries.map { OutlineRow(entryId: $0.entryId, text: $0.title ?? Self.firstLine($0.text), pos: $0.pos) }
+    if let entries = try? await model.host.client.outlineDetailed(model.id) {
+      rows = entries.map {
+        OutlineRow(
+          entryId: $0.entryId,
+          text: $0.title ?? Self.firstLine($0.text),
+          body: $0.body ?? $0.text,
+          at: $0.at,
+          pos: $0.pos)
+      }
+    } else if let entries = try? await model.host.client.outline(model.id) {
+      rows = entries.map {
+        OutlineRow(entryId: $0.entryId, text: $0.title ?? Self.firstLine($0.text), body: $0.text, pos: $0.pos)
+      }
     } else {
       rows = model.entries.compactMap { entry in
-        guard case .user(let user) = entry, user.from == nil, user.approval != true else { return nil }
-        let text = Self.firstLine(user.content.plainText)
-        return text.isEmpty ? nil : OutlineRow(entryId: user.id, text: text)
+        guard case .user(let user) = entry, user.from == nil, user.approval != true, user.kettu != true else {
+          return nil
+        }
+        let plain = user.content.plainText
+        let text = Self.firstLine(plain)
+        return text.isEmpty ? nil : OutlineRow(entryId: user.id, text: text, body: plain, at: user.at)
       }
     }
   }

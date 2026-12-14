@@ -54,6 +54,8 @@ public struct ListedRegion: Hashable, Sendable {
   /// address; nil for one under the main relay's domain.
   public var pin: String?
   public var state: State
+  /// Server-reported load penalty in milliseconds (0...60_000, default 0 when omitted).
+  public var penaltyMs: Int
 
   public init(
     id: String,
@@ -61,7 +63,8 @@ public struct ListedRegion: Hashable, Sendable {
     names: [String: String] = [:],
     origin: String,
     pin: String? = nil,
-    state: State = .active
+    state: State = .active,
+    penaltyMs: Int = 0
   ) {
     self.id = id
     self.name = name
@@ -69,6 +72,7 @@ public struct ListedRegion: Hashable, Sendable {
     self.origin = origin
     self.pin = pin
     self.state = state
+    self.penaltyMs = penaltyMs
   }
 
   /// 按指定语言返回最匹配的区域展示名，未命中时回退默认名称。
@@ -76,7 +80,7 @@ public struct ListedRegion: Hashable, Sendable {
     RelayRegions.localizedName(fallback: name, names: names, language: language)
   }
 
-  public var endpoint: RelayEndpoint { RelayEndpoint(origin: origin, pin: pin) }
+  public var endpoint: RelayEndpoint { RelayEndpoint(origin: origin, pin: pin, penaltyMs: penaltyMs) }
 }
 
 /// A list that verified.
@@ -94,17 +98,19 @@ public struct RegionList: Hashable, Sendable {
   public func region(origin: String) -> ListedRegion? { regions.first { $0.origin == origin } }
 }
 
-/// A relay to try: its origin, optional certificate SPKI pin, and whether `Relay.dial` should
-/// pass the caller's token (`false` for owner-run relays).
+/// A relay to try: its origin, optional certificate SPKI pin, whether `Relay.dial` should
+/// pass the caller's token (`false` for owner-run relays), and optional server load penalty.
 public struct RelayEndpoint: Hashable, Sendable {
   public var origin: String
   public var pin: String?
   public var sendsToken: Bool
+  public var penaltyMs: Int
 
-  public init(origin: String, pin: String? = nil, sendsToken: Bool = true) {
+  public init(origin: String, pin: String? = nil, sendsToken: Bool = true, penaltyMs: Int = 0) {
     self.origin = origin
     self.pin = pin
     self.sendsToken = sendsToken
+    self.penaltyMs = penaltyMs
   }
 }
 
@@ -112,6 +118,7 @@ public struct RelayEndpoint: Hashable, Sendable {
 public struct HostLegRegion: Hashable, Sendable {
   public var region: ListedRegion
   public var hostRtt: Int?
+  public var penaltyMs: Int { region.penaltyMs }
 
   public init(region: ListedRegion, hostRtt: Int?) {
     self.region = region
@@ -357,8 +364,14 @@ public enum RelayRegions {
       guard let text = given.stringValue, isPin(text) else { return nil }
       pin = text
     }
+    var penaltyMs = 0
+    if let rawPenalty = json["penaltyMs"] {
+      guard let value = rttInt(rawPenalty) else { return nil }
+      penaltyMs = value
+    }
     guard let origin = origin(url, pin: pin, main: main) else { return nil }
-    return ListedRegion(id: id, name: name, names: localized, origin: origin, pin: pin, state: state)
+    return ListedRegion(
+      id: id, name: name, names: localized, origin: origin, pin: pin, state: state, penaltyMs: penaltyMs)
   }
 
   /// Whether a pin is one: the base64url of a SHA-256.
@@ -386,32 +399,78 @@ public enum RelayRegions {
     return number
   }
 
-  /// The host's regions in the order to try them: by this device's leg plus the host's, those with
-  /// either unknown after those with both, in the host's order.
-  public static func rank(_ regions: [HostLegRegion], deviceRtt: (ListedRegion) -> Int?) -> [ListedRegion] {
-    let whole: [(region: ListedRegion, rtt: Int?, order: Int)] = regions.enumerated().map { order, leg in
-      let device = deviceRtt(leg.region)
-      let rtt = device.flatMap { device in leg.hostRtt.map { device + $0 } }
-      return (leg.region, rtt, order)
+  private static func rttInt(_ value: JSONValue) -> Int? {
+    switch value {
+    case .int(let number) where (0...maxRtt).contains(number):
+      return number
+    case .double(let number)
+    where number.isFinite && number.rounded() == number && number >= 0
+      && number <= Double(maxRtt):
+      return Int(number)
+    default:
+      return nil
     }
-    return whole.sorted { a, b in
-      switch (a.rtt, b.rtt) {
-      case (let x?, let y?) where x != y: x < y
-      case (nil, _?): false
-      case (_?, nil): true
-      default: a.order < b.order
+  }
+
+  /// The host's regions in the order to try them: by composite stability score (sweet-spot
+  /// compressed whole-path RTT + load penalty + failure penalty), falling back to device-leg
+  /// composite score when the host leg is unknown, then penalty, then the host's order.
+  public static func rank(
+    _ regions: [HostLegRegion],
+    deviceRtt: (ListedRegion) -> Int?,
+    failures: (ListedRegion) -> Int = { _ in 0 }
+  ) -> [ListedRegion] {
+    let whole: [(region: ListedRegion, fullScore: Double?, deviceScore: Double?, unknownPenalty: Double, order: Int)] =
+      regions.enumerated().map { order, leg in
+        let device = deviceRtt(leg.region)
+        let rtt = device.flatMap { device in leg.hostRtt.map { device + $0 } }
+        let penalty = Double(max(0, leg.region.penaltyMs))
+        let failPenalty = PathTimes.failurePenalty(for: failures(leg.region))
+        let fullScore = rtt.map { PathTimes.effectiveRtt(Double($0)) + penalty + failPenalty }
+        let deviceScore = device.map { PathTimes.effectiveRtt(Double($0)) + penalty + failPenalty }
+        return (leg.region, fullScore, deviceScore, penalty + failPenalty, order)
       }
+    return whole.sorted { a, b in
+      switch (a.fullScore, b.fullScore) {
+      case (let x?, let y?) where x != y: return x < y
+      case (nil, _?): return false
+      case (_?, nil): return true
+      default: break
+      }
+      switch (a.deviceScore, b.deviceScore) {
+      case (let x?, let y?) where x != y: return x < y
+      case (nil, _?): return false
+      case (_?, nil): return true
+      default: break
+      }
+      if a.unknownPenalty != b.unknownPenalty { return a.unknownPenalty < b.unknownPenalty }
+      return a.order < b.order
     }.map(\.region)
   }
 
-  /// This device's fastest active regions by its own round trip, fastest first.
-  public static func fastest(_ list: RegionList, deviceRtt: (ListedRegion) -> Int?) -> [String] {
-    list.regions.filter { $0.state == .active }
-      .compactMap { region in deviceRtt(region).map { (id: region.id, rtt: $0) } }
-      .enumerated().sorted {
-        $0.element.rtt < $1.element.rtt || ($0.element.rtt == $1.element.rtt && $0.offset < $1.offset)
+  /// This device's best active regions by `effectiveRtt(deviceRtt) + penaltyMs`, excluding regions
+  /// in repeated-failure cooldown unless all measured active regions are cooling down.
+  public static func fastest(
+    _ list: RegionList,
+    deviceRtt: (ListedRegion) -> Int?,
+    isCoolingDown: (ListedRegion) -> Bool = { _ in false }
+  ) -> [String] {
+    let measured = list.regions.enumerated()
+      .filter { $0.element.state == .active }
+      .compactMap { order, region -> (id: String, score: Double, coolingDown: Bool, order: Int)? in
+        guard let rtt = deviceRtt(region) else { return nil }
+        let score = PathTimes.effectiveRtt(Double(rtt)) + Double(max(0, region.penaltyMs))
+        return (region.id, score, isCoolingDown(region), order)
       }
-      .prefix(preferred).map(\.element.id)
+    let healthy = measured.filter { !$0.coolingDown }
+    let pool = healthy.isEmpty ? measured : healthy
+    return
+      pool
+      .sorted { lhs, rhs in
+        lhs.score != rhs.score ? lhs.score < rhs.score : lhs.order < rhs.order
+      }
+      .prefix(preferred)
+      .map(\.id)
   }
 
   /// A `relay.prefer`: this device's fastest regions and the list they are from.

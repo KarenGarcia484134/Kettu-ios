@@ -1,12 +1,14 @@
 import KettuKit
 import SwiftUI
 
-/// 首页（Sessions Tab 根页）：顶栏电脑范围 + 问候与状态 + 顶部跨机 Bots 横排（B3）+ Projects 列表。
-/// 多台电脑且范围为 All 时默认按电脑分组（H1，对齐桌面端），亦可在 Projects `•••` 菜单（M1）中切换平铺、
-/// 排序方式与空项目显示，并支持按电脑分组双层拖拽（项目同步桌面 + 电脑本机排序）及平铺跨机自由拖拽。
+/// Home (Sessions tab root): computer scope top bar + greeting & live status + collapsible cross-host
+/// Bots strip + Projects list (Project list / Expandable tree, By computer / Flat list) with direct
+/// hold-and-drag reordering in place when Sort = Custom.
 struct HomeView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.inSplitLayout) private var inSplitLayout
+  @Environment(\.splitSidebarDocked) private var splitSidebarDocked
+  @AppStorage(HomeBotsStripStorage.collapsedKey) private var botsCollapsed = false
   @State private var runs = RunLines()
   /// Home's reads of running sessions stop while another page covers it, so they do not hold up
   /// the session opened from it.
@@ -14,10 +16,8 @@ struct HomeView: View {
   /// What Home showed when another page covered it. Drawn from this until it is back, so the
   /// summaries of a session streaming in front do not draw Home again behind it.
   @State private var covered: Covered?
-  /// The projects and Bots are being put in order.
-  @State private var editing = false
-  /// 按电脑分组模式下进入编辑排序时的当前分段（项目顺序 / 电脑顺序）。
-  @State private var orderTab: HomeOrderTab = .projects
+  /// Currently dragged project row ID during direct hold-and-drag reorder.
+  @State private var draggingProjectId: String?
 
   private struct Covered {
     let groups: HomeGroups
@@ -31,10 +31,14 @@ struct HomeView: View {
   private var hosts: [HostModel] { filtered.map { [$0] } ?? app.hosts }
   /// Several computers are shown, so each row names its own.
   private var several: Bool { app.hosts.count > 1 && filtered == nil }
-  /// 当前是否以「按电脑分组」方式展示项目区。
+  /// Whether Projects are currently grouped by computer.
   private var isGrouped: Bool { several && app.homeProjectLayout == .computer }
-  /// 当前是否以桌面同款展开树样式展示项目区。
+  /// Whether Projects are rendered as the desktop-style expandable tree.
   private var isTreeStyle: Bool { app.homeProjectStyle == .tree }
+  /// Direct hold-and-drag project reordering is active only in Custom sort.
+  private var isCustomSort: Bool { app.homeProjectSort == .custom }
+  /// True when a single computer is chosen and offline, dimming the cached content below the banner.
+  private var filteredOffline: Bool { filtered?.isOffline == true }
 
   /// Nothing on any computer: no session, project or Bot. Only once a host has answered: before
   /// that Home is still loading.
@@ -53,7 +57,7 @@ struct HomeView: View {
     return busy.isEmpty ? hosts : busy
   }
 
-  /// 当前所有可见主机分组是否均已折叠（用于菜单内「全部折叠 / 全部展开」切换）。
+  /// Whether every visible host group is currently collapsed.
   private var allHostsCollapsed: Bool {
     !hosts.isEmpty && hosts.allSatisfy { !app.folds.isOpen(key: homeHostFoldKey($0.id), defaultOpen: true) }
   }
@@ -69,10 +73,11 @@ struct HomeView: View {
         layout: app.homeProjectLayout,
         sort: app.homeProjectSort,
         showEmpty: app.homeShowEmptyProjects,
-        flatOrder: app.homeFlatProjectOrder
+        flatOrder: app.homeFlatProjectOrder,
+        hiddenBotIds: app.hiddenProjectBotIds
       )
     let empty = isEmpty
-    let runningItems = covered?.runningItems ?? HomeRunningItem.collect(from: hosts)
+    let runningItems = covered?.runningItems ?? HomeRunningItem.collect(from: snapshot.allDisplayedItems)
     let runningOpen = app.folds.isOpen(key: "running", defaultOpen: true)
     let treeStates: [String: Bool] =
       isTreeStyle
@@ -82,11 +87,6 @@ struct HomeView: View {
       )
       : [:]
     let nonEmptyDisplayed = snapshot.allDisplayedItems.filter { !$0.nodes.isEmpty }
-    let allCollapsed: Bool =
-      isTreeStyle
-      ? (!nonEmptyDisplayed.isEmpty && nonEmptyDisplayed.allSatisfy { treeStates[$0.foldKey] != true })
-      : allHostsCollapsed
-    let canToggleCollapseAll = isTreeStyle ? !nonEmptyDisplayed.isEmpty : (isGrouped && hosts.count > 1)
     let hasVisibleBots = hosts.contains { !$0.bots.isEmpty }
     let hasOnlineHost = hosts.contains { $0.state.isConnected }
     let showBotsInMenu = HomeBotsVisibility.resolve(preference: app.homeShowBots, hasBots: hasVisibleBots)
@@ -95,6 +95,14 @@ struct HomeView: View {
       hasBots: hasVisibleBots,
       hasOnlineHost: hasOnlineHost
     )
+    let projectsAllCollapsed: Bool =
+      isTreeStyle
+      ? (!nonEmptyDisplayed.isEmpty && nonEmptyDisplayed.allSatisfy { treeStates[$0.foldKey] != true })
+      : (isGrouped && hosts.count > 1 ? allHostsCollapsed : true)
+    let allCollapsed: Bool = projectsAllCollapsed && (!showBotsSection || botsCollapsed)
+    let canToggleCollapseAll =
+      showBotsSection || (isTreeStyle ? !nonEmptyDisplayed.isEmpty : (isGrouped && hosts.count > 1))
+
     List {
       Group {
         if !app.pairingRequests.dismissedCards.isEmpty {
@@ -103,7 +111,7 @@ struct HomeView: View {
             .padding(.top, 8)
             .padding(.bottom, 4)
         }
-        if inSplitLayout {
+        if inSplitLayout && !splitSidebarDocked {
           HostFilterChips().padding(.horizontal, 20).padding(.top, 8)
         }
         HomeGreeting(line: greetingLine(nodes: nodes, running: groups.running), chosen: filtered)
@@ -112,16 +120,13 @@ struct HomeView: View {
           offline(filtered)
         }
         if showBotsSection {
-          HomeBotsSection(
-            hosts: hosts,
-            editing: editing,
-            several: several,
-            onEditOrder: { enterEditOrder(snapshot: snapshot) }
-          )
+          HomeBotsStrip(hosts: hosts, several: several)
+            .opacity(filteredOffline ? 0.45 : 1)
+            .moveDisabled(true)
         }
       }
       .plainRow()
-      if !empty && !editing && !runningItems.isEmpty {
+      if !empty && !runningItems.isEmpty {
         HomeRunningSection(
           items: runningItems,
           isOpen: runningOpen,
@@ -142,16 +147,16 @@ struct HomeView: View {
             count: snapshot.visibleProjectCount,
             several: several,
             grouped: isGrouped,
-            editing: editing,
             showBots: showBotsInMenu,
             hiddenEmptyCount: snapshot.hiddenEmptyCount,
             allCollapsed: allCollapsed,
             canToggleCollapseAll: canToggleCollapseAll,
             hosts: hosts,
-            onEnterEditOrder: { enterEditOrder(snapshot: snapshot) },
-            onDoneEditing: { withAnimation(.snappy) { editing = false } },
-            onToggleCollapseAll: { toggleCollapseAll(snapshot: snapshot, treeStates: treeStates) }
+            onToggleCollapseAll: {
+              toggleCollapseAll(snapshot: snapshot, treeStates: treeStates, includesBots: showBotsSection)
+            }
           )
+          .opacity(filteredOffline ? 0.45 : 1)
           if snapshot.flatItems.isEmpty && snapshot.hiddenEmptyCount == 0, let filtered {
             Text(
               filtered.state.isConnected
@@ -167,38 +172,25 @@ struct HomeView: View {
       }
       .plainRow()
       if !empty {
-        if editing {
-          editOrderContent(snapshot: snapshot)
-        } else {
-          browseContent(snapshot: snapshot, treeStates: treeStates)
-        }
+        browseContent(snapshot: snapshot, treeStates: treeStates)
       }
     }
     // Allow compact rows without forcing a minimum list row height.
     .environment(\.defaultMinListRowHeight, 0)
-    .environment(\.editMode, .constant(editing ? .active : .inactive))
     .plainList()
     .contentMargins(.bottom, 24, for: .scrollContent)
     .modifier(HomeBars())
-    .onChange(of: app.hostFilter) {
-      editing = false
-      orderTab = .projects
-    }
-    .onChange(of: app.homeProjectLayout) {
-      editing = false
-      orderTab = .projects
-    }
-    .onChange(of: app.homeProjectStyle) {
-      editing = false
-      orderTab = .projects
-    }
+    .onChange(of: app.hostFilter) { draggingProjectId = nil }
+    .onChange(of: app.homeProjectLayout) { draggingProjectId = nil }
+    .onChange(of: app.homeProjectStyle) { draggingProjectId = nil }
+    .onChange(of: app.homeProjectSort) { draggingProjectId = nil }
     .onAppear {
       onScreen = true
       covered = nil
     }
     .onDisappear {
       onScreen = false
-      editing = false
+      draggingProjectId = nil
       covered = Covered(groups: groups, snapshot: snapshot, runningItems: runningItems, empty: empty)
     }
     .task(
@@ -251,32 +243,21 @@ struct HomeView: View {
     .padding(.top, 8)
   }
 
-  // MARK: Projects 浏览与排序
+  // MARK: Projects browse & direct drag reorder
 
   /// The running turn a project's row names, when it names one session.
   private func run(_ item: HomeProject) -> RunLine? {
     item.runningSession.flatMap { runs.line(item.host, $0) }
   }
 
-  /// 进入拖拽排序模式：若当前为非自定义排序则自动切回 `.custom`（平铺态先以当前视觉顺序做种子防止跳变）。
-  private func enterEditOrder(snapshot: HomeProjectsSnapshot) {
-    if app.homeProjectSort != .custom {
-      if several && app.homeProjectLayout == .flat {
-        app.seedFlatProjectOrder(snapshot.flatItems.map(\.id))
-      }
-      app.homeProjectSort = .custom
-    }
-    orderTab = .projects
-    withAnimation(.snappy) { editing = true }
-  }
-
-  /// 一键全部折叠或全部展开：展开树模式控制全部可见非空项目，两层列表分组态控制主机分组头。
-  private func toggleCollapseAll(snapshot: HomeProjectsSnapshot, treeStates: [String: Bool]) {
+  /// Toggles collapse/expand across visible project groups/trees AND the Bots strip together.
+  private func toggleCollapseAll(snapshot: HomeProjectsSnapshot, treeStates: [String: Bool], includesBots: Bool) {
     if isTreeStyle {
       let targets = snapshot.allDisplayedItems.filter { !$0.nodes.isEmpty }
-      guard !targets.isEmpty else { return }
-      let nextOpen = targets.allSatisfy { treeStates[$0.foldKey] != true }
+      let projectsCollapsed = targets.isEmpty || targets.allSatisfy { treeStates[$0.foldKey] != true }
+      let nextOpen = projectsCollapsed && (!includesBots || botsCollapsed)
       withAnimation(.snappy(duration: 0.22)) {
+        if includesBots { botsCollapsed = !nextOpen }
         var updates = targets.map { (key: $0.foldKey, open: nextOpen) }
         if nextOpen && isGrouped {
           let hostKeys = Set(targets.map { homeHostFoldKey($0.host.id) })
@@ -284,15 +265,19 @@ struct HomeView: View {
         }
         app.folds.setMany(updates)
       }
-    } else {
-      let nextOpen = allHostsCollapsed
+    } else if isGrouped && hosts.count > 1 {
+      let nextOpen = allHostsCollapsed && (!includesBots || botsCollapsed)
       withAnimation(.snappy(duration: 0.22)) {
+        if includesBots { botsCollapsed = !nextOpen }
         app.folds.setMany(hosts.map { (key: homeHostFoldKey($0.id), open: nextOpen) })
+      }
+    } else if includesBots {
+      withAnimation(.snappy(duration: 0.22)) {
+        botsCollapsed.toggle()
       }
     }
   }
 
-  /// 正常浏览态的项目区内容：支持两层列表与桌面展开树双模式，以及多机按电脑分组/平铺正交组合。
   @ViewBuilder private func browseContent(snapshot: HomeProjectsSnapshot, treeStates: [String: Bool]) -> some View {
     if isGrouped {
       ForEach(Array(snapshot.groups.enumerated()), id: \.element.id) { index, group in
@@ -306,8 +291,7 @@ struct HomeView: View {
             withAnimation(.snappy(duration: 0.22)) {
               app.folds.set(key: foldKey, open: !isOpen)
             }
-          },
-          onEditOrder: { enterEditOrder(snapshot: snapshot) }
+          }
         )
         .plainRow()
         if isOpen {
@@ -321,7 +305,13 @@ struct HomeView: View {
               .plainRow()
           } else {
             ForEach(group.items) { item in
-              projectBrowseItem(item: item, showHostPill: false, treeStates: treeStates)
+              projectBrowseItem(
+                item: item,
+                siblings: group.items,
+                showHostPill: false,
+                flatAcrossHosts: false,
+                treeStates: treeStates
+              )
             }
           }
         }
@@ -334,18 +324,26 @@ struct HomeView: View {
         .plainRow()
       } else {
         ForEach(snapshot.flatItems) { item in
-          projectBrowseItem(item: item, showHostPill: several, treeStates: treeStates)
+          projectBrowseItem(
+            item: item,
+            siblings: snapshot.flatItems,
+            showHostPill: several,
+            flatAcrossHosts: several,
+            treeStates: treeStates
+          )
         }
       }
     }
   }
 
-  /// 单个项目在浏览态的渲染入口：展开树模式绘制项目展开块（方案 B2），否则保持原两层项目行。
   @ViewBuilder private func projectBrowseItem(
     item: HomeProject,
+    siblings: [HomeProject],
     showHostPill: Bool,
+    flatAcrossHosts: Bool,
     treeStates: [String: Bool]
   ) -> some View {
+    let dragHandler = makeDragHandler(for: item, siblings: siblings, flatAcrossHosts: flatAcrossHosts)
     if isTreeStyle {
       let open = treeStates[item.foldKey] ?? false
       HomeTreeProjectSection(
@@ -353,6 +351,7 @@ struct HomeView: View {
         isOpen: open,
         showHostPill: showHostPill,
         runs: runs,
+        drag: dragHandler,
         onToggle: {
           withAnimation(.snappy(duration: 0.22)) {
             app.folds.set(key: item.foldKey, open: !open)
@@ -360,116 +359,95 @@ struct HomeView: View {
         }
       )
     } else {
-      HomeProjectRow(item: item, run: run(item), several: several, showHostPill: showHostPill)
+      HomeProjectRow(item: item, run: run(item), several: several, showHostPill: showHostPill, drag: dragHandler)
         .equatable()
         .plainRow()
     }
   }
 
-  /// 编辑排序态内容：
-  /// - 多机按电脑分组：提供 `Projects | Computers` 分段（项目同步桌面、电脑顺序存本机）；
-  /// - 多机平铺：单列表跨电脑自由拖拽（存本机 `homeFlatProjectOrder`）；
-  /// - 单机视图：直接编辑该电脑项目顺序（同步桌面）。
-  @ViewBuilder private func editOrderContent(snapshot: HomeProjectsSnapshot) -> some View {
-    if isGrouped {
-      Picker("Reorder target", selection: $orderTab) {
-        Text("Projects").tag(HomeOrderTab.projects)
-        Text("Computers").tag(HomeOrderTab.computers)
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .padding(.horizontal, 20)
-      .padding(.top, 4)
-      .padding(.bottom, 8)
-      .plainRow()
-      .moveDisabled(true)
-
-      if orderTab == .computers {
-        orderComputersRows()
+  /// Builds direct hold-and-drag reorder handler when Sort == Custom.
+  /// `No project` is fixed first; pinned projects reorder among pinned; unpinned among unpinned.
+  private func makeDragHandler(
+    for item: HomeProject,
+    siblings: [HomeProject],
+    flatAcrossHosts: Bool
+  ) -> HomeProjectDragHandler? {
+    guard isCustomSort, item.project != nil else { return nil }
+    let canDrag: Bool =
+      if flatAcrossHosts {
+        true
       } else {
-        orderGroupedProjectsRows()
+        item.host.state.isConnected && item.project?.movable == true
       }
-    } else if several {
-      orderFlatProjectsRows(items: snapshot.allFlatEditableItems)
-    } else {
-      orderGroupedProjectsRows()
-    }
+    guard canDrag else { return nil }
+    return HomeProjectDragHandler(
+      canDrag: true,
+      isDragging: draggingProjectId == item.id,
+      draggingId: { draggingProjectId },
+      onBeginDrag: { draggingProjectId = item.id },
+      onReorder: { sourceId, target in
+        reorderProject(sourceId: sourceId, target: target, in: siblings, flatAcrossHosts: flatAcrossHosts)
+      },
+      onEndDrag: { draggingProjectId = nil }
+    )
   }
 
-  /// 按电脑分组态（或单机态）的项目拖拽列表：每台电脑一个 `Section`，保证项目仅在所属主机内重排并同步桌面端。
-  @ViewBuilder private func orderGroupedProjectsRows() -> some View {
-    ForEach(hosts) { host in
-      let allForHost = HomeProject.rows(for: host)
-      let noProject = allForHost.first { $0.project == nil }
-      let shown = allForHost.filter { $0.project != nil }
-      if noProject != nil || !shown.isEmpty {
-        let movable = host.state.isConnected && shown.allSatisfy { $0.project?.movable == true }
-        Section {
-          if several || !movable {
-            HomeOrderHeading(host: host, movable: movable, showSyncNote: several)
-              .plainRow()
-              .moveDisabled(true)
-          }
-          if let noProject {
-            HomeProjectEditRow(item: noProject)
-              .plainRow()
-              .moveDisabled(true)
-          }
-          ForEach(shown) { item in
-            HomeProjectEditRow(item: item).plainRow()
-          }
-          .onMove { from, to in moveHostProject(shown, from: from, to: to) }
-          .moveDisabled(!movable)
+  private func reorderProject(
+    sourceId: String,
+    target: HomeProject,
+    in siblings: [HomeProject],
+    flatAcrossHosts: Bool
+  ) {
+    guard let sourceIndex = siblings.firstIndex(where: { $0.id == sourceId }),
+      let targetIndex = siblings.firstIndex(where: { $0.id == target.id }),
+      sourceIndex != targetIndex
+    else { return }
+    let source = siblings[sourceIndex]
+    guard source.project != nil, target.project != nil else { return }
+    // Pinned projects reorder only among pinned projects, and unpinned among unpinned.
+    guard source.isPinned == target.isPinned else { return }
+
+    if flatAcrossHosts {
+      let ids = siblings.map(\.id)
+      let destination = targetIndex > sourceIndex ? targetIndex + 1 : targetIndex
+      withAnimation(.snappy(duration: 0.2)) {
+        app.moveFlatProjects(ids, from: IndexSet(integer: sourceIndex), to: destination)
+      }
+      return
+    }
+
+    guard source.host === target.host,
+      let sourcePath = source.project?.path,
+      let targetPath = target.project?.path
+    else { return }
+
+    let sameBucket = siblings.filter { $0.project != nil && $0.isPinned == source.isPinned }
+    guard let bucketFrom = sameBucket.firstIndex(where: { $0.id == sourceId }),
+      let bucketTo = sameBucket.firstIndex(where: { $0.id == target.id }),
+      bucketFrom != bucketTo
+    else { return }
+
+    if source.isPinned {
+      var paths = sameBucket.compactMap { $0.project?.path }
+      let moved = paths.remove(at: bucketFrom)
+      paths.insert(moved, at: bucketTo)
+      let host = source.host
+      Task {
+        do { try await host.client.setPinnedProjectOrder(paths) } catch {
+          host.actionError = host.words(for: error)
         }
       }
-    }
-  }
-
-  /// 按电脑分组态的「电脑顺序」拖拽列表：离线电脑同样可自由拖动调整顺序。
-  @ViewBuilder private func orderComputersRows() -> some View {
-    Section {
-      ForEach(hosts) { host in
-        let count = host.projects.count { $0.archivedAt == nil }
-        HomeOrderComputerRow(host: host, projectCount: count).plainRow()
-      }
-      .onMove { from, to in
-        withAnimation(.snappy) { app.moveHosts(from: from, to: to) }
+    } else {
+      let beforePath: String? =
+        if bucketTo < bucketFrom {
+          targetPath
+        } else {
+          bucketTo + 1 < sameBucket.count ? sameBucket[bucketTo + 1].project?.path : nil
+        }
+      withAnimation(.snappy(duration: 0.2)) {
+        source.host.moveProject(sourcePath, before: beforePath)
       }
     }
-    Text("Applies to Home and the computer switcher on this iPhone. Offline computers can still be reordered.")
-      .font(Typography.scaled(12.5, relativeTo: .caption))
-      .foregroundStyle(Palette.ink3)
-      .padding(.horizontal, 20)
-      .padding(.top, 10)
-      .plainRow()
-      .moveDisabled(true)
-  }
-
-  /// 多机平铺态的跨电脑自由拖拽列表：允许包含 `No project` 和离线项目在内任意混排，仅保存在本机。
-  @ViewBuilder private func orderFlatProjectsRows(items: [HomeProject]) -> some View {
-    Section {
-      ForEach(items) { item in
-        HomeProjectFlatEditRow(item: item).plainRow()
-      }
-      .onMove { from, to in
-        let ids = items.map(\.id)
-        withAnimation(.snappy) { app.moveFlatProjects(ids, from: from, to: to) }
-      }
-    }
-    Text("Flat order is saved on this iPhone across computers, without changing desktop project order.")
-      .font(Typography.scaled(12.5, relativeTo: .caption))
-      .foregroundStyle(Palette.ink3)
-      .padding(.horizontal, 20)
-      .padding(.top, 10)
-      .plainRow()
-      .moveDisabled(true)
-  }
-
-  /// Moves one project before the one at `to` in its computer's list, or to its end.
-  private func moveHostProject(_ shown: [HomeProject], from: IndexSet, to: Int) {
-    guard let index = from.first, to != index, to != index + 1, let path = shown[index].project?.path else { return }
-    let before = to < shown.count ? shown[to].project?.path : nil
-    shown[index].host.moveProject(path, before: before)
   }
 
   // MARK: What the rows read
@@ -534,6 +512,7 @@ struct HomeView: View {
 private struct HomeBars: ViewModifier {
   @Environment(AppModel.self) private var app
   @Environment(\.inSplitLayout) private var inSplitLayout
+  @Environment(\.splitSidebarDocked) private var splitSidebarDocked
 
   func body(content: Content) -> some View {
     if inSplitLayout {
@@ -543,35 +522,19 @@ private struct HomeBars: ViewModifier {
         .toolbar {
           ToolbarItem(placement: .principal) { Text(verbatim: "") }
           AccountToolbarItem()
-          ToolbarItem(placement: .topBarTrailing) {
-            let badge = OverviewBadgeState.resolve(
-              waitingCount: app.requests.items(in: app).count,
-              readyCount: OverviewRow.readyCount(app.hosts))
-            Button {
-              app.open(.overview)
-            } label: {
-              Image(icon: .overview)
-                .overlay(alignment: .topTrailing) {
-                  switch badge {
-                  case .waiting(let count):
-                    CountBadge(count: count, style: .attention).offset(x: 8, y: -6).allowsHitTesting(false)
-                  case .ready(let count):
-                    CountBadge(count: count, style: .muted).offset(x: 8, y: -6).allowsHitTesting(false)
-                  case .hidden:
-                    EmptyView()
-                  }
-                }
+          if !splitSidebarDocked {
+            ToolbarItem(placement: .topBarTrailing) {
+              OverviewButton()
             }
-            .accessibilityLabel("Overview")
-            .accessibilityValue(badge.displayText.map { Text(verbatim: $0) } ?? Text(verbatim: ""))
-          }
-          ToolbarItem(placement: .topBarTrailing) {
-            Button {
-              app.open(.search)
-            } label: {
-              Image(icon: .search)
+            .kettuSharedBackgroundHidden()
+            ToolbarItem(placement: .topBarTrailing) {
+              Button {
+                app.open(.search)
+              } label: {
+                Image(icon: .search)
+              }
+              .accessibilityLabel("Search")
             }
-            .accessibilityLabel("Search")
           }
         }
     } else {

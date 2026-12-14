@@ -28,10 +28,39 @@ enum Typography {
     return metrics.scaledFont(for: font, maximumPointSize: maximumPointSize, compatibleWith: sizeTraits)
   }
 
+  /// Active theme font family overrides per role (nil means built-in default; text size is never overridden).
+  nonisolated private struct ThemeFontFamilies: Hashable, Sendable {
+    var ui: String?
+    var prose: String?
+    var code: String?
+    var heading: String?
+  }
+
+  nonisolated private static let themeFontFamilies = Mutex<ThemeFontFamilies>(ThemeFontFamilies())
+
+  /// Applies optional theme font family overrides without altering user-configured text size.
+  nonisolated static func applyThemeFonts(ui: String?, prose: String?, code: String?, heading: String?) {
+    let next = ThemeFontFamilies(ui: ui, prose: prose, code: code, heading: heading)
+    let changed = themeFontFamilies.withLock { current -> Bool in
+      guard current != next else { return false }
+      current = next
+      return true
+    }
+    if changed {
+      scaledFonts.withLock { $0.removeAll() }
+    }
+  }
+
+  nonisolated static func clearThemeFonts() {
+    applyThemeFonts(ui: nil, prose: nil, code: nil, heading: nil)
+  }
+
   nonisolated private struct FontKey: Hashable {
     let size: CGFloat
     let weight: CGFloat
     let mono: Bool
+    let icon: Bool
+    let heading: Bool
     let style: UIFont.TextStyle
     let maximum: CGFloat?
   }
@@ -42,17 +71,52 @@ enum Typography {
   }
 
   /// Fonts scaled at the text size now, which views ask for on every draw; emptied when the text
-  /// size changes.
+  /// size or active theme font changes.
   nonisolated private static let scaledFonts = Mutex<[FontKey: ScaledFont]>([:])
 
+  private static func customUIFont(family: String, size: CGFloat, weight: UIFont.Weight) -> UIFont? {
+    let baseDesc = UIFontDescriptor(fontAttributes: [
+      .family: family,
+      .traits: [UIFontDescriptor.TraitKey.weight: weight.rawValue],
+    ])
+    let candidate = UIFont(descriptor: baseDesc, size: size)
+    if candidate.familyName.caseInsensitiveCompare(family) == .orderedSame
+      || candidate.fontName.localizedCaseInsensitiveContains(family)
+    {
+      return candidate
+    }
+    if let named = UIFont(name: family, size: size) {
+      return named
+    }
+    return nil
+  }
+
   private static func scaledFont(
-    _ size: CGFloat, _ weight: UIFont.Weight, mono: Bool = false, like style: UIFont.TextStyle,
-    maximumPointSize: CGFloat? = nil
+    _ size: CGFloat, _ weight: UIFont.Weight, mono: Bool = false, icon: Bool = false, heading: Bool = false,
+    like style: UIFont.TextStyle, maximumPointSize: CGFloat? = nil
   ) -> ScaledFont {
-    let key = FontKey(size: size, weight: weight.rawValue, mono: mono, style: style, maximum: maximumPointSize)
+    let key = FontKey(
+      size: size, weight: weight.rawValue, mono: mono, icon: icon, heading: heading, style: style,
+      maximum: maximumPointSize)
     if let known = scaledFonts.withLock({ $0[key] }) { return known }
-    let base: UIFont =
-      mono ? .monospacedSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
+    let families = themeFontFamilies.withLock { $0 }
+    let base: UIFont
+    if icon {
+      base = .systemFont(ofSize: size, weight: weight)
+    } else if mono {
+      if let family = families.code, let custom = customUIFont(family: family, size: size, weight: weight) {
+        base = custom
+      } else {
+        base = .monospacedSystemFont(ofSize: size, weight: weight)
+      }
+    } else {
+      let preferredFamily = heading ? (families.heading ?? families.ui) : families.ui
+      if let family = preferredFamily, let custom = customUIFont(family: family, size: size, weight: weight) {
+        base = custom
+      } else {
+        base = .systemFont(ofSize: size, weight: weight)
+      }
+    }
     let ui = scale(base, like: style, maximumPointSize: maximumPointSize)
     let made = ScaledFont(ui: ui, font: Font(ui))
     scaledFonts.withLock { $0[key] = made }
@@ -72,29 +136,38 @@ enum Typography {
   // MARK: The scale
 
   /// A tab root's opening sentence (`.hello`), 26 / 600.
-  static var hello: Font { scaled(26, .semibold, relativeTo: .title) }
+  static var hello: Font { scaledFont(26, .semibold, heading: true, like: .title1).font }
   /// A page's own title, 28 / 600.
-  static let pageTitle = Font.title.weight(.semibold)
+  static var pageTitle: Font { scaledFont(28, .semibold, heading: true, like: .title1).font }
   /// A bar's or a sheet's title, 17 / 600.
-  static let navTitle = Font.headline
+  static var navTitle: Font { scaledFont(17, .semibold, heading: true, like: .headline).font }
   /// A row's title and a reply's text, 16.
-  static let rowTitle = Font.callout.weight(.medium)
-  static let body = Font.callout
+  static var rowTitle: Font { scaledFont(16, .medium, like: .callout).font }
+  static var body: Font { scaledFont(16, .regular, like: .callout).font }
   /// A row's facts, a bar's second line, a group's footer, 13.
-  static let facts = Font.footnote
+  static var facts: Font { scaledFont(13, .regular, like: .footnote).font }
   /// A list section's title (`.sec`), 13.5 / 500.
   static var section: Font { scaled(13.5, .medium, relativeTo: .footnote) }
   /// A button's label at each size: 13.5, 15 and 16 / 600.
   static var buttonSmall: Font { scaled(13.5, .medium, relativeTo: .footnote) }
   static var button: Font { scaled(15, .medium, relativeTo: .subheadline) }
-  static let buttonLarge = Font.callout.weight(.semibold)
+  static var buttonLarge: Font { scaled(16, .semibold, relativeTo: .callout) }
   /// A pill's label, 12.5 / 500, and a tag's, 11 / 500.
   static var pill: Font { scaled(12.5, .medium, relativeTo: .caption) }
   static var tag: Font { scaled(11, .medium, relativeTo: .caption2) }
 
-  /// The serif of the greeting and the first run.
+  /// The serif of the greeting and the first run, or the active theme's prose font.
   static func prose(_ size: CGFloat = 17, relativeTo style: Font.TextStyle = .body) -> Font {
-    .custom("Source Serif 4", size: size, relativeTo: style)
+    let families = themeFontFamilies.withLock { $0 }
+    if let proseFamily = families.prose {
+      if proseFamily == "__system__" {
+        return scaledFont(size, .regular, like: style.uiStyle).font
+      }
+      if let custom = customUIFont(family: proseFamily, size: size, weight: .regular) {
+        return Font(scale(custom, like: style.uiStyle))
+      }
+    }
+    return .custom("Source Serif 4", size: size, relativeTo: style)
   }
 
   /// SF Mono at `size`, scaled like `style`.
@@ -116,7 +189,7 @@ enum Typography {
 
   /// A kit icon drawn `size` points at the default text size, following Kettu's text size.
   static func icon(_ size: CGFloat, _ weight: UIFont.Weight = .regular) -> Font {
-    scaledFont(size, weight, like: .body, maximumPointSize: size * IconGrowth.largest).font
+    scaledFont(size, weight, icon: true, like: .body, maximumPointSize: size * IconGrowth.largest).font
   }
 
   /// A frame's `length` around an icon, grown as `icon(_:_:)` grows its icon.

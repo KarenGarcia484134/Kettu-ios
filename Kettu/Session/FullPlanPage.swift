@@ -66,6 +66,7 @@ struct FullPlanPage: View {
         .background(Palette.app)
         .overlay(alignment: .top) { Rectangle().fill(Palette.line).frame(height: 0.5) }
       }
+      .ignoresSafeArea(.keyboard, edges: .bottom)
     }
     .foregroundStyle(Palette.ink)
   }

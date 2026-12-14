@@ -104,13 +104,16 @@ struct SessionListView: View {
         Section {
           ForEach(group.rows) { row in
             let foldKey = row.id
-            let hasChildren = !row.children.isEmpty
+            let swarmMembers = row.host.swarmSidebarMembers(for: row.summary)
+            let swarmMemberIds = Set(swarmMembers.compactMap(\.sessionId))
+            let visibleChildren = row.children.filter { !swarmMemberIds.contains($0.summary.id) }
+            let hasChildren = !visibleChildren.isEmpty
             let open = hasChildren && app.folds.isOpen(key: foldKey, defaultOpen: row.defaultOpen)
             SessionRow(
               host: row.host,
               summary: row.summary,
-              subagents: row.subagents,
-              foldedChildren: hasChildren && !open ? row.children.count : nil,
+              subagents: row.host.nonSwarmSubagents(of: row.summary, from: row.subagents),
+              foldedChildren: hasChildren && !open ? visibleChildren.count : nil,
               childrenOpen: hasChildren ? open : nil,
               toggleChildren: hasChildren ? { app.folds.set(key: foldKey, open: !open) } : nil,
               compact: true
@@ -119,8 +122,14 @@ struct SessionListView: View {
             .sessionSwipeActions(app: app, host: row.host, summary: row.summary)
             .tag(SidebarItem.session(SessionRef(hostId: row.host.id, sessionId: row.summary.id)))
 
+            if !swarmMembers.isEmpty {
+              ForEach(swarmMembers) { member in
+                sidebarSwarmMemberRow(host: row.host, coordinator: row.summary, member: member)
+              }
+            }
+
             if open {
-              ForEach(row.children) { child in
+              ForEach(visibleChildren) { child in
                 sidebarChildRow(host: row.host, child: child)
               }
             }
@@ -144,6 +153,27 @@ struct SessionListView: View {
       ToolbarItem(placement: .topBarTrailing) { SearchButton() }
       KettuToolbarSpacer(placement: .topBarTrailing)
       ToolbarItem(placement: .topBarTrailing) { NewSessionButton() }
+    }
+  }
+
+  @ViewBuilder
+  private func sidebarSwarmMemberRow(
+    host: HostModel,
+    coordinator: SessionSummary,
+    member: SwarmSidebarMember
+  ) -> some View {
+    if let sid = member.sessionId, let memberSummary = host.summary(sid) {
+      let ref = SessionRef(hostId: host.id, sessionId: sid)
+      SidebarSwarmMemberRow(member: member, offline: host.isOffline)
+        .contextMenu { SessionMenuItems(host: host, summary: memberSummary) }
+        .tag(SidebarItem.session(ref))
+    } else {
+      Button {
+        app.openSwarmSidebarMember(host: host, coordinator: coordinator, member: member)
+      } label: {
+        SidebarSwarmMemberRow(member: member, offline: host.isOffline)
+      }
+      .buttonStyle(.plain)
     }
   }
 
@@ -197,6 +227,19 @@ struct SessionListView: View {
           SectionTitle(text: Text(group.title.shown), count: group.rows.count) { EmptyView() }
           ForEach(group.rows) { row in
             SessionLinkRow(host: row.host, summary: row.summary)
+            let swarmMembers = row.host.swarmSidebarMembers(for: row.summary)
+            if !swarmMembers.isEmpty {
+              ForEach(swarmMembers) { member in
+                SwarmSessionMemberRow(
+                  member: member,
+                  leadingIndent: 52,
+                  trailingPadding: 20,
+                  offline: row.host.isOffline
+                ) {
+                  app.openSwarmSidebarMember(host: row.host, coordinator: row.summary, member: member)
+                }
+              }
+            }
           }
         }
       }
@@ -350,5 +393,37 @@ private struct SidebarChildRow: View {
     .opacity(host.isOffline ? 0.45 : 1)
     .accessibilityElement(children: .combine)
     .accessibilityLabel(child.isSubagent ? Text("Sub-agent, \(title)") : Text(verbatim: title))
+  }
+}
+
+/// Indented Swarm member row inside the regular-width split sidebar.
+private struct SidebarSwarmMemberRow: View {
+  let member: SwarmSidebarMember
+  let offline: Bool
+
+  var body: some View {
+    HStack(spacing: 8) {
+      SwarmMemberMark(name: member.name, colorKey: member.colorKey, size: 16)
+      Text(verbatim: member.name)
+        .font(.subheadline)
+        .fontWeight(member.needsYou || member.working ? .medium : .regular)
+        .foregroundStyle(member.needsYou || member.working ? Palette.ink : Palette.ink.opacity(0.88))
+        .lineLimit(1)
+        .truncationMode(.tail)
+      Spacer(minLength: 4)
+      if member.needsYou {
+        Circle()
+          .fill(Palette.att)
+          .frame(width: 7, height: 7)
+          .accessibilityLabel("Needs you")
+      } else if member.working {
+        SwarmRingSpinner(size: 13)
+          .accessibilityLabel("Working")
+      }
+    }
+    .padding(.leading, 14)
+    .padding(.vertical, 3)
+    .opacity(offline ? 0.45 : 1)
+    .accessibilityElement(children: .combine)
   }
 }

@@ -138,6 +138,37 @@ extension HostClient {
       "plugins.linkCard", ["pluginId": .string(pluginId), "link": .string(link), "url": .string(url)])
   }
 
+  // MARK: Plugin views
+
+  /// Reads the current declarative view content from an enabled plugin's script.
+  public func pluginViewData(
+    pluginId: String, viewId: String, params: [String: String] = [:]
+  ) async throws -> PluginViewResult {
+    var payload: JSONObject = ["pluginId": .string(pluginId), "viewId": .string(viewId)]
+    if !params.isEmpty {
+      payload["params"] = .object(params.mapValues(JSONValue.string))
+    }
+    return try await plugin("plugins.viewData", .object(payload))
+  }
+
+  /// Runs a declared action on a plugin view (optionally for a row or with form values).
+  public func pluginViewAction(
+    pluginId: String, viewId: String, params: [String: String] = [:], action: String,
+    row: String? = nil, values: [String: PluginFormValue]? = nil
+  ) async throws -> PluginViewActionResult {
+    var payload: JSONObject = [
+      "pluginId": .string(pluginId),
+      "viewId": .string(viewId),
+      "action": .string(action),
+    ]
+    if !params.isEmpty {
+      payload["params"] = .object(params.mapValues(JSONValue.string))
+    }
+    if let row { payload["row"] = .string(row) }
+    if let values { payload["values"] = .object(values.mapValues(\.json)) }
+    return try await plugin("plugins.viewAction", .object(payload))
+  }
+
   /// Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   public func kettuCommands() async throws -> [KettuCommand] {
     try await plugin("commands.list", .null, as: CommandList.self).commands

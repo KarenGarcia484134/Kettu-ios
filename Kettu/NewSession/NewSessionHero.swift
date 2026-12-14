@@ -1,32 +1,31 @@
 import KettuKit
 import SwiftUI
 
-/// New session's opening: the brand's shaded fox over one serif line, the desktop's greeting for
-/// the moment.
+/// New session's compact inline opening: the shaded fox beside the serif greeting for the moment.
 struct NewSessionHero: View {
   @Environment(AppModel.self) private var app
   /// Which of the moment's lines shows, drawn once per page.
   @State private var seed = Int.random(in: 0..<1000)
-  @ScaledMetric(relativeTo: .title) private var fox: CGFloat = 40
+  @ScaledMetric(relativeTo: .title2) private var fox: CGFloat = 30
 
   var body: some View {
-    VStack(spacing: 16) {
+    HStack(alignment: .center, spacing: 10) {
       Image(.onboardingSiteFox).resizable().interpolation(.high).frame(width: fox, height: fox)
         .accessibilityHidden(true)
       TimelineView(.everyMinute) { context in
         Text(verbatim: NewSessionGreeting.line(at: context.date, app: app, seed: seed))
-          .font(Typography.prose(28, relativeTo: .title))
-          .tracking(-0.4)
+          .font(Typography.prose(22, relativeTo: .title2))
+          .tracking(-0.35)
           .foregroundStyle(Palette.ink)
-          .multilineTextAlignment(.center)
-          .lineSpacing(2)
+          .lineLimit(2)
           .fixedSize(horizontal: false, vertical: true)
       }
       .accessibilityAddTraits(.isHeader)
+      Spacer(minLength: 0)
     }
-    .frame(maxWidth: .infinity)
-    .padding(.horizontal, 28)
-    .padding(.top, 40)
+    .padding(.horizontal, 18)
+    .padding(.top, 14)
+    .padding(.bottom, 4)
   }
 }
 
@@ -93,10 +92,12 @@ enum NewSessionGreeting {
   }
 }
 
-/// Pick up where you left off: the user's latest three sessions on the computers shown, each with
-/// its agent's mark, its title and what it is doing; a tap opens it.
+/// Pick up where you left off: horizontal cards for the user's latest three sessions across all
+/// paired computers (independent of the computer selected below); a tap opens that session.
 struct PickUpList: View {
   @Environment(AppModel.self) private var app
+  /// Optional hook when opened inside an iPad sheet/modal so the sheet dismisses as the session opens.
+  var onOpen: (() -> Void)? = nil
 
   private struct Item: Identifiable {
     let host: HostModel
@@ -118,56 +119,78 @@ struct PickUpList: View {
   var body: some View {
     let items = items
     if !items.isEmpty {
-      VStack(alignment: .leading, spacing: 0) {
-        SectionTitle("Pick up where you left off")
-        ForEach(items) { item in
-          Button {
-            app.open(SessionRef(hostId: item.host.id, sessionId: item.summary.id), regular: app.regular)
-          } label: {
-            row(item)
+      VStack(alignment: .leading, spacing: 8) {
+        Text("Pick up where you left off")
+          .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink3)
+          .padding(.horizontal, 18)
+          .accessibilityAddTraits(.isHeader)
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 8) {
+            ForEach(items) { item in
+              Button {
+                onOpen?()
+                app.open(SessionRef(hostId: item.host.id, sessionId: item.summary.id), regular: app.regular)
+              } label: {
+                card(item)
+              }
+              .buttonStyle(.plain)
+            }
           }
-          .buttonStyle(.plain)
+          .padding(.horizontal, 16)
+          .padding(.vertical, 2)
         }
       }
-      .padding(.top, 16)
     }
   }
 
-  private func row(_ item: Item) -> some View {
-    HStack(spacing: 10) {
-      AgentMark(item.summary.agentId, size: 17).frame(width: 18)
-      Text(verbatim: item.summary.shownTitle)
-        .font(Typography.scaled(15.5, relativeTo: .callout))
-        .foregroundStyle(Palette.ink2)
-        .lineLimit(1)
-      Spacer(minLength: 8)
-      TimelineView(.periodic(from: .now, by: 60)) { context in
-        state(item.summary, now: context.date)
+  private func card(_ item: Item) -> some View {
+    let projectLabel =
+      item.summary.scratch
+      ? String(localized: "No project")
+      : item.host.projectName(item.summary.projectPath)
+    let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+    return VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 6) {
+        AgentMark(item.summary.agentId, size: 16).frame(width: 17)
+        Text(verbatim: item.summary.shownTitle)
+          .font(Typography.scaled(14, .semibold, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
       }
-      .font(Typography.facts)
-      .foregroundStyle(Palette.faint)
-      .fixedSize()
+      TimelineView(.periodic(from: .now, by: 60)) { context in
+        meta(item.summary, projectLabel: projectLabel, now: context.date)
+      }
+      .font(Typography.scaled(12, relativeTo: .caption))
+      .foregroundStyle(Palette.ink3)
+      .lineLimit(1)
     }
-    .padding(.horizontal, 20)
-    .frame(minHeight: 40)
-    .contentShape(Rectangle())
+    .frame(width: 224, alignment: .leading)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 10)
+    .background(Palette.card, in: shape)
+    .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
+    .contentShape(shape)
     .accessibilityElement(children: .combine)
   }
 
-  @ViewBuilder private func state(_ summary: SessionSummary, now: Date) -> some View {
+  @ViewBuilder private func meta(_ summary: SessionSummary, projectLabel: String, now: Date) -> some View {
     if summary.status == .awaitingPermission || summary.permissionCount > 0 {
-      Text("Waiting for your approval")
+      HStack(spacing: 5) {
+        WaitDot(size: 6)
+        Text("Waiting · \(Text(verbatim: projectLabel))").foregroundStyle(Palette.att)
+      }
     } else if summary.status == .running || summary.status == .starting {
-      HStack(spacing: 6) {
-        DotMatrix(size: 11)
-        Text("Working")
+      HStack(spacing: 5) {
+        DotMatrix(size: 10)
+        Text("Working · \(Text(verbatim: projectLabel))")
       }
     } else if summary.status == .failed || summary.attention == .error {
-      Text("Stopped with an error")
+      Text("Error · \(Text(verbatim: projectLabel))").foregroundStyle(Palette.danger)
     } else if summary.status == .authRequired {
-      Text("Waiting for sign-in")
+      Text("Sign in · \(Text(verbatim: projectLabel))").foregroundStyle(Palette.att)
     } else {
-      Text("Finished \(Self.ago(summary.updatedAt, now: now))")
+      Text("\(Text(verbatim: projectLabel)) · \(Text(verbatim: Self.ago(summary.updatedAt, now: now)))")
     }
   }
 

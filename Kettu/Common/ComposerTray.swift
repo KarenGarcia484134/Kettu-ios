@@ -11,6 +11,8 @@ struct ComposerTray<Field: View, Row: View, Note: View>: View {
   @ViewBuilder let field: () -> Field
   @ViewBuilder let row: () -> Row
   @ViewBuilder let note: () -> Note
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.kettuProtectedSurface) private var protectedSurface
 
   init(
     dimmed: Bool = false, folded: Bool = false, @ViewBuilder field: @escaping () -> Field,
@@ -24,7 +26,10 @@ struct ComposerTray<Field: View, Row: View, Note: View>: View {
   }
 
   var body: some View {
-    let inner = RoundedRectangle(cornerRadius: 25, style: .continuous)
+    let radii = Palette.radii(dark: colorScheme == .dark, protected: protectedSurface)
+    let innerRadius: CGFloat = radii.hasCustomRadius ? radii.composerCard : 25
+    let outerRadius: CGFloat = radii.hasCustomRadius ? radii.composerTray : 30
+    let inner = RoundedRectangle(cornerRadius: innerRadius, style: .continuous)
     VStack(spacing: 0) {
       field()
         .padding(.horizontal, 7)
@@ -32,7 +37,8 @@ struct ComposerTray<Field: View, Row: View, Note: View>: View {
         .padding(.bottom, 7)
         // The shadow is cast by the card's shape, not the field typed into over it.
         .background {
-          inner.fill(Palette.card).shadow(color: .black.opacity(0.07), radius: 6, y: 2)
+          inner.fill(Palette.composerCard).shadow(color: .black.opacity(0.07), radius: 6, y: 2)
+          ThemeBackgroundLayer(region: .composer).clipShape(inner)
         }
         .overlay(inner.strokeBorder(Palette.line, lineWidth: 0.5))
         .padding([.horizontal, .top], 5)
@@ -59,7 +65,7 @@ struct ComposerTray<Field: View, Row: View, Note: View>: View {
     }
     .padding(.bottom, folded ? 5 : 0)
     .animation(.easeOut(duration: 0.2), value: folded)
-    .kettuGlass(in: RoundedRectangle(cornerRadius: 30, style: .continuous), fallback: .tray)
+    .kettuGlass(in: RoundedRectangle(cornerRadius: outerRadius, style: .continuous), fallback: .tray)
     .padding(.horizontal, 8)
     .padding(.bottom, 2)
   }

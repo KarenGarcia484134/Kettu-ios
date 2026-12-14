@@ -12,6 +12,7 @@ struct UpdatesPage: View {
   @State private var busy = false
   @State private var checking = false
   @State private var log: String?
+  @State private var showFleetUpdates = false
 
   private var admin: HostAdminModel { host.admin }
   private var queue: HarnessUpdates { HarnessUpdates.of(host) }
@@ -20,7 +21,19 @@ struct UpdatesPage: View {
   private var deviceModel: String { UIDevice.current.model }
 
   var body: some View {
+    let fleetSummary = app.fleetUpdates.summary(for: app.hosts)
     Form {
+      if fleetSummary.primaryHosts.count > 1 || fleetSummary.overallPhase != .idle {
+        Section {
+          FleetUpdateBanner(
+            summary: fleetSummary,
+            onOpen: { showFleetUpdates = true },
+            onUpdateAll: {
+              showFleetUpdates = true
+              Task { await app.fleetUpdates.startUpdateAll(hosts: app.hosts) }
+            })
+        }
+      }
       if admin.details?.updates == false {
         Section {
           VStack(alignment: .leading, spacing: 2) {
@@ -123,8 +136,12 @@ struct UpdatesPage: View {
         .disabled(actionBusy || !host.state.isConnected)
       }
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .navigationDestination(item: $log) { agentId in
       HarnessLogPage(host: host, harnessId: agentId)
+    }
+    .sheet(isPresented: $showFleetUpdates) {
+      FleetUpdateSheet()
     }
     .confirmation($confirm)
     .failureAlert($failure)

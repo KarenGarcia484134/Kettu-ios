@@ -14,9 +14,12 @@ struct ArtifactMenuItems: View {
   var version: Int?
   /// Its page on Kettu, when it is published there.
   var published: PublishedArtifact?
+  var share: (() -> Void)? = nil
+  var versions: (() -> Void)? = nil
+  var comments: (() -> Void)? = nil
   let rename: () -> Void
   let openSession: (String) -> Void
-  /// 在列表页长按菜单中提供「选择」入口以直接进入多选模式并勾选当前产物；详情页为 nil。
+  /// Card long-press entry into multi-select mode; nil inside viewer.
   var select: (() -> Void)? = nil
   /// After it moved to Recently deleted, as the viewer closes.
   var deleted: (() -> Void)?
@@ -35,9 +38,6 @@ struct ArtifactMenuItems: View {
             Image(icon: .external)
           }
         }
-      }
-      exports
-      if let published {
         Button {
           UIPasteboard.general.string = published.url
           UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -49,6 +49,36 @@ struct ArtifactMenuItems: View {
           }
         }
       }
+      if let share {
+        Button(action: share) {
+          Label {
+            Text("Share…")
+          } icon: {
+            Image(icon: .share)
+          }
+        }
+      }
+      if let versions {
+        Button(action: versions) {
+          Label {
+            Text("Version history")
+          } icon: {
+            Image(icon: .history)
+          }
+        }
+      }
+      if let comments {
+        Button(action: comments) {
+          Label {
+            Text("Comments")
+          } icon: {
+            Image(icon: .comment)
+          }
+        }
+      }
+      exports
+    }
+    Section {
       if let select {
         Button(action: select) {
           Label {
@@ -82,7 +112,7 @@ struct ArtifactMenuItems: View {
         moveToTrash()
       } label: {
         Label {
-          Text("Move to Recently Deleted")
+          Text("Move to Recently deleted")
         } icon: {
           Image(icon: .trash)
         }
@@ -96,19 +126,23 @@ struct ArtifactMenuItems: View {
     let version = version ?? artifact.version
     switch artifact.kind {
     case .document:
-      exportLink(.word, version: version, text: Text("Export as Word"))
-      exportLink(.markdown, version: version, text: Text("Export as Markdown"))
+      exportLink(.word, version: version, text: Text("Export as Word…"))
+      exportLink(.markdown, version: version, text: Text("Export as Markdown…"))
     case .slides:
-      exportLink(.powerPoint, version: version, text: Text("Export as PowerPoint"))
+      exportLink(.powerPoint, version: version, text: Text("Export as PowerPoint…"))
+    case .sheet:
+      exportLink(.excel, version: version, text: Text("Export as Excel…"))
+      exportLink(.csv, version: version, text: Text("Export as CSV…"))
+      exportLink(.pdf, version: version, text: Text("Export as PDF…"))
     case .web, .canvas:
       ShareLink(
         item: ArtifactPDF(client: host.client, id: artifact.id, version: version, title: artifact.title),
         preview: SharePreview(artifact.title)
       ) {
         Label {
-          Text("Export as PDF")
+          Text("Export as PDF…")
         } icon: {
-          Image(icon: .share)
+          Image(icon: .pdf)
         }
       }
     }
@@ -140,7 +174,7 @@ struct ArtifactMenuItems: View {
       do {
         try await host.client.deleteArtifact(id)
         deleted?()
-        app.toast = Toast(message: String(localized: "Moved \u{201C}\(artifact.title)\u{201D} to Recently Deleted")) {
+        app.toast = Toast(message: String(localized: "Moved \u{201C}\(artifact.title)\u{201D} to Recently deleted")) {
           Task { try? await host.client.undeleteArtifact(id) }
         }
       } catch {
@@ -260,6 +294,9 @@ struct ArtifactConversion: Transferable {
     case word = "docx"
     case markdown = "md"
     case powerPoint = "pptx"
+    case excel = "xlsx"
+    case csv = "csv"
+    case pdf = "pdf"
   }
 
   let client: HostClient

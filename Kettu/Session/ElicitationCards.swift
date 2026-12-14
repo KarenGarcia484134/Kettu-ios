@@ -13,6 +13,7 @@ struct ElicitationFormCard: View {
   /// Drawn as the dock's answer: the fields with Decline and Submit.
   var dock = false
   @Environment(\.answersInDock) private var inDock
+  @Environment(\.requestAnswerer) private var envAnswerer
   @State private var texts: [String: String] = [:]
   @State private var flags: [String: Bool] = [:]
   @State private var lists: [String: [String]] = [:]
@@ -364,13 +365,21 @@ struct ElicitationFormCard: View {
     tried = true
     guard errors.isEmpty, let requestId = tool.permission?.requestId else { return }
     answered += 1
-    model.submitForm(requestId: requestId, values: values)
+    if let envAnswerer {
+      envAnswerer.form(requestId, values: values)
+    } else {
+      model.submitForm(requestId: requestId, values: values)
+    }
   }
 
   private func decline() {
     guard let permission = tool.permission, let option = permission.options.first(where: { !$0.kind.allows })
     else { return }
-    model.answer(requestId: permission.requestId, optionId: option.id, allows: false)
+    if let envAnswerer {
+      envAnswerer.permission(permission.requestId, option)
+    } else {
+      model.answer(requestId: permission.requestId, optionId: option.id, allows: false)
+    }
   }
 
   private static func number(_ value: Double) -> String {
@@ -400,6 +409,7 @@ struct ElicitationLinkCard: View {
   /// Drawn as the dock's answer: Decline and Open.
   var dock = false
   @Environment(\.answersInDock) private var inDock
+  @Environment(\.requestAnswerer) private var envAnswerer
   @Environment(\.openURL) private var openURL
 
   var body: some View {
@@ -438,10 +448,18 @@ struct ElicitationLinkCard: View {
     if open {
       guard let page = ElicitationSite.web(url), let accept = permission.options.first(where: { $0.kind.allows })
       else { return }
-      model.answer(requestId: permission.requestId, optionId: accept.id, allows: true)
+      if let envAnswerer {
+        envAnswerer.permission(permission.requestId, accept)
+      } else {
+        model.answer(requestId: permission.requestId, optionId: accept.id, allows: true)
+      }
       openURL(page)
     } else if let decline = permission.options.first(where: { !$0.kind.allows }) {
-      model.answer(requestId: permission.requestId, optionId: decline.id, allows: false)
+      if let envAnswerer {
+        envAnswerer.permission(permission.requestId, decline)
+      } else {
+        model.answer(requestId: permission.requestId, optionId: decline.id, allows: false)
+      }
     }
   }
 

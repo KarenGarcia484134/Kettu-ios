@@ -16,9 +16,20 @@ struct BotsListView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.inSplitLayout) private var inSplitLayout
 
+  @AppStorage(BotPinStore.pinsKey) private var savedPins = ""
+  @AppStorage(BotPinStore.sortKey) private var sortModeRaw = BotListSortMode.statusPriority.rawValue
+
   @State private var asks = PendingAsks()
   @State private var selectedWaitingId: String?
   @State private var channelTarget: ChannelTarget?
+
+  private var sortMode: BotListSortMode {
+    BotListSortMode(rawValue: sortModeRaw) ?? .statusPriority
+  }
+
+  private var pinnedIds: Set<String> {
+    BotPinStore.pinnedSet(from: savedPins)
+  }
 
   private struct ChannelTarget: Identifiable {
     let host: HostModel
@@ -37,19 +48,48 @@ struct BotsListView: View {
   }
 
   private var orderedBots: [HostBot] {
-    HostBot.ordered(from: targetHosts)
+    let all = targetHosts.flatMap { host in host.bots.map { HostBot(host: host, bot: $0) } }
+    return sortBots(all)
+  }
+
+  private func sortBots(_ list: [HostBot]) -> [HostBot] {
+    switch sortMode {
+    case .lastConversation:
+      return list.sorted { a, b in
+        if a.bot.sortTimestamp != b.bot.sortTimestamp { return a.bot.sortTimestamp > b.bot.sortTimestamp }
+        return a.bot.name.localizedStandardCompare(b.bot.name) == .orderedAscending
+      }
+    case .statusPriority:
+      return list.sorted { a, b in
+        if a.bot.homePriority != b.bot.homePriority { return a.bot.homePriority < b.bot.homePriority }
+        if a.bot.needsYouCount != b.bot.needsYouCount { return a.bot.needsYouCount > b.bot.needsYouCount }
+        if a.bot.sortTimestamp != b.bot.sortTimestamp { return a.bot.sortTimestamp > b.bot.sortTimestamp }
+        return a.bot.name.localizedStandardCompare(b.bot.name) == .orderedAscending
+      }
+    }
+  }
+
+  private var pinnedBots: [HostBot] {
+    let pins = pinnedIds
+    return orderedBots.filter { pins.contains($0.id) }
+  }
+
+  private var unpinnedBots: [HostBot] {
+    let pins = pinnedIds
+    return orderedBots.filter { !pins.contains($0.id) }
   }
 
   private var activeBots: [HostBot] {
-    orderedBots.filter { item in
+    unpinnedBots.filter { item in
       let needs = max(item.bot.needsYouCount, item.host.waitingBotWorkCount(for: item.bot.id))
       return needs > 0 || item.bot.activeCount > 0 || item.bot.status == .running || item.bot.status == .needsYou
+        || item.bot.unread
     }
   }
 
   private var quietBots: [HostBot] {
     let activeIds = Set(activeBots.map(\.id))
-    return orderedBots.filter { !activeIds.contains($0.id) }
+    return unpinnedBots.filter { !activeIds.contains($0.id) }
   }
 
   private var installedChannels: [BotChannelsGroupCard.Item] {
@@ -169,6 +209,12 @@ struct BotsListView: View {
             .plainRow()
           }
 
+          if !pinnedBots.isEmpty {
+            SectionTitle("Pinned", count: pinnedBots.count)
+              .plainRow()
+            botRows(pinnedBots)
+          }
+
           if !activeBots.isEmpty {
             let liveHostsCount = Set(activeBots.map(\.host.id)).count
             SectionTitle(text: Text("Active now"), count: activeBots.count) {
@@ -185,15 +231,17 @@ struct BotsListView: View {
                 .plainRow()
               botRows(quietBots)
             }
-          } else {
-            SectionTitle(text: Text("Your Bots"), count: orderedBots.count) {
-              Text("Swipe to pause")
-                .font(Typography.scaled(12, relativeTo: .caption))
-                .foregroundStyle(Palette.faint)
+          } else if !unpinnedBots.isEmpty {
+            SectionTitle(text: Text(pinnedBots.isEmpty ? "Your Bots" : "Quiet"), count: unpinnedBots.count) {
+              if pinnedBots.isEmpty {
+                Text("Swipe to pause")
+                  .font(Typography.scaled(12, relativeTo: .caption))
+                  .foregroundStyle(Palette.faint)
+              }
             }
             .plainRow()
 
-            botRows(orderedBots)
+            botRows(unpinnedBots)
           }
 
           if !targetHosts.isEmpty {
@@ -208,7 +256,12 @@ struct BotsListView: View {
       BotsBars(
         tabRoot: tabRoot,
         regularRoot: regularRoot,
+        subtitle: listSubtitle,
         canCreate: primaryConnectedHost != nil,
+        sortMode: Binding(
+          get: { sortMode },
+          set: { sortModeRaw = $0.rawValue }
+        ),
         onCreate: { openNewBot(example: nil) }
       )
     )
@@ -275,14 +328,38 @@ struct BotsListView: View {
     .padding(.top, 6)
   }
 
-  // MARK: - 紧凑平铺 Bot 行（带左滑 Pause / Resume）
+  private var listSubtitle: String? {
+    guard !orderedBots.isEmpty else { return nil }
+    let waiting = totalWaiting
+    let running = totalRunning
+    if waiting > 0 && running > 0 {
+      return String(localized: "\(waiting) waiting for approval · \(running) working")
+    }
+    if waiting > 0 {
+      return String(localized: "\(waiting) waiting for approval")
+    }
+    if running > 0 {
+      return String(localized: "\(running) working")
+    }
+    return String(localized: "^[\(orderedBots.count) Bot](inflect: true)")
+  }
+
+  // MARK: - 紧凑平铺 Bot 行（带左滑 Pause / Resume 与右滑 Pin / Unpin）
 
   @ViewBuilder private func botRows(_ items: [HostBot]) -> some View {
+    let pins = pinnedIds
     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+      let pinned = pins.contains(item.id)
       BotCompactRow(
         host: item.host,
         bot: item.bot,
         showFolderIcon: true,
+        isPinned: pinned,
+        onTogglePin: {
+          withAnimation(.snappy(duration: 0.2)) {
+            savedPins = BotPinStore.toggle(item.id, saved: savedPins)
+          }
+        },
         onEdit: {
           app.open(.botSettings(BotSettingsRoute(hostId: item.host.id, botId: item.bot.id, tab: .brain)))
         },
@@ -298,6 +375,16 @@ struct BotsListView: View {
             .padding(.leading, 76)
             .padding(.trailing, 20)
         }
+      }
+      .swipeActions(edge: .leading, allowsFullSwipe: true) {
+        Button {
+          withAnimation(.snappy(duration: 0.2)) {
+            savedPins = BotPinStore.toggle(item.id, saved: savedPins)
+          }
+        } label: {
+          Label(pinned ? "Unpin" : "Pin", image: pinned ? .unpin : .pin)
+        }
+        .tint(Palette.control)
       }
       .swipeActions(edge: .trailing, allowsFullSwipe: true) {
         if item.host.state.isConnected {
@@ -440,16 +527,26 @@ struct BotsListView: View {
     .plainRow()
 
     if installedChannels.isEmpty {
-      VStack(alignment: .leading, spacing: 5) {
-        Text("No channel plugins installed")
-          .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
-          .foregroundStyle(Palette.ink)
-        Text(
-          "Install Bot channel plugins from the Kettu Marketplace on your computer to connect external messaging or event platforms."
-        )
-        .font(Typography.facts)
-        .foregroundStyle(Palette.ink3)
-        .fixedSize(horizontal: false, vertical: true)
+      VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 5) {
+          Text("No channel plugins installed")
+            .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
+            .foregroundStyle(Palette.ink)
+          Text(
+            "Install Bot channel plugins from the Kettu Marketplace to connect external messaging or event platforms."
+          )
+          .font(Typography.facts)
+          .foregroundStyle(Palette.ink3)
+          .fixedSize(horizontal: false, vertical: true)
+        }
+        if let host = primaryConnectedHost {
+          Button {
+            app.open(.marketplace(hostId: host.id, tab: .plugins))
+          } label: {
+            Label("Browse channel plugins", image: .marketplace)
+          }
+          .buttonStyle(.secondary(.small))
+        }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(14)
@@ -636,27 +733,46 @@ private struct BotNeedsApprovalCard: View {
   }
 }
 
-/// 顶栏修饰器：iPhone 根标签页挂载 Liquid Glass `TabTopBar`（带 Overview + 新建 `+`），
-/// iPad 根视图或单机推入页在导航栏右侧放置 `+` 按钮。
+/// 顶栏修饰器：iPhone 根标签页挂载 Liquid Glass `TabTopBar`（带排序 + 新建 `+`），
+/// iPad 根视图或单机推入页在导航栏右侧放置排序菜单与 `+` 按钮。
 private struct BotsBars: ViewModifier {
   let tabRoot: Bool
   let regularRoot: Bool
+  let subtitle: String?
   let canCreate: Bool
+  @Binding var sortMode: BotListSortMode
   let onCreate: () -> Void
 
   func body(content: Content) -> some View {
     if tabRoot {
       content.tabTopBar(
-        search: canCreate ? .action(icon: .plus, label: "New Bot", onCreate) : .hidden,
-        overview: true
-      )
+        search: canCreate ? .action(icon: .plus, label: "New Bot", onCreate) : .hidden
+      ) {
+        Menu {
+          sortMenuContent
+        } label: {
+          Image(icon: .sort)
+            .font(Typography.icon(19))
+            .frame(width: 40, height: 40)
+            .kettuGlass(in: Circle(), interactive: true, fallback: .surface)
+        }
+        .accessibilityLabel(Text("Sort Bots"))
+      }
     } else {
       content
-        .navigationTitle(Text("Bots"))
+        .kettuNavigationTitle(Text("Bots"), subtitle: subtitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
           if regularRoot {
             AccountToolbarItem()
+          }
+          ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+              sortMenuContent
+            } label: {
+              Image(icon: .sort)
+            }
+            .accessibilityLabel(Text("Sort Bots"))
           }
           if canCreate {
             ToolbarItem(placement: .topBarTrailing) {
@@ -667,6 +783,22 @@ private struct BotsBars: ViewModifier {
             }
           }
         }
+    }
+  }
+
+  @ViewBuilder private var sortMenuContent: some View {
+    Section("Sort by") {
+      ForEach(BotListSortMode.allCases) { mode in
+        Button {
+          sortMode = mode
+        } label: {
+          if sortMode == mode {
+            Label(mode.title, image: .check)
+          } else {
+            Text(mode.title)
+          }
+        }
+      }
     }
   }
 }

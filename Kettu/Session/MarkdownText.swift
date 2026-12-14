@@ -213,7 +213,8 @@ struct MarkdownText: View {
             .foregroundStyle(alert.color)
             if !block.text.characters.isEmpty {
               if selectable {
-                SelectableReplyText(text: uiText(block.text, replyFont, context, color: Palette.prose), onReply: onReply)
+                SelectableReplyText(
+                  text: uiText(block.text, replyFont, context, color: Palette.prose), onReply: onReply)
               } else {
                 inline(block.text, context).font(font).foregroundStyle(Palette.prose)
               }
@@ -1414,7 +1415,8 @@ nonisolated struct MarkdownBlock: Identifiable, Sendable {
         let done = tasks[item]
       {
         var out = MarkdownBlock(
-          id: result.count, kind: .listItem(marker: marker, depth: depth, task: done, continued: true), text: block.text)
+          id: result.count, kind: .listItem(marker: marker, depth: depth, task: done, continued: true), text: block.text
+        )
         out.listDepth = block.listDepth
         result.append(out)
       } else if case .quote(nil) = block.kind {

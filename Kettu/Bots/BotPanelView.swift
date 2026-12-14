@@ -1,50 +1,148 @@
 import KettuKit
 import SwiftUI
 
-/// Dedicated detail view for a single Bot panel section (`Tasks`, `Memory`, or `Space`),
-/// pushed from the three overview tiles on `BotPage` or the chat menu without a redundant top switcher.
+/// Full Bot panel page (`Tasks` | `Memory` | `Files`) pushed from `BotPage` summary rows,
+/// `BotColumnSheet`, or embedded in the session sidebar.
 struct BotPanelView: View {
   let host: HostModel
   let botId: String
-  let tab: BotPanelRoute.Tab
+  var initialTab: BotPanelRoute.Tab = .tasks
+  var embedded: Bool = false
+  var onNavigate: ((BotSidebarRoute) -> Void)? = nil
 
-  @State private var showWorkRecord = false
+  @State private var tab: BotPanelRoute.Tab
+  @State private var pushedRoute: BotSidebarRoute?
   @State private var addingMemory = false
   @State private var importingSpaceFile = false
 
   @Environment(AppModel.self) private var app
 
-  init(host: HostModel, botId: String, initialTab: BotPanelRoute.Tab = .tasks) {
+  init(
+    host: HostModel,
+    botId: String,
+    initialTab: BotPanelRoute.Tab = .tasks,
+    embedded: Bool = false,
+    onNavigate: ((BotSidebarRoute) -> Void)? = nil
+  ) {
     self.host = host
     self.botId = botId
-    self.tab = initialTab
+    self.initialTab = initialTab
+    self.embedded = embedded
+    self.onNavigate = onNavigate
+    _tab = State(initialValue: initialTab)
+  }
+
+  private var activeTab: BotPanelRoute.Tab {
+    embedded ? initialTab : tab
+  }
+
+  private func navigate(_ route: BotSidebarRoute) {
+    if let onNavigate {
+      onNavigate(route)
+    } else {
+      pushedRoute = route
+    }
   }
 
   private var bot: BotView? { host.bot(botId) }
   private var online: Bool { host.state.isConnected }
 
+  private var waitingTasksCount: Int {
+    guard let bot else { return 0 }
+    let rows = BotRequest.groupedAttempts(host.requests(forBot: botId)).rows.filter { $0.archivedAt == nil }
+    let reqWait = rows.count {
+      $0.status == .waitingUser || ($0.status == .delivered && $0.awaitsDeliveryAction)
+    }
+    return max(bot.needsYouCount, reqWait) + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
+  }
+
+  private var activeTasksCount: Int {
+    guard let bot else { return 0 }
+    let rows = BotRequest.groupedAttempts(host.requests(forBot: botId)).rows.filter { $0.archivedAt == nil }
+    let reqRun = rows.count { $0.status == .running || $0.status == .queued || $0.status == .received }
+    return max(bot.activeCount, reqRun)
+  }
+
+  private var memoryProposalCount: Int {
+    host.botMemoryProposals[botId]?.count ?? 0
+  }
+
   var body: some View {
     Group {
       if let bot {
-        Group {
-          switch tab {
-          case .tasks:
-            BotTasksView(host: host, bot: bot)
-          case .memory:
-            BotMemoryView(host: host, bot: bot, addingMemory: $addingMemory)
-          case .space:
-            BotSpaceView(host: host, bot: bot, importingFile: $importingSpaceFile)
+        VStack(spacing: 0) {
+          if !embedded {
+            BotAVSegmentedBar(
+              selection: $tab,
+              waitingTasksCount: waitingTasksCount,
+              memoryProposalCount: memoryProposalCount
+            )
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .background(Palette.desk)
+            .overlay(alignment: .bottom) {
+              Rectangle().fill(Palette.lineSubtle).frame(height: 0.5)
+            }
+          }
+
+          Group {
+            switch activeTab {
+            case .tasks:
+              BotTasksView(host: host, bot: bot, onNavigate: navigate)
+            case .memory:
+              BotMemoryView(host: host, bot: bot, addingMemory: $addingMemory)
+            case .space:
+              BotSpaceView(
+                host: host,
+                bot: bot,
+                importingFile: $importingSpaceFile,
+                onOpenFile: { entry in navigate(.spaceFile(entry)) }
+              )
+            }
           }
         }
         .background(Palette.desk.ignoresSafeArea())
-        .kettuNavigationTitle(Text(tab.title), subtitle: bot.name)
+        .navigationTitle(Text(activeTab.title))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-          switch tab {
+          if !embedded {
+            ToolbarItem(placement: .principal) {
+              HStack(spacing: 7) {
+                BotAvatarView(
+                  avatar: bot.avatar,
+                  size: 22,
+                  status: bot.status,
+                  unread: false,
+                  isPrivate: bot.isPrivate,
+                  offline: !online,
+                  host: host,
+                  botId: bot.id,
+                  fallbackName: bot.name,
+                  ground: Palette.desk
+                )
+                VStack(alignment: .leading, spacing: 0.5) {
+                  Text(verbatim: bot.name)
+                    .font(Typography.scaled(14.5, .semibold, relativeTo: .headline))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(1)
+                  Text(
+                    verbatim: BotDisplay.statusSubtitle(
+                      for: bot, host: host, waitingCount: waitingTasksCount, activeCount: activeTasksCount
+                    )
+                  )
+                  .font(Typography.scaled(11, relativeTo: .caption2))
+                  .foregroundStyle(waitingTasksCount > 0 ? Palette.att : Palette.ink3)
+                  .lineLimit(1)
+                }
+              }
+            }
+          }
+
+          switch activeTab {
           case .tasks:
             ToolbarItem(placement: .topBarTrailing) {
               Button {
-                showWorkRecord = true
+                navigate(.workRecord)
               } label: {
                 Image(icon: .history)
               }
@@ -71,18 +169,15 @@ struct BotPanelView: View {
               .accessibilityLabel("Add file")
             }
           }
-          ToolbarItem(placement: .topBarTrailing) {
-            Button {
-              app.open(.botSettings(BotSettingsRoute(hostId: host.id, botId: bot.id, tab: .brain)))
-            } label: {
-              Image(icon: .settings)
-            }
-            .accessibilityLabel("Bot settings")
-          }
         }
-        .navigationDestination(isPresented: $showWorkRecord) {
-          BotWorkRecordView(host: host, bot: bot)
-        }
+        .modifier(
+          StandaloneBotPanelDestination(
+            enabled: onNavigate == nil,
+            route: $pushedRoute,
+            host: host,
+            bot: bot
+          )
+        )
       } else {
         ContentUnavailableView("Bot not found", image: .bot)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -92,8 +187,73 @@ struct BotPanelView: View {
   }
 }
 
-/// Centered empty-state stage shared across Bot detail deskForm pages (`Tasks`, `Memory`, `Space`).
-/// Lives inline inside a bare form row so pull-to-refresh never collides with surrounding cards.
+/// Registers item-based destinations only when `BotPanelView` is pushed standalone onto a
+/// root stack rather than hosted inside a sidebar `NavigationStack(path:)`.
+private struct StandaloneBotPanelDestination: ViewModifier {
+  let enabled: Bool
+  @Binding var route: BotSidebarRoute?
+  let host: HostModel
+  let bot: BotView
+
+  func body(content: Content) -> some View {
+    if enabled {
+      content.navigationDestination(item: $route) { target in
+        switch target {
+        case .task(let requestId):
+          BotTaskDetailView(host: host, bot: bot, requestId: requestId)
+        case .doneIssues:
+          BotDoneIssuesView(host: host, bot: bot)
+        case .workRecord:
+          BotWorkRecordView(host: host, bot: bot)
+        case .memoryEntry(let entryId):
+          BotMemoryEntryView(host: host, bot: bot, entryId: entryId)
+        case .spaceFile(let entry):
+          BotSpaceFilePreview(host: host, bot: bot, entry: entry)
+        }
+      }
+    } else {
+      content
+    }
+  }
+}
+
+/// Registers a fallback task detail destination only when the parent stack does not handle routing.
+struct OptionalTaskDetailDestination: ViewModifier {
+  let enabled: Bool
+  @Binding var requestId: String?
+  let host: HostModel
+  let bot: BotView
+
+  func body(content: Content) -> some View {
+    if enabled {
+      content.navigationDestination(item: $requestId) { id in
+        BotTaskDetailView(host: host, bot: bot, requestId: id)
+      }
+    } else {
+      content
+    }
+  }
+}
+
+/// Registers a fallback workspace file destination only when the parent stack does not handle routing.
+struct OptionalSpaceFileDestination: ViewModifier {
+  let enabled: Bool
+  @Binding var entry: BotWorkspaceEntry?
+  let host: HostModel
+  let bot: BotView
+
+  func body(content: Content) -> some View {
+    if enabled {
+      content.navigationDestination(item: $entry) { item in
+        BotSpaceFilePreview(host: host, bot: bot, entry: item)
+      }
+    } else {
+      content
+    }
+  }
+}
+
+/// Centered empty-state stage shared across Bot detail deskForm pages (`Tasks`, `Memory`, `Files`).
 struct BotDetailEmptyStage<Action: View>: View {
   let icon: ImageResource
   let title: Text

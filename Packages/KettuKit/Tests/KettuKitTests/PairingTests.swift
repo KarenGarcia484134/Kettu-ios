@@ -303,7 +303,8 @@ struct PairingCodeFixtures: Decodable {
     #expect(normalizedAgentName("  Claude 主号 \n") == "Claude 主号")
     #expect(normalizedAgentName("a\u{7}b\u{7f}c") == "abc")
     #expect(normalizedAgentName(" \n\t ") == nil)
-    #expect(normalizedAgentName(String(repeating: "x", count: maxAgentName)) == String(repeating: "x", count: maxAgentName))
+    #expect(
+      normalizedAgentName(String(repeating: "x", count: maxAgentName)) == String(repeating: "x", count: maxAgentName))
     #expect(normalizedAgentName(String(repeating: "x", count: maxAgentName + 1)) == nil)
     #expect(isAgentNameTooLong(String(repeating: "x", count: maxAgentName)) == false)
     #expect(isAgentNameTooLong(String(repeating: "x", count: maxAgentName + 1)) == true)

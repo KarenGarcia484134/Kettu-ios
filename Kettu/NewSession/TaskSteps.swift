@@ -24,23 +24,27 @@ struct TaskSteps: View {
   let first: StepPick?
   /// What keeps the task from starting, under the steps.
   let notes: [String]
+  /// Whether to show the top worktree sentence (already shown in New session's Project card).
+  var showIntro = true
   let choose: (StepChoice) -> Void
   let pinEvery: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Group {
-        if let base {
-          Text(
-            "Each step runs in its own session, on a new branch cut from \(Text(verbatim: base).foregroundStyle(Palette.ink))."
-          )
-        } else {
-          Text("Each step runs in its own session.")
+      if showIntro {
+        Group {
+          if let base {
+            Text(
+              "Each step runs in its own session, on a new branch cut from \(Text(verbatim: base).foregroundStyle(Palette.ink))."
+            )
+          } else {
+            Text("Each step runs in its own session.")
+          }
         }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 24)
+        .padding(.top, 6)
       }
-      .foregroundStyle(.secondary)
-      .padding(.horizontal, 24)
-      .padding(.top, 6)
       VStack(alignment: .leading, spacing: 10) {
         Text("Who does each step").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
         Text("Auto is picked by the agent that hands off to the step.")
@@ -117,11 +121,10 @@ extension AppModel {
       newSession = nil
       open(task)
     } else {
-      // On iPhone the stack in front is the section's.
-      var path = paths[section] ?? []
+      var path = paths[.sessions] ?? []
       if !path.isEmpty { path.removeLast() }
       path.append(.task(task))
-      paths[section] = path
+      paths[.sessions] = path
     }
   }
 }

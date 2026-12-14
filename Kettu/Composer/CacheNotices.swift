@@ -111,22 +111,65 @@ struct CacheTrayIndicator: View {
 }
 
 /// Over the composer once a message is typed on an expired cache: what the next message costs,
-/// and a cross that puts it away.
+/// an optional Summarize-first switch to compact before sending, and a cross that puts it away.
 struct CacheExpiredPop: View {
   let tokens: Int
   var estimate = false
+  var summarizeFirst: Binding<Bool>? = nil
   let close: () -> Void
 
   var body: some View {
-    ComposerPop(
-      icon: .timer,
-      tint: Palette.warning,
-      title: estimate ? Text("Prompt cache probably expired") : Text("Prompt cache expired"),
-      text: estimate
-        ? Text(
-          "If it has expired, the next message reads about \(UsageFormat.count(tokens)) tokens again at full price.")
-        : Text("The next message reads about \(UsageFormat.count(tokens)) tokens again at full price."),
-      close: close)
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(alignment: .top, spacing: 10) {
+        Image(icon: .timer).font(Typography.icon(17)).foregroundStyle(Palette.warning).padding(.top, 1)
+        VStack(alignment: .leading, spacing: 2) {
+          (estimate ? Text("Prompt cache probably expired") : Text("Prompt cache expired"))
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(Palette.ink)
+          (estimate
+            ? Text(
+              "If it has expired, the next message reads about \(UsageFormat.count(tokens)) tokens again at full price."
+            )
+            : Text("The next message reads about \(UsageFormat.count(tokens)) tokens again at full price."))
+            .font(.system(size: 13.5))
+            .foregroundStyle(Palette.ink2)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: 4)
+        Button(action: close) {
+          Image(icon: .close).font(Typography.icon(14)).foregroundStyle(Palette.ink3)
+            .frame(width: 30, height: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close")
+        .padding(-6)
+      }
+      if let summarizeFirst {
+        HStack(spacing: 10) {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Summarize first")
+              .font(.system(size: 14, weight: .medium))
+              .foregroundStyle(Palette.ink)
+            Text("Compacts the conversation before sending")
+              .font(.system(size: 12))
+              .foregroundStyle(Palette.ink3)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          Spacer(minLength: 6)
+          Toggle("Summarize first", isOn: summarizeFirst)
+            .labelsHidden()
+            .toggleStyle(.soft)
+        }
+        .padding(.leading, 27)
+      }
+    }
+    .padding(14)
+    .frame(maxWidth: 330, alignment: .leading)
+    .raised(.popover, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    .frame(maxWidth: .infinity, alignment: .trailing)
+    .padding(.horizontal, 16)
+    .accessibilityElement(children: .contain)
   }
 }
 

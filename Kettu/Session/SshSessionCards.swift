@@ -415,9 +415,11 @@ struct SshAccessCard: View {
 
       if entry.hasProduction {
         Banner(tone: .bad, icon: .shield) {
-          Text("Includes production servers. Every production command will still ask for approval, even in Full Access mode.")
-            .font(Typography.scaled(12.5, relativeTo: .caption))
-            .fixedSize(horizontal: false, vertical: true)
+          Text(
+            "Includes production servers. Every production command will still ask for approval, even in Full Access mode."
+          )
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .fixedSize(horizontal: false, vertical: true)
         }
       }
 
@@ -1206,10 +1208,12 @@ private struct SshHostKeyMismatchCard: View {
             .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
             .foregroundStyle(Palette.danger)
             .fixedSize(horizontal: false, vertical: true)
-          Text("The remote host presented a different SSH public key than pinned. Connection aborted to protect against MITM attacks.")
-            .font(Typography.scaled(13, relativeTo: .footnote))
-            .foregroundStyle(Palette.danger.opacity(0.9))
-            .fixedSize(horizontal: false, vertical: true)
+          Text(
+            "The remote host presented a different SSH public key than pinned. Connection aborted to protect against MITM attacks."
+          )
+          .font(Typography.scaled(13, relativeTo: .footnote))
+          .foregroundStyle(Palette.danger.opacity(0.9))
+          .fixedSize(horizontal: false, vertical: true)
         }
       }
 
@@ -1288,10 +1292,12 @@ private struct SshUnverifiedHostCard: View {
           .font(Typography.scaled(14, .semibold, relativeTo: .subheadline))
           .foregroundStyle(Palette.warning)
           .fixedSize(horizontal: false, vertical: true)
-        Text("Verify and trust the fingerprint of \(entry.endpoint) in Settings › SSH servers on \(hostName) before agents can connect.")
-          .font(Typography.scaled(13, relativeTo: .footnote))
-          .foregroundStyle(Palette.warning.opacity(0.9))
-          .fixedSize(horizontal: false, vertical: true)
+        Text(
+          "Verify and trust the fingerprint of \(entry.endpoint) in Settings › SSH servers on \(hostName) before agents can connect."
+        )
+        .font(Typography.scaled(13, relativeTo: .footnote))
+        .foregroundStyle(Palette.warning.opacity(0.9))
+        .fixedSize(horizontal: false, vertical: true)
       }
     }
     .padding(.horizontal, 13)
@@ -1355,9 +1361,11 @@ struct SshAccessDock<Trail: View>: View {
 
           if entry.hasProduction {
             Banner(tone: .bad, icon: .shield) {
-              Text("Includes production servers. Every production command will still ask for approval, even in Full Access mode.")
-                .font(Typography.scaled(12, relativeTo: .caption))
-                .fixedSize(horizontal: false, vertical: true)
+              Text(
+                "Includes production servers. Every production command will still ask for approval, even in Full Access mode."
+              )
+              .font(Typography.scaled(12, relativeTo: .caption))
+              .fixedSize(horizontal: false, vertical: true)
             }
           }
 
@@ -1401,7 +1409,7 @@ struct SshAccessDock<Trail: View>: View {
             Label {
               Text("Allow read-only")
             } icon: {
-              Image(icon: .shieldCheck).foregroundStyle(Palette.ok)
+              Image(icon: .eye).foregroundStyle(Palette.ink2)
             }
           }
           .buttonStyle(.dock(.secondary))
@@ -1605,7 +1613,7 @@ struct SshRolloutDock<Trail: View>: View {
           Button {
             submit(.stop)
           } label: {
-            Label("Abort rollout", image: .close)
+            Label("Abort rollout", image: .stopCircle)
           }
           .buttonStyle(.dock(.primary))
           .tint(Palette.primaryInk)
@@ -1613,7 +1621,7 @@ struct SshRolloutDock<Trail: View>: View {
           Button {
             submit(.continue)
           } label: {
-            Label("Continue anyway (\(remainingCount))", image: .alert)
+            Label("Continue anyway (^[\(remainingCount) server](inflect: true))", image: .play)
           }
           .buttonStyle(.dock(.danger))
           .tint(Palette.danger)

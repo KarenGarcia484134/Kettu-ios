@@ -325,7 +325,9 @@ struct McpTerminalOnSheet: View {
       ScrollView {
         VStack(spacing: 0) {
           if let error { SheetError(text: error) }
-          if plan == nil && error == nil { DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).padding(.vertical, 40) }
+          if plan == nil && error == nil {
+            DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).padding(.vertical, 40)
+          }
           if let plan { content(plan) }
         }
         .padding(.bottom, 24)
@@ -563,7 +565,9 @@ struct McpTerminalOffSheet: View {
       ScrollView {
         VStack(spacing: 0) {
           if let error { SheetError(text: error) }
-          if plan == nil && error == nil { DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).padding(.vertical, 40) }
+          if plan == nil && error == nil {
+            DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).padding(.vertical, 40)
+          }
           if let plan {
             if !plan.back.isEmpty {
               SheetGroupTitle(title: Text("\(name)’s own entries come back"), count: plan.back.count)
@@ -662,7 +666,9 @@ struct McpTerminalDriftSheet: View {
       ScrollView {
         VStack(spacing: 10) {
           if let error { SheetError(text: error) }
-          if drifts == nil && error == nil { DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).padding(.vertical, 40) }
+          if drifts == nil && error == nil {
+            DotMatrix(phase: .chase, size: 20, tint: Palette.ink3).padding(.vertical, 40)
+          }
           ForEach(drifts ?? []) { drift in entry(drift) }
         }
         .padding(.bottom, 24)

@@ -8,9 +8,11 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public static let allowOnlyCategory = "permission.allow"
   /// Destructive permission notification category: Open and Deny only, never Allow.
   public static let denyOnlyCategory = "permission.deny"
-  /// 单选提问快捷分类（2 项或 3 项，结合正文编号项长按直选）。
+  /// 单选提问快捷分类（2 项或 3 项，结合正文编号项长按直选，同时支持打字自定义回答）。
   public static let question2Category = "question.2"
   public static let question3Category = "question.3"
+  /// 自由输入或超过 3 项单题提问分类（支持直接打字提交自定义回答或打开 App）。
+  public static let questionReplyCategory = "question.reply"
   /// 常规会话事件分类（回合完成 / 报错 / Routine 完成）：打开 + 静音此会话。
   public static let sessionCategory = "session.mute"
   /// 套餐额度告警分类：直达用量页。
@@ -22,6 +24,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public static let openAction = "open"
   public static let muteAction = "mute"
   public static let questionOptionPrefix = "question."
+  public static let questionReplyAction = "question.reply"
 
   private static let key = "kettu"
 
@@ -44,11 +47,14 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public var deny: String?
   /// 单选提问在通知长按菜单中对应的 2–3 个选项 ID（按展示顺序对应 question.0/1/2）。
   public var quickOptionIds: [String]?
+  /// True when the notification represents a single non-multi-select question that supports inline
+  /// custom text replies from the Lock Screen without unlocking.
+  public var allowsTextReply: Bool?
 
   public init(
     host: String, hostName: String, tag: String, kind: Kind, sessionId: String? = nil, agentId: String? = nil,
     requestId: String? = nil, deviceId: String? = nil, allow: String? = nil, deny: String? = nil,
-    quickOptionIds: [String]? = nil
+    quickOptionIds: [String]? = nil, allowsTextReply: Bool? = nil
   ) {
     self.host = host
     self.hostName = hostName
@@ -61,6 +67,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     self.allow = allow
     self.deny = deny
     self.quickOptionIds = quickOptionIds
+    self.allowsTextReply = allowsTextReply
   }
 
   /// The notice of a notification's content; nil for content no notification shows.
@@ -71,22 +78,29 @@ public struct PushNotice: Codable, Hashable, Sendable {
     var deviceId: String?
     var actions: PushActions?
     var quickOptionIds: [String]?
+    var allowsTextReply: Bool?
 
     switch content.kind {
     case .permission(_, let request, let answers):
       kind = .permission
       requestId = request
       actions = answers
-      // 仅在显示详情、单题单选、2–3 项且具备 requestId 时开放通知长按直选，避免盲选。
-      if content.title != nil, content.body != nil, request != nil,
-        let quick = content.facts.quickOptions,
-        quick.target == .question,
-        quick.questionCount == 1,
-        !quick.multiSelect,
-        quick.total <= LiveQuickOptions.maxItems,
-        (2...3).contains(quick.items.count)
-      {
-        quickOptionIds = quick.items.map(\.id)
+      let isQuestion = content.facts.actionKind == "question" || content.facts.quickOptions?.target == .question
+      // Allow Lock Screen quick choice and inline text reply only when details are visible and this
+      // is a single non-multi-select question with a requestId, preventing blind answers.
+      if content.title != nil, content.body != nil, request != nil, isQuestion {
+        let quick = content.facts.quickOptions
+        let singleQuestion = (quick?.questionCount ?? 1) == 1 && !(quick?.multiSelect ?? false)
+        if singleQuestion {
+          allowsTextReply = true
+          if let quick,
+            quick.target == .question,
+            quick.total <= LiveQuickOptions.maxItems,
+            (2...3).contains(quick.items.count)
+          {
+            quickOptionIds = quick.items.map(\.id)
+          }
+        }
       }
     case .turnEnded: kind = .turnEnded
     case .error: kind = .error
@@ -109,12 +123,15 @@ public struct PushNotice: Codable, Hashable, Sendable {
     let isDestructive = content.facts.risk == .destructive
     let allowId = isDestructive ? nil : actions?.allow.optionId
     let denyId = actions?.deny?.optionId ?? content.facts.denyOnly?.optionId
-    if isDestructive { quickOptionIds = nil }
+    if isDestructive {
+      quickOptionIds = nil
+      allowsTextReply = nil
+    }
 
     self.init(
       host: content.host, hostName: content.hostName, tag: content.tag, kind: kind, sessionId: content.sessionId,
       agentId: agentId, requestId: requestId, deviceId: deviceId, allow: allowId,
-      deny: denyId, quickOptionIds: quickOptionIds)
+      deny: denyId, quickOptionIds: quickOptionIds, allowsTextReply: allowsTextReply)
   }
 
   /// The category whose actions answer or manage the notification, nil when none apply.
@@ -126,6 +143,9 @@ public struct PushNotice: Codable, Hashable, Sendable {
         if ids.count == 3 { return Self.question3Category }
       }
       guard requestId != nil, sessionId != nil else { return nil }
+      if allowsTextReply == true {
+        return Self.questionReplyCategory
+      }
       if allow != nil {
         return deny == nil ? Self.allowOnlyCategory : Self.permissionCategory
       }
@@ -137,6 +157,14 @@ public struct PushNotice: Codable, Hashable, Sendable {
     case .routinePaused, .deviceRequest, .deviceJoined:
       return nil
     }
+  }
+
+  /// Builds a single-question custom ("Something else") answer from inline notification text input.
+  /// Returns nil when the typed string is empty or whitespace-only.
+  public static func questionTextAnswer(from rawText: String) -> QuestionAnswer? {
+    let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    return QuestionAnswer(question: 0, choices: [], text: trimmed)
   }
 
   /// 解析通知动作标识符中的单选提问选项 ID（如 "question.1" → quickOptionIds[1]）。

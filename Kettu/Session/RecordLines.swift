@@ -180,6 +180,20 @@ struct SurfaceAccessLine: View {
 
   private var title: String {
     if entry.revoked == true { return String(localized: "Allowed for this session, then taken back") }
+    if entry.browserUpload != nil {
+      return switch entry.decision {
+      case .allow: String(localized: "Upload allowed")
+      case .timeout: String(localized: "Not answered in time")
+      default: String(localized: "Upload denied")
+      }
+    }
+    if entry.surface == .terminal && entry.rename != nil {
+      return switch entry.decision {
+      case .allow: String(localized: "Renamed")
+      case .timeout: String(localized: "Not answered in time")
+      default: String(localized: "Kept the name")
+      }
+    }
     return switch entry.decision {
     case .allow: String(localized: "Allowed for this session")
     case .timeout: String(localized: "Not answered in time")
@@ -188,7 +202,20 @@ struct SurfaceAccessLine: View {
   }
 
   private var subject: Text {
+    if let upload = entry.browserUpload {
+      let host = URL(string: upload.url)?.host() ?? upload.url
+      let target = Text(verbatim: host).font(Typography.mono(12.5, relativeTo: .footnote))
+      return Text("to \(target)")
+    }
+    if entry.browserTarget == true {
+      let name = Text(verbatim: entry.targetName).font(Typography.mono(12.5, relativeTo: .footnote))
+      return Text("your browser \(name)")
+    }
     let name = Text(verbatim: entry.targetName).font(Typography.mono(12.5, relativeTo: .footnote))
+    if entry.surface == .terminal, let rename = entry.rename {
+      let next = Text(verbatim: rename).font(Typography.mono(12.5, relativeTo: .footnote))
+      return Text("your terminal \(name) to \(next)")
+    }
     return switch entry.surface {
     case .terminal: Text("your terminal \(name)")
     case .browser: Text("your tab \(name)")

@@ -63,9 +63,10 @@ public struct TokenParts: Codable, Hashable, Sendable {
     cacheWrite = try c.decodeIfPresent(Int.self, forKey: .cacheWrite) ?? 0
     requests = try c.decodeIfPresent(Int.self, forKey: .requests) ?? 0
     turns = try c.decodeIfPresent(Int.self, forKey: .turns) ?? 0
-    cost = try c.decodeIfPresent(Double.self, forKey: .cost)
+    let rawCost = try c.decodeIfPresent(Double.self, forKey: .cost)
+    cost = rawCost.flatMap { $0.isFinite ? max(0, $0) : nil }
     unpricedTokens = try c.decodeIfPresent(Int.self, forKey: .unpricedTokens) ?? 0
-    cacheSaved = try c.decodeIfPresent(Double.self, forKey: .cacheSaved) ?? 0
+    cacheSaved = GeometrySafety.nonNegativeFinite(try c.decodeIfPresent(Double.self, forKey: .cacheSaved) ?? 0)
   }
 
   public func encode(to encoder: any Encoder) throws {
@@ -98,8 +99,12 @@ public struct TokenParts: Codable, Hashable, Sendable {
     requests += other.requests
     turns += other.turns
     unpricedTokens += other.unpricedTokens
-    cacheSaved += other.cacheSaved
-    if let cost = other.cost { self.cost = (self.cost ?? 0) + cost }
+    cacheSaved = GeometrySafety.nonNegativeFinite(cacheSaved + GeometrySafety.nonNegativeFinite(other.cacheSaved))
+    if let otherCost = other.cost, otherCost.isFinite {
+      let base = self.cost.flatMap { $0.isFinite ? max(0, $0) : nil } ?? 0
+      let sum = base + max(0, otherCost)
+      if sum.isFinite { self.cost = sum }
+    }
   }
 }
 
@@ -567,7 +572,8 @@ extension PlanLimit {
         return String(match.1)
       }
       let suffix = id[led.range.upperBound...]
-      return suffix
+      return
+        suffix
         .split(separator: "_")
         .map { word in
           guard let first = word.first else { return "" }
@@ -897,7 +903,8 @@ extension [PlanLimit] {
 
   private static func scopeBranches(_ scope: String) -> [[String]] {
     let stripped = scope.replacing(#/(?i)\s+models?$/#, with: "")
-    return stripped
+    return
+      stripped
       .split(separator: #/(?i)\s*(?:,|\/|&|\band\b|\bor\b)\s*/#)
       .map { part in
         let cleaned = String(part).replacing(#/(?i)\s+models?$/#, with: "")
@@ -1031,8 +1038,8 @@ public enum UsageRange: Hashable, Sendable {
   case custom(from: Double, to: Double)
 
   public static let presets: [UsageRange] = [.days(1), .days(7), .days(30), .days(90), .days(365), .all]
-  /// The ranges a phone's segmented control has room for; the rest are in the calendar's sheet.
-  public static let segments: [UsageRange] = [.days(1), .days(7), .days(30), .days(90), .days(365)]
+  /// The six quick ranges filling the Usage range bar (`Today · 7d · 30d · 90d · 1y · All`).
+  public static let segments: [UsageRange] = [.days(1), .days(7), .days(30), .days(90), .days(365), .all]
 }
 
 /// Local days as [from, to): day starts, `to` the day after the last.
@@ -1064,10 +1071,10 @@ public enum UsageMetric: String, CaseIterable, Sendable {
   /// A sum in the metric; cost is nil when nothing in it had a price.
   public func value(_ parts: TokenParts, _ scope: UsageScope) -> Double? {
     switch kind(scope) {
-    case .tokens: Double(parts.total)
-    case .requests: Double(parts.requests)
-    case .turns: Double(parts.turns)
-    case .cost: parts.cost
+    case .tokens: Double(max(0, parts.total))
+    case .requests: Double(max(0, parts.requests))
+    case .turns: Double(max(0, parts.turns))
+    case .cost: parts.cost.flatMap { $0.isFinite ? max(0, $0) : nil }
     }
   }
 }
@@ -1175,80 +1182,119 @@ public struct UsageCalendar: Sendable {
     self.calendar = calendar
   }
 
-  private func date(_ at: Double) -> Date { Date(timeIntervalSince1970: at / 1000) }
-  private func millis(_ date: Date) -> Double { (date.timeIntervalSince1970 * 1000).rounded() }
+  private func date(_ at: Double) -> Date { Date(timeIntervalSince1970: GeometrySafety.finite(at) / 1000) }
+  private func millis(_ date: Date) -> Double {
+    let ms = (date.timeIntervalSince1970 * 1000).rounded()
+    return ms.isFinite ? ms : 0
+  }
 
   /// The locale's first day of the week, 0 for Sunday.
-  public var firstWeekday: Int { (calendar.firstWeekday - 1) % 7 }
+  public var firstWeekday: Int { ((calendar.firstWeekday - 1) % 7 + 7) % 7 }
 
   /// The start of the local day `at` falls in.
-  public func day(of at: Double) -> Double { millis(calendar.startOfDay(for: date(at))) }
+  public func day(of at: Double) -> Double {
+    guard at.isFinite else { return 0 }
+    return millis(calendar.startOfDay(for: date(at)))
+  }
 
   /// `n` local days after `day`, through daylight saving changes.
   public func add(days n: Int, to day: Double) -> Double {
-    millis(calendar.date(byAdding: .day, value: n, to: date(day)) ?? date(day))
+    guard day.isFinite else { return 0 }
+    return millis(calendar.date(byAdding: .day, value: n, to: date(day)) ?? date(day))
   }
 
   public func weekStart(of day: Double) -> Double {
-    let weekday = calendar.component(.weekday, from: date(day)) - 1
+    guard day.isFinite else { return 0 }
+    let weekday = ((calendar.component(.weekday, from: date(day)) - 1) % 7 + 7) % 7
     return add(days: -((weekday - firstWeekday + 7) % 7), to: day)
   }
 
   public func monthStart(of day: Double) -> Double {
+    guard day.isFinite else { return 0 }
     let parts = calendar.dateComponents([.year, .month], from: date(day))
     return millis(calendar.date(from: parts) ?? date(day))
   }
 
   public func yearStart(of day: Double) -> Double {
+    guard day.isFinite else { return 0 }
     let parts = calendar.dateComponents([.year], from: date(day))
     return millis(calendar.date(from: parts) ?? date(day))
   }
 
   /// Whole local days from `from` to `to`.
-  public func days(from: Double, to: Double) -> Int { Int(((to - from) / 86_400_000).rounded()) }
+  public func days(from: Double, to: Double) -> Int {
+    guard from.isFinite, to.isFinite else { return 0 }
+    return GeometrySafety.safeInt((to - from) / 86_400_000, in: Int.min...Int.max)
+  }
 
   public func range(_ choice: UsageRange, today: Double, first: Double?) -> DayRange {
-    let to = add(days: 1, to: today)
+    let safeToday = today.isFinite ? today : 0
+    let to = add(days: 1, to: safeToday)
     switch choice {
-    case .custom(let from, let last): return DayRange(from: from, to: add(days: 1, to: last))
-    case .all: return DayRange(from: first.map { min(day(of: $0), today) } ?? today, to: to)
-    case .days(let n): return DayRange(from: add(days: 1 - n, to: today), to: to)
+    case .custom(let from, let last):
+      let safeFrom = from.isFinite ? from : safeToday
+      let safeLast = last.isFinite ? last : safeFrom
+      let start = min(safeFrom, safeLast)
+      let end = max(safeFrom, safeLast)
+      return DayRange(from: start, to: add(days: 1, to: end))
+    case .all:
+      let start = first.flatMap { $0.isFinite ? min(day(of: $0), safeToday) : nil } ?? safeToday
+      return DayRange(from: start, to: to)
+    case .days(let n):
+      let count = max(1, n)
+      return DayRange(from: add(days: 1 - count, to: safeToday), to: to)
     }
   }
 
   /// The heatmap's days: 53 week columns, the last one this week's.
   public func heatmapRange(today: Double) -> DayRange {
-    DayRange(from: add(days: -(Self.heatmapWeeks - 1) * 7, to: weekStart(of: today)), to: add(days: 1, to: today))
+    let safeToday = today.isFinite ? today : 0
+    return DayRange(
+      from: add(days: -(Self.heatmapWeeks - 1) * 7, to: weekStart(of: safeToday)),
+      to: add(days: 1, to: safeToday)
+    )
   }
 
   /// The day starts of [from, to), and `to` itself: n days take n + 1 values.
   public func dayStarts(_ range: DayRange) -> [Double] {
+    guard range.from.isFinite, range.to.isFinite else { return [] }
+    guard range.from < range.to else { return [range.from] }
     var starts: [Double] = []
     var day = range.from
     while day < range.to {
       starts.append(day)
-      day = add(days: 1, to: day)
+      let next = add(days: 1, to: day)
+      guard next > day else { break }
+      day = next
     }
     starts.append(range.to)
     return starts
   }
 
   /// Whether the range is one local day, which the trend shows by the hour.
-  public func isOneDay(_ range: DayRange) -> Bool { add(days: 1, to: range.from) == range.to }
+  public func isOneDay(_ range: DayRange) -> Bool {
+    guard range.from.isFinite, range.to.isFinite, range.from < range.to else { return false }
+    return add(days: 1, to: range.from) == range.to
+  }
 
   /// The local hour starts of [from, to), and `to` itself, ascending; a day the clocks change
   /// on has 23 or 25.
   public func hourStarts(_ range: DayRange) -> [Double] {
+    guard range.from.isFinite, range.to.isFinite else { return [] }
+    guard range.from < range.to else { return [range.from] }
     let hour = 3_600_000.0
     let day = calendar.dateComponents([.year, .month, .day], from: date(range.from))
     var starts = [range.from]
     var last = range.from
     var n = 1
-    while last < range.to {
+    // Cap wall-clock probes so malformed multi-day ranges still terminate quickly.
+    let maxHours = max(48, min(720, Int(((range.to - range.from) / hour).rounded(.up)) + 4))
+    while last < range.to, n <= maxHours {
       var wall = day
       wall.hour = n
       // A skipped hour lands on the next one; a repeated one leaves a gap of two, filled below.
-      let next = min(calendar.date(from: wall).map(millis) ?? range.to, range.to)
+      let candidate = calendar.date(from: wall).map(millis) ?? range.to
+      let next = min(candidate.isFinite ? candidate : range.to, range.to)
       while next - last > hour {
         last += hour
         starts.append(last)
@@ -1256,8 +1302,16 @@ public struct UsageCalendar: Sendable {
       if next > last {
         starts.append(next)
         last = next
+      } else {
+        let stepped = min(last + hour, range.to)
+        guard stepped > last else { break }
+        starts.append(stepped)
+        last = stepped
       }
       n += 1
+    }
+    if let tail = starts.last, tail < range.to {
+      starts.append(range.to)
     }
     return starts
   }
@@ -1265,10 +1319,11 @@ public struct UsageCalendar: Sendable {
   /// Each requested day's totals for the agent the filter keeps (nil for all); days with
   /// nothing are zero.
   public func dayTotals(_ summary: UsageSummary, starts: [Double], agent: String?) -> [DayTotal] {
+    guard starts.count >= 2 else { return [] }
     var days = starts.dropLast().map { DayTotal(day: $0) }
     for row in summary.days where agent == nil || row.agentId == agent {
       guard days.indices.contains(row.day) else { continue }
-      let total = row.parts.total
+      let total = max(0, row.parts.total)
       days[row.day].total += total
       days[row.day].byAgent[row.agentId, default: 0] += total
       days[row.day].agentParts[row.agentId, default: TokenParts()].add(row.parts)
@@ -1280,15 +1335,16 @@ public struct UsageCalendar: Sendable {
   public func figures(
     _ days: [DayTotal], range: DayRange, metric: UsageMetric = .tokens, scope: UsageScope = .computer
   ) -> UsageFigures {
+    guard range.from.isFinite, range.to.isFinite, range.from < range.to else { return UsageFigures() }
     var facts = UsageFigures()
-    for day in days where day.day >= range.from && day.day < range.to {
+    for day in days where day.day.isFinite && day.day >= range.from && day.day < range.to {
       facts.days += 1
       guard day.total > 0 else { continue }
       facts.activeDays += 1
       facts.tokens += day.total
       facts.parts.add(day.parts)
-      if day.parts.cost != nil { facts.priced = true }
-      let value = metric.value(day.parts, scope) ?? 0
+      if let cost = day.parts.cost, cost.isFinite { facts.priced = true }
+      let value = GeometrySafety.nonNegativeFinite(metric.value(day.parts, scope) ?? 0)
       facts.total += value
       if value > 0, value > (facts.peak?.total ?? 0) { facts.peak = UsageFigures.Peak(day: day.day, total: value) }
     }
@@ -1303,7 +1359,8 @@ public struct UsageCalendar: Sendable {
   public func trend(
     _ days: [DayTotal], range: DayRange, metric: UsageMetric = .tokens, scope: UsageScope = .computer
   ) -> (unit: TrendUnit, bars: [TrendBar]) {
-    let inRange = days.filter { $0.day >= range.from && $0.day < range.to }
+    guard range.from.isFinite, range.to.isFinite, range.from < range.to else { return (.day, []) }
+    let inRange = days.filter { $0.day.isFinite && $0.day >= range.from && $0.day < range.to }
     let unit: TrendUnit =
       inRange.count > Self.weeklyDays ? .month : inRange.count > Self.dailyBars ? .week : .day
     var bars: [TrendBar] = []
@@ -1315,10 +1372,12 @@ public struct UsageCalendar: Sendable {
       default: start = day.day
       }
       if bars.last?.from != start { bars.append(TrendBar(from: start, to: start)) }
-      bars[bars.count - 1].to = add(days: 1, to: day.day)
-      bars[bars.count - 1].total += metric.value(day.parts, scope) ?? 0
+      bars[bars.count - 1].to = max(start, add(days: 1, to: day.day))
+      bars[bars.count - 1].total += GeometrySafety.nonNegativeFinite(metric.value(day.parts, scope) ?? 0)
       for (agentId, parts) in day.agentParts {
-        bars[bars.count - 1].byAgent[agentId, default: 0] += metric.value(parts, scope) ?? 0
+        bars[bars.count - 1].byAgent[agentId, default: 0] += GeometrySafety.nonNegativeFinite(
+          metric.value(parts, scope) ?? 0
+        )
       }
     }
     return (unit, bars)
@@ -1329,15 +1388,23 @@ public struct UsageCalendar: Sendable {
     _ hours: [DayTotal], starts: [Double], metric: UsageMetric = .tokens, scope: UsageScope = .computer
   ) -> [TrendBar] {
     hours.enumerated().map { index, hour in
-      TrendBar(
-        from: hour.day, to: starts[index + 1], total: metric.value(hour.parts, scope) ?? 0,
-        byAgent: hour.agentParts.mapValues { metric.value($0, scope) ?? 0 })
+      let from = GeometrySafety.finite(hour.day)
+      let next = index + 1 < starts.count && starts[index + 1].isFinite ? starts[index + 1] : from + 3_600_000
+      return TrendBar(
+        from: from,
+        to: max(from, next),
+        total: GeometrySafety.nonNegativeFinite(metric.value(hour.parts, scope) ?? 0),
+        byAgent: hour.agentParts.mapValues { GeometrySafety.nonNegativeFinite(metric.value($0, scope) ?? 0) }
+      )
     }
   }
 
   /// The days the time of day covers: the range, or the last 30 days for a one-day range.
   public func clockRange(_ range: DayRange) -> DayRange {
-    isOneDay(range) ? DayRange(from: add(days: -Self.clockDays, to: range.to), to: range.to) : range
+    guard range.from.isFinite, range.to.isFinite else { return DayRange(from: 0, to: 0) }
+    let normalized = range.from <= range.to ? range : DayRange(from: range.to, to: range.from)
+    return isOneDay(normalized)
+      ? DayRange(from: add(days: -Self.clockDays, to: normalized.to), to: normalized.to) : normalized
   }
 
   /// The calendar's time zones over [from, to), each from the quarter hour its offset starts, for
@@ -1346,12 +1413,14 @@ public struct UsageCalendar: Sendable {
   public func clockZones(from: Double, to: Double) -> [ClockZone] {
     let quarter = 900_000.0
     let zone = calendar.timeZone
+    let safeFrom = GeometrySafety.finite(from)
+    let safeTo = max(safeFrom, GeometrySafety.finite(to, fallback: safeFrom))
     func offset(_ at: Double) -> Int { zone.secondsFromGMT(for: date(at)) / 60 }
-    let start = (from / quarter).rounded(.down) * quarter
+    let start = (safeFrom / quarter).rounded(.down) * quarter
     var zones = [ClockZone(from: start, offset: offset(start))]
-    var at = from
-    while at < to {
-      let next = min(at + 86_400_000, to)
+    var at = safeFrom
+    while at < safeTo {
+      let next = min(at + 86_400_000, safeTo)
       let current = zones[zones.count - 1].offset
       if offset(next) != current {
         var low = (at / quarter).rounded(.down)
@@ -1369,14 +1438,20 @@ public struct UsageCalendar: Sendable {
 
   /// The hours of a one-day range begun by `now`, as the range its figures cover.
   public func hoursSoFar(_ starts: [Double], now: Double) -> DayRange {
-    let end = starts.dropFirst().first { $0 > now } ?? starts[starts.count - 1]
-    return DayRange(from: starts[0], to: end)
+    let safeNow = GeometrySafety.finite(now)
+    let finiteStarts = starts.filter(\.isFinite)
+    guard let first = finiteStarts.first, let last = finiteStarts.last else {
+      return DayRange(from: safeNow, to: safeNow)
+    }
+    let end = finiteStarts.dropFirst().first { $0 > safeNow } ?? last
+    return DayRange(from: first, to: max(first, end))
   }
 
   /// Runs of days with usage in the range. Today may still bring usage, so a run through
   /// yesterday holds until it ends.
   public func streaks(_ days: [DayTotal], range: DayRange, today: Double) -> Streaks {
-    let inRange = days.filter { $0.day >= range.from && $0.day < range.to }
+    guard range.from.isFinite, range.to.isFinite, range.from < range.to else { return Streaks() }
+    let inRange = days.filter { $0.day.isFinite && $0.day >= range.from && $0.day < range.to }
     var result = Streaks()
     var run = 0
     var start = 0.0
@@ -1403,34 +1478,38 @@ public struct UsageCalendar: Sendable {
   public func busiestWeekday(
     _ days: [DayTotal], range: DayRange, metric: UsageMetric = .tokens, scope: UsageScope = .computer
   ) -> (weekday: Int, share: Double)? {
+    guard range.from.isFinite, range.to.isFinite, range.from < range.to else { return nil }
     var sums = [Double](repeating: 0, count: 7)
     var total = 0.0
-    for day in days where day.day >= range.from && day.day < range.to {
-      let value = metric.value(day.parts, scope) ?? 0
-      sums[calendar.component(.weekday, from: date(day.day)) - 1] += value
+    for day in days where day.day.isFinite && day.day >= range.from && day.day < range.to {
+      let value = GeometrySafety.nonNegativeFinite(metric.value(day.parts, scope) ?? 0)
+      let weekdayIndex = calendar.component(.weekday, from: date(day.day)) - 1
+      guard sums.indices.contains(weekdayIndex) else { continue }
+      sums[weekdayIndex] += value
       total += value
     }
-    guard total > 0 else { return nil }
+    guard total.isFinite, total > 0 else { return nil }
     var best = firstWeekday
     for i in 1..<7 {
       let weekday = (firstWeekday + i) % 7
       if sums[weekday] > sums[best] { best = weekday }
     }
-    return (best, sums[best] / total)
+    return (best, GeometrySafety.clamped(sums[best] / total, min: 0, max: 1))
   }
 
   /// The picker's presets for `today`.
   public func presets(today: Double) -> [UsagePreset] {
-    let week = weekStart(of: today)
-    let month = monthStart(of: today)
+    let safeToday = today.isFinite ? today : 0
+    let week = weekStart(of: safeToday)
+    let month = monthStart(of: safeToday)
     let lastMonth = monthStart(of: add(days: -1, to: month))
     return [
-      UsagePreset(period: .yesterday, from: add(days: -1, to: today), to: add(days: -1, to: today)),
-      UsagePreset(period: .thisWeek, from: week, to: today),
+      UsagePreset(period: .yesterday, from: add(days: -1, to: safeToday), to: add(days: -1, to: safeToday)),
+      UsagePreset(period: .thisWeek, from: week, to: safeToday),
       UsagePreset(period: .lastWeek, from: add(days: -7, to: week), to: add(days: -1, to: week)),
-      UsagePreset(period: .thisMonth, from: month, to: today),
+      UsagePreset(period: .thisMonth, from: month, to: safeToday),
       UsagePreset(period: .lastMonth, from: lastMonth, to: add(days: -1, to: month)),
-      UsagePreset(period: .thisYear, from: yearStart(of: today), to: today),
+      UsagePreset(period: .thisYear, from: yearStart(of: safeToday), to: safeToday),
     ]
   }
 }
@@ -1439,11 +1518,17 @@ extension UsageCalendar {
   /// A day's shade, 0 for none and 1 to 4 for its quartile among the days with usage, so a few
   /// peak days do not wash out the rest.
   public static func heatLevels(_ totals: [Double]) -> [Int] {
-    let used = totals.filter { $0 > 0 }.sorted()
+    let used = totals.filter { $0.isFinite && $0 > 0 }.sorted()
     guard !used.isEmpty else { return totals.map { _ in 0 } }
-    func at(_ share: Double) -> Double { used[min(used.count - 1, Int((Double(used.count) * share).rounded(.down)))] }
+    func at(_ share: Double) -> Double {
+      let index = GeometrySafety.safeInt(Double(used.count) * share, rounding: .down, in: 0...(used.count - 1))
+      return used[index]
+    }
     let (q1, q2, q3) = (at(0.25), at(0.5), at(0.75))
-    return totals.map { $0 <= 0 ? 0 : $0 <= q1 ? 1 : $0 <= q2 ? 2 : $0 <= q3 ? 3 : 4 }
+    return totals.map { value in
+      guard value.isFinite, value > 0 else { return 0 }
+      return value <= q1 ? 1 : value <= q2 ? 2 : value <= q3 ? 3 : 4
+    }
   }
 
   /// The range's amounts in the metric for each local hour of the day, 0 to 23.
@@ -1452,7 +1537,9 @@ extension UsageCalendar {
   ) -> [Double] {
     var values = [Double](repeating: 0, count: 24)
     for row in clock where (agent == nil || row.agentId == agent) && values.indices.contains(row.hour) {
-      values[row.hour] += metric.value(row.parts, scope) ?? 0
+      let amount = GeometrySafety.nonNegativeFinite(metric.value(row.parts, scope) ?? 0)
+      let next = values[row.hour] + amount
+      if next.isFinite { values[row.hour] = next }
     }
     return values
   }
@@ -1460,20 +1547,23 @@ extension UsageCalendar {
   /// The `length` hours in a row, across midnight too, that hold the most, and their share of
   /// the day; nil when nothing was used. Ties go to the earliest start.
   public static func busiestHours(_ values: [Double], length: Int = 9) -> (from: Int, share: Double)? {
-    let total = values.reduce(0, +)
-    guard total > 0, !values.isEmpty else { return nil }
+    guard !values.isEmpty, length > 0 else { return nil }
+    let sanitized = values.map { GeometrySafety.nonNegativeFinite($0) }
+    let total = sanitized.reduce(0, +)
+    guard total.isFinite, total > 0 else { return nil }
+    let span = min(length, sanitized.count)
     var best = (from: 0, sum: -1.0)
-    for from in values.indices {
-      let sum = (0..<length).reduce(0) { $0 + values[(from + $1) % values.count] }
+    for from in sanitized.indices {
+      let sum = (0..<span).reduce(0) { $0 + sanitized[(from + $1) % sanitized.count] }
       if sum > best.sum { best = (from, sum) }
     }
-    return (best.from, best.sum / total)
+    return (best.from, GeometrySafety.clamped(best.sum / total, min: 0, max: 1))
   }
 
   /// The agents with usage in the bars, in the host's order, those it does not list after them:
   /// the trend's series, bottom first.
   public static func series(_ bars: [TrendBar], order: [String]) -> [String] {
-    let used = Set(bars.flatMap { $0.byAgent.filter { $0.value > 0 }.keys })
+    let used = Set(bars.flatMap { $0.byAgent.filter { $0.value.isFinite && $0.value > 0 }.keys })
     return order.filter(used.contains) + used.subtracting(order).sorted()
   }
 
@@ -1491,11 +1581,12 @@ extension UsageCalendar {
   /// The first `shown` rows, and the rest folded into one while it holds more than one row.
   public static func fold(_ rows: [BreakdownRow], shown: Int = breakdownRows) -> (rows: [BreakdownRow], rest: RestRow?)
   {
-    guard rows.count > shown + 1 else { return (rows, nil) }
-    let others = rows[shown...]
-    let priced = others.compactMap(\.value)
+    let safeShown = max(0, shown)
+    guard rows.count > safeShown + 1 else { return (rows, nil) }
+    let others = rows[safeShown...]
+    let priced = others.compactMap(\.value).filter { $0.isFinite && $0 >= 0 }
     return (
-      Array(rows.prefix(shown)),
+      Array(rows.prefix(safeShown)),
       RestRow(
         count: others.count, total: others.reduce(0) { $0 + $1.total },
         value: priced.isEmpty ? nil : priced.reduce(0, +))
@@ -1534,17 +1625,26 @@ extension UsageCalendar {
   ) {
     let isCost = metric.kind(scope) == .cost
     var sum = rows[key] ?? BreakdownRow(key: key, name: name, path: path, value: isCost ? nil : 0)
-    sum.total += parts.total
+    sum.total += max(0, parts.total)
     if isCost {
-      if let cost = parts.cost { sum.value = (sum.value ?? 0) + cost }
+      if let cost = parts.cost, cost.isFinite {
+        let next = (sum.value ?? 0) + max(0, cost)
+        if next.isFinite { sum.value = next }
+      }
     } else {
-      sum.value = (sum.value ?? 0) + (metric.value(parts, scope) ?? 0)
+      let amount = GeometrySafety.nonNegativeFinite(metric.value(parts, scope) ?? 0)
+      let next = (sum.value ?? 0) + amount
+      if next.isFinite { sum.value = next }
     }
     rows[key] = sum
   }
 
   private static func ranked(_ rows: [String: BreakdownRow]) -> [BreakdownRow] {
     rows.values.filter { $0.total > 0 }
-      .sorted { ($0.value ?? -1, $0.total, $1.key) > ($1.value ?? -1, $1.total, $0.key) }
+      .sorted { lhs, rhs in
+        let lv = lhs.value.flatMap { $0.isFinite ? $0 : nil } ?? -1
+        let rv = rhs.value.flatMap { $0.isFinite ? $0 : nil } ?? -1
+        return (lv, lhs.total, rhs.key) > (rv, rhs.total, lhs.key)
+      }
   }
 }

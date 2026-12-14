@@ -201,8 +201,8 @@ public enum Rewind {
       }
       for item in tool.content {
         switch item {
-        case .diff(let path, _, _) where !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
-          files.insert(path)
+        case .diff(let diff) where !diff.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+          files.insert(diff.path)
         case .digest(let digest)
         where digest.of == .diff
           && digest.path.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) == true:

@@ -419,7 +419,9 @@ private struct AccountSetup {
     #expect(id == "KR-7ZQ4MX")
     let sent = try #require(setup.service.state.withLock { $0.reports.first })
     #expect(sent["bundle"] == bundle)
-    #expect(sent["description"].map { String(decoding: $0, as: UTF8.self) } == "Kettu quit while I opened a session.\nAgain today.")
+    #expect(
+      sent["description"].map { String(decoding: $0, as: UTF8.self) }
+        == "Kettu quit while I opened a session.\nAgain today.")
     #expect(sent["version"].map { String(decoding: $0, as: UTF8.self) } == "0.0.9 (131)")
     #expect(sent["platform"].map { String(decoding: $0, as: UTF8.self) } == "ios")
 
@@ -480,5 +482,18 @@ private struct AccountSetup {
     // Repeating check does not sign the user out or fail.
     let again = await account.check()
     #expect(again.account != nil)
+  }
+
+  @Test func parsesUnlimitedDevicesPlanFromMe() throws {
+    let payload = """
+    {"account":{"id":"u1","email":"ada@example.com","name":"Ada","avatarUrl":null},
+     "subscription":{"status":"none"},
+     "plan":{"id":"free","name":"Free","maxDevices":null,"storageBytes":104857600},
+     "usage":{"devices":9,"storageBytes":1024}}
+    """
+    let value = try JSONDecoder().decode(JSONValue.self, from: Data(payload.utf8))
+    let reading = try #require(AccountReading(json: value, base: URL(string: "https://www.kettu.test")!))
+    #expect(reading.account.plan == AccountPlan(id: "free", name: "Free", maxDevices: nil, storageBytes: 104_857_600))
+    #expect(reading.account.usage == AccountUsage(devices: 9, storageBytes: 1024))
   }
 }

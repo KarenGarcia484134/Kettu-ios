@@ -26,7 +26,7 @@ struct BotPanelRoute: Hashable, Codable {
       switch self {
       case .tasks: "Tasks"
       case .memory: "Memory"
-      case .space: "Workspace"
+      case .space: "Files"
       }
     }
 
@@ -42,6 +42,15 @@ struct BotPanelRoute: Hashable, Codable {
   var hostId: String
   var botId: String
   var tab: Tab = .tasks
+}
+
+/// Destination pushed inside a Bot sidebar or sheet NavigationStack.
+enum BotSidebarRoute: Hashable {
+  case task(String)
+  case doneIssues
+  case workRecord
+  case memoryEntry(String)
+  case spaceFile(BotWorkspaceEntry)
 }
 
 /// 指向某只 Bot 的 4 栏配置中心（与桌面端 Bot v3 同源：大脑 / 授权 / 入口 / 系统）。
@@ -379,6 +388,63 @@ enum BotV2Labels {
     case .queueFull: String(localized: "Queue is full")
     case .other, nil: fallback ?? String(localized: "Rejected")
     }
+  }
+
+  static func webhookAuthModeTitle(_ mode: BotWebhookAuthMode) -> String {
+    switch mode {
+    case .signature: String(localized: "HMAC signature")
+    case .token: String(localized: "Static token")
+    case .none: String(localized: "No auth (URL only)")
+    }
+  }
+
+  static func webhookAuthModeShort(_ mode: BotWebhookAuthMode) -> String {
+    switch mode {
+    case .signature: String(localized: "HMAC")
+    case .token: String(localized: "Token")
+    case .none: String(localized: "No auth")
+    }
+  }
+
+  static func webhookAuthModeDescription(_ mode: BotWebhookAuthMode) -> String {
+    switch mode {
+    case .signature:
+      String(
+        localized: "Requires Kettu HMAC-SHA256 timestamp signature, GitHub X-Hub-Signature-256, or Gitee signature.")
+    case .token:
+      String(
+        localized:
+          "Accepts X-Codeup-Token, X-Projex-Signature, X-Gitlab-Token, X-Gitee-Token, Authorization: Bearer, a custom header, or ?token= / ?secret= (also compatible with HMAC)."
+      )
+    case .none:
+      String(
+        localized:
+          "Accepts requests without signature or secret verification. Anyone with this URL can trigger this Bot.")
+    }
+  }
+
+  static func webhookAuthModeColor(_ mode: BotWebhookAuthMode) -> (ink: Color, tint: Color) {
+    switch mode {
+    case .signature: (Palette.ink2, Palette.subtle)
+    case .token: (Palette.info, Palette.infoTint)
+    case .none: (Palette.warning, Palette.warningTint)
+    }
+  }
+}
+
+/// Compact pill showing the active authentication mode on webhook rows and details.
+struct BotWebhookAuthModePill: View {
+  let mode: BotWebhookAuthMode
+
+  var body: some View {
+    let style = BotV2Labels.webhookAuthModeColor(mode)
+    Text(verbatim: BotV2Labels.webhookAuthModeShort(mode))
+      .font(Typography.scaled(10.5, .semibold, relativeTo: .caption2))
+      .foregroundStyle(style.ink)
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2.5)
+      .background(style.tint, in: Capsule())
+      .fixedSize()
   }
 }
 

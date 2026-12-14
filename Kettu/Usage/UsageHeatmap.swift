@@ -22,8 +22,8 @@ struct HeatmapCard: View {
     let weeks = (0..<UsageCalendar.heatmapWeeks).map { calendar.add(days: $0 * 7, to: heat.from) }
     let canPickDay =
       page.hours == nil && calendar.days(from: page.range.from, to: page.range.to) <= UsageCalendar.dailyBars
-    let gridWidth = CGFloat(weeks.count) * step - gap
-    let gridHeight = 7 * step - gap
+    let gridWidth = max(0, CGFloat(weeks.count) * step - gap)
+    let gridHeight = max(0, 7 * step - gap)
     // 四周预留 4pt 绘图内边距，保证最右侧今日外环（外扩 3pt + 描边）与范围框完整闭合不被裁切。
     let pad: CGFloat = 4
     VStack(alignment: .leading, spacing: 0) {
@@ -148,10 +148,12 @@ struct HeatmapCard: View {
   /// Monday's, Wednesday's and Friday's initials beside their rows, wherever the week starts.
   private var weekdayLabels: some View {
     let calendar = page.calendar
+    let symbols = calendar.calendar.veryShortStandaloneWeekdaySymbols
     return VStack(alignment: .leading, spacing: gap) {
       ForEach(0..<7, id: \.self) { row in
-        let weekday = (calendar.firstWeekday + row) % 7
-        Text(verbatim: [1, 3, 5].contains(weekday) ? calendar.calendar.veryShortStandaloneWeekdaySymbols[weekday] : "")
+        let weekday = ((calendar.firstWeekday + row) % 7 + 7) % 7
+        let label = [1, 3, 5].contains(weekday) && symbols.indices.contains(weekday) ? symbols[weekday] : ""
+        Text(verbatim: label)
           .frame(width: 16, height: cell, alignment: .leading)
       }
     }
@@ -218,7 +220,10 @@ struct HeatmapCard: View {
           Text(LocalizedStringResource("Active days of days", defaultValue: "\(facts.activeDays) of \(facts.days)")),
           Text("Active days in range"))
         stat(
-          busiest.map { Text(verbatim: calendar.calendar.standaloneWeekdaySymbols[$0.weekday]) } ?? Text(verbatim: "—"),
+          busiest.flatMap {
+            let symbols = calendar.calendar.standaloneWeekdaySymbols
+            return symbols.indices.contains($0.weekday) ? Text(verbatim: symbols[$0.weekday]) : nil
+          } ?? Text(verbatim: "—"),
           busiest.map { Text("Busiest day, \(UsageFormat.share($0.share))") } ?? Text("Busiest day"))
       }
     }

@@ -298,8 +298,8 @@ struct StepCheckCard: View {
   }
 }
 
-/// The card's frame: a bar on its left in the answer's color, the title with Accepted or Refused,
-/// what was checked, what happens next, and Kettu's answer in words behind What Kettu said.
+/// The card's frame: title with Accepted or Refused pill, what was checked, what happens next, and
+/// Kettu's answer in words behind What Kettu said. Refused cards use a red border without a left stripe.
 private struct StepCheckShell<Content: View>: View {
   let title: String
   let accepted: Bool
@@ -329,15 +329,13 @@ private struct StepCheckShell<Content: View>: View {
       }
       if !answer.isEmpty { said }
     }
-    .padding(.leading, 16)
-    .padding(.trailing, 12)
+    .padding(.horizontal, 14)
     .padding(.top, 10)
     .padding(.bottom, 11)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Palette.card)
-    .overlay(alignment: .leading) { Rectangle().fill(accepted ? Palette.ok : Palette.dangerStrong).frame(width: 3) }
     .clipShape(shape)
-    .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
+    .overlay(shape.strokeBorder(accepted ? Palette.line : Palette.dangerBorder, lineWidth: accepted ? 0.5 : 1))
     .shadow(color: .black.opacity(0.04), radius: 1.5, y: 1)
   }
 

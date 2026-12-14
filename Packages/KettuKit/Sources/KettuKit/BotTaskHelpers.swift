@@ -136,7 +136,8 @@ public struct BotDoneChatSection: Equatable, Sendable, Identifiable {
 private enum BotNotDonePatterns {
   // swiftlint:disable force_try
   static let usageLimit = try! NSRegularExpression(
-    pattern: "usage limit|rate limit|quota|too many requests|\\b429\\b|billing|credit balance|limit has been reached|hit your .*limit",
+    pattern:
+      "usage limit|rate limit|quota|too many requests|\\b429\\b|billing|credit balance|limit has been reached|hit your .*limit",
     options: [.caseInsensitive]
   )
   static let worktree = try! NSRegularExpression(
@@ -144,11 +145,13 @@ private enum BotNotDonePatterns {
     options: [.caseInsensitive]
   )
   static let auth = try! NSRegularExpression(
-    pattern: "unauthorized|invalid api key|authentication|not logged in|sign in|login required|\\b401\\b|\\b403\\b|permission denied",
+    pattern:
+      "unauthorized|invalid api key|authentication|not logged in|sign in|login required|\\b401\\b|\\b403\\b|permission denied",
     options: [.caseInsensitive]
   )
   static let api = try! NSRegularExpression(
-    pattern: "badrequesterror|openaiexception|anthropicerror|apierror|econnrefused|etimedout|enotfound|network error|fetch failed|status code 5\\d\\d|\\b50[0234]\\b|bad request|invalid_request_error",
+    pattern:
+      "badrequesterror|openaiexception|anthropicerror|apierror|econnrefused|etimedout|enotfound|network error|fetch failed|status code 5\\d\\d|\\b50[0234]\\b|bad request|invalid_request_error",
     options: [.caseInsensitive]
   )
   static let timeout = try! NSRegularExpression(
@@ -185,7 +188,8 @@ extension BotRequest {
   /// Collapses a raw error string into a single compact line suitable for list rows.
   public var oneLineError: String? {
     guard let raw = error else { return nil }
-    let flat = raw
+    let flat =
+      raw
       .components(separatedBy: .whitespacesAndNewlines)
       .filter { !$0.isEmpty }
       .joined(separator: " ")
@@ -220,7 +224,8 @@ extension BotRequest {
       }
       counts[category, default: 0] += 1
     }
-    let ranked = order
+    let ranked =
+      order
       .map { BotNotDoneBucket(category: $0, count: counts[$0] ?? 0) }
       .sorted { lhs, rhs in
         if lhs.count != rhs.count { return lhs.count > rhs.count }

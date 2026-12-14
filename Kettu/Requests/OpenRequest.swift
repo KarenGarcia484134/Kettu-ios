@@ -32,6 +32,7 @@ enum OpenRequest: Identifiable, Hashable {
   case memory(MemoryWriteEntry)
   case control(ControlAskEntry)
   case hostRequest(HostRequestEntry)
+  case fileAccess(FileAccessEntry)
   /// An MCP server's form or page.
   case mcpAsk(ToolEntry)
   case publish(MarketPublishEntry)
@@ -40,6 +41,8 @@ enum OpenRequest: Identifiable, Hashable {
   case suggestion(KettuKit.WorkflowSuggestion)
   /// A blocking inline GenUI card waiting for user submission or dismissal.
   case genui(GenUiEntry)
+  /// A blocking visual decision card waiting for the user to pick an option.
+  case decision(DecisionEntry)
 
   var id: String {
     switch self {
@@ -62,8 +65,10 @@ enum OpenRequest: Identifiable, Hashable {
     case .memory(let e): e.id
     case .control(let e): e.id
     case .hostRequest(let e): e.id
+    case .fileAccess(let e): e.id
     case .suggestion(let card): card.id
     case .genui(let e): e.id
+    case .decision(let e): e.id
     }
   }
 
@@ -122,9 +127,11 @@ enum OpenRequest: Identifiable, Hashable {
     case .memory(let e) where (e.layer == .global || e.layer == .bot) && e.status == .proposed: self = .memory(e)
     case .controlAsk(let e) where e.outcome == nil: self = .control(e)
     case .hostRequest(let e) where e.answer == nil: self = .hostRequest(e)
+    case .fileAccess(let e) where e.isWaitingTool: self = .fileAccess(e)
     case .marketPublish(let e) where e.outcome == nil: self = .publish(e)
     case .problemReport(let e) where e.outcome == nil: self = .report(e)
     case .genui(let e) where e.status == .waiting: self = .genui(e)
+    case .decision(let e) where e.isBlockingWaiting: self = .decision(e)
     default: return nil
     }
   }
@@ -143,6 +150,7 @@ enum OpenRequest: Identifiable, Hashable {
     switch self {
     case .questions(let tool): tool.permission?.answeredInlineInSession == true
     case .genui: true
+    case .decision: true
     default: false
     }
   }
@@ -163,4 +171,6 @@ enum OpenRequest: Identifiable, Hashable {
 extension EnvironmentValues {
   /// The request cards in the thread leave their answers to the dock.
   @Entry var answersInDock = false
+  /// Optional override answerer used by `bot_work` sessions for direct approval with legacy `restricted` fallback.
+  @Entry var requestAnswerer: RequestAnswerer? = nil
 }

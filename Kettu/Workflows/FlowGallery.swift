@@ -89,7 +89,9 @@
       var entries: [JSONValue] = [
         [
           "kind": "user", "id": "u-1",
-          "content": [["type": "text", "text": "Add a keyboard shortcut for Export. It should work from text fields too."]],
+          "content": [
+            ["type": "text", "text": "Add a keyboard shortcut for Export. It should work from text fields too."]
+          ],
           "at": .double(now - 120_000),
         ],
         [
@@ -173,11 +175,13 @@
     private static func delivery(_ now: Double) -> [JSONValue] {
       [
         [
-          "kind": "user", "id": "u-2", "content": [["type": "text", "text": "While it runs: what does Export write today?"]],
+          "kind": "user", "id": "u-2",
+          "content": [["type": "text", "text": "While it runs: what does Export write today?"]],
           "at": .double(now - 30 * 60_000),
         ],
         [
-          "kind": "agent", "id": "m-3", "markdown": "A CSV of the current view, one row per habit, into the Downloads folder.",
+          "kind": "agent", "id": "m-3",
+          "markdown": "A CSV of the current view, one row per habit, into the Downloads folder.",
           "attachments": [], "streaming": false, "at": .double(now - 30 * 60_000 + 9_000),
         ],
         ["kind": "turn_end", "id": "e-end-2", "stopReason": "end_turn", "durationMs": 9_000, "after": nil],
@@ -204,7 +208,10 @@
       let answer: JSONValue =
         switch cardState {
         case "starting":
-          ["kind": "starting", "items": [done(connected), done(add), ["item": first, "state": "running", "error": nil]]]
+          [
+            "kind": "starting",
+            "items": [done(connected), done(add), ["item": first, "state": "running", "error": nil]],
+          ]
         case _ where delivered:
           [
             "kind": "started", "taskId": .string(FlowTaskGallery.taskId),

@@ -25,6 +25,7 @@ private struct QuestionCardBody: View {
   @State private var picked = 0
   @FocusState private var writing: Int?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.requestAnswerer) private var envAnswerer
 
   private var questions: [PendingQuestion] { draft.questions }
   private var connected: Bool { model.host.state.isConnected }
@@ -305,7 +306,11 @@ private struct QuestionCardBody: View {
     guard let requestId = tool.permission?.requestId else { return }
     writing = nil
     sent += 1
-    model.answer(requestId: requestId, answers: draft.answers)
+    if let envAnswerer {
+      envAnswerer.questions(requestId, draft.answers)
+    } else {
+      model.answer(requestId: requestId, answers: draft.answers)
+    }
   }
 }
 
@@ -325,6 +330,7 @@ struct PlanApprovalCard: View {
   @State private var showsPlan = false
   @FocusState private var writing: Bool
   @Environment(\.answersInDock) private var answersInDock
+  @Environment(\.requestAnswerer) private var envAnswerer
 
   private static let paperLimit: CGFloat = 274
 
@@ -553,9 +559,12 @@ struct PlanApprovalCard: View {
     guard let chosen, let requestId = permission?.requestId else { return }
     writing = false
     sent += 1
-    model.answer(
-      requestId: requestId, optionId: chosen.id, allows: chosen.kind.allows,
-      note: chosen.note == true ? note.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
+    let trimmedNote = chosen.note == true ? note.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    if let envAnswerer {
+      envAnswerer.permission(requestId, chosen, note: trimmedNote)
+    } else {
+      model.answer(requestId: requestId, optionId: chosen.id, allows: chosen.kind.allows, note: trimmedNote)
+    }
   }
 }
 

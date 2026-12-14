@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-// MARK: - Bot Panel · Space Detail View (DeskForm: Path Summary + Group Filter + Non-Empty Sections)
+// MARK: - Bot Panel · Files Detail View (Desktop 12-08 hi-fi)
 
 struct BotSpaceView: View {
   enum SpaceGroup: String, CaseIterable, Identifiable {
@@ -24,6 +24,7 @@ struct BotSpaceView: View {
   let host: HostModel
   let bot: BotView
   @Binding var importingFile: Bool
+  var onOpenFile: ((BotWorkspaceEntry) -> Void)? = nil
 
   @State private var space: BotSpaceList?
   @State private var query = ""
@@ -57,41 +58,12 @@ struct BotSpaceView: View {
         let temp = (group == .all || group == .temp) ? filtered(space.temp) : []
         let hasMatches = !notes.isEmpty || !inbox.isEmpty || !temp.isEmpty
 
-        // Compact path and storage overview card.
-        Section {
-          HStack(spacing: 11) {
-            Image(icon: .folderOpen)
-              .font(Typography.icon(17, .medium))
-              .foregroundStyle(Palette.primaryInk)
-              .frame(width: 34, height: 34)
-              .background(Palette.primaryBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-              Text("\(space.totalFileCount) items · \(BotV2Labels.byteSizeText(space.totalBytes))")
-                .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
-                .foregroundStyle(Palette.ink)
-                .monospacedDigit()
-              if !space.displayPath.isEmpty {
-                Text(verbatim: space.displayPath)
-                  .font(Typography.mono(11.5, relativeTo: .caption2))
-                  .foregroundStyle(Palette.ink3)
-                  .lineLimit(1)
-                  .truncationMode(.middle)
-              }
-            }
-            Spacer(minLength: 4)
-            if uploading {
-              DotMatrix(phase: .chase, size: 13, tint: Palette.primaryInk)
-            }
-          }
-          .padding(.vertical, 2)
-        }
-
         if isAllEmpty {
           Section {
             BotDetailEmptyStage(
               icon: .folder,
               title: Text("No files yet"),
-              description: Text("Notes \(bot.name) keeps and files you upload appear here.")
+              description: Text("Notes \(bot.name) writes and files you send appear here.")
             ) {
               Button {
                 importingFile = true
@@ -104,16 +76,47 @@ struct BotSpaceView: View {
             .formBareRow()
           }
         } else {
-          // 文件名搜索与原生分组筛选分段条
+          // Search bar + All / Notes / From you / Temp pill filters
           Section {
-            SearchField(prompt: Text("Search workspace"), text: $query, raised: true)
+            SearchField(prompt: Text("Search \(bot.name)’s files"), text: $query, raised: true)
               .formBareRow()
-            Picker("Workspace group", selection: $group) {
-              ForEach(SpaceGroup.allCases) { item in
-                Text(item.title).tag(item)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+              HStack(spacing: 6) {
+                ForEach(SpaceGroup.allCases) { item in
+                  let active = group == item
+                  let count = countForGroup(item, in: space)
+                  Button {
+                    withAnimation(.snappy(duration: 0.18)) {
+                      group = item
+                    }
+                  } label: {
+                    HStack(spacing: 4) {
+                      Text(item.title)
+                      if count > 0 && item != .all {
+                        Text(count, format: .number)
+                          .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
+                          .foregroundStyle(active ? Palette.primaryInk.opacity(0.85) : Palette.ink3)
+                          .monospacedDigit()
+                      }
+                    }
+                    .font(Typography.scaled(12.5, active ? .semibold : .medium, relativeTo: .caption))
+                    .foregroundStyle(active ? Palette.primaryInk : Palette.ink2)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(active ? Palette.primaryBg : Palette.card, in: Capsule())
+                    .overlay {
+                      Capsule().strokeBorder(active ? Palette.control.opacity(0.35) : Palette.line, lineWidth: 0.5)
+                    }
+                  }
+                  .buttonStyle(.plain)
+                }
+                if uploading {
+                  DotMatrix(phase: .chase, size: 12, tint: Palette.primaryInk)
+                    .padding(.leading, 4)
+                }
               }
             }
-            .pickerStyle(.segmented)
             .padding(.top, 8)
             .formBareRow()
           }
@@ -141,14 +144,21 @@ struct BotSpaceView: View {
             }
           }
 
-          // Only show non-empty sections to avoid placeholder clutter.
           if !notes.isEmpty {
             Section {
               ForEach(notes) { entry in
                 fileRow(entry, defaultIcon: .doc, defaultTint: Palette.iconInk)
               }
             } header: {
-              CountedHeader(title: Text("Notes"), count: notes.count)
+              HStack(spacing: 5) {
+                CountedHeader(title: Text("Notes"), count: notes.count)
+                Text(verbatim: "·")
+                  .foregroundStyle(Palette.ink3)
+                Text("\(bot.name) wrote these")
+                  .font(Typography.scaled(12, relativeTo: .caption))
+                  .foregroundStyle(Palette.ink3)
+                  .textCase(nil)
+              }
             }
           }
 
@@ -158,7 +168,15 @@ struct BotSpaceView: View {
                 fileRow(entry, defaultIcon: .file, defaultTint: Palette.folder)
               }
             } header: {
-              CountedHeader(title: Text("From you"), count: inbox.count)
+              HStack(spacing: 5) {
+                CountedHeader(title: Text("From you"), count: inbox.count)
+                Text(verbatim: "·")
+                  .foregroundStyle(Palette.ink3)
+                Text("chats and channels")
+                  .font(Typography.scaled(12, relativeTo: .caption))
+                  .foregroundStyle(Palette.ink3)
+                  .textCase(nil)
+              }
             }
           }
 
@@ -168,22 +186,38 @@ struct BotSpaceView: View {
                 fileRow(entry, defaultIcon: .file, defaultTint: Palette.iconInk)
               }
             } header: {
-              HStack {
-                CountedHeader(title: Text("Temp"), count: temp.count)
+              HStack(spacing: 5) {
+                CountedHeader(title: Text("Temporary"), count: temp.count)
+                Text(verbatim: "·")
+                  .foregroundStyle(Palette.ink3)
+                Text("cleared after 7 days")
+                  .font(Typography.scaled(12, relativeTo: .caption))
+                  .foregroundStyle(Palette.ink3)
+                  .textCase(nil)
                 Spacer()
-                Button(cleaningTemp ? "Cleaning…" : "Clean") {
+                Button(cleaningTemp ? "Cleaning…" : "Clean temp files") {
                   cleanTemp()
                 }
-                .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+                .font(Typography.scaled(12, .medium, relativeTo: .caption))
                 .foregroundStyle(Palette.danger)
+                .textCase(nil)
                 .buttonStyle(.plain)
                 .disabled(!online || cleaningTemp)
               }
-            } footer: {
-              Text(
-                "Temporary outputs generated by \(bot.name). Clean anytime without touching Notes or your uploads."
-              )
             }
+          }
+
+          // Footer summary matching desktop (`N files · <size> · On <Host>`)
+          Section {
+            HStack {
+              Text("\(space.totalFileCount) files · \(BotV2Labels.byteSizeText(space.totalBytes))")
+                .monospacedDigit()
+              Spacer()
+              Text("On \(host.displayName)")
+            }
+            .font(Typography.scaled(12, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+            .formBareRow()
           }
         }
       } else if loading {
@@ -200,7 +234,7 @@ struct BotSpaceView: View {
         Section {
           BotDetailEmptyStage(
             icon: .folder,
-            title: Text("Bot workspace unavailable"),
+            title: Text("Files unavailable"),
             description: Text(online ? "Pull down to reload." : "\(host.displayName) is offline.")
           )
           .formBareRow()
@@ -211,9 +245,14 @@ struct BotSpaceView: View {
     .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item]) { result in
       handleFileImport(result)
     }
-    .navigationDestination(item: $previewEntry) { entry in
-      BotSpaceFilePreview(host: host, bot: bot, entry: entry)
-    }
+    .modifier(
+      OptionalSpaceFileDestination(
+        enabled: onOpenFile == nil,
+        entry: $previewEntry,
+        host: host,
+        bot: bot
+      )
+    )
     .task(id: "\(host.id)/\(bot.id)/\(online)") {
       await loadSpace()
     }
@@ -223,9 +262,23 @@ struct BotSpaceView: View {
     .failureAlert($failure)
   }
 
+  private func countForGroup(_ group: SpaceGroup, in space: BotSpaceList) -> Int {
+    switch group {
+    case .all: space.totalFileCount
+    case .notes: space.notes.count
+    case .inbox: space.inbox.count
+    case .temp: space.temp.count
+    }
+  }
+
   private func fileRow(_ entry: BotWorkspaceEntry, defaultIcon: ImageResource, defaultTint: Color) -> some View {
-    Button {
-      previewEntry = entry
+    let isNew = BotAVDateHelpers.isToday(ms: entry.updatedAt)
+    return Button {
+      if let onOpenFile {
+        onOpenFile(entry)
+      } else {
+        previewEntry = entry
+      }
     } label: {
       HStack(spacing: 11) {
         Image(icon: entry.kind == .folder ? .folder : defaultIcon)
@@ -233,10 +286,20 @@ struct BotSpaceView: View {
           .foregroundStyle(entry.kind == .folder ? Palette.folder : defaultTint)
           .frame(width: 22, height: 22)
         VStack(alignment: .leading, spacing: 2) {
-          Text(verbatim: entry.name)
-            .font(Typography.scaled(15, .medium, relativeTo: .body))
-            .foregroundStyle(Palette.ink)
-            .lineLimit(1)
+          HStack(spacing: 6) {
+            Text(verbatim: entry.name)
+              .font(Typography.scaled(15, .medium, relativeTo: .body))
+              .foregroundStyle(Palette.ink)
+              .lineLimit(1)
+            if isNew {
+              Text("NEW")
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(Palette.primaryInk)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background(Palette.primaryBg, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            }
+          }
           HStack(spacing: 6) {
             if entry.kind == .folder, let count = entry.itemCount {
               Text("\(count) items")
@@ -305,7 +368,7 @@ struct BotSpaceView: View {
   }
 }
 
-/// Bot 工作区单文件原地预览页（Markdown 默认富文本渲染，支持源码切换、一键复制与系统分享）。
+/// Full-page file preview (Markdown rendered by default, top-right source toggle, bottom Copy/Share bar).
 struct BotSpaceFilePreview: View {
   let host: HostModel
   let bot: BotView
@@ -361,21 +424,9 @@ struct BotSpaceFilePreview: View {
       }
     }
     .background(Palette.app)
-    .navigationTitle(entry.name)
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar {
+    .kettuAnchoredBottomBar {
       if let text = fileContent?.content, !(fileContent?.binary ?? true) {
-        if isMarkdown {
-          ToolbarItem(placement: .topBarTrailing) {
-            Button {
-              showSource.toggle()
-            } label: {
-              Image(icon: showSource ? .eye : .code)
-            }
-            .accessibilityLabel(showSource ? "Preview" : "Source")
-          }
-        }
-        ToolbarItem(placement: .topBarTrailing) {
+        HStack(spacing: 10) {
           Button {
             UIPasteboard.general.string = text
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -385,14 +436,35 @@ struct BotSpaceFilePreview: View {
               seconds: 2.0
             ) {}
           } label: {
-            Image(icon: .copy)
+            Label("Copy", image: .copy)
+              .frame(maxWidth: .infinity)
           }
-          .accessibilityLabel("Copy content")
-        }
-        ToolbarItem(placement: .topBarTrailing) {
+          .buttonStyle(.card(.secondary))
+
           ShareLink(item: text, subject: Text(verbatim: entry.name)) {
-            Image(icon: .share)
+            Label("Share", image: .share)
+              .frame(maxWidth: .infinity)
           }
+          .buttonStyle(.card(.primary))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .kettuGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous), fallback: .tray)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+      }
+    }
+    .kettuNavigationTitle(Text(verbatim: entry.name), subtitle: BotV2Labels.byteSizeText(entry.size))
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if fileContent != nil, !(fileContent?.binary ?? true), isMarkdown {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button {
+            showSource.toggle()
+          } label: {
+            Image(icon: showSource ? .eye : .code)
+          }
+          .accessibilityLabel(showSource ? "Preview" : "Source")
         }
       }
     }
@@ -409,7 +481,7 @@ struct BotSpaceFilePreview: View {
   }
 }
 
-// MARK: - Bot 全量工作记录（Work record）
+// MARK: - Bot Work Record (All / Not done + By day / By chat + Source filter)
 
 struct BotWorkRecordView: View {
   enum SourceFilter: String, CaseIterable {
@@ -427,32 +499,26 @@ struct BotWorkRecordView: View {
     }
   }
 
-  enum ResultFilter: String, CaseIterable {
-    case all, done, failed, active
-
-    var title: String {
-      switch self {
-      case .all: String(localized: "All results")
-      case .done: String(localized: "Done")
-      case .failed: String(localized: "Failed")
-      case .active: String(localized: "Active")
-      }
-    }
+  enum Grouping: String, CaseIterable {
+    case byDay
+    case byChat
   }
 
   let host: HostModel
   let bot: BotView
+  var onSelectTask: ((String) -> Void)? = nil
 
   @State private var query = ""
+  @State private var onlyNotDone = false
+  @State private var grouping: Grouping = .byDay
   @State private var sourceFilter: SourceFilter = .all
-  @State private var resultFilter: ResultFilter = .all
-  @State private var selectedRequest: BotRequest?
+  @State private var selectedRequestId: String?
 
-  private var grouped: (rows: [BotRequest], earlier: [String: [BotRequest]]) {
+  private var grouped: (rows: [BotRequest], earlier: [String: [BotRequest]], notDoneCount: Int) {
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let raw = host.requests(forBot: bot.id).sorted { $0.createdAt > $1.createdAt }
     let folded = BotRequest.groupedAttempts(raw)
-    let filtered = folded.rows.filter { req in
+    let bySearchAndSource = folded.rows.filter { req in
       if !trimmed.isEmpty {
         let hit =
           req.title.lowercased().contains(trimmed)
@@ -468,15 +534,15 @@ struct BotWorkRecordView: View {
       case .routine: if req.source.kind != .routine { return false }
       case .handoff: if req.source.kind != .handoff { return false }
       }
-      switch resultFilter {
-      case .all: break
-      case .done: if req.status != .delivered { return false }
-      case .failed: if req.status != .failed && req.status != .expired && req.status != .cancelled { return false }
-      case .active: if req.status.isTerminal { return false }
-      }
       return true
     }
-    return (filtered, folded.earlier)
+    let notDoneCount = bySearchAndSource.count { isNotDone($0) }
+    let rows = onlyNotDone ? bySearchAndSource.filter { isNotDone($0) } : bySearchAndSource
+    return (rows, folded.earlier, notDoneCount)
+  }
+
+  private func isNotDone(_ req: BotRequest) -> Bool {
+    req.status == .failed || req.status == .approvalTimeout || req.status == .expired || req.status == .cancelled
   }
 
   var body: some View {
@@ -485,6 +551,38 @@ struct BotWorkRecordView: View {
       Section {
         SearchField(prompt: Text("Search work record"), text: $query, raised: true)
           .formBareRow()
+
+        HStack(spacing: 6) {
+          // All / Not done pills
+          togglePill(title: String(localized: "All"), active: !onlyNotDone) {
+            onlyNotDone = false
+          }
+          togglePill(
+            title: data.notDoneCount > 0
+              ? String(localized: "Not done \(data.notDoneCount)")
+              : String(localized: "Not done"),
+            active: onlyNotDone
+          ) {
+            onlyNotDone = true
+          }
+
+          Spacer(minLength: 4)
+
+          // By day / By chat switch
+          HStack(spacing: 2) {
+            groupSegment(title: String(localized: "By day"), active: grouping == .byDay) {
+              grouping = .byDay
+            }
+            groupSegment(title: String(localized: "By chat"), active: grouping == .byChat) {
+              grouping = .byChat
+            }
+          }
+          .padding(2)
+          .background(Palette.subtle, in: Capsule())
+        }
+        .padding(.top, 8)
+        .formBareRow()
+
         HStack(spacing: 8) {
           Menu {
             ForEach(SourceFilter.allCases, id: \.self) { f in
@@ -502,29 +600,13 @@ struct BotWorkRecordView: View {
             filterPill(sourceFilter.title)
           }
 
-          Menu {
-            ForEach(ResultFilter.allCases, id: \.self) { f in
-              Button {
-                resultFilter = f
-              } label: {
-                if resultFilter == f {
-                  Label(f.title, image: .check)
-                } else {
-                  Text(verbatim: f.title)
-                }
-              }
-            }
-          } label: {
-            filterPill(resultFilter.title)
-          }
-
           Spacer()
           Text(verbatim: "\(data.rows.count)")
             .font(Typography.facts)
             .foregroundStyle(Palette.ink3)
             .monospacedDigit()
         }
-        .padding(.top, 8)
+        .padding(.top, 6)
         .formBareRow()
       }
 
@@ -532,49 +614,35 @@ struct BotWorkRecordView: View {
         Section {
           BotDetailEmptyStage(
             icon: .history,
-            title: Text("No matching records")
+            title: Text(onlyNotDone ? "No unfinished tasks" : "No matching records")
           )
           .formBareRow()
         }
-      } else {
-        Section {
-          ForEach(data.rows) { req in
-            let badge = BotV2Labels.requestStatusLabel(req.status)
-            let retries = data.earlier[req.id] ?? []
-            Button {
-              selectedRequest = req
-            } label: {
-              VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                  Text(verbatim: req.title.isEmpty ? req.projectName : req.title)
-                    .font(Typography.scaled(15, .medium, relativeTo: .body))
-                    .foregroundStyle(Palette.ink)
-                    .lineLimit(1)
-                  if !retries.isEmpty {
-                    BotMiniTag(verbatim: "\(retries.count + 1) tries")
-                  }
-                  Spacer(minLength: 4)
-                  Text(verbatim: badge.text)
-                    .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
-                    .foregroundStyle(badge.ink)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(badge.tint, in: Capsule())
-                }
-                HStack(spacing: 6) {
-                  BotSourceBadge(kind: req.source.kind, label: req.source.badgeLabel, compact: true)
-                  Text(verbatim: req.projectName.isEmpty ? host.displayName : req.projectName)
-                    .lineLimit(1)
-                  Spacer()
-                  Text(verbatim: BotV2Labels.relativeTime(req.createdAt))
-                }
-                .font(Typography.scaled(12, relativeTo: .caption))
-                .foregroundStyle(Palette.ink3)
-              }
-              .padding(.vertical, 2)
-              .contentShape(Rectangle())
+      } else if grouping == .byDay {
+        let daySections = BotRequest.groupDoneByDay(data.rows)
+        ForEach(daySections) { section in
+          Section {
+            ForEach(section.requests) { req in
+              recordRow(req, retries: data.earlier[req.id] ?? [])
             }
-            .buttonStyle(.plain)
+          } header: {
+            CountedHeader(
+              title: Text(verbatim: BotV2Labels.doneDayTitle(section.dayStartMs)),
+              count: section.requests.count
+            )
+          }
+        }
+      } else {
+        let chatSections = BotRequest.groupDoneByChat(data.rows) { req in
+          resolveRecordChatOrigin(for: req)
+        }
+        ForEach(chatSections) { section in
+          Section {
+            ForEach(section.requests) { req in
+              recordRow(req, retries: data.earlier[req.id] ?? [])
+            }
+          } header: {
+            CountedHeader(title: Text(verbatim: section.title), count: section.requests.count)
           }
         }
       }
@@ -582,9 +650,108 @@ struct BotWorkRecordView: View {
     .deskForm()
     .kettuNavigationTitle(Text("Work record"), subtitle: bot.name)
     .navigationBarTitleDisplayMode(.inline)
-    .navigationDestination(item: $selectedRequest) { req in
-      BotTaskDetailView(host: host, bot: bot, requestId: req.id)
+    .modifier(
+      OptionalTaskDetailDestination(
+        enabled: onSelectTask == nil,
+        requestId: $selectedRequestId,
+        host: host,
+        bot: bot
+      )
+    )
+  }
+
+  private func recordRow(_ req: BotRequest, retries: [BotRequest]) -> some View {
+    let badge = BotV2Labels.requestStatusLabel(req.status)
+    return Button {
+      if let onSelectTask {
+        onSelectTask(req.id)
+      } else {
+        selectedRequestId = req.id
+      }
+    } label: {
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 6) {
+          Text(verbatim: req.title.isEmpty ? req.projectName : req.title)
+            .font(Typography.scaled(15, .medium, relativeTo: .body))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+          if !retries.isEmpty {
+            BotMiniTag(verbatim: "\(retries.count + 1) tries")
+          }
+          Spacer(minLength: 4)
+          Text(verbatim: badge.text)
+            .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
+            .foregroundStyle(badge.ink)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(badge.tint, in: Capsule())
+        }
+        HStack(spacing: 6) {
+          BotSourceBadge(kind: req.source.kind, label: req.source.badgeLabel, compact: true)
+          Text(verbatim: req.projectName.isEmpty ? host.displayName : req.projectName)
+            .lineLimit(1)
+          Spacer()
+          Text(verbatim: BotV2Labels.relativeTime(req.createdAt))
+        }
+        .font(Typography.scaled(12, relativeTo: .caption))
+        .foregroundStyle(Palette.ink3)
+      }
+      .padding(.vertical, 2)
+      .contentShape(Rectangle())
     }
+    .buttonStyle(.plain)
+  }
+
+  private func resolveRecordChatOrigin(for req: BotRequest) -> (id: String, title: String) {
+    let source = req.source
+    if source.kind == .channel {
+      if let chat = bot.allChats.first(where: {
+        $0.channel?.channelKey == source.channelKey && $0.channel?.chatId == source.chatId
+      }) {
+        return (chat.id, chat.channel?.chatTitle ?? (chat.title.isEmpty ? String(localized: "Channel") : chat.title))
+      }
+      let title = source.channelTitle?.isEmpty == false ? source.channelTitle! : String(localized: "Channel")
+      return ("channel:\(source.channelKey ?? title)", title)
+    }
+    if source.kind == .routine { return ("routine", String(localized: "Routine")) }
+    if source.kind == .webhook { return ("webhook", String(localized: "Webhook")) }
+    if source.kind == .handoff { return ("handoff", String(localized: "Handoff")) }
+    if source.kind == .mention { return ("mention", String(localized: "Mentioned")) }
+    if let sid = source.sessionId, let chat = bot.chat(forSessionId: sid) {
+      let title =
+        chat.title.isEmpty
+        ? (host.summary(sid)?.title ?? String(localized: "Main chat"))
+        : chat.title
+      return (chat.id, title)
+    }
+    return ("main", String(localized: "Main chat"))
+  }
+
+  private func togglePill(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Text(verbatim: title)
+        .font(Typography.scaled(12.5, active ? .semibold : .medium, relativeTo: .caption))
+        .foregroundStyle(active ? Palette.primaryInk : Palette.ink2)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5.5)
+        .background(active ? Palette.primaryBg : Palette.card, in: Capsule())
+        .overlay {
+          Capsule().strokeBorder(active ? Palette.control.opacity(0.35) : Palette.line, lineWidth: 0.5)
+        }
+    }
+    .buttonStyle(.plain)
+  }
+
+  private func groupSegment(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Text(verbatim: title)
+        .font(Typography.scaled(11.5, active ? .semibold : .medium, relativeTo: .caption2))
+        .foregroundStyle(active ? Palette.ink : Palette.ink3)
+        .padding(.horizontal, 8.5)
+        .padding(.vertical, 4.5)
+        .background(active ? Palette.card : Color.clear, in: Capsule())
+    }
+    .buttonStyle(.plain)
   }
 
   private func filterPill(_ title: String) -> some View {

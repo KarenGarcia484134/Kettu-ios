@@ -602,6 +602,8 @@ struct BotWebhookDetailPage: View {
   @State private var name = ""
   @State private var instruction = ""
   @State private var maxLevel: BotGrantLevel = .read
+  @State private var authMode: BotWebhookAuthMode = .signature
+  @State private var authHeader = ""
   @State private var callbackUrl = ""
   @State private var selectedProjectPath = ""
   @State private var saving = false
@@ -618,6 +620,9 @@ struct BotWebhookDetailPage: View {
     (bot?.webhookDeliveries ?? []).filter { $0.webhookId == webhookId }
   }
   private var online: Bool { host.state.isConnected }
+  private var authHeaderValid: Bool {
+    authMode != .token || isValidBotWebhookAuthHeaderInput(authHeader)
+  }
 
   var body: some View {
     Group {
@@ -646,9 +651,16 @@ struct BotWebhookDetailPage: View {
 
             if let fullUrl {
               VStack(alignment: .leading, spacing: 6) {
-                Text("Endpoint URL")
-                  .font(Typography.scaled(12, relativeTo: .caption))
-                  .foregroundStyle(Palette.ink3)
+                HStack(spacing: 6) {
+                  Text("Endpoint URL")
+                    .font(Typography.scaled(12, relativeTo: .caption))
+                    .foregroundStyle(Palette.ink3)
+                  Spacer()
+                  BotWebhookAuthModePill(mode: webhook.authMode)
+                  if webhook.authMode == .token, let hdr = webhook.authHeader, !hdr.isEmpty {
+                    BotMiniTag(verbatim: hdr)
+                  }
+                }
                 Text(verbatim: fullUrl)
                   .font(Typography.mono(12.5, relativeTo: .caption))
                   .foregroundStyle(Palette.ink)
@@ -664,10 +676,62 @@ struct BotWebhookDetailPage: View {
               }
               .padding(.vertical, 3)
             } else {
-              Text("Sign in to a Kettu account on \(host.displayName) to get a reachable webhook URL.")
-                .font(Typography.scaled(13, relativeTo: .footnote))
-                .foregroundStyle(Palette.warning)
+              HStack {
+                Text("Sign in to a Kettu account on \(host.displayName) to get a reachable webhook URL.")
+                  .font(Typography.scaled(13, relativeTo: .footnote))
+                  .foregroundStyle(Palette.warning)
+                Spacer(minLength: 6)
+                BotWebhookAuthModePill(mode: webhook.authMode)
+              }
             }
+          }
+
+          Section {
+            Picker("Authentication", selection: $authMode) {
+              ForEach(BotWebhookAuthMode.allCases, id: \.self) { mode in
+                Text(verbatim: BotV2Labels.webhookAuthModeTitle(mode)).tag(mode)
+              }
+            }
+            .disabled(!online)
+
+            Text(verbatim: BotV2Labels.webhookAuthModeDescription(authMode))
+              .font(Typography.scaled(12, relativeTo: .caption))
+              .foregroundStyle(Palette.ink3)
+
+            if authMode == .token {
+              VStack(alignment: .leading, spacing: 4) {
+                TextField("Custom header (optional, e.g. X-Codeup-Token)", text: $authHeader)
+                  .font(Typography.mono(13.5, relativeTo: .footnote))
+                  .textInputAutocapitalization(.never)
+                  .autocorrectionDisabled()
+                if !authHeaderValid {
+                  Text("Header name may only contain letters, digits, and hyphens (max 64 characters).")
+                    .font(Typography.scaled(12, relativeTo: .caption))
+                    .foregroundStyle(Palette.danger)
+                } else {
+                  Text("Leave empty to accept built-in token headers, Authorization: Bearer, or ?token= / ?secret=.")
+                    .font(Typography.scaled(11.5, relativeTo: .caption2))
+                    .foregroundStyle(Palette.ink3)
+                }
+              }
+              .padding(.vertical, 2)
+            } else if authMode == .none {
+              HStack(alignment: .top, spacing: 8) {
+                Image(icon: .alert)
+                  .font(Typography.icon(15, .medium))
+                  .foregroundStyle(Palette.warning)
+                  .padding(.top, 1)
+                Text(
+                  "Anyone with this URL can trigger this Bot without a secret. Keep the maximum permission level as low as possible."
+                )
+                .font(Typography.scaled(12.5, relativeTo: .caption))
+                .foregroundStyle(Palette.warning)
+                .fixedSize(horizontal: false, vertical: true)
+              }
+              .padding(.vertical, 3)
+            }
+          } header: {
+            Text("Authentication")
           }
 
           Section("Configuration") {
@@ -697,9 +761,12 @@ struct BotWebhookDetailPage: View {
               .keyboardType(.URL)
 
             Button(saving ? "Saving…" : "Save changes") {
-              save(bot: bot, grantedProjects: grantedProjects)
+              save(bot: bot, webhook: webhook, grantedProjects: grantedProjects)
             }
-            .disabled(saving || !online || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(
+              saving || !online || !authHeaderValid
+                || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            )
           }
 
           Section {
@@ -713,14 +780,14 @@ struct BotWebhookDetailPage: View {
                 } else {
                   Image(icon: .rotate)
                 }
-                Text("Rotate signing secret")
+                Text(rotateButtonTitle(for: webhook.authMode))
               }
             }
             .disabled(!online || rotating)
           } header: {
-            Text("Signing secret")
+            Text(secretSectionTitle(for: webhook.authMode))
           } footer: {
-            Text("Secrets are stored only in \(host.displayName)’s key store and shown once on creation or rotation.")
+            Text(secretSectionFooter(for: webhook.authMode, hostName: host.displayName))
           }
 
           Section("Recent calls (\(deliveries.count))") {
@@ -767,6 +834,8 @@ struct BotWebhookDetailPage: View {
           name = webhook.name
           instruction = webhook.instruction
           maxLevel = webhook.maxLevel
+          authMode = webhook.authMode
+          authHeader = webhook.authHeader ?? ""
           callbackUrl = webhook.callbackUrl ?? ""
           selectedProjectPath = webhook.project?.path ?? ""
         }
@@ -801,18 +870,59 @@ struct BotWebhookDetailPage: View {
     }
   }
 
-  private func save(bot: BotView, grantedProjects: [BotChannelProject]) {
+  private func secretSectionTitle(for mode: BotWebhookAuthMode) -> String {
+    switch mode {
+    case .signature: String(localized: "Signing secret")
+    case .token: String(localized: "Webhook token")
+    case .none: String(localized: "Callback secret")
+    }
+  }
+
+  private func rotateButtonTitle(for mode: BotWebhookAuthMode) -> String {
+    switch mode {
+    case .signature: String(localized: "Rotate signing secret")
+    case .token: String(localized: "Rotate webhook token")
+    case .none: String(localized: "Rotate callback secret")
+    }
+  }
+
+  private func secretSectionFooter(for mode: BotWebhookAuthMode, hostName: String) -> String {
+    switch mode {
+    case .none:
+      String(
+        localized:
+          "No-auth mode does not require a secret for incoming calls; the secret is only used to sign callback responses."
+      )
+    case .signature, .token:
+      String(
+        localized:
+          "Secrets are stored only in \(hostName)’s key store and shown once on creation or rotation.")
+    }
+  }
+
+  private func save(bot: BotView, webhook: BotWebhook, grantedProjects: [BotChannelProject]) {
+    guard authHeaderValid else { return }
     saving = true
     let cb = callbackUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     let proj: BotChannelProject? =
       selectedProjectPath.isEmpty
       ? nil
       : grantedProjects.first { $0.path == selectedProjectPath }
+    let nextAuthHeader: String?? =
+      if authMode == .token {
+        .some(cleanBotWebhookAuthHeader(authHeader))
+      } else if webhook.authHeader != nil {
+        .some(nil)
+      } else {
+        nil
+      }
     let input = BotWebhookInput(
       name: name.trimmingCharacters(in: .whitespacesAndNewlines),
       instruction: instruction.trimmingCharacters(in: .whitespacesAndNewlines),
       maxLevel: maxLevel,
       callbackUrl: .some(cb.isEmpty ? nil : cb),
+      authMode: authMode,
+      authHeader: nextAuthHeader,
       project: .some(proj)
     )
     Task {
@@ -859,10 +969,16 @@ struct BotNewWebhookSheet: View {
   @State private var name = ""
   @State private var instruction = ""
   @State private var maxLevel: BotGrantLevel = .read
+  @State private var authMode: BotWebhookAuthMode = .signature
+  @State private var authHeader = ""
   @State private var callbackUrl = ""
   @State private var selectedProjectPath = ""
   @State private var creating = false
   @State private var failure: String?
+
+  private var authHeaderValid: Bool {
+    authMode != .token || isValidBotWebhookAuthHeaderInput(authHeader)
+  }
 
   private var grantedProjects: [BotChannelProject] {
     bot.effectiveGrants.compactMap { grant in
@@ -880,6 +996,49 @@ struct BotNewWebhookSheet: View {
           TextField("Name (e.g. Sentry alerts)", text: $name)
           TextField("Instruction for each incoming payload", text: $instruction, axis: .vertical)
             .lineLimit(3...6)
+        }
+        Section("Authentication") {
+          Picker("Authentication", selection: $authMode) {
+            ForEach(BotWebhookAuthMode.allCases, id: \.self) { mode in
+              Text(verbatim: BotV2Labels.webhookAuthModeTitle(mode)).tag(mode)
+            }
+          }
+          Text(verbatim: BotV2Labels.webhookAuthModeDescription(authMode))
+            .font(Typography.scaled(12, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+
+          if authMode == .token {
+            VStack(alignment: .leading, spacing: 4) {
+              TextField("Custom header (optional, e.g. X-Codeup-Token)", text: $authHeader)
+                .font(Typography.mono(13.5, relativeTo: .footnote))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+              if !authHeaderValid {
+                Text("Header name may only contain letters, digits, and hyphens (max 64 characters).")
+                  .font(Typography.scaled(12, relativeTo: .caption))
+                  .foregroundStyle(Palette.danger)
+              } else {
+                Text("Leave empty to accept built-in token headers, Authorization: Bearer, or ?token= / ?secret=.")
+                  .font(Typography.scaled(11.5, relativeTo: .caption2))
+                  .foregroundStyle(Palette.ink3)
+              }
+            }
+            .padding(.vertical, 2)
+          } else if authMode == .none {
+            HStack(alignment: .top, spacing: 8) {
+              Image(icon: .alert)
+                .font(Typography.icon(15, .medium))
+                .foregroundStyle(Palette.warning)
+                .padding(.top, 1)
+              Text(
+                "Anyone with this URL can trigger this Bot without a secret. Keep the maximum permission level as low as possible."
+              )
+              .font(Typography.scaled(12.5, relativeTo: .caption))
+              .foregroundStyle(Palette.warning)
+              .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 3)
+          }
         }
         Section("Scope & safety") {
           Picker("Max level", selection: $maxLevel) {
@@ -911,7 +1070,7 @@ struct BotNewWebhookSheet: View {
             create()
           }
           .disabled(
-            creating || !host.state.isConnected
+            creating || !host.state.isConnected || !authHeaderValid
               || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
               || instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           )
@@ -923,15 +1082,19 @@ struct BotNewWebhookSheet: View {
   }
 
   private func create() {
+    guard authHeaderValid else { return }
     creating = true
     let cb = callbackUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     let proj = grantedProjects.first { $0.path == selectedProjectPath }
+    let cleanedHeader = authMode == .token ? cleanBotWebhookAuthHeader(authHeader) : nil
     let input = BotWebhookInput(
       name: name.trimmingCharacters(in: .whitespacesAndNewlines),
       instruction: instruction.trimmingCharacters(in: .whitespacesAndNewlines),
       maxLevel: maxLevel,
       callbackUrl: cb.isEmpty ? nil : .some(cb),
       enabled: true,
+      authMode: authMode,
+      authHeader: cleanedHeader.map { .some($0) },
       project: proj.map { .some($0) }
     )
     Task {
@@ -947,23 +1110,46 @@ struct BotNewWebhookSheet: View {
   }
 }
 
-/// 一次性 Webhook 签名密钥展示 Sheet（关闭后不再显示）。
+/// One-time webhook secret / token sheet (never shown again once dismissed).
 struct BotWebhookSecretSheet: View {
   let result: BotWebhookSecretResult
 
   @Environment(\.dismiss) private var dismiss
   @State private var copiedSecret = false
   @State private var copiedUrl = false
+  @State private var copiedTokenUrl = false
+
+  private var webhook: BotWebhook? {
+    if let wid = result.webhookId {
+      return result.bot.webhooks?.first { $0.id == wid }
+    }
+    return result.bot.webhooks?.last
+  }
+
+  private var authMode: BotWebhookAuthMode {
+    webhook?.authMode ?? .signature
+  }
+
+  private var authHeader: String? {
+    webhook?.authHeader
+  }
+
+  private var tokenUrl: String {
+    let encoded = result.secret.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? result.secret
+    return result.url.contains("?") ? "\(result.url)&token=\(encoded)" : "\(result.url)?token=\(encoded)"
+  }
 
   var body: some View {
     NavigationStack {
       Form {
         Section {
           HStack(spacing: 10) {
-            Image(icon: .key).font(Typography.icon(18)).foregroundStyle(Palette.att)
-            Text("Save this signing secret now. It will never be shown again.")
+            Image(icon: authMode == .none ? .link : .key)
+              .font(Typography.icon(18))
+              .foregroundStyle(authMode == .none ? Palette.warning : Palette.att)
+            Text(verbatim: noticeText)
               .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
-              .foregroundStyle(Palette.att)
+              .foregroundStyle(authMode == .none ? Palette.warning : Palette.att)
           }
         }
 
@@ -979,7 +1165,21 @@ struct BotWebhookSecretSheet: View {
           }
         }
 
-        Section("Signing secret (HMAC-SHA256)") {
+        if authMode == .token {
+          Section("URL with token") {
+            Text(verbatim: tokenUrl)
+              .font(Typography.mono(12.5, relativeTo: .caption))
+              .textSelection(.enabled)
+            Button {
+              UIPasteboard.general.string = tokenUrl
+              copiedTokenUrl = true
+            } label: {
+              Label(copiedTokenUrl ? "Copied URL" : "Copy URL with token", image: copiedTokenUrl ? .check : .copy)
+            }
+          }
+        }
+
+        Section(secretHeading) {
           Text(verbatim: result.secret)
             .font(Typography.mono(13.5, relativeTo: .footnote, weight: .semibold))
             .foregroundStyle(Palette.primaryInk)
@@ -992,7 +1192,7 @@ struct BotWebhookSecretSheet: View {
           }
         }
       }
-      .navigationTitle("Webhook secret")
+      .navigationTitle(sheetTitle)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .confirmationAction) {
@@ -1001,5 +1201,43 @@ struct BotWebhookSecretSheet: View {
       }
     }
     .presentationDetents([.medium, .large])
+  }
+
+  private var sheetTitle: String {
+    switch authMode {
+    case .signature: String(localized: "Webhook secret")
+    case .token: String(localized: "Save your webhook token")
+    case .none: String(localized: "Webhook URL ready")
+    }
+  }
+
+  private var secretHeading: String {
+    switch authMode {
+    case .signature: String(localized: "Signing secret (HMAC-SHA256)")
+    case .token: String(localized: "Webhook token")
+    case .none: String(localized: "Callback secret")
+    }
+  }
+
+  private var noticeText: String {
+    switch authMode {
+    case .signature:
+      String(localized: "Save this signing secret now. It will never be shown again.")
+    case .token:
+      if let authHeader, !authHeader.isEmpty {
+        String(
+          localized:
+            "This token is shown only once. Send it in the \(authHeader) header, Authorization: Bearer, or ?token=.")
+      } else {
+        String(
+          localized:
+            "This token is shown only once. Send it in a supported token header, Authorization: Bearer, or ?token=.")
+      }
+    case .none:
+      String(
+        localized:
+          "No-auth mode accepts requests to this URL without verification. Save the secret below only if you verify callback responses."
+      )
+    }
   }
 }

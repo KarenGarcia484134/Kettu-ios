@@ -12,7 +12,7 @@ enum YouPage: Hashable {
     switch self {
     case .account: AccountView()
     case .name: DeviceNameSettingView()
-    case .notifications: NotificationsView()
+    case .notifications: YouNotificationsView()
     case .lock: LockView()
     case .input: InputSettingsView()
     case .appearance: AppearanceView()
@@ -30,6 +30,9 @@ enum YouPage: Hashable {
 /// You, from the account's picture: the account, the computers and what is on them, this iPhone's
 /// own settings, the connection and About, each a tap away.
 struct YouView: View {
+  /// Optional route handler used by the iPad sidebar to open pages directly in the detail column
+  /// instead of pushing onto a local navigation stack.
+  var onOpenRoute: ((AppRoute) -> Void)? = nil
   @Environment(AppModel.self) private var app
   @Environment(\.webAuthenticationSession) private var webAuthenticationSession
   @AppStorage(AppLock.unlockKey) private var faceID = false
@@ -41,8 +44,11 @@ struct YouView: View {
   @State private var confirmingSignOut = false
   /// The routines turned on across the connected computers, once they answered.
   @State private var routinesOn: Int?
+  /// Marketplace plugin updates waiting across the connected computers.
+  @State private var marketplaceUpdates: Int = 0
   /// What this iPhone keeps that its computers hold too, once measured.
   @State private var stored: Int64?
+  @State private var themes = ThemeStore.shared
 
   /// Which hosts are online, so what they hold is read again as one connects.
   private var online: [String] { app.hosts.filter { $0.state.isConnected }.map(\.id) }
@@ -53,10 +59,9 @@ struct YouView: View {
     Form {
       Section {
         if let account {
-          NavigationLink(value: AppRoute.you(.account)) {
+          routeRow(.you(.account), chevron: false) {
             YouAccountCard(account: account)
           }
-          .navigationLinkIndicatorVisibility(.hidden)
           .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
         } else {
           Button(action: signIn) {
@@ -76,15 +81,21 @@ struct YouView: View {
 
       Section("Computers") {
         ForEach(app.hosts) { computer($0) }
-        NavigationLink(value: AppRoute.addComputer) {
+        routeRow(.addComputer) {
           Label("Add a computer…", image: .plus)
         }
       }
 
       Section("On your computers") {
-        NavigationLink(value: AppRoute.bots(hostId: nil)) {
+        routeRow(.bots(hostId: nil)) {
           LabeledContent {
-            if app.totalBotCount > 0 {
+            let needs = botsNeedsAttention
+            if needs > 0 {
+              HStack(spacing: 6) {
+                Pill(Text("\(needs) needs you"), tone: .fox)
+                Text(app.totalBotCount, format: .number).monospacedDigit()
+              }
+            } else if app.totalBotCount > 0 {
               CountBadge(count: app.totalBotCount, blue: true)
             }
           } label: {
@@ -92,17 +103,23 @@ struct YouView: View {
           }
         }
         if let host = marketHost {
-          NavigationLink(value: AppRoute.marketplace(hostId: host.id, tab: .all)) {
-            Label("Marketplace", image: .marketplace)
+          routeRow(.marketplace(hostId: host.id, tab: .all)) {
+            LabeledContent {
+              if marketplaceUpdates > 0 {
+                Pill(Text("^[\(marketplaceUpdates) update](inflect: true)"), tone: .blue)
+              }
+            } label: {
+              Label("Marketplace", image: .marketplace)
+            }
           }
-          NavigationLink(value: AppRoute.routines(hostId: nil)) {
+          routeRow(.routines(hostId: nil)) {
             LabeledContent {
               if let routinesOn { Text("\(routinesOn) on") }
             } label: {
               Label("Routines", image: .routines)
             }
           }
-          NavigationLink(value: AppRoute.usage(hostId: nil)) {
+          routeRow(.usage(hostId: nil)) {
             LabeledContent {
               TimelineView(.periodic(from: .now, by: 60)) { context in
                 if let fullest = YouUsage.fullest(
@@ -123,56 +140,60 @@ struct YouView: View {
       }
 
       Section {
-        NavigationLink(value: AppRoute.you(.name)) {
+        routeRow(.you(.name)) {
           LabeledContent {
             Text(verbatim: app.deviceName)
           } label: {
             Label("Name", image: UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .phone)
           }
         }
-        NavigationLink(value: AppRoute.you(.notifications)) {
+        routeRow(.you(.notifications)) {
           LabeledContent {
             NotificationsModel.shared.authorization.isAllowed ? Text("On") : Text("Off")
           } label: {
             Label("Notifications", image: .bell)
           }
         }
-        NavigationLink(value: AppRoute.you(.lock)) {
+        routeRow(.you(.lock)) {
           LabeledContent {
             faceID ? Text("On") : Text("Off")
           } label: {
-            Label("Face ID", image: .face)
+            Label(AppLock.biometryTitle, image: AppLock.biometryIcon)
           }
         }
-        NavigationLink(value: AppRoute.you(.input)) {
+        routeRow(.you(.input)) {
           LabeledContent {
             Text(runningSendMode.name)
           } label: {
             Label("Input", image: .keyboard)
           }
         }
-        NavigationLink(value: AppRoute.you(.appearance)) {
+        routeRow(.you(.appearance)) {
           LabeledContent {
-            Text(appearance.name)
+            let modeLabel =
+              themes.pinnedMode.map {
+                $0 == .dark ? String(localized: "Dark") : String(localized: "Light")
+              } ?? appearance.name
+            Text(verbatim: "\(themes.activeThemeName), \(modeLabel)")
           } label: {
             Label("Appearance", image: .appearance)
           }
         }
-        NavigationLink(value: AppRoute.language) {
+        routeRow(.language) {
           LabeledContent {
             app.language.shownName
           } label: {
             Label("Language", image: .language)
           }
         }
-        NavigationLink(value: AppRoute.you(.appIcon)) {
+        routeRow(.you(.appIcon)) {
           LabeledContent {
             AppIconValue(choice: icon)
           } label: {
             Label("App icon", image: .apps)
           }
         }
-        NavigationLink(value: AppRoute.you(.storage)) {
+        routeRow(.you(.storage)) {
           LabeledContent {
             if let stored { Text(verbatim: StoredPart.bytes(stored)) }
           } label: {
@@ -185,7 +206,7 @@ struct YouView: View {
 
       let relayUse = RelayUse(app: app)
       Section {
-        NavigationLink(value: AppRoute.you(.connection)) {
+        routeRow(.you(.connection)) {
           LabeledContent {
             relayValue(for: relayUse)
               .lineLimit(1)
@@ -212,13 +233,16 @@ struct YouView: View {
       }
 
       Section("About") {
-        NavigationLink(value: AppRoute.you(.help)) {
+        routeRow(.you(.help)) {
           Label("Help", image: .help)
         }
-        NavigationLink(value: AppRoute.you(.whatsNew)) {
+        routeRow(.you(.whatsNew)) {
           Label("What's new", image: .sparkles)
         }
-        NavigationLink(value: AppRoute.you(.about)) {
+        routeRow(.phoneReport(crash: false)) {
+          Label("Report a problem", image: .bug)
+        }
+        routeRow(.you(.about)) {
           LabeledContent {
             Text(verbatim: AboutView.version)
           } label: {
@@ -241,6 +265,8 @@ struct YouView: View {
     .task { await NotificationsModel.shared.refreshAuthorization() }
     .task(id: online) { await app.star.refresh(app) }
     .task(id: online) { await countRoutines() }
+    .task(id: online) { await countMarketplaceUpdates() }
+    .task(id: online) { await themes.refresh(from: themes.targetHost(in: app)) }
     .task { stored = await StoredPart.total(app) }
     .onAppear { icon = AppIconChoice.current }
     .alert(
@@ -260,9 +286,34 @@ struct YouView: View {
     app.hostFilter.flatMap { app.host($0) } ?? app.hosts.first(where: \.state.isConnected) ?? app.hosts.first
   }
 
+  /// Uses a direct button when hosted in the iPad sidebar so selecting a route opens it in the
+  /// detail column without pushing and popping a proxy destination inside the sidebar stack.
+  @ViewBuilder
+  private func routeRow<Content: View>(
+    _ route: AppRoute, chevron: Bool = true, @ViewBuilder label: () -> Content
+  ) -> some View {
+    if let onOpenRoute {
+      Button {
+        onOpenRoute(route)
+      } label: {
+        if chevron {
+          ChevronRow { label() }
+        } else {
+          label().contentShape(Rectangle())
+        }
+      }
+      .foregroundStyle(Palette.ink)
+    } else if chevron {
+      NavigationLink(value: route, label: label)
+    } else {
+      NavigationLink(value: route, label: label)
+        .navigationLinkIndicatorVisibility(.hidden)
+    }
+  }
+
   /// One computer: its system's logo and name, then how it is reached with its mark (never truncated).
   private func computer(_ host: HostModel) -> some View {
-    NavigationLink(value: AppRoute.host(host.id)) {
+    routeRow(.host(host.id)) {
       HStack(spacing: 12) {
         Label {
           Text(verbatim: host.displayName)
@@ -289,6 +340,7 @@ struct YouView: View {
     let main = app.account.services.relay
     switch (host.signal, host.reach) {
     case (.offline, _): return String(localized: "Offline")
+    case (.online, .direct?): return String(localized: "Local network")
     case (.online, .relay(let origin, _, _, true)?):
       return String(localized: "Own relay · \(OwnRelay.name(origin))")
     case (.online, .relay(let origin, let region, let regionNames, false)?):
@@ -334,6 +386,10 @@ struct YouView: View {
     }
   }
 
+  private var botsNeedsAttention: Int {
+    app.hosts.reduce(0) { $0 + $1.bots.count { $0.unread } }
+  }
+
   private func countRoutines() async {
     var count: Int?
     for host in app.hosts where host.state.isConnected {
@@ -341,6 +397,16 @@ struct YouView: View {
       count = (count ?? 0) + routines.count { $0.state == .on }
     }
     routinesOn = count
+  }
+
+  private func countMarketplaceUpdates() async {
+    var updates = 0
+    for host in app.hosts where host.state.isConnected {
+      if let plugins = try? await host.client.plugins() {
+        updates += plugins.count { $0.held != nil }
+      }
+    }
+    marketplaceUpdates = updates
   }
 
   private func signIn() {
@@ -529,12 +595,22 @@ struct PlanLimits {
   }
 
   var storageFraction: Double { Double(usage.storageBytes) / Double(max(plan.storageBytes, 1)) }
-  var devicesFraction: Double { Double(usage.devices) / Double(max(plan.maxDevices, 1)) }
+  var devicesFraction: Double {
+    guard let maxDevices = plan.maxDevices else { return usage.devices > 0 ? 0.12 : 0 }
+    return Double(usage.devices) / Double(max(maxDevices, 1))
+  }
 
-  /// "3 of 5 devices".
-  var devicesLine: LocalizedStringKey { "\(usage.devices) of \(plan.maxDevices) devices" }
-  /// "3 of 5", "3 / 5" in Chinese.
-  var devicesCount: LocalizedStringKey { "\(String(usage.devices)) of \(String(plan.maxDevices))" }
+  /// "3 of 5 devices", or "3 of ∞ devices" when unlimited.
+  var devicesLine: LocalizedStringKey {
+    if let maxDevices = plan.maxDevices {
+      return "\(usage.devices) of \(maxDevices) devices"
+    }
+    return "\(usage.devices) of ∞ devices"
+  }
+  /// "3 of 5", "3 / 5" in Chinese; "3 of ∞" / "3 / ∞" when unlimited.
+  var devicesCount: LocalizedStringKey {
+    "\(String(usage.devices)) of \(plan.maxDevices.map(String.init) ?? "∞")"
+  }
 
   /// "0.2 of 1 GB": what is used in the plan's own unit, as the limit bars say it.
   var storageInPlanUnit: String {

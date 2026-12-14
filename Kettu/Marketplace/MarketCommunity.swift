@@ -76,7 +76,7 @@ struct CommunityRow: View {
     if let version = model.communityUpdate(item.id, kind: item.kind) {
       parts.append(Text("\(version) available").foregroundStyle(Palette.primaryInk))
     } else if item.kind == "workflow", let steps = item.steps, !steps.isEmpty {
-      parts.append(Text("\(steps.count) steps"))
+      parts.append(Text("^[\(steps.count) step](inflect: true)"))
     } else if let installs = item.installs, installs > 0 {
       parts.append(MarketText.installs(installs))
     } else if item.visibility == .onlyMe {
@@ -129,6 +129,12 @@ struct CommunityAction: View {
         Button("Add") { Task { await model.addCommunityWorkflow(item.id, name: item.name) } }.marketAction()
       case "agent-plugin":
         Button("Install") { sheet = .pluginInstall(.kettu(id: item.id), title: item.name) }.marketAction()
+      case "theme":
+        Button("Install") {
+          Task {
+            _ = await model.installMarketplaceTheme(listingId: item.id, name: item.name, update: false, use: true)
+          }
+        }.marketAction()
       case "plugin":
         EmptyView()
       default:
@@ -145,6 +151,8 @@ struct CommunityAction: View {
       await model.addCommunityWorkflow(item.id, name: item.name, update: true)
     case "agent-plugin":
       if let plugin = model.kettuPlugins.plugin(ofListing: item.id) { await model.checkPluginUpdate(plugin) }
+    case "theme":
+      _ = await model.installMarketplaceTheme(listingId: item.id, name: item.name, update: true, use: false)
     default:
       break
     }
@@ -191,7 +199,7 @@ private struct ServerListingAction: View {
 // MARK: The directory's sections
 
 /// The Kettu Marketplace's groups under a tab: the account's own Only me listings, then everyone's
-/// by installs, paged; while the computer is signed out, one row saying to sign in there.
+/// by installs, paged.
 struct CommunitySections: View {
   let model: MarketplaceModel
   let scope: CommunityScope
@@ -230,29 +238,6 @@ struct CommunitySections: View {
           }
         } header: {
           MarketCountHeader(title: Text("Kettu Marketplace"), count: items.count, more: pages.next != nil)
-        } footer: {
-          if !pages.signedIn {
-            FormFootnoteMark {
-              Text("Browsing in read-only mode. Sign in to Kettu on \(model.host.displayName) to install or publish.")
-            }
-          }
-        }
-      } else if !pages.signedIn {
-        Section {
-          MarketRow(
-            tile: MarketTile(art: .glyph(.user), size: .list),
-            title: String(localized: "\(model.host.displayName) isn’t signed in to Kettu"),
-            description: String(
-              localized: "Sign in on \(model.host.displayName) to install community listings or publish your own."),
-            tight: true
-          ) {
-            EmptyView()
-          } trailing: {
-            EmptyView()
-          }
-          .marketRowInsets(tight: true)
-        } header: {
-          Text("Kettu Marketplace")
         }
       }
     } else if scope.query == nil {
@@ -315,6 +300,8 @@ struct CommunityItemPage: View {
   @State private var uninstalling = false
   @State private var skillFiles: SkillFilesResult?
   @State private var openServerManage = false
+  @State private var themeConflict: ThemeConflictState?
+  @State private var themes = ThemeStore.shared
 
   private var host: HostModel { model.host }
 
@@ -395,6 +382,18 @@ struct CommunityItemPage: View {
     } message: {
       Text("It leaves with everything it brought: its skills, MCP servers, commands, roles and Workflows.")
     }
+    .alert(
+      String(localized: "Replace existing theme?"),
+      isPresented: Binding(get: { themeConflict != nil }, set: { if !$0 { themeConflict = nil } }),
+      presenting: themeConflict
+    ) { item in
+      Button("Cancel", role: .cancel) { themeConflict = nil }
+      Button("Replace", role: .destructive) {
+        Task { await model.replaceThemeConflict(token: item.token, name: item.name) }
+      }
+    } message: { item in
+      Text("A theme named \"\(item.installedName)\" is already installed. Replace it with \"\(item.name)\"?")
+    }
     .task {
       await model.loadListing(listingId, fresh: true)
       if case .read(.listed(let listing, _, _))? = model.listings[listingId] {
@@ -443,6 +442,29 @@ struct CommunityItemPage: View {
             Label("Uninstall", image: .trash)
           }
           .destructiveMenuIcon()
+        } else if listing.kind == "theme", let installedTheme = themes.installedTheme(forListingId: listing.id) {
+          if themes.selectedId != installedTheme.id {
+            Button {
+              themes.select(id: installedTheme.id, host: host, crossFade: true)
+            } label: {
+              Label("Use this theme", image: .check)
+            }
+          }
+          if installedTheme.isRemovable {
+            Divider()
+            Button(role: .destructive) {
+              confirming = true
+            } label: {
+              Label("Remove", image: .trash)
+            }
+            .destructiveMenuIcon()
+          }
+        } else if listing.kind == "workflow", model.listingWorkflow(listing.id) == nil {
+          Button {
+            Task { _ = await model.addCommunityWorkflow(listing.id, name: listing.name, approve: false) }
+          } label: {
+            Label("Add without approving", image: .plus)
+          }
         }
       }
       if !listing.mine || preview {
@@ -463,6 +485,7 @@ struct CommunityItemPage: View {
   private var keptName: String? {
     if let skill = model.keptCommunitySkill(listingId) { return MarketText.title(skill.name) }
     if let server = model.keptCommunityServer(listingId) { return server.title }
+    if let theme = themes.installedTheme(forListingId: listingId) { return theme.theme.name }
     return model.kettuPlugins.plugin(ofListing: listingId).map(model.pluginName)
   }
 
@@ -489,7 +512,10 @@ struct CommunityItemPage: View {
         }
         .formBareRow()
       }
-      if !preview, model.keptCommunitySkill(listingId) != nil || model.keptCommunityServer(listingId) != nil {
+      if !preview,
+        model.keptCommunitySkill(listingId) != nil || model.keptCommunityServer(listingId) != nil
+          || themes.installedTheme(forListingId: listingId) != nil
+      {
         Section {
           DestructiveRow(title: Text("Remove…")) { confirming = true }
         }
@@ -502,7 +528,11 @@ struct CommunityItemPage: View {
   @ViewBuilder private func listed(_ listing: MarketListing, server: CatalogServer?, bundle: BundleRef?) -> some View {
     head(listing, server: server, bundle: bundle)
     factsSection(listing, server: server, bundle: bundle)
-    beforeInstallSection(listing, server: server, bundle: bundle)
+    if listing.kind == "theme" {
+      ThemeListingDetailSections(model: model, listing: listing)
+    } else {
+      beforeInstallSection(listing, server: server, bundle: bundle)
+    }
     if let plan = blocked { blockedSection(plan) }
     if !preview { installedControls(listing) }
     if listing.kind == "agent-plugin" { pluginBody(listing) }
@@ -544,6 +574,7 @@ struct CommunityItemPage: View {
         case "skill": String(localized: "Skill")
         case "workflow": String(localized: "Workflow")
         case "agent-plugin", "plugin": String(localized: "Plugin")
+        case "theme": String(localized: "Theme")
         default: String(localized: "MCP server")
         }
       }
@@ -574,7 +605,16 @@ struct CommunityItemPage: View {
 
   private func factsSection(_ listing: MarketListing, server: CatalogServer?, bundle: BundleRef?) -> some View {
     Section {
-      if listing.kind == "workflow" {
+      if listing.kind == "theme" {
+        let summary = listing.theme ?? MarketThemeSummary()
+        MarketFactsStrip(columns: [
+          .init("Modes", text: ThemePresentation.modesDescription(for: summary.modes)),
+          .init(
+            "Parts",
+            text: summary.parts.isEmpty ? "-" : String(localized: "^[\(summary.parts.count) part](inflect: true)")),
+          .init("Version", value: Text(verbatim: listing.version).monospacedDigit()),
+        ])
+      } else if listing.kind == "workflow" {
         let names = workflowNames(listing)
         let stepsCount: Int = {
           if case .flow(let wf, _)? = model.listingFlows[listing.id] { return wf.steps.count }
@@ -587,7 +627,9 @@ struct CommunityItemPage: View {
         MarketFactsStrip(columns: [
           .init("Steps", text: stepsCount > 0 ? "\(stepsCount)" : "—"),
           .init(
-            "You decide", text: waitsCount > 0 ? String(localized: "\(waitsCount) steps") : String(localized: "Auto")),
+            "You decide",
+            text: waitsCount > 0
+              ? String(localized: "^[\(waitsCount) step](inflect: true)") : String(localized: "Auto")),
           .init("Version", value: Text(verbatim: listing.version).monospacedDigit()),
         ])
       } else {
@@ -626,7 +668,7 @@ struct CommunityItemPage: View {
     if listing.kind == "mcp-server", let spec = model.keptCommunityServer(listing.id)?.spec ?? server?.spec {
       MarketServerBeforeInstallSection(
         host: host, title: listing.name, publisher: listing.official == true ? "Kettu" : "@\(listing.handle)",
-        spec: spec)
+        spec: spec, website: server?.website)
     } else if listing.kind == "mcp-server", let bundle {
       Section {
         MarketBeforeInstallRow(
@@ -742,7 +784,7 @@ struct CommunityItemPage: View {
             .buttonStyle(.plain)
           }
         } else {
-          MarketBlueCapsuleButton(title: Text("Install"), busy: busy) {
+          MarketBlueCapsuleButton(title: Text("Install & approve"), busy: busy) {
             Task { _ = await model.addCommunityWorkflow(listing.id, name: listing.name, approve: true) }
           }
         }
@@ -760,6 +802,45 @@ struct CommunityItemPage: View {
         } else {
           MarketBlueCapsuleButton(title: Text("Install"), busy: model.busy.contains("plugin:\(listing.id)")) {
             sheet = .pluginInstall(.kettu(id: listing.id), title: listing.name)
+          }
+        }
+      case "theme":
+        let themeBusy = busy || themes.installingListingId == listing.id
+        if let installedTheme = themes.installedTheme(forListingId: listing.id) {
+          let isActive = themes.selectedId == installedTheme.id && themes.brokenActiveTheme == nil
+          if let newer = model.communityUpdate(listing.id, kind: "theme") {
+            MarketBlueCapsuleButton(title: Text("Update to \(newer)"), busy: themeBusy) {
+              Task {
+                if let hit = await model.installMarketplaceTheme(
+                  listingId: listing.id, name: listing.name, update: true, use: isActive)
+                {
+                  themeConflict = hit
+                }
+              }
+            }
+          } else if isActive {
+            MarketGrayCapsuleButton(
+              title: Text("Active on this \(UIDevice.current.model)"),
+              icon: .check,
+              tint: Palette.ink2,
+              disabled: true
+            ) {}
+          } else {
+            MarketBlueCapsuleButton(title: Text("Use this theme"), icon: .paint) {
+              themes.select(id: installedTheme.id, host: host, crossFade: true)
+              model.show(
+                String(localized: "Switched to \(installedTheme.theme.name) on this \(UIDevice.current.model)."))
+            }
+          }
+        } else {
+          MarketBlueCapsuleButton(title: Text("Install & Use"), busy: themeBusy) {
+            Task {
+              if let hit = await model.installMarketplaceTheme(
+                listingId: listing.id, name: listing.name, update: false, use: true)
+              {
+                themeConflict = hit
+              }
+            }
           }
         }
       case "plugin":
@@ -1180,6 +1261,13 @@ struct CommunityItemPage: View {
       await model.removeSkill(skill)
     } else if let server = model.keptCommunityServer(listingId) {
       await model.uninstallServer(server)
+    } else if let theme = themes.installedTheme(forListingId: listingId), theme.isRemovable {
+      do {
+        try await themes.remove(theme: theme, on: host)
+        model.show(String(localized: "Removed \"\(theme.theme.name)\"."))
+      } catch {
+        model.show(error.localizedDescription, ok: false)
+      }
     }
     await model.loadCommunityInstalled(refresh: true)
   }

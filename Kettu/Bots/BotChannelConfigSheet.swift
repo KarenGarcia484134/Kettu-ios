@@ -15,6 +15,7 @@ struct BotChannelConfigSheet: View {
   /// 当从某 Bot 工作台进入时传入，便于直接修改该 Bot 的绑定、回复策略和允许范围。
   var bot: BotView? = nil
 
+  @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @State private var busy = false
   @State private var testing = false
@@ -173,21 +174,32 @@ struct BotChannelConfigSheet: View {
   }
 
   private func missingSettingsNotice(_ ch: BotChannelView) -> some View {
-    HStack(alignment: .top, spacing: 9) {
-      Image(icon: .alert)
-        .font(Typography.icon(15))
-        .foregroundStyle(Palette.warning)
-        .padding(.top, 1)
-      VStack(alignment: .leading, spacing: 2) {
-        Text("Needs setup on \(host.displayName)")
-          .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
-          .foregroundStyle(Palette.ink)
-        Text("Configure \(ch.missingRequiredSettings.joined(separator: ", ")) in this plugin's settings on your computer.")
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(alignment: .top, spacing: 9) {
+        Image(icon: .alert)
+          .font(Typography.icon(15))
+          .foregroundStyle(Palette.warning)
+          .padding(.top, 1)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Needs setup on \(host.displayName)")
+            .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink)
+          Text(
+            "Configure \(ch.missingRequiredSettings.joined(separator: ", ")) in this plugin's settings."
+          )
           .font(Typography.scaled(12.5, relativeTo: .caption))
           .foregroundStyle(Palette.ink2)
           .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
+      Button {
+        dismiss()
+        app.open(.plugin(hostId: host.id, pluginId: ch.pluginId))
+      } label: {
+        Label("Open plugin settings", image: .settings)
+      }
+      .buttonStyle(.secondary(.small))
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 11)
@@ -483,7 +495,8 @@ struct BotChannelConfigSheet: View {
             .foregroundStyle(Palette.ink3)
             .padding(.horizontal, 9)
             .frame(height: 28)
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Palette.lineStrong, lineWidth: 1))
+            .overlay(
+              RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Palette.lineStrong, lineWidth: 1))
           }
           .buttonStyle(.plain)
           .disabled(!host.state.isConnected || busy)

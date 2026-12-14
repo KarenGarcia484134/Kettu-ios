@@ -28,6 +28,7 @@ enum DiscoverEntry: Identifiable, Hashable {
       case "agent-plugin", "plugin": .plugins
       case "skill": .skills
       case "workflow": .workflows
+      case "theme": .themes
       default: .mcp
       }
     }
@@ -39,6 +40,7 @@ enum DiscoverEntry: Identifiable, Hashable {
     case .skills: String(localized: "Skill")
     case .mcp: String(localized: "MCP server")
     case .workflows: String(localized: "Workflow")
+    case .themes: String(localized: "Theme")
     case .all: ""
     }
   }
@@ -123,6 +125,7 @@ enum DiscoverEntry: Identifiable, Hashable {
 struct DiscoverGroup: Identifiable {
   let id: String
   let title: String
+  var subtitle: String? = nil
   let entries: [DiscoverEntry]
   var isFeatured = false
 }
@@ -258,6 +261,11 @@ enum DiscoverCatalog {
       return skillGroups(model: model)
     case .mcp:
       return mcpGroups(model: model)
+    case .themes:
+      return kindGroups(
+        entries: allEntries(model: model, library: library).filter { $0.filterKind == .themes },
+        officialTitle: String(localized: "From Kettu"),
+        communityTitle: String(localized: "From the community"))
     }
   }
 
@@ -327,25 +335,52 @@ enum DiscoverCatalog {
     var groups: [DiscoverGroup] = []
     if !featured.isEmpty {
       groups.append(
-        DiscoverGroup(id: "featured", title: String(localized: "Featured"), entries: featured, isFeatured: true))
+        DiscoverGroup(
+          id: "featured",
+          title: String(localized: "Featured"),
+          subtitle: String(localized: "Picked by the Kettu team this week"),
+          entries: featured,
+          isFeatured: true))
     }
     if !development.isEmpty {
-      groups.append(DiscoverGroup(id: "development", title: String(localized: "Development"), entries: development))
+      groups.append(
+        DiscoverGroup(
+          id: "development",
+          title: String(localized: "Development"),
+          subtitle: String(localized: "Code, pull requests, issues, and testing"),
+          entries: development))
     }
     if !design.isEmpty {
-      groups.append(DiscoverGroup(id: "design", title: String(localized: "Design"), entries: design))
+      groups.append(
+        DiscoverGroup(
+          id: "design",
+          title: String(localized: "Design"),
+          subtitle: String(localized: "Interfaces, prototypes, and visual assets"),
+          entries: design))
     }
     if !docsAndData.isEmpty {
       groups.append(
-        DiscoverGroup(id: "docs-data", title: String(localized: "Documents and data"), entries: docsAndData))
+        DiscoverGroup(
+          id: "docs-data",
+          title: String(localized: "Documents and data"),
+          subtitle: String(localized: "Docs, spreadsheets, databases, and notes"),
+          entries: docsAndData))
     }
     if !botsAndAlerts.isEmpty {
       groups.append(
-        DiscoverGroup(id: "bots-alerts", title: String(localized: "Bots and alerts"), entries: botsAndAlerts))
+        DiscoverGroup(
+          id: "bots-alerts",
+          title: String(localized: "Bots and alerts"),
+          subtitle: String(localized: "Reach your Bots from the chat apps you already use"),
+          entries: botsAndAlerts))
     }
     if !community.isEmpty {
       groups.append(
-        DiscoverGroup(id: "community", title: String(localized: "From the community"), entries: community))
+        DiscoverGroup(
+          id: "community",
+          title: String(localized: "From the community"),
+          subtitle: String(localized: "Published by people who use Kettu"),
+          entries: community))
     }
     return groups
   }
@@ -431,7 +466,12 @@ enum DiscoverCatalog {
       groups.append(DiscoverGroup(id: "official", title: officialTitle, entries: official))
     }
     if !community.isEmpty {
-      groups.append(DiscoverGroup(id: "community", title: communityTitle, entries: community))
+      groups.append(
+        DiscoverGroup(
+          id: "community",
+          title: communityTitle,
+          subtitle: String(localized: "Published by people who use Kettu"),
+          entries: community))
     }
     return groups
   }
@@ -459,7 +499,11 @@ enum DiscoverCatalog {
     }
     if !community.isEmpty {
       groups.append(
-        DiscoverGroup(id: "skills-community", title: String(localized: "From the community"), entries: community))
+        DiscoverGroup(
+          id: "skills-community",
+          title: String(localized: "From the community"),
+          subtitle: String(localized: "Published by people who use Kettu"),
+          entries: community))
     }
     return groups
   }
@@ -475,15 +519,32 @@ enum DiscoverCatalog {
         case "data", "productivity": String(localized: "Documents and data")
         default: String(localized: "More servers")
         }
+      let subtitle: String? =
+        switch section.id {
+        case "featured": String(localized: "Picked by the Kettu team this week")
+        case "development": String(localized: "Code, pull requests, issues, and testing")
+        case "design": String(localized: "Interfaces, prototypes, and visual assets")
+        case "data", "productivity": String(localized: "Docs, spreadsheets, databases, and notes")
+        default: nil
+        }
       groups.append(
-        DiscoverGroup(id: "mcp-\(section.id)", title: title, entries: section.items.map(DiscoverEntry.server)))
+        DiscoverGroup(
+          id: "mcp-\(section.id)",
+          title: title,
+          subtitle: subtitle,
+          entries: section.items.map(DiscoverEntry.server),
+          isFeatured: section.id == "featured"))
     }
     let communityServers = combinedCommunityItems(model: model)
       .filter { $0.kind == "mcp-server" }
       .map(DiscoverEntry.community)
     if !communityServers.isEmpty {
       groups.append(
-        DiscoverGroup(id: "mcp-community", title: String(localized: "From the community"), entries: communityServers))
+        DiscoverGroup(
+          id: "mcp-community",
+          title: String(localized: "From the community"),
+          subtitle: String(localized: "Published by people who use Kettu"),
+          entries: communityServers))
     }
     return groups
   }
@@ -597,6 +658,9 @@ struct MarketDiscoverBody: View {
     if model.discoverFilter == .plugins {
       return String(localized: "A Kettu plugin works on every agent you run. Add one from GitHub or a folder with +.")
     }
+    if model.discoverFilter == .themes {
+      return String(localized: "No themes are listed yet. You can also import a theme file from Installed > Themes.")
+    }
     return String(localized: "Nothing is listed here yet.")
   }
 
@@ -629,7 +693,11 @@ private struct DiscoverGroupSection: View {
         DiscoverEntryLink(model: model, entry: entry, hideKind: hideKind, sheet: $sheet)
       }
     } header: {
-      MarketGroupHeader(title: Text(verbatim: group.title), count: group.entries.count) {
+      MarketGroupHeader(
+        title: Text(verbatim: group.title),
+        count: group.isFeatured ? nil : group.entries.count,
+        subtitle: group.subtitle.map { Text(verbatim: $0) }
+      ) {
         if showSeeAll {
           NavigationLink {
             MarketDiscoverGroupPage(model: model, group: group, hideKind: hideKind)
@@ -754,26 +822,30 @@ struct DiscoverEntryLink: View {
   @Binding var sheet: MarketSheet?
 
   var body: some View {
-    NavigationLink {
-      destination
-    } label: {
-      MarketDiscoverRow(
-        art: tileArt,
-        title: entry.title,
-        verified: entry.isOfficial,
-        installsText: entry.communityInstallsText,
-        description: entry.summary,
-        publisher: entry.publisher,
-        kindLabel: hideKind ? nil : entry.kindDisplayName
-      ) {
-        DiscoverEntryAction(model: model, entry: entry, sheet: $sheet)
+    if case .community(let item) = entry, item.kind == "theme" {
+      ThemeDiscoverRow(model: model, item: item, hideKind: hideKind)
+    } else {
+      NavigationLink {
+        destination
+      } label: {
+        MarketDiscoverRow(
+          art: tileArt,
+          title: entry.title,
+          verified: entry.isOfficial,
+          installsText: entry.communityInstallsText,
+          description: entry.summary,
+          publisher: entry.publisher,
+          kindLabel: hideKind ? nil : entry.kindDisplayName
+        ) {
+          DiscoverEntryAction(model: model, entry: entry, sheet: $sheet)
+        }
       }
-    }
-    .navigationLinkIndicatorVisibility(.hidden)
-    .marketRowInsets()
-    .task {
-      if case .server(let server) = entry, let url = model.siteURL(.server(server)) {
-        await SiteIcons.shared.load([url])
+      .navigationLinkIndicatorVisibility(.hidden)
+      .marketRowInsets()
+      .task {
+        if case .server(let server) = entry, let url = model.siteURL(.server(server)) {
+          await SiteIcons.shared.load([url])
+        }
       }
     }
   }

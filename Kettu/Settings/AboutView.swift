@@ -1,9 +1,12 @@
+import KettuKit
 import SwiftUI
 
-/// About: the fox, Kettu for iPhone with its version and build, the source on GitHub with Star,
-/// the privacy policy and the acknowledgements.
+/// About: the fox, Kettu for iPhone with its version and build, the website, the source on GitHub
+/// with Star, privacy, acknowledgements, and a copyable non-sensitive diagnostics block.
 struct AboutView: View {
   @Environment(AppModel.self) private var app
+  @AppStorage("appearance") private var appearance = Appearance.system
+  @State private var copiedDiagnostics = false
 
   static let sourceURL = URL(string: "https://github.com/KettuAI/Kettu")!
 
@@ -34,6 +37,7 @@ struct AboutView: View {
       }
 
       Section {
+        OutLink(title: Text("Website"), icon: .globe, value: Text(verbatim: "kettu.sh"), url: app.account.websiteURL)
         HStack(spacing: 10) {
           Link(destination: Self.sourceURL) {
             HStack {
@@ -60,9 +64,62 @@ struct AboutView: View {
           Text("\(app.star.viaText(app)) The row opens the repository.")
         }
       }
+
+      Section {
+        VStack(alignment: .leading, spacing: 8) {
+          Text(verbatim: diagnosticsText)
+            .font(Typography.mono(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink2)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          HStack {
+            Spacer()
+            Button {
+              UIPasteboard.general.string = diagnosticsText
+              copiedDiagnostics = true
+              Task {
+                try? await Task.sleep(for: .seconds(2))
+                copiedDiagnostics = false
+              }
+            } label: {
+              HStack(spacing: 5) {
+                Image(icon: copiedDiagnostics ? .check : .copy).font(Typography.icon(13))
+                Text(copiedDiagnostics ? "Copied" : "Copy")
+              }
+            }
+            .buttonStyle(.secondary(.small))
+          }
+        }
+        .padding(.vertical, 2)
+      } header: {
+        Text("Diagnostics")
+      } footer: {
+        FormFootnoteMark {
+          Text("App, device and connection summary for bug reports. Contains no keys, tokens or session content.")
+        }
+      }
     }
     .formPage(Text("About"))
     .task(id: app.hosts.filter(\.state.isConnected).map(\.id)) { await app.star.refresh(app) }
+  }
+
+  private var diagnosticsText: String {
+    let onlineCount = app.hosts.count { $0.state.isConnected }
+    let accountStatus = app.account.isSignedIn ? String(localized: "Signed in") : String(localized: "Signed out")
+    let modeLabel =
+      ThemeStore.shared.pinnedMode.map {
+        $0 == .dark ? String(localized: "Dark") : String(localized: "Light")
+      } ?? appearance.name
+    let themeLine = "\(ThemeStore.shared.activeThemeName), \(modeLabel)"
+    let lines = [
+      "App         Kettu \(Self.versionAndBuild)",
+      "System      \(UIDevice.current.canonicalPlatform)",
+      "Device      \(UIDevice.current.model)",
+      "Appearance  \(themeLine)",
+      "Computers   \(onlineCount) online / \(app.hosts.count) paired",
+      "Account     \(accountStatus)",
+    ]
+    return lines.joined(separator: "\n")
   }
 }
 

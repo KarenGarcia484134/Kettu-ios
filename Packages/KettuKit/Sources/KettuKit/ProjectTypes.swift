@@ -3,6 +3,19 @@ import Foundation
 // A host's projects as the host's `projects.*`, `git.branches` and `agents.listSessions` methods
 // read and write them. Times are milliseconds since 1970.
 
+/// Result returned by `projects.addRepository` when registering a Git repository inside a project.
+public struct ProjectAddRepositoryResult: Codable, Hashable, Sendable {
+  public var project: Project
+  public var repositoryPath: String
+  public var alreadyPresent: Bool
+
+  public init(project: Project, repositoryPath: String, alreadyPresent: Bool) {
+    self.project = project
+    self.repositoryPath = repositoryPath
+    self.alreadyPresent = alreadyPresent
+  }
+}
+
 /// How a project names and prepares the worktrees of its new sessions.
 public struct ProjectWorktreeSettings: Codable, Hashable, Sendable {
   public static let defaultTemplate = "kettu/{slug}"

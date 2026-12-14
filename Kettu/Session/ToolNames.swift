@@ -165,6 +165,8 @@ struct ToolName: Equatable {
     "ssh_request_access": ("Request SSH access", [.list("servers", separator: ", ")]),
     "ssh_read_file": ("Read remote SSH file", [.arg("path", mono: true), .arg("server")]),
     "ssh_exec": ("Run SSH command", [.arg("command", mono: true)]),
+    "request_file_access": ("Request file access", []),
+    "request_decision": ("Ask you to pick", [.arg("title")]),
   ]
 
   /// The name of a call of an MCP tool, nil for any other call. `session` names a session by its id.
@@ -207,6 +209,8 @@ struct ToolName: Equatable {
     case "set_plan": .plan
     case "list_agents", "pick_step_agents": .users
     case "report_problem": .bug
+    case "request_file_access": .lock
+    case "request_decision": .layers
     case "read_kettu_guide": .book
     case "call_kettu_tool": .search
     case _ where tool.contains("settings"): .settings

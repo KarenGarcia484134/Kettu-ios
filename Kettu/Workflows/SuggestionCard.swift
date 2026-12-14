@@ -50,10 +50,11 @@ enum SuggestionText {
 
   /// Where it comes from, short enough for the card's Details row.
   static func shortSource(_ card: KettuKit.WorkflowSuggestion, agent: String) -> String {
+    if card.purpose == .save { return String(localized: "Written by \(agent)") }
     switch card.source {
-    case .library: String(localized: "From your workflows")
-    case .marketplace(_, _, let handle, _, _, _): String(localized: "From the Marketplace · @\(handle)")
-    case .draft, .unknown: String(localized: "Written by \(agent) for this task alone")
+    case .library: return String(localized: "From your workflows")
+    case .marketplace(_, _, let handle, _, _, _): return String(localized: "From the Marketplace · @\(handle)")
+    case .draft, .unknown: return String(localized: "Written by \(agent) for this task alone")
     }
   }
 
@@ -378,7 +379,8 @@ struct SuggestionCard: View {
     icon: ImageResource, tint: Color? = nil, _ text: Text, action: Text? = nil, run: @escaping () -> Void = {}
   ) -> some View {
     HStack(spacing: 8) {
-      Image(icon: icon).font(Typography.icon(15)).foregroundStyle(tint ?? Palette.ink3).frame(width: Typography.iconSpace(20))
+      Image(icon: icon).font(Typography.icon(15)).foregroundStyle(tint ?? Palette.ink3).frame(
+        width: Typography.iconSpace(20))
       text.foregroundStyle(Palette.threadMuted).lineLimit(1)
       Spacer(minLength: 6)
       if let action {
@@ -422,7 +424,8 @@ private struct SuggestionProgress: View {
             }
             .foregroundStyle(
               stopped.map { index > $0 } == true
-                ? Palette.ink3 : progress.state == .running ? Palette.threadText : Palette.threadInk)
+                ? Palette.ink3 : progress.state == .running ? Palette.threadText : Palette.threadInk
+            )
             .fixedSize(horizontal: false, vertical: true)
           }
           .threadFont(14.5, relativeTo: .subheadline)
@@ -505,8 +508,8 @@ struct SuggestionAnswers: View {
             model.focusComposer = true
             replyInstead()
           }
-            .buttonStyle(inCard ? .card(.ghost) : .dock(.ghost))
-            .tint(Palette.ink)
+          .buttonStyle(inCard ? .card(.ghost) : .dock(.ghost))
+          .tint(Palette.ink)
         }
         Button {
           answer(save ? .notSave : .decline)
@@ -641,7 +644,9 @@ private struct SuggestionDetails: View {
             }
             Text(
               verbatim: [
-                installs.map { $0 == 1 ? String(localized: "1 add") : String(localized: "\(UsageFormat.count($0)) adds") },
+                installs.map {
+                  $0 == 1 ? String(localized: "1 add") : String(localized: "\(UsageFormat.count($0)) adds")
+                },
                 String(localized: "version \(version)"),
               ].compactMap(\.self).joined(separator: " · ")
             )

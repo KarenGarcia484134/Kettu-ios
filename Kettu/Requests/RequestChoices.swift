@@ -44,11 +44,20 @@ extension OpenRequest {
       let once = options.first { $0.kind == .allowOnce }
       let always = isDestructive ? nil : options.first { $0.kind == .allowAlways }
       let shown = Set([deny?.id, once?.id, always?.id].compactMap(\.self))
+      func allowTitle(_ option: PendingPermission.Option, isOnce: Bool) -> Text {
+        if option.id == kettuAllowBotMcpOptionId { return Text("Always allow for this Bot") }
+        if option.id == kettuAllowSessionOptionId { return Text("Always allow in this session") }
+        return isOnce ? Text("Allow once") : Text("Always allow")
+      }
+      func allowIcon(_ option: PendingPermission.Option, defaultIcon: ImageResource) -> ImageResource {
+        option.id == kettuAllowBotMcpOptionId ? .bot : defaultIcon
+      }
       var out: [RequestAnswer] = []
       if let first = once ?? always {
         out.append(
           RequestAnswer(
-            id: first.id, title: first == once ? Text("Allow once") : Text("Always allow"), icon: .check,
+            id: first.id, title: allowTitle(first, isOnce: first == once),
+            icon: allowIcon(first, defaultIcon: .check),
             role: .main, outlineDanger: isDestructive
           ) {
             answerer.permission(requestId, first)
@@ -56,14 +65,38 @@ extension OpenRequest {
       }
       if let deny { out.append(decline(deny.id, Text("Deny")) { answerer.permission(requestId, deny) }) }
       if let always, once != nil {
-        out.append(alwaysAnswer(always.id, Text("Always allow")) { answerer.permission(requestId, always) })
+        out.append(
+          RequestAnswer(
+            id: always.id, title: allowTitle(always, isOnce: false),
+            icon: allowIcon(always, defaultIcon: .checkDouble), role: .more, tint: Palette.ok
+          ) {
+            answerer.permission(requestId, always)
+          })
       }
       for option in options where !shown.contains(option.id) {
         if isDestructive && option.kind == .allowAlways { continue }
+        let isBotMcp = option.id == kettuAllowBotMcpOptionId
+        let isSessionAllow = option.id == kettuAllowSessionOptionId
+        let title: Text =
+          if isBotMcp {
+            Text("Always allow for this Bot")
+          } else if isSessionAllow {
+            Text("Always allow in this session")
+          } else {
+            Text(verbatim: option.name)
+          }
+        let icon: ImageResource =
+          if isBotMcp {
+            .bot
+          } else if isSessionAllow {
+            .checkDouble
+          } else {
+            option.kind.allows ? .check : .close
+          }
         out.append(
           RequestAnswer(
-            id: option.id, title: Text(verbatim: option.name), icon: option.kind.allows ? .check : .close,
-            role: .extra, tint: Palette.ink3
+            id: option.id, title: title, icon: icon,
+            role: .extra, tint: (isBotMcp || isSessionAllow) ? Palette.ok : Palette.ink3
           ) { answerer.permission(requestId, option) })
       }
       return out
@@ -73,6 +106,18 @@ extension OpenRequest {
         decline("keep", Text("Don't change")) { answerer.settings(e.id, .keep) },
       ]
     case .surface(let e):
+      if e.browserUpload != nil {
+        return [
+          main("allow", Text("Allow upload")) { answerer.surface(e.id, .allow) },
+          decline("deny", Text("Don’t allow")) { answerer.surface(e.id, .deny) },
+        ]
+      }
+      if e.surface == .terminal && e.rename != nil {
+        return [
+          main("allow", Text("Rename")) { answerer.surface(e.id, .allow) },
+          decline("deny", Text("Keep the name")) { answerer.surface(e.id, .deny) },
+        ]
+      }
       return [
         main("allow", Text("Allow for this session")) { answerer.surface(e.id, .allow) },
         decline("deny", Text("Don't allow")) { answerer.surface(e.id, .deny) },
@@ -110,17 +155,42 @@ extension OpenRequest {
     case .botTargetAccess(let e):
       let mode: BotHostProjectMode = e.requestedProjectPath == nil ? .allProjects : .selectedProjects
       let paths: [String]? = e.requestedProjectPath.map { [$0] }
-      return [
+      if e.registerProjectOnly {
+        return [
+          main("register", Text("Register folder as project"), icon: .folderAdd) {
+            answerer.botTargetAccess(
+              e.id, decision: .allowPermanent, projectMode: mode, projectPaths: paths, level: e.requestedLevel,
+              registerProject: true)
+          },
+          decline("decline", Text("Deny")) { answerer.botTargetAccess(e.id, decision: .decline) },
+        ]
+      }
+      var items: [RequestAnswer] = [
         main("once", Text("Just this once")) {
           answerer.botTargetAccess(
             e.id, decision: .allowOnce, projectMode: mode, projectPaths: paths, level: e.requestedLevel)
         },
         decline("decline", Text("Deny")) { answerer.botTargetAccess(e.id, decision: .decline) },
-        alwaysAnswer("perm", Text("Add to grants")) {
+        alwaysAnswer(
+          "perm",
+          e.requestedFolder == true ? Text("Add folder to grants") : Text("Add to grants")
+        ) {
           answerer.botTargetAccess(
             e.id, decision: .allowPermanent, projectMode: mode, projectPaths: paths, level: e.requestedLevel)
         },
       ]
+      if e.canPromoteLocalFolderToProject {
+        items.append(
+          RequestAnswer(
+            id: "promote", title: Text("Add as project & allow"), icon: .folderAdd, role: .extra,
+            tint: Palette.primaryInk
+          ) {
+            answerer.botTargetAccess(
+              e.id, decision: .allowPermanent, projectMode: mode, projectPaths: paths, level: e.requestedLevel,
+              registerProject: true)
+          })
+      }
+      return items
     case .botSshAccess(let e):
       return [
         main("once", Text("Just this once")) {
@@ -143,8 +213,8 @@ extension OpenRequest {
       if e.requestedLevel == .exec {
         items.append(
           RequestAnswer(
-            id: "allow_readonly", title: Text("Allow read-only"), icon: .shieldCheck, role: .more,
-            tint: Palette.ok
+            id: "allow_readonly", title: Text("Allow read-only"), icon: .eye, role: .more,
+            tint: Palette.ink2
           ) {
             answerer.sshAccess(e.id, decision: .allowReadOnly, durationMinutes: e.defaultDurationMinutes)
           })
@@ -179,11 +249,11 @@ extension OpenRequest {
       if e.canaryFailed {
         // 试跑失败时安全反转：默认主操作为「中止全量执行」，强行继续降为警示次按钮。
         return [
-          main("stop", Text("Abort rollout"), icon: .close) {
+          main("stop", Text("Abort rollout"), icon: .stopCircle) {
             answerer.sshRollout(e.id, decision: .stop)
           },
           RequestAnswer(
-            id: "continue", title: Text("Continue anyway (\(remaining))"), icon: .alert,
+            id: "continue", title: Text("Continue anyway (^[\(remaining) server](inflect: true))"), icon: .play,
             role: .decline, tint: Palette.dangerStrong, destructive: true
           ) {
             answerer.sshRollout(e.id, decision: .continue)
@@ -250,7 +320,14 @@ extension OpenRequest {
           }
         ]
       }
-    case .questions, .plan, .mcpAsk, .publish, .report, .suggestion, .genui:
+    case .fileAccess(let e):
+      // macOS file access permission dialogs only open on the host computer; iOS can decline.
+      return [
+        RequestAnswer(id: "decline", title: Text("Not now"), icon: .close, role: .decline, tint: Palette.ink3) {
+          answerer.declineFileAccess(e.id)
+        }
+      ]
+    case .questions, .plan, .mcpAsk, .publish, .report, .suggestion, .genui, .decision:
       return []
     }
   }
@@ -286,6 +363,7 @@ extension OpenRequest {
       case .app: .browser
       case .computerSetup: .laptop
       }
+    case .fileAccess: .lock
     case .questions: .chatQuestion
     case .plan: .plan
     case .mcpAsk: .mcp
@@ -293,6 +371,7 @@ extension OpenRequest {
     case .report: .bug
     case .suggestion: .flow
     case .genui: .sliders
+    case .decision: .layers
     }
   }
 
@@ -324,6 +403,16 @@ extension OpenRequest {
     case .settings(let e):
       return Text("Change \(bold(String(localized: "\(e.items.count) settings"))) on \(computer)")
     case .surface(let e):
+      if let upload = e.browserUpload {
+        let host = URL(string: upload.url)?.host() ?? upload.url
+        return Text("Upload local files to \(mono(host))")
+      }
+      if e.browserTarget == true {
+        return Text("Switch to your browser \(bold(e.targetName))")
+      }
+      if e.surface == .terminal, let rename = e.rename {
+        return Text("Rename terminal \(mono(e.targetName)) to \(mono(rename))")
+      }
       return e.surface == .terminal
         ? Text("Use your terminal \(mono(e.targetName))") : Text("Use your tab \(bold(e.targetName))")
     case .device(let e):
@@ -345,6 +434,9 @@ extension OpenRequest {
       }
     case .botTargetAccess(let e):
       let target = e.requestedProjectName ?? e.hostName
+      if e.registerProjectOnly {
+        return Text("Register \(bold(target)) as project")
+      }
       return Text("Allow \(bold(e.botName)) access to \(bold(target))")
     case .botSshAccess(let e):
       let name = e.alias.isEmpty ? e.endpoint : e.alias
@@ -399,6 +491,8 @@ extension OpenRequest {
       case .app(let name): return Text("Use \(bold(name)) on \(computer)")
       case .computerSetup: return Text("Set up computer use on \(computer)")
       }
+    case .fileAccess(let e):
+      return Text("Access \(bold(e.shortSummary)) on \(computer)")
     case .questions(let tool):
       return Text(verbatim: tool.permission?.questions?.first?.question ?? tool.question ?? tool.title)
     case .plan(let tool):
@@ -411,14 +505,19 @@ extension OpenRequest {
       default: return Text(verbatim: tool.title)
       }
     case .publish(let e):
-      return e.action == .unlist
-        ? Text("Unlist \(bold(e.item.name))") : Text("Publish \(bold(e.item.name))")
+      switch e.action {
+      case .unlist: return Text("Unlist \(bold(e.item.name))")
+      case .delete: return Text("Delete \(bold(e.item.name))")
+      case .publish, .other: return Text("Publish \(bold(e.item.name))")
+      }
     case .report(let e):
       return Text("Send \(Text(verbatim: e.title).fontWeight(.semibold).foregroundStyle(Palette.ink)) to Kettu")
     case .suggestion(let card):
       return bold(SuggestionText.name(card))
     case .genui(let e):
       return bold(e.title)
+    case .decision(let e):
+      return bold(e.title.isEmpty ? String(localized: "Decision") : e.title)
     }
   }
 }

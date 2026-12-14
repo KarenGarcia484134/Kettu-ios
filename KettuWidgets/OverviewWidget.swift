@@ -114,7 +114,7 @@ private struct MediumOverview: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      SessionsHeader(snapshot: snap, accented: accented, showNewButton: true)
+      SessionsHeader(snapshot: snap, accented: accented, showNewButton: !entry.sessionsEmpty)
 
       Spacer(minLength: 6)
 
@@ -248,11 +248,11 @@ private struct OverviewFocusRow: View {
         Button(intent: AllowRequestIntent(notice)) {
           Text("Allow")
             .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(accented ? Palette.ink : .white)
-            .padding(.horizontal, 9)
+            .foregroundStyle(accented ? Palette.ink : Palette.primaryInk)
+            .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(
-              accented ? Color.primary.opacity(0.22) : Palette.fox,
+              accented ? Color.primary.opacity(0.22) : Palette.primaryBg,
               in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
         }
@@ -294,7 +294,7 @@ private struct OverviewLimitColumn: View {
 
     VStack(alignment: .leading, spacing: 3.5) {
       HStack(spacing: 3) {
-        AgentMark(card.account.agentId, size: 10.5, mono: accented)
+        AgentMark(card.account.markAgentId, size: 10.5, mono: accented)
         Text(verbatim: card.title)
           .font(.system(size: 10.5, weight: .semibold))
           .foregroundStyle(Palette.ink2)
@@ -334,7 +334,7 @@ private struct LargeOverview: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      SessionsHeader(snapshot: snap, accented: accented, showNewButton: true)
+      SessionsHeader(snapshot: snap, accented: accented, showNewButton: !entry.sessionsEmpty)
 
       if snap.rows.isEmpty {
         HStack(spacing: 10) {

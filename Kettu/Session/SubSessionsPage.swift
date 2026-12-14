@@ -102,10 +102,10 @@ extension SessionSummary {
   /// Its turn runs, or it is starting.
   fileprivate var runs: Bool { status.isRunning || status == .starting }
 
-  /// A sub-agent's robot, or the agent's mark.
+  /// A sub-agent's icon, or the agent's mark.
   @ViewBuilder fileprivate var subMark: some View {
     if origin == .subagent {
-      Image(icon: .bot).font(Typography.icon(17)).foregroundStyle(Palette.iconInk)
+      Image(icon: .subagent).font(Typography.icon(17)).foregroundStyle(Palette.iconInk)
     } else {
       mark
     }

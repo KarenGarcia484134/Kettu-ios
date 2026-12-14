@@ -297,7 +297,8 @@ public final class NWRelaySocket: RelaySocket {
             settle(.failure(RelaySocketClosed(code: nil)))
             return
           }
-          let wsMeta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+          let wsMeta =
+            context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
           if let wsMeta, wsMeta.opcode == .close {
             let code = Self.rawCloseCode(wsMeta.closeCode)
             self.finish(code: code)

@@ -116,8 +116,13 @@ struct SearchView: View {
     }
     .listGround()
     .toolbar(.hidden, for: .navigationBar)
-    .onAppear {
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { focused = true }
+    .task {
+      try? await Task.sleep(for: .milliseconds(300))
+      guard !Task.isCancelled else { return }
+      focused = true
+    }
+    .onDisappear {
+      focused = false
     }
     .task { await loadLists() }
     .task(id: trimmed) { await searchConversations(trimmed) }
@@ -159,6 +164,7 @@ struct SearchView: View {
           .background { if focused { shape.fill(Palette.control.opacity(0.14)).padding(-4) } }
       }
       Button {
+        focused = false
         dismiss()
       } label: {
         Text("Cancel").font(Typography.scaled(16, .medium, relativeTo: .callout)).foregroundStyle(Palette.ink)
@@ -229,7 +235,17 @@ struct SearchView: View {
     }
     hitRow(lead: AnyView(actionIcon(.user)), title: Text("You"), end: nil) { app.open(.settings) }
     if !recents.isEmpty {
-      SectionTitle("Recent searches").padding(.top, Self.label)
+      SectionTitle(text: Text("Recent searches"), count: nil) {
+        Button("Clear") {
+          withAnimation(.snappy(duration: 0.2)) {
+            recents = RecentSearches.clear()
+          }
+        }
+        .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
+        .foregroundStyle(Palette.primaryInk)
+        .buttonStyle(.plain)
+      }
+      .padding(.top, Self.label)
       ForEach(recents, id: \.self) { text in
         hitRow(lead: AnyView(actionIcon(.clock)), title: Text(verbatim: text), end: nil) {
           query = text
@@ -763,5 +779,10 @@ enum RecentSearches {
     let list = load().filter { $0 != text }
     UserDefaults.standard.set(list, forKey: key)
     return list
+  }
+
+  static func clear() -> [String] {
+    UserDefaults.standard.removeObject(forKey: key)
+    return []
   }
 }

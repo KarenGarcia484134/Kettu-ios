@@ -4,12 +4,88 @@ import SwiftUI
 /// Help, under You's About: the documentation, what is new in this app, reporting a problem and
 /// starring Kettu. Keyboard shortcuts are left to the iPad, which takes a keyboard.
 struct HelpView: View {
+  private struct FaqItem: Identifiable {
+    let id: Int
+    let question: LocalizedStringResource
+    let answer: LocalizedStringResource
+  }
+
+  private static let faqs: [FaqItem] = [
+    FaqItem(
+      id: 0,
+      question: "How does this iPhone connect to my computer?",
+      answer:
+        "Over your local network when you're on the same Wi-Fi or VPN, and automatically over an end-to-end encrypted relay when you're away. Sessions, code and keys never leave your devices readable."
+    ),
+    FaqItem(
+      id: 1,
+      question: "Why is a computer showing as offline?",
+      answer:
+        "Kettu needs to stay running on the computer (as the desktop app or background daemon), and the computer needs to stay awake. Turn on Prevent idle sleep under the computer's Remote access settings to keep it reachable."
+    ),
+    FaqItem(
+      id: 2,
+      question: "Do I need a Kettu account to use Kettu on iPhone?",
+      answer:
+        "No. You can pair directly on your local network or through your own self-hosted relay without signing in. A Kettu account adds the official relay, push notifications and E2EE Cloud sync."
+    ),
+    FaqItem(
+      id: 3,
+      question: "Why didn't I get a push notification when an agent stopped?",
+      answer:
+        "Check that iOS notifications are allowed in You › Notifications, that the computer is signed in to your Kettu account, and whether Only while I'm away is hiding alerts while you're active at the computer."
+    ),
+    FaqItem(
+      id: 4,
+      question: "Can I add a headless Linux server or SSH host?",
+      answer:
+        "Yes. Tap Add a computer under Computers and choose Over SSH or install the Kettu daemon on your server, then pair using its QR code or 8-character short code."
+    ),
+  ]
+
   @Environment(AppModel.self) private var app
   @Environment(\.openURL) private var openURL
+  @State private var expandedFaq: Set<Int> = [0]
 
   var body: some View {
     let phase = app.star.phase(app)
     Form {
+      Section {
+        ForEach(Self.faqs) { item in
+          let isOpen = expandedFaq.contains(item.id)
+          Button {
+            withAnimation(.snappy(duration: 0.22)) {
+              if isOpen { expandedFaq.remove(item.id) } else { expandedFaq.insert(item.id) }
+            }
+          } label: {
+            VStack(alignment: .leading, spacing: 6) {
+              HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(item.question)
+                  .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
+                  .foregroundStyle(Palette.ink)
+                  .multilineTextAlignment(.leading)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                Image(icon: isOpen ? .chevronUp : .chevronDown)
+                  .font(Typography.icon(13, .semibold))
+                  .foregroundStyle(Palette.faint)
+              }
+              if isOpen {
+                Text(item.answer)
+                  .font(Typography.scaled(14, relativeTo: .subheadline))
+                  .foregroundStyle(Palette.ink2)
+                  .lineSpacing(2)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+            }
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+        }
+      } header: {
+        Text("Frequently asked questions")
+      }
+
       Section {
         OutLink(title: Text("Docs"), icon: .book, value: Text(verbatim: "kettu.sh"), url: app.account.docsURL)
         NavigationLink(value: AppRoute.you(.whatsNew)) {
@@ -19,11 +95,16 @@ struct HelpView: View {
             Label("What's new", image: .sparkles)
           }
         }
+      } header: {
+        Text("Documentation")
       }
 
       Section {
         NavigationLink(value: AppRoute.phoneReport(crash: false)) {
-          Label("Report a problem", image: .bug)
+          TwoLineLabel(
+            title: Text("Report a problem"),
+            note: Text("Logs, crash reports or a computer's diagnostics"),
+            icon: .bug)
         }
         Button {
           Task { await app.star.star(app) { openURL($0) } }
@@ -49,6 +130,8 @@ struct HelpView: View {
           .contentShape(Rectangle())
         }
         .disabled(phase != .idle)
+      } header: {
+        Text("Support")
       } footer: {
         FormFootnoteMark {
           Text(
@@ -74,7 +157,9 @@ struct WhatsNewView: View {
           VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(release.notes.enumerated()), id: \.offset) { _, note in
               HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Circle().fill(Palette.faint).frame(width: 4, height: 4).alignmentGuide(.firstTextBaseline) { $0.height + 3 }
+                Circle().fill(Palette.faint).frame(width: 4, height: 4).alignmentGuide(.firstTextBaseline) {
+                  $0.height + 3
+                }
                 Text(note).fixedSize(horizontal: false, vertical: true)
               }
             }

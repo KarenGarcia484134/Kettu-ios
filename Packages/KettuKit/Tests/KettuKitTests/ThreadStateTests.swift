@@ -735,8 +735,50 @@ private func markdown(_ state: ThreadState, _ id: String) -> String? {
   }
 
   @Test func extractsCleanTailPreviewLinesStrippingFencesAndANSI() {
-    let fenced = fenceToolOutput("first line\n\u{1B}[32m✓ passed 12 tests\u{1B}[0m\n   \n\u{1B}[33mbuilding target...\u{1B}[0m\n")
+    let fenced = fenceToolOutput(
+      "first line\n\u{1B}[32m✓ passed 12 tests\u{1B}[0m\n   \n\u{1B}[33mbuilding target...\u{1B}[0m\n")
     let preview = toolOutputTailPreview(from: [.markdown(fenced, trailingNewline: true)], maxLines: 2)
     #expect(preview == ["✓ passed 12 tests", "building target..."])
+  }
+
+  @Test func resolvesInheritedBooleanDefaultValue() throws {
+    let decoder = JSONDecoder()
+    let inheritedOn = try decoder.decode(
+      ConfigOption.self,
+      from: Data(
+        #"{"id":"__ultracode","name":"Ultracode","category":"other","type":"boolean","value":"default","defaultValue":true}"#
+          .utf8))
+    let inheritedOff = try decoder.decode(
+      ConfigOption.self,
+      from: Data(
+        #"{"id":"__ultracode","name":"Ultracode","category":"other","type":"boolean","value":"default","defaultValue":false}"#
+          .utf8))
+    let inheritedUnknown = try decoder.decode(
+      ConfigOption.self,
+      from: Data(
+        #"{"id":"__ultracode","name":"Ultracode","category":"other","type":"boolean","value":"default","defaultValue":null}"#
+          .utf8))
+    let explicitOffOverDefaultOn = try decoder.decode(
+      ConfigOption.self,
+      from: Data(
+        #"{"id":"__ultracode","name":"Ultracode","category":"other","type":"boolean","value":false,"defaultValue":true}"#
+          .utf8))
+
+    #expect(inheritedOn.defaultValue == true)
+    #expect(inheritedOn.booleanValue == true)
+    #expect(inheritedOn.isBooleanOn == true)
+    #expect(inheritedOn.valueName == "On")
+
+    #expect(inheritedOff.defaultValue == false)
+    #expect(inheritedOff.booleanValue == false)
+    #expect(inheritedOff.isBooleanOn == false)
+    #expect(inheritedOff.valueName == "Off")
+
+    #expect(inheritedUnknown.defaultValue == nil)
+    #expect(inheritedUnknown.booleanValue == nil)
+    #expect(inheritedUnknown.isBooleanOn == false)
+
+    #expect(explicitOffOverDefaultOn.booleanValue == false)
+    #expect(explicitOffOverDefaultOn.isBooleanOn == false)
   }
 }

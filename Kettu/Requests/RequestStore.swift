@@ -116,18 +116,21 @@ extension AppModel {
   /// A tab's root is in front, with no page pushed over it, where the request bar shows.
   var tabRootInFront: Bool {
     if regular { return selection == nil && (paths[.sessions]?.isEmpty ?? true) }
-    return paths[section]?.isEmpty ?? true
+    return paths[.sessions]?.isEmpty ?? true
   }
 
-  /// Overview is currently the top visible page, so waiting requests stay refreshed for Inbox.
+  /// Inbox list or detail page is currently in front, so waiting requests stay refreshed.
   var isOverviewInFront: Bool {
-    if regular { return selection == nil && paths[.sessions]?.last == .overview }
-    return paths[section]?.last == .overview
+    let top: AppRoute? = (regular && selection != nil) ? nil : paths[.sessions]?.last
+    switch top {
+    case .overview, .inboxDetail: return true
+    default: return false
+    }
   }
 
   /// Changes whenever the visible route or split selection changes, used to dismiss RequestSheet on navigation.
   var navigationMarker: String {
-    let activePath = paths[regular ? .sessions : section] ?? []
+    let activePath = paths[.sessions] ?? []
     let sel = selection.map { "\($0.hostId)/\($0.sessionId)" } ?? ""
     return "\(section)|\(sel)|\(activePath.count)|\(activePath.last.map { "\($0)" } ?? "")"
   }

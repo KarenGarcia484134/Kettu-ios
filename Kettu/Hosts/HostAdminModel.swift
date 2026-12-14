@@ -44,8 +44,26 @@ final class HostAdminModel {
   private(set) var diagnostics: HostDiagnosticsStatus?
   /// Whether this host exposes remote diagnostics RPCs and `diagnostics.verboseUntil`.
   var supportsDiagnostics: Bool { details?.diagnostics == true }
+  /// Remote port forwarding status & active tunnels (`forwards.*`).
+  private(set) var forwards: UserForwardsStatus?
+  /// Built-in streaming file inbox status & recent items (`inbox.status`).
+  private(set) var inbox: HostInboxStatus?
+  /// Host E2EE Cloud Sync state (`sync.*`).
+  private(set) var syncState: HostConfigSyncState?
+  /// Whether the host allows paired devices to manage port forwards & file inbox remotely.
+  var supportsRemoteDataControl: Bool { details?.remoteDataControl == true }
+  /// Whether the host supports remote Cloud Sync management (`sync.*`).
+  var supportsConfigSync: Bool { details?.configSync == true }
   /// Whether the host hands its agents memory; nil until read, and from hosts without memory.
   private(set) var memoryOn: Bool?
+  /// Total entries in the host's memory store, when reported.
+  private(set) var memoryEntryCount: Int?
+  /// Configured model providers on this host (`providers.list`); nil until read or unsupported.
+  private(set) var providers: [HostModelProvider]?
+  /// Managed SSH vault snapshot on this host (`sshVault.get`); nil until read or unsupported.
+  private(set) var sshVault: SshVaultFullSnapshot?
+  /// Active SSH session leases on this host (`ssh.listLeases`).
+  private(set) var sshLeases: [SshAccessLease] = []
   /// Why the last read failed, as when the host is older than these requests.
   private(set) var readError: String?
   /// The code this device opened under Add device.
@@ -88,7 +106,12 @@ final class HostAdminModel {
           self.refreshDiagnosticsIfNeeded()
         case .event(let json):
           if let event = HostAdminEvent(json: json) { self.apply(event) }
-          if json["type"]?.stringValue == "memory.changed" { self.readMemory() }
+          switch json["type"]?.stringValue {
+          case "memory.changed": self.readMemory()
+          case "providers.changed": Task { await self.refreshProviders() }
+          case "sshVault.changed": Task { await self.refreshSshVault() }
+          default: break
+          }
         }
       }
     }
@@ -141,7 +164,26 @@ final class HostAdminModel {
         } else {
           self.diagnostics = nil
         }
-        self.memoryOn = (try? await client.memoryOverview())?.enabled
+        if readDetails.remoteDataControl == true {
+          async let fw = client.forwardsStatus()
+          async let ib = client.inboxStatus()
+          self.forwards = try? await fw
+          self.inbox = try? await ib
+        } else {
+          self.forwards = nil
+          self.inbox = nil
+        }
+        if readDetails.configSync == true {
+          self.syncState = try? await client.syncStatus()
+        } else {
+          self.syncState = nil
+        }
+        if let overview = try? await client.memoryOverview() {
+          self.memoryOn = overview.enabled
+          self.memoryEntryCount = overview.global.count + overview.projects.reduce(0) { $0 + $1.count }
+        }
+        await self.refreshProviders()
+        await self.refreshSshVault()
       } catch is CancellationError {
       } catch {
         readError = error.localizedDescription
@@ -151,7 +193,38 @@ final class HostAdminModel {
 
   private func readMemory() {
     guard let client else { return }
-    Task { if let overview = try? await client.memoryOverview() { memoryOn = overview.enabled } }
+    Task {
+      if let overview = try? await client.memoryOverview() {
+        memoryOn = overview.enabled
+        memoryEntryCount = overview.global.count + overview.projects.reduce(0) { $0 + $1.count }
+      }
+    }
+  }
+
+  func refreshProviders() async {
+    guard let client, host?.state.isConnected == true else { return }
+    do {
+      providers = try await client.listProviders()
+    } catch let error as HostRequestError where error.isUnsupportedMethod {
+      providers = nil
+    } catch {
+      // Preserve last known value on transient failures.
+    }
+  }
+
+  func refreshSshVault() async {
+    guard let client, host?.state.isConnected == true else { return }
+    do {
+      async let snap = client.sshVaultDetails()
+      async let leases = client.listSshLeases()
+      sshVault = try await snap
+      sshLeases = (try? await leases) ?? []
+    } catch let error as HostRequestError where error.isUnsupportedMethod {
+      sshVault = nil
+      sshLeases = []
+    } catch {
+      // Preserve last known value on transient failures.
+    }
   }
 
   private func refreshRemote() {
@@ -232,6 +305,16 @@ final class HostAdminModel {
       onUpdateStatusChanged?(status)
     case .diagnosticsChanged(let status):
       diagnostics = status
+    case .forwardsChanged(let status):
+      forwards = status
+    case .inboxChanged(let status):
+      inbox = status
+    case .syncChanged(let state):
+      syncState = state
+    case .themesChanged(let hostThemes):
+      if let host {
+        ThemeStore.shared.receive(hostThemes, from: host)
+      }
     case .pairing(let codeId, let state):
       heard[codeId] = state
       if pairingCode == codeId { pairing = state }
@@ -241,6 +324,79 @@ final class HostAdminModel {
   }
 
   // MARK: 远程更新控制
+
+  func refreshForwardsAndInbox() async {
+    guard let client, host?.state.isConnected == true, details?.remoteDataControl == true else { return }
+    async let fw = client.forwardsStatus()
+    async let ib = client.inboxStatus()
+    if let nextFw = try? await fw { forwards = nextFw }
+    if let nextIb = try? await ib { inbox = nextIb }
+  }
+
+  func disconnectAllForwards() async throws {
+    guard let client else { return }
+    forwards = try await client.disconnectAllForwards()
+  }
+
+  func listLoopbackPorts() async throws -> [DiscoveredLoopbackPort] {
+    guard let client else { return [] }
+    return try await client.listLoopbackPorts()
+  }
+
+  func refreshSync() async {
+    guard let client, host?.state.isConnected == true else { return }
+    if let next = try? await client.syncStatus() { syncState = next }
+  }
+
+  func syncNow() async throws {
+    guard let client else { return }
+    syncState = try await client.syncNow()
+  }
+
+  func setSyncEnabled(_ enabled: Bool) async throws {
+    guard let client else { return }
+    syncState = try await client.setSyncEnabled(enabled)
+  }
+
+  func setSyncDomain(_ domain: String, enabled: Bool) async throws {
+    guard let client else { return }
+    syncState = try await client.setSyncDomain(domain, enabled: enabled)
+  }
+
+  func setSyncAutoTrustHandoff(_ enabled: Bool) async throws {
+    guard let client else { return }
+    syncState = try await client.setSyncAutoTrustHandoff(enabled)
+  }
+
+  func setSyncRequireExecutableGate(_ enabled: Bool) async throws {
+    guard let client else { return }
+    syncState = try await client.setSyncRequireExecutableGate(enabled)
+  }
+
+  func setSyncBackend(_ backendId: String) async throws {
+    guard let client else { return }
+    syncState = try await client.setSyncBackend(backendId)
+  }
+
+  func requestSyncKeyHandoff(targetHostId: String? = nil) async throws {
+    guard let client else { return }
+    syncState = try await client.requestSyncKeyHandoff(targetHostId: targetHostId)
+  }
+
+  func resolveSyncGateItems(approveIds: [String], rejectIds: [String]) async throws {
+    guard let client else { return }
+    syncState = try await client.resolveSyncGateItems(approveIds: approveIds, rejectIds: rejectIds)
+  }
+
+  func approveSyncKeyHandoff(requestId: String) async throws {
+    guard let client else { return }
+    syncState = try await client.approveSyncKeyHandoff(requestId: requestId)
+  }
+
+  func rejectSyncKeyHandoff(requestId: String) async throws {
+    guard let client else { return }
+    syncState = try await client.rejectSyncKeyHandoff(requestId: requestId)
+  }
 
   /// 主动检查 Kettu 新版本并同步最新状态。
   @discardableResult

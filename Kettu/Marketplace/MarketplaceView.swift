@@ -121,11 +121,15 @@ private struct MarketplacePage: View {
   @Binding var hostId: String
   private let openYouOnLaunch: Bool
   @Environment(AppModel.self) private var app
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var model: MarketplaceModel
   @State private var sheet: MarketSheet?
-  /// The sheet that follows the one closing, such as a server's sign-in after Add.
+  /// 关闭当前弹层后顺延打开的下一个弹层（如添加后立即登录）。
   @State private var nextSheet: MarketSheet?
-  /// Opens Your page from the top-right avatar button or a `.published` route.
+  /// 控制内容区跨空间切换时的微模糊上浮过渡进度（1 为静止态）。
+  @State private var spaceReveal: CGFloat = 1
+  @State private var spaceRevealTask: Task<Void, Never>?
+  /// 点击右上角头像或 `.published` 路由进入个人主页。
   @State private var showingYou = false
   @State private var didHandleLaunchYou = false
   /// A library server's page opened at launch in a Debug build.
@@ -150,11 +154,18 @@ private struct MarketplacePage: View {
         Section {
           MarketTop(model: model, library: library)
         }
+        .id("market-top")
         MarketFinishingBanners(model: model)
         if !host.state.isConnected {
-          Section {
-            MarketNote(text: Text("\(host.displayName) is offline. The Marketplace shows once it is back."))
-              .padding(.top, 14)
+          if model.space == .installed && model.installedFilter == .themes {
+            InstalledThemesSection(
+              model: model,
+              needle: model.query.trimmingCharacters(in: .whitespaces).lowercased())
+          } else {
+            Section {
+              MarketNote(text: Text("\(host.displayName) is offline. The Marketplace shows once it is back."))
+                .padding(.top, 14)
+            }
           }
         } else {
           switch model.space {
@@ -165,6 +176,22 @@ private struct MarketplacePage: View {
           }
         }
       }
+      .opacity(spaceReveal)
+      .blur(radius: spaceReveal < 0.999 ? (1 - spaceReveal) * 2 : 0)
+      .offset(y: (1 - spaceReveal) * 4)
+      .onChange(of: model.space) { _, _ in
+        // 跨空间切换时立即归顶，避免长短页切换导致滚动条截断与跳动。
+        var noAnim = Transaction()
+        noAnim.disablesAnimations = true
+        withTransaction(noAnim) {
+          reader.scrollTo("market-top", anchor: .top)
+        }
+        triggerSpaceReveal()
+      }
+      .onDisappear {
+        spaceRevealTask?.cancel()
+        spaceRevealTask = nil
+      }
       #if DEBUG
         .task(id: host.state.isConnected) {
           guard host.state.isConnected, let anchor = McpLaunch.scroll else { return }
@@ -174,7 +201,10 @@ private struct MarketplacePage: View {
       #endif
     }
     .deskForm()
-    .contentMargins(.top, -11, for: .scrollContent)
+    .contentMargins(.top, -4, for: .scrollContent)
+    .safeAreaInset(edge: .top, spacing: 0) {
+      MarketSpaceBar(model: model)
+    }
     .scrollDismissesKeyboard(.immediately)
     .navigationTitle(Text("Marketplace"))
     .navigationBarTitleDisplayMode(.inline)
@@ -185,17 +215,21 @@ private struct MarketplacePage: View {
       if model.space == .installed {
         ToolbarItem(placement: .topBarTrailing) {
           MarketAddToolbarMenu(model: model, sheet: $sheet)
+            .transition(.opacity.combined(with: .scale(scale: 0.9)))
         }
       }
       ToolbarItem(placement: .topBarTrailing) {
         MarketYouToolbarButton(
           account: model.account,
+          accountLoaded: model.accountLoaded,
+          localProfile: app.account.account?.profile,
           attention: model.youNeedsAttentionCount > 0
         ) {
           showingYou = true
         }
       }
     }
+    .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: model.space)
     .navigationDestination(isPresented: $showingYou) {
       MarketYouPage(model: model)
     }
@@ -251,6 +285,27 @@ private struct MarketplacePage: View {
         await handleDebugLaunch()
       }
     #endif
+  }
+
+  /// 跨空间切换时播放 200ms 微模糊上浮过渡；开启减弱动态效果时直接保持静止。
+  private func triggerSpaceReveal() {
+    spaceRevealTask?.cancel()
+    guard !reduceMotion else {
+      spaceReveal = 1
+      return
+    }
+    var reset = Transaction()
+    reset.disablesAnimations = true
+    withTransaction(reset) {
+      spaceReveal = 0
+    }
+    spaceRevealTask = Task { @MainActor in
+      await Task.yield()
+      guard !Task.isCancelled else { return }
+      withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.2)) {
+        spaceReveal = 1
+      }
+    }
   }
 
   #if DEBUG
@@ -365,17 +420,42 @@ private struct MarketHostPicker: View {
   }
 }
 
-/// Top-right avatar button opening Your page, with an orange attention dot when drafts or reviews wait.
+/// 右上角账号入口：优先取已就绪的账号显示名称与头像 URL，首帧即稳、有待办时带橙点。
 private struct MarketYouToolbarButton: View {
   let account: MarketAccount?
+  let accountLoaded: Bool
+  let localProfile: AccountProfile?
   let attention: Bool
   let action: () -> Void
+
+  private var resolvedName: String? {
+    if let account {
+      let hostName = account.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+      if let hostName, !hostName.isEmpty { return hostName }
+      if let localProfile, localProfile.email.caseInsensitiveCompare(account.email) == .orderedSame {
+        return localProfile.displayName
+      }
+      return account.email
+    }
+    // 主机账号状态尚未返回时先用本机已登录账号占位，避免首帧闪灰人像。
+    guard !accountLoaded, let localProfile else { return nil }
+    return localProfile.displayName
+  }
+
+  private var resolvedAvatarURL: URL? {
+    guard let localProfile else { return nil }
+    if let account {
+      return localProfile.email.caseInsensitiveCompare(account.email) == .orderedSame
+        ? localProfile.avatarURL : nil
+    }
+    return accountLoaded ? nil : localProfile.avatarURL
+  }
 
   var body: some View {
     Button(action: action) {
       ZStack(alignment: .topTrailing) {
-        if let account {
-          AccountAvatar(name: account.name ?? account.email, size: 30)
+        if let resolvedName {
+          AccountAvatar(name: resolvedName, url: resolvedAvatarURL, size: 30)
         } else {
           Circle()
             .fill(Palette.subtle)
@@ -397,7 +477,9 @@ private struct MarketYouToolbarButton: View {
       }
     }
     .buttonStyle(.plain)
-    .accessibilityLabel(Text("Your page"))
+    .accessibilityLabel(
+      resolvedName.map { Text("Your page, \($0)") } ?? Text("Your page")
+    )
   }
 }
 
@@ -502,23 +584,47 @@ private struct MarketFinishingBanners: View {
   }
 }
 
-// MARK: Segmented control, search and filter pills
+// MARK: 固定分段栏、搜索与筛选芯片
 
-/// Top segmented picker (`Discover` / `Installed (N)`), search field and horizontal type pills.
+/// 固定在导航栏下方的「发现 / 已安装」分段滑块条，切空间时零偏移。
+private struct MarketSpaceBar: View {
+  @Bindable var model: MarketplaceModel
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Segmented(selection: $model.space, options: MarketSpace.allCases) { space in
+        switch space {
+        case .discover: Text("Discover")
+        case .installed: Text(verbatim: installedSegmentTitle)
+        }
+      }
+      .accessibilityLabel(String(localized: "Marketplace"))
+      .padding(.horizontal, 16)
+      .padding(.top, 6)
+      .padding(.bottom, 10)
+
+      Rectangle()
+        .fill(Palette.lineSubtle)
+        .frame(height: 0.5)
+    }
+    .background(Palette.desk)
+  }
+
+  private var installedSegmentTitle: String {
+    let count = model.installedAttentionCount
+    return count > 0
+      ? String(localized: "Installed (\(count))")
+      : String(localized: "Installed")
+  }
+}
+
+/// 滚动列表顶部的搜索框与当前空间横向筛选芯片。
 private struct MarketTop: View {
   @Bindable var model: MarketplaceModel
   let library: WorkflowLibrary
 
   var body: some View {
     VStack(spacing: 10) {
-      Picker(String(localized: "Marketplace"), selection: $model.space) {
-        Text("Discover").tag(MarketSpace.discover)
-        Text(installedSegmentTitle).tag(MarketSpace.installed)
-      }
-      .pickerStyle(.segmented)
-      .padding(.horizontal, 16)
-      .sensoryFeedback(.selection, trigger: model.space)
-
       SearchField(prompt: Text(prompt), text: $model.query, desk: true)
         .submitLabel(.search)
         .autocorrectionDisabled()
@@ -534,16 +640,14 @@ private struct MarketTop: View {
     .marketEdgeRow()
   }
 
-  private var installedSegmentTitle: String {
-    let count = model.installedAttentionCount
-    return count > 0
-      ? String(localized: "Installed (\(count))")
-      : String(localized: "Installed")
-  }
-
   private var prompt: String {
     switch model.space {
-    case .discover: String(localized: "Search the Marketplace")
+    case .discover:
+      switch model.discoverFilter {
+      case .workflows: String(localized: "Search workflows")
+      case .themes: String(localized: "Search themes")
+      default: String(localized: "Search the Marketplace")
+      }
     case .installed: String(localized: "Search what’s installed")
     }
   }
@@ -605,12 +709,14 @@ private struct MarketInstalledFilterBar: View {
     let skills = model.kept?.skills.count ?? 0
     let mcp = model.kept?.mcp.count ?? 0
     let workflows = WorkflowLibrary.of(model.host).entries.count
+    let themes = 1 + ThemeStore.shared.installed.count
     return [
-      .overview: plugins + skills + mcp + workflows,
+      .overview: plugins + skills + mcp + workflows + ThemeStore.shared.installed.count,
       .plugins: plugins,
       .skills: skills,
       .mcp: mcp,
       .workflows: workflows,
+      .themes: themes,
     ]
   }
 }

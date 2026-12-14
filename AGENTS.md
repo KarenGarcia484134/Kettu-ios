@@ -9,6 +9,7 @@ Kettu for iOS & iPadOS is the native SwiftUI mobile companion for [Kettu](https:
 - **Structure**: `Kettu.xcodeproj` with the main `Kettu` app target, `KettuWidgets`, `KettuShare`, and `KettuNotifications` extensions, plus the local Swift package `Packages/KettuKit` (`KettuKit`, `KettuHighlight`, `KettuTerminal`).
 - **Build & test**: See [docs/development.md](./docs/development.md) for Xcode setup, simulator pairing, asset generators, and TestFlight release steps, and [docs/performance.md](./docs/performance.md) for session benchmarks.
 - **Core tests**: Run `swift test --package-path Packages/KettuKit` after protocol, cache, model, or highlighting changes.
+- **Test scope**: Keep tests focused on core boundaries only: Noise/encryption, relay/direct transport, pairing/discovery, push/Live Activity, account OAuth/scope, app/terminal lock, diagnostics, GenUI/artifact/file-link security, protocol decoding, rewind, and thread state. Do not add unit tests for SwiftUI layout, animations, icons, scroll/focus plans, accessibility copy, or presentation helpers.
 - **Formatting**: Run `swift format -i -r Kettu KettuWidgets KettuShare KettuNotifications Packages/KettuKit` before committing.
 
 ## Conventions

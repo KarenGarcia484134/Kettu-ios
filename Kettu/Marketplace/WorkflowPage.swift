@@ -9,6 +9,7 @@ import SwiftUI
 struct WorkflowPage: View {
   let host: HostModel
   let workflowId: String
+  @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @State private var picking: StepChoice?
   @State private var pinning: Set<String> = []
@@ -81,8 +82,13 @@ struct WorkflowPage: View {
       }
     }
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      if let entry, entry.awaitsApproval, entry.workflow != nil { approvalBar(entry) }
+      if let entry, entry.awaitsApproval, entry.workflow != nil {
+        approvalBar(entry)
+      } else if let entry, !entry.awaitsApproval, entry.workflow != nil, entry.problems.isEmpty {
+        startTaskBar(entry)
+      }
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .task { await library.follow() }
     .task {
       async let settings = try? host.client.marketplace()
@@ -123,7 +129,7 @@ struct WorkflowPage: View {
         MarketByLine(parts: byline(entry), markAt: entry.source == .official ? 1 : nil)
       } facts: {
         if let workflow = entry.workflow {
-          MarketFactGrid(columns: 3, facts: facts(entry, workflow))
+          MarketFactGrid(columns: 2, facts: facts(entry, workflow))
         }
       }
     }
@@ -159,7 +165,7 @@ struct WorkflowPage: View {
 
   private func approval(_ entry: WorkflowEntry) -> some View {
     Section {
-      Banner(tone: .warn, icon: .alert) {
+      Banner(tone: .warn, icon: .shield) {
         VStack(alignment: .leading, spacing: 6) {
           Text(verbatim: approvalText(entry))
           if entry.approval == .changed, entry.approvedAt != nil || entry.changedAt != nil {
@@ -213,6 +219,21 @@ struct WorkflowPage: View {
       return String(localized: "Version \(version) from @\(handle) on the Kettu Marketplace.") + " " + check
     default:
       return String(localized: "A file put in this host's workflow folder.") + " " + check
+    }
+  }
+
+  /// Start a new task preselected with this approved workflow.
+  private func startTaskBar(_ entry: WorkflowEntry) -> some View {
+    MarketBar {
+      MarketBarAction(title: Text("Start task with this workflow"), icon: .newSession) {
+        let projectPath = host.projects.first?.path
+        if let projectPath {
+          var choice = WorkflowChoice()
+          choice.choose(entry.id, host: host.id, project: projectPath)
+        }
+        app.startNewSession(NewSessionTarget(hostId: host.id, projectPath: projectPath))
+      }
+      .disabled(!host.state.isConnected)
     }
   }
 

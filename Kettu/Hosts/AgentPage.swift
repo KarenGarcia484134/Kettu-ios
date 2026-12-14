@@ -71,7 +71,7 @@ struct AgentPage: View {
             await readCompact()
           }
         }
-        .presentationDetents([.height(440)])
+        .presentationDetents([.height(440), .large])
         .kettuSheet()
       }
     }
@@ -191,7 +191,17 @@ struct AgentPage: View {
   // MARK: Account
 
   private func account(_ agent: AgentStatus) -> some View {
-    Section {
+    let isExpired = agent.signIn == "expired" || (agent.account != nil && agent.signIn == "required")
+    return Section {
+      if isExpired {
+        Banner(tone: .fox, icon: .alert) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Sign-in has expired").fontWeight(.semibold)
+            Text("Sign in again on \(host.displayName) to resume starting turns with \(agent.name).")
+          }
+        }
+        .formBareRow()
+      }
       if let method = loginMethod(agent) {
         LabeledContent("Login method") { Text(verbatim: method) }
       }

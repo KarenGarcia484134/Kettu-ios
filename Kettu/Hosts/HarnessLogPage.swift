@@ -17,6 +17,7 @@ struct HarnessLogPage: View {
   @State private var followedPackage = false
   /// The package install's lines as last seen; the host drops them once it ends.
   @State private var packageLines: [String] = []
+  @State private var copied = false
 
   private var harness: AgentStatus? { host.agents.first { $0.id == harnessId } }
 
@@ -111,10 +112,27 @@ struct HarnessLogPage: View {
         }
       } else {
         Section {
-          Button("Retry") { retry(harness, task) }
-          Button("Copy log") { UIPasteboard.general.string = Self.text(task) }
+          Button {
+            retry(harness, task)
+          } label: {
+            Label("Retry", image: .refresh)
+          }
+          Button {
+            UIPasteboard.general.string = Self.text(task)
+            copied = true
+            Task {
+              try? await Task.sleep(for: .seconds(2))
+              copied = false
+            }
+          } label: {
+            Label(copied ? "Log copied" : "Copy log", image: copied ? .check : .copy)
+          }
           if !otherMethods(harness).isEmpty {
-            Button("Install a different way…") { otherWays = true }
+            Button {
+              otherWays = true
+            } label: {
+              Label("Install a different way…", image: .swap)
+            }
           }
           if harness.binaryCommand != nil {
             NavigationLink {
@@ -127,7 +145,8 @@ struct HarnessLogPage: View {
                 try? await host.client.cancelAgentTask(harness.id)
               }
             } label: {
-              Text("Installed somewhere else? Choose the program…").foregroundStyle(.tint)
+              Label("Installed somewhere else? Choose the program…", image: .folderOpen)
+                .foregroundStyle(.tint)
             }
           }
         } footer: {
@@ -163,7 +182,8 @@ struct HarnessLogPage: View {
           (updating ? Text("Update failed") : Text("Install failed")).font(.headline)
           if let error = task.error {
             Text(verbatim: error).font(Typography.facts).foregroundStyle(Palette.ink3).textSelection(.enabled)
-          } else if updating {
+          }
+          if updating {
             Text("The current version still works.").font(Typography.facts).foregroundStyle(Palette.ink3)
           }
         }

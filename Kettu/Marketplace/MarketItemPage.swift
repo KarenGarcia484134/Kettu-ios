@@ -256,7 +256,8 @@ struct MarketItemPage: View {
     }
 
     if let spec {
-      MarketServerBeforeInstallSection(host: host, title: item.title, publisher: publisher, spec: spec)
+      MarketServerBeforeInstallSection(
+        host: host, title: item.title, publisher: publisher, spec: spec, website: catalogServer?.website)
     }
 
     if let plugin = fromPlugin { PluginOriginSection(model: model, plugin: plugin) }
@@ -404,11 +405,20 @@ struct MarketItemPage: View {
         detail: Text("Stored in your Kettu library on \(host.displayName).")
       )
       if let tools = catalogSkill?.allowedTools, !tools.isEmpty {
-        MarketBeforeInstallRow(
-          icon: .terminal,
-          title: Text("Uses agent tools"),
-          detail: Text(verbatim: tools.joined(separator: ", ")).font(Typography.mono(12.5, relativeTo: .footnote))
-        )
+        HStack(alignment: .top, spacing: 12) {
+          Image(icon: .terminal)
+            .font(Typography.icon(17))
+            .foregroundStyle(Palette.ink2)
+            .frame(width: 24, height: 24)
+          VStack(alignment: .leading, spacing: 6) {
+            Text("Uses agent tools")
+              .font(Typography.scaled(15, .medium, relativeTo: .callout))
+              .foregroundStyle(Palette.ink)
+            MarketChips(names: tools)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 3)
       }
     } header: {
       Text("Before you install")
@@ -522,7 +532,7 @@ struct MarketItemPage: View {
       Section {
         ForEach(items) { MarketItemRow(model: model, item: $0, sheet: $sheet) }
       } header: {
-        Text("Often installed with it")
+        MarketGroupHeader(title: Text("Often installed with it")) { EmptyView() }
       }
     }
   }

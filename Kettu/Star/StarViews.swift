@@ -125,7 +125,9 @@ struct StarCard: View {
         if done {
           Text("Thanks for the star!").fontWeight(.medium).foregroundStyle(StarInk.warm)
         } else {
-          Text("\(Text("If you like Kettu, "))\(Text("give it a star.").fontWeight(.medium).foregroundStyle(StarInk.warm))")
+          Text(
+            "\(Text("If you like Kettu, "))\(Text("give it a star.").fontWeight(.medium).foregroundStyle(StarInk.warm))"
+          )
         }
       }
       .font(Typography.scaled(16, relativeTo: .callout))

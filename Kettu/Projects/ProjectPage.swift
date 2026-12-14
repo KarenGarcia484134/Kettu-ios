@@ -9,6 +9,7 @@ struct ProjectPage: View {
   /// 初始路由传入的项目路径；无项目页为 nil。
   let path: String?
   @Environment(AppModel.self) private var app
+  @Environment(\.splitSidebarDocked) private var splitSidebarDocked
   @Environment(\.dismiss) private var dismiss
   @Environment(\.colorScheme) private var colorScheme
   /// 当前展示的项目路径，支持通过顶栏菜单原地切换同电脑的其他项目而不堆叠导航栈。
@@ -25,7 +26,8 @@ struct ProjectPage: View {
   @State private var covered: [HomeNode]?
   @State private var status: GitStatus?
   @State private var importing = false
-  @State private var pickingIcon = false
+  @State private var editingProject = false
+  @State private var askingArchive = false
   @State private var askingRemove = false
   @State private var removing = false
   @State private var failure: String?
@@ -52,18 +54,19 @@ struct ProjectPage: View {
     return ExternalNavigationPlanner.waitingPermissionCountElsewhere(totalCount: total, excludedCount: local)
   }
 
-  /// 外部仍有其他会话等待审批时，用带狐狸橙角标的液态玻璃返回按钮透传全局提醒。
-  private var showsBadgedBackButton: Bool { waitingElsewhere > 0 }
+  /// 外部仍有其他会话等待审批时，用带狐狸橙角标的液态玻璃返回按钮透传全局提醒；
+  /// 侧边栏常驻展示时已自带全局总览角标与请求条，保持原生返回按钮避免重复提醒。
+  private var showsBadgedBackButton: Bool { !splitSidebarDocked && waitingElsewhere > 0 }
 
-  /// 当前项目在 Home 列表对应的聚合项。
+  /// Current project aggregate row matching Home and Sidebar.
   private var item: HomeProject {
-    HomeProject.rows([host]).first { $0.project?.path == activePath }
+    HomeProject.rows([host], hiddenBotIds: app.hiddenProjectBotIds).first { $0.project?.path == activePath }
       ?? HomeProject(host: host, project: project, nodes: [])
   }
 
-  /// 顶栏快捷切换菜单列出的同电脑项目列表，保持与 Home / 桌面侧栏一致的顺序。
+  /// Same-host project switcher choices matching Home and Sidebar ordering.
   private var switcherChoices: [HomeProject] {
-    var rows = HomeProject.rows([host])
+    var rows = HomeProject.rows([host], hiddenBotIds: app.hiddenProjectBotIds)
     if !rows.contains(where: { $0.project?.path == activePath }) {
       rows.insert(item, at: 0)
     }
@@ -108,7 +111,6 @@ struct ProjectPage: View {
     }
     .environment(\.defaultMinListRowHeight, 0)
     .plainList()
-    .contentMargins(.bottom, 24, for: .scrollContent)
     .overlay {
       if shown.isEmpty {
         if !trimmed.isEmpty {
@@ -118,6 +120,7 @@ struct ProjectPage: View {
         }
       }
     }
+    .kettuAnchoredBottomBar(extraBottomMargin: 24, ignoresKeyboardOnContent: false) { newSessionBar }
     .searchable(
       text: $query, placement: .navigationBarDrawer(displayMode: .always),
       prompt: Text("Search ^[\(nodes.count) session](inflect: true)")
@@ -131,18 +134,26 @@ struct ProjectPage: View {
         .accessibilityHidden(true)
     }
     .toolbar { toolbar(sessionCount: nodes.count) }
-    .kettuSafeAreaBar(edge: .bottom) { newSessionBar }
     .navigationDestination(item: $pushed) { page in destination(page) }
     .sheet(isPresented: $importing) {
       if let project { ImportSessionsSheet(host: host, project: project) }
     }
-    .sheet(isPresented: $pickingIcon) {
-      if let project { ProjectIconPickerSheet(host: host, project: project) }
+    .sheet(isPresented: $editingProject) {
+      if let project { EditProjectSheet(host: host, project: project) { dismiss() } }
     }
     .sheet(isPresented: $showingActiveBots) {
       ProjectBotsAtWorkSheet(host: host, projectName: project?.name ?? String(localized: "Project"), items: botsAtWork)
     }
     .removeProjectConfirmation($askingRemove, host: host, project: project, remove: remove)
+    .alert(
+      Text("Archive \u{201C}\(project?.name ?? "")\u{201D}?"),
+      isPresented: $askingArchive
+    ) {
+      Button("Archive", role: .destructive) { archive() }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("Its sessions are archived and hidden from Home. The folder on \(host.displayName) stays.")
+    }
     .onAppear {
       onScreen = true
       covered = nil
@@ -218,6 +229,19 @@ struct ProjectPage: View {
         app.folds.set(node, open: !open)
       }
       .equatable()
+      let swarmMembers = host.swarmSidebarMembers(for: summary)
+      if !swarmMembers.isEmpty {
+        ForEach(swarmMembers) { member in
+          SwarmSessionMemberRow(
+            member: member,
+            leadingIndent: 52,
+            trailingPadding: 20,
+            offline: host.isOffline
+          ) {
+            app.openSwarmSidebarMember(host: host, coordinator: summary, member: member)
+          }
+        }
+      }
     case .task(let task):
       TaskNodeRow(node: node, task: task, group: group, open: open, view: views.view(host, task.id), inProject: true) {
         app.folds.set(node, open: !open)
@@ -352,12 +376,12 @@ struct ProjectPage: View {
         if project != nil {
           Section {
             Button {
-              pickingIcon = true
+              editingProject = true
             } label: {
               Label {
-                Text("Customize icon…")
+                Text("Edit project…")
               } icon: {
-                Image(icon: .paint, tint: menuInk)
+                Image(icon: .edit, tint: menuInk)
               }
             }
             .disabled(!online)
@@ -463,18 +487,24 @@ struct ProjectPage: View {
           Button {
             pushed = .worktrees
           } label: {
-            Label("Worktrees", image: .branch)
+            Label("Worktrees \(worktrees.count)", image: .branch)
           }
         }
         Button {
-          pickingIcon = true
+          editingProject = true
         } label: {
-          Label("Customize icon…", image: .paint)
+          Label("Edit project…", image: .edit)
         }
         .disabled(!online)
       }
       Section {
-        Button("Remove project…", image: .folderRemove, role: .destructive) { askingRemove = true }
+        Button {
+          askingArchive = true
+        } label: {
+          Label("Archive project…", image: .archive)
+        }
+        .disabled(!online)
+        Button("Remove project…", image: .trash, role: .destructive) { askingRemove = true }
           .destructiveMenuIcon()
           .disabled(!online || removing)
       }
@@ -609,6 +639,18 @@ struct ProjectPage: View {
     return Dictionary(grouping: live.compactMap(\.worktree), by: \.path)
   }
 
+  private func archive() {
+    guard let project else { return }
+    Task {
+      do {
+        _ = try await host.client.archiveProject(project.path)
+        dismiss()
+      } catch {
+        failure = error.localizedDescription
+      }
+    }
+  }
+
   private func remove() {
     guard let project else { return }
     removing = true
@@ -735,6 +777,7 @@ private struct ProjectBotsAtWorkSheet: View {
   let items: [ProjectBotWorkItem]
 
   @Environment(AppModel.self) private var app
+  @Environment(\.splitSidebarDocked) private var splitSidebarDocked
   @Environment(\.dismiss) private var dismiss
   @Environment(\.inSplitLayout) private var inSplitLayout
 
@@ -803,26 +846,26 @@ private struct ProjectBotsAtWorkSheet: View {
                   } label: {
                     Text("Open \(item.bot.name)")
                   }
-                  .buttonStyle(.quiet(.small))
+                  .buttonStyle(.primary(.small))
                 }
               }
               .padding(.vertical, 4)
             }
-          } header: {
-            Text("Bots active in \(projectName)")
           } footer: {
             Text("Bot work sessions are read-only. Tell the Bot from its page or the session footer to steer.")
           }
         }
       }
-      .navigationTitle("Active Bots")
+      .navigationTitle("Bots active in \(projectName)")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
+        ToolbarItem(placement: .confirmationAction) {
           Button("Done") { dismiss() }
+            .fontWeight(.semibold)
         }
       }
     }
     .presentationDetents([.medium, .large])
+    .kettuSheet(desk: true)
   }
 }

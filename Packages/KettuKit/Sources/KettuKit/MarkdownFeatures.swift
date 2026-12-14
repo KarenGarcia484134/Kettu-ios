@@ -38,7 +38,9 @@ public enum MarkdownAlerts {
   }
 
   /// 从 Foundation 解析出的引用段 `AttributedString` 中剥离首行 `[!KIND]` 标记，完整保留后续富文本样式。
-  public static func parseMarker(from attributed: AttributedString) -> (kind: MarkdownAlertKind, body: AttributedString)? {
+  public static func parseMarker(from attributed: AttributedString) -> (
+    kind: MarkdownAlertKind, body: AttributedString
+  )? {
     let raw = String(attributed.characters)
     guard let parsed = parseMarker(from: raw) else { return nil }
     let prefixLen = raw.count - parsed.remainder.count

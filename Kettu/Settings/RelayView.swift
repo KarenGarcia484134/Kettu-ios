@@ -453,7 +453,7 @@ struct ConnectionView: View {
       app.account.isSignedIn && !app.account.relayOn && host.usesKettuRelay && host.ownRelayEndpoint == nil
     switch (host.state, host.reach) {
     case (.connected, .direct?):
-      return (String(localized: "Direct (LAN)"), Text("Direct"), .ok)
+      return (String(localized: "Local network"), Text("Local network"), .ok)
     case (.connected, .relay(let origin, _, _, true)?):
       let detail: String =
         if host.isDualRelay && host.relayRoutePreference == .own {

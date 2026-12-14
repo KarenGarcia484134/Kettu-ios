@@ -52,6 +52,209 @@ public struct OutlineTitle: Codable, Hashable, Sendable {
   public var title: String
 }
 
+/// Extended outline entry returned by `sessions.outline`, including optional `body` and `at` timestamp.
+public struct DetailedOutlineEntry: Codable, Hashable, Sendable, Identifiable {
+  public var pos: Int
+  public var entryId: String
+  public var text: String
+  public var title: String?
+  public var body: String?
+  public var at: Double?
+
+  public var id: String { entryId }
+
+  public init(pos: Int, entryId: String, text: String, title: String? = nil, body: String? = nil, at: Double? = nil) {
+    self.pos = pos
+    self.entryId = entryId
+    self.text = text
+    self.title = title
+    self.body = body
+    self.at = at
+  }
+}
+
+/// One compressed segment of an agent's native conversation tree inside a single session (e.g. Pi).
+public struct SessionBranchNode: Codable, Hashable, Sendable, Identifiable {
+  public var id: String
+  public var parentId: String?
+  public var label: String?
+  public var preview: String
+  public var previewRole: String
+  public var timestamp: Double?
+  public var turnCount: Int
+  public var depth: Int
+  public var isLeaf: Bool
+  public var isCurrent: Bool
+  public var onActivePath: Bool
+
+  private enum CodingKeys: String, CodingKey {
+    case id, parentId, label, preview, previewRole, timestamp, turnCount, depth, isLeaf, isCurrent, onActivePath
+  }
+
+  public init(
+    id: String, parentId: String? = nil, label: String? = nil, preview: String = "",
+    previewRole: String = "user", timestamp: Double? = nil, turnCount: Int = 0, depth: Int = 0,
+    isLeaf: Bool = false, isCurrent: Bool = false, onActivePath: Bool = false
+  ) {
+    self.id = id
+    self.parentId = parentId
+    self.label = label
+    self.preview = preview
+    self.previewRole = previewRole
+    self.timestamp = timestamp
+    self.turnCount = turnCount
+    self.depth = depth
+    self.isLeaf = isLeaf
+    self.isCurrent = isCurrent
+    self.onActivePath = onActivePath
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    parentId = try c.decodeIfPresent(String.self, forKey: .parentId)
+    label = try c.decodeIfPresent(String.self, forKey: .label)
+    preview = try c.decodeIfPresent(String.self, forKey: .preview) ?? ""
+    previewRole = try c.decodeIfPresent(String.self, forKey: .previewRole) ?? "user"
+    timestamp = try c.decodeIfPresent(Double.self, forKey: .timestamp)
+    turnCount = try c.decodeIfPresent(Int.self, forKey: .turnCount) ?? 0
+    depth = try c.decodeIfPresent(Int.self, forKey: .depth) ?? 0
+    isLeaf = try c.decodeIfPresent(Bool.self, forKey: .isLeaf) ?? false
+    isCurrent = try c.decodeIfPresent(Bool.self, forKey: .isCurrent) ?? false
+    onActivePath = try c.decodeIfPresent(Bool.self, forKey: .onActivePath) ?? false
+  }
+}
+
+/// Native branches inside a single session, returned by `sessions.branches` and `sessions.switchBranch`.
+public struct SessionBranchesResult: Codable, Hashable, Sendable {
+  public var activeLeafId: String?
+  public var branchCount: Int
+  public var hasBranches: Bool
+  public var nodes: [SessionBranchNode]
+
+  public init(
+    activeLeafId: String? = nil, branchCount: Int = 0, hasBranches: Bool = false, nodes: [SessionBranchNode] = []
+  ) {
+    self.activeLeafId = activeLeafId
+    self.branchCount = branchCount
+    self.hasBranches = hasBranches
+    self.nodes = nodes
+  }
+}
+
+/// A permission mode a delegated child session can start in.
+public struct DelegateModeOption: Codable, Hashable, Sendable, Identifiable {
+  public var id: String
+  public var name: String
+  public var description: String?
+}
+
+/// An agent on the session's host that the user can manually delegate a task to.
+public struct DelegateTargetAgent: Codable, Hashable, Sendable, Identifiable {
+  public struct InheritedMode: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+  }
+
+  public var id: String
+  public var name: String
+  public var harnessId: String
+  public var harnessName: String
+  public var isCurrent: Bool
+  public var status: String
+  public var modes: [DelegateModeOption]
+  public var inheritedMode: InheritedMode?
+
+  private enum CodingKeys: String, CodingKey {
+    case id, name, harnessId, harnessName, isCurrent, status, modes, inheritedMode
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    name = try c.decodeIfPresent(String.self, forKey: .name) ?? id
+    harnessId = try c.decodeIfPresent(String.self, forKey: .harnessId) ?? ""
+    harnessName = try c.decodeIfPresent(String.self, forKey: .harnessName) ?? ""
+    isCurrent = try c.decodeIfPresent(Bool.self, forKey: .isCurrent) ?? false
+    status = try c.decodeIfPresent(String.self, forKey: .status) ?? "ready"
+    modes = try c.decodeIfPresent([DelegateModeOption].self, forKey: .modes) ?? []
+    inheritedMode = try c.decodeIfPresent(InheritedMode.self, forKey: .inheritedMode)
+  }
+}
+
+/// Available delegation targets and eligibility for a parent session on this host.
+public struct DelegateAgentsResult: Codable, Hashable, Sendable {
+  public var canDelegate: Bool
+  public var reason: String?
+  public var agents: [DelegateTargetAgent]
+}
+
+/// Worktree mode for `sessions.fork`.
+public enum ForkWorktreeMode: String, Sendable, Hashable {
+  case new
+  case same
+}
+
+/// Parameters for `sessions.recordRemoteDelegation`.
+public struct RemoteDelegationRecord: Sendable, Hashable {
+  public var sessionId: String
+  public var delegationId: String
+  public var phase: String
+  public var targetHostId: String?
+  public var targetHostName: String
+  public var targetHostPlatform: String?
+  public var targetSessionId: String
+  public var targetProjectPath: String?
+  public var targetProjectName: String?
+  public var targetAgentId: String
+  public var targetAgentName: String
+  public var targetTitle: String
+  public var promptPreview: String?
+  public var at: Double?
+
+  public init(
+    sessionId: String, delegationId: String, phase: String = "started", targetHostId: String?,
+    targetHostName: String, targetHostPlatform: String? = nil, targetSessionId: String,
+    targetProjectPath: String?, targetProjectName: String?, targetAgentId: String,
+    targetAgentName: String, targetTitle: String, promptPreview: String? = nil, at: Double? = nil
+  ) {
+    self.sessionId = sessionId
+    self.delegationId = delegationId
+    self.phase = phase
+    self.targetHostId = targetHostId
+    self.targetHostName = targetHostName
+    self.targetHostPlatform = targetHostPlatform
+    self.targetSessionId = targetSessionId
+    self.targetProjectPath = targetProjectPath
+    self.targetProjectName = targetProjectName
+    self.targetAgentId = targetAgentId
+    self.targetAgentName = targetAgentName
+    self.targetTitle = targetTitle
+    self.promptPreview = promptPreview
+    self.at = at
+  }
+
+  var json: JSONObject {
+    var obj: JSONObject = [
+      "sessionId": .string(sessionId),
+      "delegationId": .string(delegationId),
+      "phase": .string(phase),
+      "targetHostId": targetHostId.map(JSONValue.string) ?? .null,
+      "targetHostName": .string(targetHostName),
+      "targetSessionId": .string(targetSessionId),
+      "targetProjectPath": targetProjectPath.map(JSONValue.string) ?? .null,
+      "targetProjectName": targetProjectName.map(JSONValue.string) ?? .null,
+      "targetAgentId": .string(targetAgentId),
+      "targetAgentName": .string(targetAgentName),
+      "targetTitle": .string(targetTitle),
+    ]
+    if let targetHostPlatform { obj["targetHostPlatform"] = .string(targetHostPlatform) }
+    if let promptPreview { obj["promptPreview"] = .string(promptPreview) }
+    if let at { obj["at"] = .double(at) }
+    return obj
+  }
+}
+
 /// What waits for the user's answer in one session, in thread order: what its summary's
 /// `permissionCount` counts.
 public struct OpenRequests: Decodable, Sendable {
@@ -156,5 +359,74 @@ extension HostClient {
   /// Nil for an agent that gives no estimates. Hosts before 0.1.12 throw `unknown_method`.
   public func contextEstimates(_ sessionId: String) async throws -> ContextEstimates? {
     try await call("sessions.contextEstimates", ["sessionId": .string(sessionId)])
+  }
+
+  /// Detailed message outline including optional full body and send timestamps (`sessions.outline`).
+  public func outlineDetailed(_ sessionId: String) async throws -> [DetailedOutlineEntry] {
+    let result = try await channel.request("sessions.outline", ["sessionId": .string(sessionId)])
+    return try (result["entries"] ?? []).decode()
+  }
+
+  /// Reads the native conversation branch tree inside a single session (`sessions.branches`).
+  public func branches(_ sessionId: String) async throws -> SessionBranchesResult {
+    try await call("sessions.branches", ["sessionId": .string(sessionId)])
+  }
+
+  /// Switches the session's active native branch (`sessions.switchBranch`).
+  public func switchBranch(_ sessionId: String, branchId: String) async throws -> SessionBranchesResult {
+    try await call("sessions.switchBranch", ["sessionId": .string(sessionId), "branchId": .string(branchId)])
+  }
+
+  /// Forks a session up to an optional reply entry, choosing a new or shared worktree (`sessions.fork`).
+  public func forkSession(
+    _ sessionId: String, entryId: String? = nil, worktree: ForkWorktreeMode? = nil
+  ) async throws -> SessionSummary {
+    var params: JSONObject = ["sessionId": .string(sessionId)]
+    if let entryId { params["entryId"] = .string(entryId) }
+    if let worktree { params["worktree"] = .string(worktree.rawValue) }
+    return try await call("sessions.fork", .object(params))
+  }
+
+  /// Cancels a scheduled auto-continue after a rate limit resets (`sessions.cancelContinue`).
+  public func cancelContinue(_ sessionId: String) async throws {
+    try await send("sessions.cancelContinue", ["sessionId": .string(sessionId)])
+  }
+
+  /// Reads `lastTurn.continuesAt` for a rate-limited session directly from `sessions.list` JSON.
+  public func sessionContinuesAt(_ sessionId: String) async throws -> Double? {
+    let raw = try await channel.request("sessions.list", .null)
+    guard case .array(let items) = raw else { return nil }
+    for item in items where item["id"]?.stringValue == sessionId {
+      return item["lastTurn"]?["continuesAt"]?.numberValue
+    }
+    return nil
+  }
+
+  /// Lists agents on this host eligible for manual task delegation (`sessions.delegateAgents`).
+  public func delegateAgents(_ sessionId: String) async throws -> DelegateAgentsResult {
+    try await call("sessions.delegateAgents", ["sessionId": .string(sessionId)])
+  }
+
+  /// Spawns a delegated child session under `sessionId` on the same host (`sessions.delegate`).
+  public func delegate(
+    _ sessionId: String, agentId: String, content: [UserContent], mode: String? = nil,
+    title: String? = nil, language: String? = nil
+  ) async throws -> SessionSummary {
+    var params: JSONObject = [
+      "sessionId": .string(sessionId),
+      "agentId": .string(agentId),
+      "content": try JSONValue(encoding: content),
+    ]
+    if let mode { params["mode"] = .string(mode) }
+    if let title { params["title"] = .string(title) }
+    if let language { params["language"] = .string(language) }
+    return try await call("sessions.delegate", .object(params))
+  }
+
+  /// Records a cross-host delegation notice or report in the origin session (`sessions.recordRemoteDelegation`).
+  @discardableResult
+  public func recordRemoteDelegation(_ record: RemoteDelegationRecord) async throws -> String? {
+    let result = try await channel.request("sessions.recordRemoteDelegation", .object(record.json))
+    return result["entryId"]?.stringValue
   }
 }

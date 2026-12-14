@@ -60,7 +60,8 @@ public enum OwnRelay {
 
   /// Why `url` cannot be the owner's relay, or nil when it can; the host checks it again.
   public static func problem(_ url: String) -> AddressProblem? {
-    guard let origin = Relay.origin(of: url), origin == url, let host = URLComponents(string: origin)?.host?.lowercased()
+    guard let origin = Relay.origin(of: url), origin == url,
+      let host = URLComponents(string: origin)?.host?.lowercased()
     else { return .address }
     let name = host.hasSuffix(".") ? String(host.dropLast()) : host
     if kettuDomains.contains(where: { name == $0 || name.hasSuffix("." + $0) }) { return .kettu }

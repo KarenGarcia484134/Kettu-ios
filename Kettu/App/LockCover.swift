@@ -8,6 +8,7 @@ import UIKit
 final class LockCoverWindow {
   private var window: UIWindow?
   private let blur = UIVisualEffectView(effect: nil)
+  private var blurBadge: UIHostingController<RecentsIconBadge>?
   private var page: UIHostingController<LockedPage>?
   private var animator: UIViewPropertyAnimator?
   private var shown = AppLock.Cover.clear
@@ -33,14 +34,18 @@ final class LockCoverWindow {
       _ = ensurePage(in: root, lock: lock)
       // The keyboard's window sits above Kettu's, so it goes instead of floating over the page.
       window.windowScene?.windows.forEach { $0.endEditing(true) }
+    } else if cover == .blurred {
+      _ = ensureBlurBadge(in: root)
     }
     window.overrideUserInterfaceStyle = Self.style
     window.isUserInteractionEnabled = cover == .locked
     root.view.accessibilityViewIsModal = cover == .locked
     window.isHidden = false
     let page = self.page
-    let change = { [blur, page] in
+    let blurBadge = self.blurBadge
+    let change = { [blur, blurBadge, page] in
       blur.effect = cover == .clear ? nil : UIBlurEffect(style: .systemMaterial)
+      blurBadge?.view.alpha = cover == .blurred ? 1 : 0
       page?.view.alpha = cover == .locked ? 1 : 0
     }
     guard shouldAnimate else {
@@ -101,23 +106,57 @@ final class LockCoverWindow {
     return page
   }
 
-  private static var style: UIUserInterfaceStyle {
-    switch Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .system {
-    case .system: .unspecified
-    case .light: .light
-    case .dark: .dark
+  private func ensureBlurBadge(in root: UIViewController) -> UIHostingController<RecentsIconBadge> {
+    if let blurBadge {
+      blurBadge.rootView = RecentsIconBadge()
+      return blurBadge
     }
+    let badge = UIHostingController(rootView: RecentsIconBadge())
+    badge.view.backgroundColor = .clear
+    badge.view.alpha = 0
+    badge.view.isUserInteractionEnabled = false
+    root.addChild(badge)
+    badge.view.frame = root.view.bounds
+    badge.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    if let pageView = page?.view {
+      root.view.insertSubview(badge.view, belowSubview: pageView)
+    } else {
+      root.view.addSubview(badge.view)
+    }
+    badge.didMove(toParent: root)
+    self.blurBadge = badge
+    return badge
+  }
+
+  private static var style: UIUserInterfaceStyle {
+    let preference = Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .system
+    return ThemeStore.shared.effectiveUserInterfaceStyle(for: preference)
   }
 }
 
 /// The locked page in the language Kettu shows, as its own window draws it.
+/// Protected from theme overrides so lock and biometric prompts always stay legible.
 private struct LockedPage: View {
   let lock: AppLock
 
   var body: some View {
     AppLockedView(lock: lock)
       .environment(\.locale, ShownLanguage.locale)
+      .kettuProtectedSurface()
       .tint(Palette.control)
       .foregroundStyle(Palette.ink, Palette.ink2, Palette.ink3)
+  }
+}
+
+/// Centered app icon shown over the multitasking blur in App Switcher when App Lock is enabled.
+private struct RecentsIconBadge: View {
+  var body: some View {
+    AppIconChoice.current.preview
+      .resizable()
+      .frame(width: 72, height: 72)
+      .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+      .shadow(color: Color(red: 180 / 255, green: 60 / 255, blue: 10 / 255).opacity(0.32), radius: 12, y: 10)
+      .accessibilityHidden(true)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }

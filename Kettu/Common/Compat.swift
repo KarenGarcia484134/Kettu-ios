@@ -99,17 +99,46 @@ extension View {
     }
   }
 
-  /// 兼容 iOS 26 `safeAreaBar`：iOS 18 回退为无间距 `safeAreaInset`。
+  /// 兼容 iOS 26 `safeAreaBar`：顶部在 iOS 26+ 使用原生 `safeAreaBar`、iOS 18 回退为无间距
+  /// `safeAreaInset`；底部统一走 `kettuAnchoredBottomBar`，绕开 iOS 26/27 原生
+  /// `.safeAreaBar(edge: .bottom)` 在带键盘页面退场或弹窗关闭后残留键盘偏移而悬停中屏的缺陷。
   @ViewBuilder
   func kettuSafeAreaBar<Content: View>(
     edge: VerticalEdge = .top,
     @ViewBuilder content: @escaping () -> Content
   ) -> some View {
-    if #available(iOS 26.0, *) {
-      safeAreaBar(edge: edge, content: content)
-    } else {
-      safeAreaInset(edge: edge, spacing: 0, content: content)
+    switch edge {
+    case .top:
+      if #available(iOS 26.0, *) {
+        safeAreaBar(edge: .top, content: content)
+      } else {
+        safeAreaInset(edge: .top, spacing: 0, content: content)
+      }
+    case .bottom:
+      kettuAnchoredBottomBar(content: content)
     }
+  }
+
+  /// Anchors a bottom action or selection bar via `.overlay` instead of SwiftUI's
+  /// `.safeAreaBar(edge: .bottom)`, which can retain a stale keyboard inset on iOS 26/27 after
+  /// returning from a pushed keyboard screen or dismissing a text-field alert or sheet.
+  ///
+  /// Measures the rendered bar height (resetting to `0` when conditionally hidden) to reserve
+  /// scroll-content bottom clearance, and opts out of keyboard bottom safe-area avoidance.
+  /// Pass `ignoresKeyboardOnContent: false` on `.searchable` lists so filtered results can still
+  /// scroll above the search keyboard while keeping the bottom bar pinned behind the keyboard.
+  func kettuAnchoredBottomBar<Content: View>(
+    extraBottomMargin: CGFloat = 0,
+    ignoresKeyboardOnContent: Bool = true,
+    @ViewBuilder content: @escaping () -> Content
+  ) -> some View {
+    modifier(
+      AnchoredBottomBarModifier(
+        extraBottomMargin: extraBottomMargin,
+        ignoresKeyboardOnContent: ignoresKeyboardOnContent,
+        bar: content
+      )
+    )
   }
 
   /// 兼容 iOS 26 向下滚动收起底栏；iOS 18 不支持该行为，保持原样。
@@ -127,6 +156,21 @@ extension View {
   /// source-compatible with Xcode 26 / Swift 6.3 and Xcode 27.0 / Swift 6.4.0 toolchains.
   func kettuOnVerticalBarEdgeChange(_ action: @escaping (SessionVerticalBarEdge?) -> Void) -> some View {
     modifier(KettuVerticalBarEdgeObserver(action: action))
+  }
+
+  /// Opts full-screen custom-chrome surfaces (such as media viewers and the QR scanner) out of
+  /// iOS 27.1+'s side vertical bar on compact outer displays so horizontal controls remain intact.
+  @ViewBuilder
+  func kettuVerticalBarDisabled() -> some View {
+    #if compiler(>=6.4.1)
+      if #available(iOS 27.1, *) {
+        toolbarVerticalBehavior(.disabled)
+      } else {
+        self
+      }
+    #else
+      self
+    #endif
   }
 }
 
@@ -189,6 +233,64 @@ struct KettuToolbarSpacer: ToolbarContent {
   var body: some ToolbarContent {
     if #available(iOS 26.0, *) {
       ToolbarSpacer(.fixed, placement: placement)
+    }
+  }
+}
+
+extension EnvironmentValues {
+  /// Measured height of an enclosing `kettuAnchoredBottomBar`, propagated to custom scroll
+  /// containers (such as `DeskFormStyle`) that declare their own bottom `.contentMargins`.
+  @Entry var kettuAnchoredBottomBarHeight: CGFloat = 0
+}
+
+/// Anchors a bottom chrome bar via overlay, measuring its live height (including `0` when hidden)
+/// to reserve bottom scroll-content clearance without relying on `.safeAreaBar(edge: .bottom)`.
+private struct AnchoredBottomBarModifier<Bar: View>: ViewModifier {
+  let extraBottomMargin: CGFloat
+  let ignoresKeyboardOnContent: Bool
+  @ViewBuilder let bar: () -> Bar
+
+  @State private var barHeight: CGFloat = 0
+
+  private var resolvedBottomMargin: CGFloat? {
+    let total = barHeight + extraBottomMargin
+    return total > 0 ? total : nil
+  }
+
+  func body(content: Content) -> some View {
+    if ignoresKeyboardOnContent {
+      content
+        .environment(\.kettuAnchoredBottomBarHeight, barHeight)
+        .contentMargins(.bottom, resolvedBottomMargin, for: .scrollContent)
+        .overlay(alignment: .bottom) {
+          measuredBar
+        }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+    } else {
+      content
+        .environment(\.kettuAnchoredBottomBarHeight, barHeight)
+        .contentMargins(.bottom, resolvedBottomMargin, for: .scrollContent)
+        .overlay {
+          VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            measuredBar
+          }
+          .ignoresSafeArea(.keyboard, edges: .bottom)
+        }
+    }
+  }
+
+  private var measuredBar: some View {
+    VStack(spacing: 0) {
+      bar()
+    }
+    .onGeometryChange(for: CGFloat.self) { proxy in
+      GeometrySafety.nonNegativeFinite(proxy.size.height)
+    } action: { height in
+      let measured = ceil(height)
+      if abs(barHeight - measured) > 0.5 {
+        barHeight = measured
+      }
     }
   }
 }

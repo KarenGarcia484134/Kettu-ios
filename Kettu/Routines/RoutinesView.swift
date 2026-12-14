@@ -14,32 +14,45 @@ enum RoutineRoute: Hashable, Identifiable {
   }
 }
 
-/// The tabs' own top bar on the tab's root, with New routine where the other tabs search; a
+/// The tabs' own top bar on the tab's root, with New routine (`+`) and Search on the right; a
 /// pushed page has its title and New routine in the navigation bar.
 private struct RoutinesBars: ViewModifier {
   let tabRoot: Bool
   /// The tab's root on iPad, which puts the account in its bar.
   let regularRoot: Bool
-  let showAdd: Bool
   let canAdd: Bool
   let add: () -> Void
+  @Environment(AppModel.self) private var app
+  @Environment(\.splitSidebarDocked) private var splitSidebarDocked
 
   func body(content: Content) -> some View {
     if tabRoot {
-      content.tabTopBar(search: showAdd && canAdd ? .action(icon: .plus, label: "New routine", add) : .hidden)
+      content.tabTopBar(search: .app) {
+        if canAdd {
+          GlassButton(.plus, label: "New routine", action: add)
+        }
+      }
     } else {
       content
         .navigationTitle(Text("Routines"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
           if regularRoot { AccountToolbarItem() }
-          if showAdd {
+          ToolbarItem(placement: .topBarTrailing) {
+            Button(action: add) {
+              Image(icon: .plus)
+            }
+            .accessibilityLabel("New routine")
+            .disabled(!canAdd)
+          }
+          if regularRoot && !splitSidebarDocked {
             ToolbarItem(placement: .topBarTrailing) {
-              Button(action: add) {
-                Image(icon: .plus)
+              Button {
+                app.open(.search)
+              } label: {
+                Image(icon: .search)
               }
-              .accessibilityLabel("New routine")
-              .disabled(!canAdd)
+              .accessibilityLabel("Search")
             }
           }
         }
@@ -56,6 +69,7 @@ struct RoutinesView: View {
   /// The Routines tab's root, which follows the tabs' computer filter.
   var root = false
   @Environment(\.inSplitLayout) private var inSplitLayout
+  @Environment(\.splitSidebarDocked) private var splitSidebarDocked
   @Environment(AppModel.self) private var app
   @State private var store = RoutinesStore()
   @State private var asks = PendingAsks()
@@ -99,7 +113,7 @@ struct RoutinesView: View {
     let needs = RoutineNeeds.items(waiting, asks: asks) { openSession = $0 }
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        if root && inSplitLayout {
+        if root && inSplitLayout && !splitSidebarDocked {
           HostFilterChips().padding(.horizontal, 20).padding(.top, 8)
         }
         if empty {
@@ -117,7 +131,7 @@ struct RoutinesView: View {
     .listGround()
     .modifier(
       RoutinesBars(
-        tabRoot: tabRoot, regularRoot: root && inSplitLayout, showAdd: !empty, canAdd: canAdd
+        tabRoot: tabRoot, regularRoot: root && inSplitLayout, canAdd: canAdd
       ) { route = .new(nil) }
     )
     .navigationDestination(item: $route) { route in

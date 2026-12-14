@@ -27,9 +27,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
   func application(
     _ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?
   ) -> UIInterfaceOrientationMask {
-    // iPad 全方向可用；iPhone 仅在 Artifact 查看器等显式解锁场景支持横屏，其余页面保持竖屏。
-    if UIDevice.current.userInterfaceIdiom == .pad { return .all }
-    return OrientationLock.allowed
+    // Allow all orientations on iPad and unfolded dual-screen phones (iPhone Duo inner display);
+    // keep compact phones portrait-locked unless an explicit landscape viewer is active.
+    OrientationLock.supportedOrientations(for: window)
   }
 
   func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
@@ -49,12 +49,23 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
   func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
     -> UNNotificationPresentationOptions
   {
-    [.banner, .list, .sound]
+    if let notice = NotificationsModel.notice(of: notification.request.content),
+      ThemeSoundManager.shared.playForegroundSound(for: notice.kind)
+    {
+      return [.banner, .list]
+    }
+    return [.banner, .list, .sound]
   }
 
   func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
     guard let notice = NotificationsModel.notice(of: response.notification.request.content) else { return }
     let action = response.actionIdentifier
+    if action == PushNotice.questionReplyAction,
+      let textResponse = response as? UNTextInputNotificationResponse
+    {
+      await NotificationsModel.shared.answerQuestionText(notice, text: textResponse.userText)
+      return
+    }
     if let optionId = notice.questionOptionId(for: action) {
       await NotificationsModel.shared.answerOption(notice, optionId: optionId, isQuestion: true, allows: false)
       return

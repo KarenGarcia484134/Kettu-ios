@@ -110,12 +110,14 @@ public enum BotCheckFolderResult: Decodable, Hashable, Sendable {
   }
 }
 
-/// Bot v2 统一资源授权条目：单个项目、普通文件夹、整台电脑或托管 SSH 服务器。
+/// Unified resource grant for a Bot: project, plain folder, entire computer, managed SSH server, or persistent MCP tool.
 public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
   case project(hostId: String?, hostName: String?, path: String, name: String?, level: BotGrantLevel)
   case folder(hostId: String?, hostName: String?, path: String, name: String?, level: BotGrantLevel)
   case computer(hostId: String?, hostName: String?, level: BotGrantLevel)
   case ssh(serverId: String, name: String?, level: BotSshGrantLevel)
+  /// Persistent Bot-scoped authorization for one concrete MCP tool (`server` + exact `tool` name).
+  case mcpTool(server: String, tool: String, grantedAt: Int64? = nil)
 
   public var id: String {
     switch self {
@@ -123,10 +125,25 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
     case .folder(let hostId, _, let path, _, _): "folder:\(hostId ?? "__self__"):\(path)"
     case .computer(let hostId, _, _): "computer:\(hostId ?? "__self__")"
     case .ssh(let serverId, _, _): "ssh:\(serverId)"
+    case .mcpTool(let server, let tool, _): "mcp_tool:\(server)\u{0000}\(tool)"
     }
   }
 
-  /// 展示用的资源主标题。
+  /// True when this grant targets a computer, registered project, or plain folder (not SSH or MCP tool).
+  public var isPlaceGrant: Bool {
+    switch self {
+    case .project, .folder, .computer: true
+    case .ssh, .mcpTool: false
+    }
+  }
+
+  /// True when this grant persistently authorizes one concrete MCP tool for the Bot.
+  public var isMcpToolGrant: Bool {
+    if case .mcpTool = self { return true }
+    return false
+  }
+
+  /// Primary human-readable label for this granted resource.
   public var displayName: String {
     switch self {
     case .project(_, _, let path, let name, _), .folder(_, _, let path, let name, _):
@@ -138,6 +155,8 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
     case .ssh(let serverId, let name, _):
       if let name, !name.isEmpty { return name }
       return serverId
+    case .mcpTool(let server, let tool, _):
+      return server.isEmpty ? tool : "\(server) / \(tool)"
     }
   }
 
@@ -145,7 +164,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
     switch self {
     case .project(_, _, _, _, let level), .folder(_, _, _, _, let level), .computer(_, _, let level):
       level == .full
-    case .ssh:
+    case .ssh, .mcpTool:
       false
     }
   }
@@ -158,7 +177,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       .folder(hostId: hostId, hostName: hostName, path: path, name: name, level: level)
     case .computer(let hostId, let hostName, _):
       .computer(hostId: hostId, hostName: hostName, level: level)
-    case .ssh:
+    case .ssh, .mcpTool:
       self
     }
   }
@@ -171,7 +190,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case kind, hostId, hostName, path, name, level, serverId
+    case kind, hostId, hostName, path, name, level, serverId, server, tool, grantedAt
   }
 
   public init(from decoder: any Decoder) throws {
@@ -206,6 +225,18 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
         name: try c.decodeIfPresent(String.self, forKey: .name),
         level: try c.decodeIfPresent(BotSshGrantLevel.self, forKey: .level) ?? .read
       )
+    case "mcp_tool":
+      let server = try c.decodeIfPresent(String.self, forKey: .server) ?? ""
+      let tool = try c.decodeIfPresent(String.self, forKey: .tool) ?? ""
+      let grantedAt: Int64?
+      if let intVal = try? c.decodeIfPresent(Int64.self, forKey: .grantedAt) {
+        grantedAt = intVal
+      } else if let doubleVal = try? c.decodeIfPresent(Double.self, forKey: .grantedAt) {
+        grantedAt = Int64(doubleVal.rounded())
+      } else {
+        grantedAt = nil
+      }
+      self = .mcpTool(server: server, tool: tool, grantedAt: grantedAt)
     default:
       throw DecodingError.dataCorruptedError(
         forKey: .kind, in: c, debugDescription: "Unknown BotGrant kind: \(kind)")
@@ -239,10 +270,15 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       try c.encode(serverId, forKey: .serverId)
       try c.encodeIfPresent(name, forKey: .name)
       try c.encode(level, forKey: .level)
+    case .mcpTool(let server, let tool, let grantedAt):
+      try c.encode("mcp_tool", forKey: .kind)
+      try c.encode(server, forKey: .server)
+      try c.encode(tool, forKey: .tool)
+      try c.encodeIfPresent(grantedAt, forKey: .grantedAt)
     }
   }
 
-  /// 合并授权列表，同资源保留最新项（与桌面端 `normalizeBotGrants` 语义一致）。
+  /// Merges grant lists, keeping the latest entry per resource id (matching host `normalizeBotGrants`).
   public static func merging(_ current: [BotGrant], with added: [BotGrant]) -> [BotGrant] {
     var result: [BotGrant] = []
     var indexById: [String: Int] = [:]
@@ -255,6 +291,20 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       }
     }
     return result
+  }
+
+  /// Replaces only place grants (project/folder/computer) while preserving all existing SSH and MCP tool grants.
+  public static func replacingPlaceGrants(_ current: [BotGrant], with nextPlaces: [BotGrant]) -> [BotGrant] {
+    let preserved = current.filter { !$0.isPlaceGrant }
+    let places = nextPlaces.filter(\.isPlaceGrant)
+    return merging(places, with: preserved)
+  }
+
+  /// Ensures all existing MCP tool grants from `existing` remain present in `updated` unless explicitly removed.
+  public static func preservingMcpTools(in updated: [BotGrant], from existing: [BotGrant]) -> [BotGrant] {
+    let existingMcp = existing.filter(\.isMcpToolGrant)
+    guard !existingMcp.isEmpty else { return updated }
+    return merging(updated, with: existingMcp)
   }
 }
 
@@ -733,13 +783,16 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
   public var hostName: String
   public var level: BotGrantLevel
   public var expiresAt: Double
+  /// True when this ask only requests registering an unregistered local folder as a sidebar project.
+  public var registerProjectOnly: Bool
   public var ssh: SshAsk?
 
   public var id: String { "\(sessionId):\(entryId)" }
 
   public init(
     sessionId: String, entryId: String, projectName: String? = nil, hostName: String = "",
-    level: BotGrantLevel = .read, expiresAt: Double = 0, ssh: SshAsk? = nil
+    level: BotGrantLevel = .read, expiresAt: Double = 0, registerProjectOnly: Bool = false,
+    ssh: SshAsk? = nil
   ) {
     self.sessionId = sessionId
     self.entryId = entryId
@@ -747,6 +800,7 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
     self.hostName = hostName
     self.level = level
     self.expiresAt = expiresAt
+    self.registerProjectOnly = registerProjectOnly
     self.ssh = ssh
   }
 
@@ -758,6 +812,7 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
     hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? ""
     level = try c.decodeIfPresent(BotGrantLevel.self, forKey: .level) ?? .read
     expiresAt = try c.decodeIfPresent(Double.self, forKey: .expiresAt) ?? 0
+    registerProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .registerProjectOnly) ?? false
     ssh = try c.decodeIfPresent(SshAsk.self, forKey: .ssh)
   }
 }
@@ -934,19 +989,38 @@ public struct BotDelivery: Codable, Hashable, Sendable {
   public var stoppedAt: Double?
   public var reportedAt: Double
 
-  /// 工作会话回合结束但规则步骤尚未完成（且仍有未交付改动）。
+  /// Whether the delivery's change has already been merged according to its `merge` step.
+  public var isMerged: Bool {
+    steps.contains { $0.kind == .merge && $0.state == .done }
+  }
+
+  /// First non-cleanup step that failed, or (after `stoppedAt`) remains unfinished while not held.
+  public var stuckStep: (step: BotDeliveryStep, failed: Bool)? {
+    guard empty != true, choice != .discard, cleanedAt == nil, !isMerged else { return nil }
+    let nonCleanup = steps.filter { $0.kind != .cleanup }
+    if let failed = nonCleanup.first(where: { $0.state == .failed }) {
+      return (failed, true)
+    }
+    guard stoppedAt != nil else { return nil }
+    if let left = nonCleanup.first(where: { $0.state != .done && !(held == true && $0.kind == .merge) }) {
+      return (left, false)
+    }
+    return nil
+  }
+
+  /// Whether the delivery stopped short or failed on a non-cleanup step (and still needs user action).
   public var isUnfinished: Bool {
-    stoppedAt != nil && cleanedAt == nil && empty != true && choice == nil
+    stuckStep != nil
   }
 
-  /// 是否正在等待用户三选一（无交付规则、尚未选择且非空改动）。
+  /// Whether the delivery waits for the user to pick a delivery action (no rule, not chosen, not merged/cleaned).
   public var awaitsChoice: Bool {
-    rule == nil && choice == nil && empty != true && cleanedAt == nil && stoppedAt == nil
+    !isMerged && rule == nil && choice == nil && empty != true && cleanedAt == nil
   }
 
-  /// 是否按规则自动推进中且允许中途拦住（Hold）。
+  /// Whether the delivery is auto-advancing and can still be held before merging.
   public var canHold: Bool {
-    rule != nil && held != true && stoppedAt == nil && cleanedAt == nil && empty != true
+    !isMerged && rule != nil && held != true && stoppedAt == nil && cleanedAt == nil && empty != true
       && steps.contains { $0.state == .todo || $0.state == .running }
   }
 
@@ -1206,24 +1280,64 @@ public struct BotChannelConnectionView: Codable, Hashable, Sendable, Identifiabl
   }
 }
 
-// MARK: - Webhook 入口
+// MARK: - Webhook Entries
 
-/// Bot 的单个 Webhook 入口定义（签名密钥仅存于宿主机钥匙串，绝不下发）。
+/// How a webhook entry verifies incoming HTTP calls.
+public enum BotWebhookAuthMode: String, Codable, Hashable, Sendable, CaseIterable {
+  case signature
+  case token
+  case none
+
+  public init(from decoder: any Decoder) throws {
+    let raw = try decoder.singleValueContainer().decode(String.self)
+    self = BotWebhookAuthMode(rawValue: raw) ?? .signature
+  }
+}
+
+/// Maximum character length for a custom webhook static-token HTTP header name.
+public let botWebhookAuthHeaderMaxChars = 64
+
+/// Returns the trimmed, lower-cased custom webhook auth header name, or nil when empty or invalid.
+/// Matches the host contract (`^[A-Za-z0-9-]+$`, max 64 chars).
+public func cleanBotWebhookAuthHeader(_ value: String?) -> String? {
+  guard let value else { return nil }
+  let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  guard !trimmed.isEmpty, trimmed.count <= botWebhookAuthHeaderMaxChars else { return nil }
+  let valid = trimmed.unicodeScalars.allSatisfy { scalar in
+    (scalar.value >= 0x30 && scalar.value <= 0x39)
+      || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+      || scalar.value == 0x2D
+  }
+  return valid ? trimmed : nil
+}
+
+/// Validates an optional user-typed custom webhook auth header: blank is valid (clears to auto-detect),
+/// otherwise must match `^[A-Za-z0-9-]+$` and fit within `botWebhookAuthHeaderMaxChars`.
+public func isValidBotWebhookAuthHeaderInput(_ value: String) -> Bool {
+  let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+  return trimmed.isEmpty || cleanBotWebhookAuthHeader(trimmed) != nil
+}
+
+/// Single webhook entry definition for a Bot (secrets stay in the Home Host key store and are never returned).
 public struct BotWebhook: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var name: String
   public var instruction: String
-  /// 最高运行级别（永不为 full，最高 commands）。
   public var maxLevel: BotGrantLevel
   public var callbackUrl: String?
   public var enabled: Bool
+  /// How incoming calls are verified; defaults to `.signature` when omitted by older hosts.
+  public var authMode: BotWebhookAuthMode
+  /// Optional custom HTTP header name checked in `.token` mode (lower-cased).
+  public var authHeader: String?
   public var project: BotChannelProject?
   public var createdAt: Double
   public var secretAt: Double
 
   public init(
     id: String, name: String, instruction: String, maxLevel: BotGrantLevel = .read,
-    callbackUrl: String? = nil, enabled: Bool = true, project: BotChannelProject? = nil,
+    callbackUrl: String? = nil, enabled: Bool = true, authMode: BotWebhookAuthMode = .signature,
+    authHeader: String? = nil, project: BotChannelProject? = nil,
     createdAt: Double = 0, secretAt: Double = 0
   ) {
     self.id = id
@@ -1232,6 +1346,8 @@ public struct BotWebhook: Codable, Hashable, Sendable, Identifiable {
     self.maxLevel = maxLevel
     self.callbackUrl = callbackUrl
     self.enabled = enabled
+    self.authMode = authMode
+    self.authHeader = cleanBotWebhookAuthHeader(authHeader)
     self.project = project
     self.createdAt = createdAt
     self.secretAt = secretAt
@@ -1245,32 +1361,40 @@ public struct BotWebhook: Codable, Hashable, Sendable, Identifiable {
     maxLevel = try c.decodeIfPresent(BotGrantLevel.self, forKey: .maxLevel) ?? .read
     callbackUrl = try c.decodeIfPresent(String.self, forKey: .callbackUrl)
     enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+    authMode = try c.decodeIfPresent(BotWebhookAuthMode.self, forKey: .authMode) ?? .signature
+    authHeader = cleanBotWebhookAuthHeader(try c.decodeIfPresent(String.self, forKey: .authHeader))
     project = try c.decodeIfPresent(BotChannelProject.self, forKey: .project)
     createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
     secretAt = try c.decodeIfPresent(Double.self, forKey: .secretAt) ?? createdAt
   }
 }
 
-/// 创建或更新 Webhook 时的表单负载。
+/// Payload for creating or updating a Bot webhook entry.
 public struct BotWebhookInput: Hashable, Sendable {
   public var name: String?
   public var instruction: String?
   public var maxLevel: BotGrantLevel?
-  /// 外层 nil 表示不更新；`.some(nil)` 表示显式清空回调地址。
+  /// Outer nil omits the field; `.some(nil)` explicitly clears the callback URL on the host.
   public var callbackUrl: String??
   public var enabled: Bool?
-  /// 外层 nil 表示不更新；`.some(nil)` 表示切回在 Bot 自己空间运行。
+  public var authMode: BotWebhookAuthMode?
+  /// Outer nil omits the field; `.some(nil)` or `.some("")` explicitly encodes JSON `null` to clear it.
+  public var authHeader: String??
+  /// Outer nil omits the field; `.some(nil)` explicitly clears the project to run in the Bot's workspace.
   public var project: BotChannelProject??
 
   public init(
     name: String? = nil, instruction: String? = nil, maxLevel: BotGrantLevel? = nil,
-    callbackUrl: String?? = nil, enabled: Bool? = nil, project: BotChannelProject?? = nil
+    callbackUrl: String?? = nil, enabled: Bool? = nil, authMode: BotWebhookAuthMode? = nil,
+    authHeader: String?? = nil, project: BotChannelProject?? = nil
   ) {
     self.name = name
     self.instruction = instruction
     self.maxLevel = maxLevel
     self.callbackUrl = callbackUrl
     self.enabled = enabled
+    self.authMode = authMode
+    self.authHeader = authHeader
     self.project = project
   }
 
@@ -1285,6 +1409,10 @@ public struct BotWebhookInput: Hashable, Sendable {
       obj["callbackUrl"] = callbackUrl.map(JSONValue.string) ?? .null
     }
     if let enabled { obj["enabled"] = .bool(enabled) }
+    if let authMode { obj["authMode"] = .string(authMode.rawValue) }
+    if let authHeader {
+      obj["authHeader"] = cleanBotWebhookAuthHeader(authHeader).map(JSONValue.string) ?? .null
+    }
     if let project {
       if let proj = project {
         obj["project"] = .object([
@@ -1543,10 +1671,11 @@ public enum BotTargetAccessDecision: String, Codable, Hashable, Sendable {
   case allowPermanent = "allow_permanent"
 }
 
-/// 就地放行项目/文件夹/整台电脑卡片的已决结果。
+/// Settled outcome recorded on a `bot_target_access` thread entry.
 public enum BotTargetAccessOutcome: Hashable, Sendable {
   case allowed(
-    permanent: Bool, projectMode: BotHostProjectMode, projectPaths: [String], level: BotGrantLevel?)
+    permanent: Bool, projectMode: BotHostProjectMode, projectPaths: [String], level: BotGrantLevel?,
+    promotedProject: Bool = false)
   case declined
   case expired
   case ended
@@ -1558,7 +1687,10 @@ public enum BotTargetAccessOutcome: Hashable, Sendable {
       let mode = (json["projectMode"]?.stringValue).flatMap(BotHostProjectMode.init(rawValue:)) ?? .selectedProjects
       let paths: [String] = (try? (json["projectPaths"] ?? .array([])).decode()) ?? []
       let level = (json["level"]?.stringValue).flatMap(BotGrantLevel.init(rawValue:))
-      self = .allowed(permanent: decision == "allow_permanent", projectMode: mode, projectPaths: paths, level: level)
+      let promotedProject = json["promotedProject"]?.boolValue == true
+      self = .allowed(
+        permanent: decision == "allow_permanent", projectMode: mode, projectPaths: paths, level: level,
+        promotedProject: promotedProject)
     case "decline": self = .declined
     case "expired": self = .expired
     case "ended": self = .ended
@@ -1567,7 +1699,7 @@ public enum BotTargetAccessOutcome: Hashable, Sendable {
   }
 }
 
-/// 会话内的就地放行卡片（`kind: "bot_target_access"`）。
+/// Just-in-time target authorization card (`kind: "bot_target_access"`).
 public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
   public struct ProjectItem: Codable, Hashable, Sendable, Identifiable {
     public var path: String
@@ -1592,6 +1724,8 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
   public var requestedProjectPath: String?
   public var requestedProjectName: String?
   public var requestedFolder: Bool?
+  /// True when this card asks only to register an unregistered local folder as a sidebar project.
+  public var registerProjectOnly: Bool
   public var availableProjects: [ProjectItem]
   public var existingProjects: [String]
   public var reason: String
@@ -1603,9 +1737,14 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
 
   public var requestedLevel: BotGrantLevel { level ?? .read }
 
+  /// True when this card represents an unregistered local folder eligible for "Add as project & allow".
+  public var canPromoteLocalFolderToProject: Bool {
+    requestedFolder == true && hostId == nil && !registerProjectOnly
+  }
+
   private enum CodingKeys: String, CodingKey {
     case id, botId, botName, botHandle, hostId, hostName, platform, online
-    case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder
+    case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder, registerProjectOnly
     case availableProjects, existingProjects, reason, level, expiresAt, outcome, device, after
   }
 
@@ -1614,9 +1753,10 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     hostName: String = "", platform: String = "darwin", online: Bool = true,
     alreadyAuthorizedHost: Bool = false, requestedProjectPath: String? = nil,
     requestedProjectName: String? = nil, requestedFolder: Bool? = nil,
-    availableProjects: [ProjectItem] = [], existingProjects: [String] = [],
-    reason: String = "", level: BotGrantLevel? = nil, expiresAt: Double = 0,
-    outcome: BotTargetAccessOutcome? = nil, device: FromDevice? = nil, after: String? = nil
+    registerProjectOnly: Bool = false, availableProjects: [ProjectItem] = [],
+    existingProjects: [String] = [], reason: String = "", level: BotGrantLevel? = nil,
+    expiresAt: Double = 0, outcome: BotTargetAccessOutcome? = nil, device: FromDevice? = nil,
+    after: String? = nil
   ) {
     self.id = id
     self.botId = botId
@@ -1630,6 +1770,7 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     self.requestedProjectPath = requestedProjectPath
     self.requestedProjectName = requestedProjectName
     self.requestedFolder = requestedFolder
+    self.registerProjectOnly = registerProjectOnly
     self.availableProjects = availableProjects
     self.existingProjects = existingProjects
     self.reason = reason
@@ -1654,6 +1795,7 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     requestedProjectPath = try c.decodeIfPresent(String.self, forKey: .requestedProjectPath)
     requestedProjectName = try c.decodeIfPresent(String.self, forKey: .requestedProjectName)
     requestedFolder = try c.decodeIfPresent(Bool.self, forKey: .requestedFolder)
+    registerProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .registerProjectOnly) ?? false
     availableProjects = try c.decodeIfPresent([ProjectItem].self, forKey: .availableProjects) ?? []
     existingProjects = try c.decodeIfPresent([String].self, forKey: .existingProjects) ?? []
     reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""

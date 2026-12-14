@@ -140,6 +140,77 @@ struct RegionVectors: Decodable {
       RelayRegions.fastest(list) { ["tyo-2": 1, "sh-1": 10, "main": 20, "hk-1": 30][$0.id] } == ["sh-1", "main"])
   }
 
+  @Test func parsesOptionalPenaltyMsAndRejectsInvalidValues() throws {
+    let raw = """
+      {
+        "v": 1,
+        "serial": 10,
+        "issuedAt": 1000,
+        "regions": [
+          { "id": "default-zero", "name": "Default", "url": "https://a.relay.kettu.sh", "state": "active" },
+          { "id": "zero", "name": "Zero", "url": "https://b.relay.kettu.sh", "state": "active", "penaltyMs": 0 },
+          { "id": "loaded", "name": "Loaded", "url": "https://c.relay.kettu.sh", "state": "active", "penaltyMs": 250 },
+          { "id": "max", "name": "Max", "url": "https://d.relay.kettu.sh", "state": "active", "penaltyMs": 60000 },
+          { "id": "neg", "name": "Neg", "url": "https://e.relay.kettu.sh", "state": "active", "penaltyMs": -1 },
+          { "id": "too-big", "name": "TooBig", "url": "https://f.relay.kettu.sh", "state": "active", "penaltyMs": 60001 },
+          { "id": "float", "name": "Float", "url": "https://g.relay.kettu.sh", "state": "active", "penaltyMs": 12.5 },
+          { "id": "str", "name": "Str", "url": "https://h.relay.kettu.sh", "state": "active", "penaltyMs": "100" },
+          { "id": "null-pen", "name": "Null", "url": "https://i.relay.kettu.sh", "state": "active", "penaltyMs": null },
+          { "id": "bool-pen", "name": "Bool", "url": "https://j.relay.kettu.sh", "state": "active", "penaltyMs": true }
+        ]
+      }
+      """
+    let payload = try JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8))
+    let parsed = try #require(RelayRegions.list(payload, main: Relay.main))
+    #expect(parsed.regions.map(\.id) == ["default-zero", "zero", "loaded", "max"])
+    #expect(parsed.region(id: "default-zero")?.penaltyMs == 0)
+    #expect(parsed.region(id: "zero")?.penaltyMs == 0)
+    #expect(parsed.region(id: "loaded")?.penaltyMs == 250)
+    #expect(parsed.region(id: "loaded")?.endpoint.penaltyMs == 250)
+    #expect(parsed.region(id: "max")?.penaltyMs == 60_000)
+    let leg = HostLegRegion(region: try #require(parsed.region(id: "loaded")), hostRtt: 20)
+    #expect(leg.penaltyMs == 250)
+  }
+
+  @Test func ranksRegionsAndFastestUsingPenaltyMsFailuresAndRepeatedCooldown() {
+    let sh = ListedRegion(id: "sh-1", name: "Shanghai", origin: "https://sh.relay.kettu.sh", penaltyMs: 150)
+    let hk = ListedRegion(id: "hk-1", name: "Hong Kong", origin: "https://hk.relay.kettu.sh", penaltyMs: 0)
+    let main = ListedRegion(id: "main", name: "Global", origin: "https://relay.kettu.sh", penaltyMs: 0)
+    let list = RegionList(serial: 1, regions: [sh, hk, main])
+
+    // sh-1 has 20ms device RTT + 150ms load penalty = 157.0 vs hk-1 40ms (14.0) and main 140ms (49.0).
+    let device = ["sh-1": 20, "hk-1": 40, "main": 140]
+    #expect(RelayRegions.fastest(list, deviceRtt: { device[$0.id] }) == ["hk-1", "main"])
+
+    // When hk-1 is in 15-minute repeated-failure cooldown, fastest excludes it and picks [main, sh-1].
+    #expect(
+      RelayRegions.fastest(
+        list,
+        deviceRtt: { device[$0.id] },
+        isCoolingDown: { $0.id == "hk-1" }) == ["main", "sh-1"])
+
+    // When ALL active regions are cooling down, fastest falls back to all measured regions by score.
+    #expect(
+      RelayRegions.fastest(
+        list,
+        deviceRtt: { device[$0.id] },
+        isCoolingDown: { _ in true }) == ["hk-1", "main"])
+
+    // rank() incorporates effectiveRtt + penaltyMs + failurePenalty.
+    let legs = [
+      HostLegRegion(region: sh, hostRtt: 10),  // total 30ms -> 10.5 + 150 = 160.5
+      HostLegRegion(region: hk, hostRtt: 10),  // total 50ms -> 17.5 (+ 240 if 2 fails = 257.5)
+      HostLegRegion(region: main, hostRtt: 20),  // total 160ms -> 52.5 + 10 = 62.5
+    ]
+    #expect(RelayRegions.rank(legs, deviceRtt: { device[$0.id] }).map(\.id) == ["hk-1", "main", "sh-1"])
+    #expect(
+      RelayRegions.rank(
+        legs,
+        deviceRtt: { device[$0.id] },
+        failures: { $0.id == "hk-1" ? 2 : 0 }
+      ).map(\.id) == ["main", "sh-1", "hk-1"])
+  }
+
   @Test func reportsTheDayBeforeByNearestRank() throws {
     let file = try #require(RegionVectors.file)
     let day = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 14, hour: 12)))
@@ -563,6 +634,40 @@ private final class FakeRegionRelays: Sendable {
     #expect(regions.compactMap { $0["id"]?.stringValue }.sorted() == ["hk-1", "main", "sh-1", "tyo-2"])
     #expect(regions.first { $0["id"] == "sh-1" }?["failures"] == 1)
     #expect(regions.first { $0["id"] == "hk-1" }?["connects"] == 1)
+  }
+
+  @Test func doesNotCountFailedTimingProbesAsConnectionFailures() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    // Only main answers pings; hk-1 and sh-1 fail background RTT probes.
+    relays.state.withLock { $0.pings = [relays.origin("main"): 80] }
+    var timing = RelayRegionService.Timing()
+    timing.firstReport = 0
+    let service = relays.service(timing: timing)
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.roundTrips[relays.origin("main")] == 80 }
+    // Wait briefly for the remaining concurrent probes to settle.
+    try await Task.sleep(for: .milliseconds(50))
+
+    // Only an explicit dial failure records a connection failure.
+    await service.dialed(relays.origin("sh-1"), .unreachable)
+    await service.dialed(relays.origin("main"), .joined)
+
+    await service.setForeground(false)
+    relays.clock.withLock { $0 += 86_400 }
+    await service.setForeground(true)
+    try await waitFor { relays.state.withLock { !$0.reports.isEmpty } }
+    let (_, body) = try #require(relays.state.withLock { $0.reports.first })
+    guard case .array(let regions)? = body["regions"] else {
+      Issue.record("No regions")
+      return
+    }
+    #expect(regions.first { $0["id"] == "hk-1" } == nil)
+    #expect(regions.first { $0["id"] == "sh-1" }?["failures"] == 1)
+    #expect(regions.first { $0["id"] == "sh-1" }?["connects"] == 0)
+    #expect(regions.first { $0["id"] == "main" }?["connects"] == 1)
+    #expect(regions.first { $0["id"] == "main" }?["failures"] == 0)
   }
 
   @Test func retriesFailedRegionTimingAfterShortCooldownInsteadOfFullInterval() async throws {
@@ -1003,7 +1108,8 @@ private final class FakeRegionRelays: Sendable {
         serial: serial,
         regions: [
           [
-            "id": .string("r-\(serial)"), "name": .string("Node \(serial)"), "url": .string(origin), "pin": .string(pin),
+            "id": .string("r-\(serial)"), "name": .string("Node \(serial)"), "url": .string(origin),
+            "pin": .string(pin),
             "state": "active",
           ],
           [
@@ -1064,6 +1170,79 @@ private final class FakeRegionRelays: Sendable {
     #expect(
       await !service.matchesPreference(
         .relay(origin: shOrigin, region: nil, regionNames: [:], own: true), hostRelay: hostRelay))
+  }
+
+  @Test func ordersEndpointsByCooldownTiersCompositeScoreAndExcludesRepeatedFailuresFromPrefer() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    let service = try await running(relays)
+    let mainOrigin = relays.origin("main")
+    let hkOrigin = relays.origin("hk-1")
+    let shOrigin = relays.origin("sh-1")
+    let hostId = "host-cooldown"
+    let hostRelay = HostRelay(id: hostId, urls: [mainOrigin])
+    await service.hostRegions(hostId, message: file.channel.regions.valid[0])
+    // Initial healthy order: hk-1 (71ms) < main (202ms) < sh-1 (host leg nil, dev 10ms).
+    #expect(await service.ranked(hostId)?.map(\.id) == ["hk-1", "main", "sh-1"])
+
+    let changeCount = Mutex(0)
+    let changes = service.changes()
+    let watcher = Task {
+      for await _ in changes { changeCount.withLock { $0 += 1 } }
+    }
+    defer { watcher.cancel() }
+    // Ensure the background watcher task has registered with the actor before triggering changes.
+    await Task.yield()
+    try await Task.sleep(for: .milliseconds(20))
+
+    // 1st failure on hk-1 activates 90s drop cooldown: hk-1 moves behind healthy main & sh-1,
+    // even if the user manually selected hk-1.
+    await service.setPreference(.official(id: "hk-1"))
+    try await waitFor { changeCount.withLock { $0 } >= 1 }
+    #expect(
+      await service.rankedEndpoints(for: hostId, hostRelay: hostRelay, includeOfficial: true).first?.origin == hkOrigin)
+    await service.failed(origin: hkOrigin)
+    #expect(await service.isCoolingDown(hkOrigin))
+    #expect(await !service.isRepeatedFailureCoolingDown(hkOrigin))
+    #expect(await service.ranked(hostId)?.map(\.id) == ["main", "sh-1", "hk-1"])
+    let coolingEndpoints = await service.rankedEndpoints(for: hostId, hostRelay: hostRelay, includeOfficial: true)
+    #expect(coolingEndpoints.map(\.origin) == [mainOrigin, shOrigin, hkOrigin])
+    #expect(await service.preferredOrigin(for: hostId, hostRelay: hostRelay, includeOfficial: true) == nil)
+
+    // Drained region ranks below cooling-down region.
+    await service.drained(mainOrigin)
+    #expect(await service.ranked(hostId)?.map(\.id) == ["sh-1", "hk-1", "main"])
+
+    // Advance 3 minutes: drain (2m) and 90s cooldown both expire, but hk-1 still carries its +120
+    // failure penalty (24.85 + 120 = 144.85 > main's 104.5).
+    await service.setPreference(.automatic)
+    try await waitFor { changeCount.withLock { $0 } >= 2 }
+    relays.clock.withLock { $0 += 3 * 60 }
+    #expect(await !service.isCoolingDown(hkOrigin))
+    #expect(await service.ranked(hostId)?.map(\.id) == ["main", "hk-1", "sh-1"])
+
+    // Two failures on sh-1 within 10m enter 15m repeated-failure cooldown, emit changed(), and
+    // exclude sh-1 from preferMessage().
+    #expect(await service.preferMessage()?["regions"] == ["sh-1", "main"])
+    let changesBefore = changeCount.withLock { $0 }
+    await service.failed(origin: shOrigin)
+    #expect(await service.preferMessage()?["regions"] == ["sh-1", "main"])
+    relays.clock.withLock { $0 += 60 }
+    await service.failed(origin: shOrigin)
+    #expect(await service.isRepeatedFailureCoolingDown(shOrigin))
+    #expect(await service.preferMessage()?["regions"] == ["main", "hk-1"])
+    try await waitFor { changeCount.withLock { $0 } > changesBefore }
+
+    // 12 minutes after second sh-1 failure: 10m failure window expired, 15m cooldown still active.
+    relays.clock.withLock { $0 += 12 * 60 }
+    #expect(await service.recentFailureCount(shOrigin) == 0)
+    #expect(await service.isRepeatedFailureCoolingDown(shOrigin))
+    #expect(await service.preferMessage()?["regions"] == ["main", "hk-1"])
+
+    // After 15 minutes total: sh-1 returns to preferMessage().
+    relays.clock.withLock { $0 += 3 * 60 }
+    #expect(await !service.isRepeatedFailureCoolingDown(shOrigin))
+    #expect(await service.preferMessage()?["regions"] == ["sh-1", "main"])
   }
 }
 
@@ -1287,8 +1466,9 @@ private final class FakeRegionRelays: Sendable {
     let setup = await Setup(addresses: [loopback])
     let hostRelay = HostRelay(id: Relay.hostId(publicKey: Data(repeating: 22, count: 32)), urls: [main])
     let relays = FakeRelays()
-    // Give the initial main relay connection higher RTT so hk-1 is clearly faster once compared.
-    relays.latency.withLock { $0 = .milliseconds(80) }
+    // Give the initial main relay connection higher RTT so hk-1 is clearly faster once compared
+    // under the 150ms sweet-spot compression and 25ms composite gain hysteresis.
+    relays.latency.withLock { $0 = .milliseconds(220) }
     relays.online(hostRelay.id, host: setup.host)
     relays.accept("kr1.1")
     await setup.host.useRelay(hostRelay)
@@ -1325,9 +1505,9 @@ private final class FakeRegionRelays: Sendable {
     try await waitFor { await service.ranked(setup.known.id)?.first?.id == "hk-1" }
     await service.setPreference(.own(origin: "https://unrelated-host-own.example.com"))
 
-    // Lower relay latency to 20ms so hk-1 is clearly faster than main (80ms) while still slower
-    // than direct LAN (~1ms); the unrelated host must NOT be frozen and must switch to hk-1.
-    relays.latency.withLock { $0 = .milliseconds(20) }
+    // Lower relay latency to 100ms so hk-1 beats main (220ms) by >25 composite score while still
+    // leaving >=25 composite gain for direct LAN (~1ms) to take over next.
+    relays.latency.withLock { $0 = .milliseconds(100) }
     await channel.comparePaths()
     try await recorder.until { $0.reaches.last == .relay(origin: hkOrigin, region: "Hong Kong", own: false) }
 
@@ -1646,7 +1826,7 @@ private final class FakeRegionRelays: Sendable {
       message: ["type": "relay.regions", "list": list10, "regions": [["id": "sh-1", "rtt": 5]]])
 
     let relays = FakeRelays()
-    relays.latency.withLock { $0 = .milliseconds(30) }
+    relays.latency.withLock { $0 = .milliseconds(100) }
     relays.online(relayId, host: setup.host)
     relays.accept("kr1.1")
     relays.set(.down, for: main)
@@ -1803,5 +1983,150 @@ private final class FakeRegionRelays: Sendable {
     #expect(healed?.own == nil)
     #expect(healed?.urls == [main])
     await channel.stop()
+  }
+
+  @Test func avoidsDroppedLowRttRelayOnReconnectMovesOffPenalizedRelayAndUpdatesPrefer() async throws {
+    let signingKey = Curve25519.Signing.PrivateKey()
+    let keys = ["k1": signingKey.publicKey.rawRepresentation.base64URL]
+    let main = "https://relay.kettu.test"
+    let hkOrigin = "https://hk-1.relay.kettu.test"
+    let shOrigin = "https://sh-1.relay.kettu.test"
+
+    func signList(serial: Int, hkPenalty: Int) throws -> JSONValue {
+      let payloadObj: JSONValue = [
+        "v": 1,
+        "serial": .int(serial),
+        "issuedAt": 1_763_200_000,
+        "regions": [
+          [
+            "id": "hk-1", "name": "Hong Kong", "url": .string(hkOrigin), "state": "active",
+            "penaltyMs": .int(hkPenalty),
+          ],
+          ["id": "sh-1", "name": "Shanghai", "url": .string(shOrigin), "state": "active", "penaltyMs": 0],
+          ["id": "main", "name": "Global", "url": .string(main), "state": "active", "penaltyMs": 0],
+        ],
+      ]
+      let payload = try JSONEncoder().encode(payloadObj).base64URL
+      let sig = try signingKey.signature(for: Data((RelayRegions.context + payload).utf8)).base64URL
+      return ["key": "k1", "payload": .string(payload), "signature": .string(sig)]
+    }
+
+    let list10 = try signList(serial: 10, hkPenalty: 0)
+    let list11 = try signList(serial: 11, hkPenalty: 200)
+    let servedList = Mutex(list10)
+    let servedETag = Mutex("\"10\"")
+    let clock = Mutex(Date(timeIntervalSince1970: 1_763_200_000))
+
+    var serviceTiming = RelayRegionService.Timing()
+    serviceTiming.retryGap = 0
+    let service = RelayRegionService(
+      main: main,
+      keys: keys,
+      file: nil,
+      accessToken: { _ in "access" },
+      exchange: { RelayToken(token: "kr1.1", expiresAt: clock.withLock { $0 }.addingTimeInterval(3600)) },
+      fetch: { request in
+        let url = request.url!
+        if url.path == Relay.infoPath {
+          let info = Data(
+            #"{"relay":"kettu","protocol":1,"regions":[],"features":["hosts","regions","relay-tokens"]}"#.utf8)
+          return (info, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        if url.path == Relay.regionsPath {
+          let body = try JSONEncoder().encode(servedList.withLock { $0 })
+          let etag = servedETag.withLock { $0 }
+          return (body, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["ETag": etag])!)
+        }
+        return (Data(), HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+      },
+      ping: { endpoint in
+        [hkOrigin: 10, shOrigin: 100, main: 120][endpoint.origin]
+      },
+      timing: serviceTiming,
+      now: { clock.withLock { $0 } })
+    await service.setActive(true)
+    await service.setForeground(true)
+    try await waitFor { await service.snapshot.roundTrips.count == 3 }
+
+    let setup = await Setup(addresses: [])
+    let relayId = Relay.hostId(publicKey: setup.host.key.publicKey)
+    let hostRelay = HostRelay(id: relayId, urls: [main, hkOrigin])
+    await setup.host.useRelay(hostRelay)
+    await setup.host.speak(3)
+    await setup.host.offer(features: [RelayRegions.channelFeature])
+
+    // Seed host regions: hk-1 (10+10=20ms) and main (120+20=140ms).
+    await service.hostRegions(
+      setup.known.id,
+      message: [
+        "type": "relay.regions",
+        "list": list10,
+        "regions": [["id": "hk-1", "rtt": 10], ["id": "main", "rtt": 20]],
+      ])
+
+    let relays = FakeRelays()
+    relays.latency.withLock { $0 = .milliseconds(30) }
+    relays.online(relayId, host: setup.host)
+    relays.accept("kr1.1")
+
+    var known = setup.known
+    known.relay = hostRelay
+    var access = RemoteChannel.RelayAccess(
+      main: main,
+      token: { await service.token(refused: $0) },
+      regions: service,
+      open: relays.open)
+    access.stagger = .milliseconds(50)
+
+    let channel = RemoteChannel(
+      host: known,
+      client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [setup] in setup.device },
+      store: setup.store,
+      relay: access,
+      timing: fastTiming)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches.last == .relay(origin: hkOrigin, region: "Hong Kong", own: false))
+    try await waitFor { await setup.host.prefers.last?["regions"] == ["hk-1", "sh-1"] }
+
+    // Part 1: Drop the active hk-1 connection while hk-1 is still UP. Immediate 90s cooldown must
+    // steer reconnect directly to healthy main instead of re-entering hk-1!
+    let openedBeforeDrop = relays.opened.count
+    await setup.host.drop()
+    try await recorder.until { $0.reaches.last == .relay(origin: main, region: nil, own: false) }
+    #expect(relays.opened.dropFirst(openedBeforeDrop).first?.host() == URL(string: main)?.host())
+
+    // Part 2: A second failure on hk-1 within 10m enters 15m repeated-failure cooldown and pushes
+    // updated `relay.prefer` excluding hk-1 to the connected host.
+    await service.failed(origin: hkOrigin)
+    try await waitFor { await setup.host.prefers.last?["regions"] == ["sh-1", "main"] }
+
+    // Part 3: Advance past cooldown, reconnect on hk-1, then deliver list11 with hk-1 penaltyMs=200.
+    // comparePaths() must smoothly move off penalized hk-1 onto healthy higher-RTT main!
+    clock.withLock { $0 += 16 * 60 }
+    await channel.stop()
+
+    let channel2 = RemoteChannel(
+      host: known,
+      client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [setup] in setup.device },
+      store: setup.store,
+      relay: access,
+      timing: fastTiming)
+    let recorder2 = Recorder(channel2.messages())
+    try await recorder2.until { $0.states.last == .connected }
+    #expect(recorder2.reaches.last == .relay(origin: hkOrigin, region: "Hong Kong", own: false))
+
+    servedList.withLock { $0 = list11 }
+    servedETag.withLock { $0 = "\"11\"" }
+    await service.failed()
+    try await waitFor { await service.snapshot.serial == 11 }
+    #expect(await service.regionPenalty(hkOrigin) == 200)
+
+    await channel2.comparePaths()
+    try await recorder2.until { $0.reaches.last == .relay(origin: main, region: nil, own: false) }
+    #expect(recorder2.states == [.connecting, .connected])
+    await channel2.stop()
   }
 }

@@ -116,6 +116,100 @@ final class AppLock {
     LAContext().biometryKindNow
   }
 
+  /// Kit icon matching the device's configured biometry (`.face`, `.fingerprint`, or `.lock`).
+  static var biometryIcon: ImageResource {
+    biometryIcon(for: biometry)
+  }
+
+  static func biometryIcon(for kind: LABiometryType) -> ImageResource {
+    switch kind {
+    case .faceID: .face
+    case .touchID: .fingerprint
+    default: .lock
+    }
+  }
+
+  /// SF Symbol matching the device's configured biometry (`faceid`, `touchid`, or `lock.fill`).
+  static var biometrySystemImage: String {
+    switch biometry {
+    case .faceID: "faceid"
+    case .touchID: "touchid"
+    default: "lock.fill"
+    }
+  }
+
+  /// Short localized setting label (`Face ID`, `Touch ID`, or `App lock`).
+  static var biometryTitle: LocalizedStringKey {
+    switch biometry {
+    case .faceID: "Face ID"
+    case .touchID: "Touch ID"
+    default: "App lock"
+    }
+  }
+
+  /// String form of `biometryTitle` for search indexing and non-View callers.
+  static var biometryTitleString: String {
+    switch biometry {
+    case .faceID: String(localized: "Face ID")
+    case .touchID: String(localized: "Touch ID")
+    default: String(localized: "App lock")
+    }
+  }
+
+  static var requireToOpenTitle: LocalizedStringKey {
+    switch biometry {
+    case .faceID: "Require Face ID to open Kettu"
+    case .touchID: "Require Touch ID to open Kettu"
+    default: "Require passcode to open Kettu"
+    }
+  }
+
+  static var allowRequestsFooter: LocalizedStringKey {
+    switch biometry {
+    case .faceID:
+      "Allowing asks for Face ID each time, here and on a notification, where only Deny shows until you unlock. Denying never asks."
+    case .touchID:
+      "Allowing asks for Touch ID each time, here and on a notification, where only Deny shows until you unlock. Denying never asks."
+    default:
+      "Allowing asks for your passcode each time, here and on a notification, where only Deny shows until you unlock. Denying never asks."
+    }
+  }
+
+  static var terminalLockFooter: LocalizedStringKey {
+    switch biometry {
+    case .faceID:
+      "Open terminals lock automatically after 5 minutes in the background and ask for Face ID or your passcode before typing again."
+    case .touchID:
+      "Open terminals lock automatically after 5 minutes in the background and ask for Touch ID or your passcode before typing again."
+    default:
+      "Open terminals lock automatically after 5 minutes in the background and ask for your passcode before typing again."
+    }
+  }
+
+  static var settingsSearchDetail: String {
+    switch biometry {
+    case .faceID: String(localized: "Lock Kettu and open it with Face ID")
+    case .touchID: String(localized: "Lock Kettu and open it with Touch ID")
+    default: String(localized: "Lock Kettu and open it with your passcode")
+    }
+  }
+
+  static var fullAccessRequiredHint: LocalizedStringKey {
+    switch biometry {
+    case .faceID: "Face ID is required before switching to Full access."
+    case .touchID: "Touch ID is required before switching to Full access."
+    default: "Passcode is required before switching to Full access."
+    }
+  }
+
+  static var fullAccessChoosingNote: String {
+    switch biometry {
+    case .faceID: String(localized: "Choosing Full access asks for Face ID.")
+    case .touchID: String(localized: "Choosing Full access asks for Touch ID.")
+    default: String(localized: "Choosing Full access asks for your passcode.")
+    }
+  }
+
   static func confirm(reason: String) async -> Outcome {
     let context = LAContext()
     var problem: NSError?
@@ -157,54 +251,56 @@ struct AppLockedView: View {
   @State private var biometry = LAContext().biometryKindNow
 
   var body: some View {
-    ZStack(alignment: .top) {
+    GeometryReader { proxy in
+      let compactHeight = proxy.size.height < 720
       VStack(spacing: 0) {
-        AppIconChoice.current.preview
-          .resizable()
-          .frame(width: 88, height: 88)
-          .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-          .shadow(color: Color(red: 180 / 255, green: 60 / 255, blue: 10 / 255).opacity(0.3), radius: 15, y: 14)
-          .accessibilityHidden(true)
-        Text("Kettu is locked")
-          .font(.system(size: 22, weight: .semibold))
-          .tracking(-0.44)
-          .foregroundStyle(Palette.ink)
-          .padding(.top, 20)
-          .accessibilityAddTraits(.isHeader)
-        if let failure = lock.failure {
-          Text(failure)
-            .font(.system(size: 13))
-            .foregroundStyle(Palette.dangerStrong)
-            .multilineTextAlignment(.center)
-            .padding(.top, 12)
-        }
-      }
-      .padding(.top, 250)
-      .padding(.horizontal, 30)
-      VStack(spacing: 14) {
-        Spacer(minLength: 0)
-        Button {
-          Task { await lock.unlock() }
-        } label: {
-          glyph
+        Spacer(minLength: compactHeight ? 24 : 48)
+        VStack(spacing: 0) {
+          AppIconChoice.current.preview
+            .resizable()
+            .frame(width: 88, height: 88)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .shadow(color: Color(red: 180 / 255, green: 60 / 255, blue: 10 / 255).opacity(0.3), radius: 15, y: 14)
+            .accessibilityHidden(true)
+          Text("Kettu is locked")
+            .font(.system(size: 22, weight: .semibold))
+            .tracking(-0.44)
             .foregroundStyle(Palette.ink)
-            .frame(width: 72, height: 72)
-            .kettuGlass(in: Circle(), interactive: true)
-            .contentShape(Circle())
+            .padding(.top, 20)
+            .accessibilityAddTraits(.isHeader)
+          if let failure = lock.failure {
+            Text(failure)
+              .font(.system(size: 13))
+              .foregroundStyle(Palette.dangerStrong)
+              .multilineTextAlignment(.center)
+              .padding(.top, 12)
+          }
         }
-        // unlock() ignores a tap while Face ID is already up, so the glyph stays at full ink.
-        .buttonStyle(.plain)
-        .accessibilityLabel(hint)
-        Text(hint)
-          .font(.system(size: 13))
-          .foregroundStyle(Palette.ink3)
-          .accessibilityHidden(true)
+        .padding(.horizontal, 30)
+        Spacer(minLength: compactHeight ? 24 : 48)
+        VStack(spacing: 14) {
+          Button {
+            Task { await lock.unlock() }
+          } label: {
+            glyph
+              .foregroundStyle(Palette.ink)
+              .frame(width: 72, height: 72)
+              .kettuGlass(in: Circle(), interactive: true)
+              .contentShape(Circle())
+          }
+          // unlock() ignores a tap while biometry is already up, so the glyph stays at full ink.
+          .buttonStyle(.plain)
+          .accessibilityLabel(hint)
+          Text(hint)
+            .font(.system(size: 13))
+            .foregroundStyle(Palette.ink3)
+            .accessibilityHidden(true)
+        }
+        .padding(.bottom, compactHeight ? 28 : 56)
       }
-      .padding(.bottom, 74)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
     .listGround()
-    .ignoresSafeArea()
   }
 
   @ViewBuilder private var glyph: some View {

@@ -22,7 +22,7 @@ public enum CodeLanguage: String, CaseIterable, Sendable {
   public init?(path: String) {
     let name = (path as NSString).lastPathComponent.lowercased()
     switch (name as NSString).pathExtension {
-    case "ts", "mts", "cts": self = .typescript
+    case "ts", "mts", "cts", "ets": self = .typescript
     case "tsx": self = .tsx
     case "js", "mjs", "cjs", "jsx": self = .javascript
     case "py", "pyi": self = .python
@@ -50,6 +50,8 @@ public enum CodeLanguage: String, CaseIterable, Sendable {
     switch name {
     case "shell", "console", "shellsession", "shell-session", "sh", "zsh":
       self = .bash
+    case "arkts":
+      self = .typescript
     default:
       guard let language = CodeLanguage(path: "file.\(name)") else { return nil }
       self = language

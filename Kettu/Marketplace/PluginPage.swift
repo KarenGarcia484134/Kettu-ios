@@ -264,6 +264,7 @@ struct KettuPluginPage: View {
         PluginBar(model: model, plugin: plugin, sheet: $sheet, uninstalling: $uninstalling)
       }
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .sheet(item: $sheet) { MarketSheetView(model: model, sheet: $0) }
     .overlay(alignment: .bottom) {
       if let toast = model.toast, sheet == nil {

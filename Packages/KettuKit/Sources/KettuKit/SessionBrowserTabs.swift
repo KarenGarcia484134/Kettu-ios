@@ -16,6 +16,45 @@ public struct SessionBrowserTab: Codable, Hashable, Sendable, Identifiable {
     }
   }
 
+  /// Who controls the browser tab right now: the agent, a step asked of the user, the user who
+  /// took over, or idle.
+  public enum Control: String, Codable, Hashable, Sendable {
+    case idle, agent, asks, you
+    case other
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .other)
+    }
+  }
+
+  /// A step the agent asked the user to complete on this tab (for example signing in).
+  public struct AskPrompt: Codable, Hashable, Sendable {
+    public var entryId: String?
+    public var title: String
+    public var reason: String?
+
+    public init(entryId: String? = nil, title: String, reason: String? = nil) {
+      self.entryId = entryId
+      self.title = title
+      self.reason = reason
+    }
+  }
+
+  /// Logical viewport dimensions reported for a fixed-size browser page.
+  public struct Viewport: Codable, Hashable, Sendable {
+    public var name: String?
+    public var width: Int
+    public var height: Int
+    public var mobile: Bool?
+
+    public init(name: String? = nil, width: Int, height: Int, mobile: Bool? = nil) {
+      self.name = name
+      self.width = width
+      self.height = height
+      self.mobile = mobile
+    }
+  }
+
   public var id: String
   public var url: String?
   public var title: String?
@@ -25,6 +64,17 @@ public struct SessionBrowserTab: Codable, Hashable, Sendable, Identifiable {
   public var by: Opener
   /// For a user-opened tab, whether the session's agent is allowed to use it.
   public var allowed: Bool
+  /// True when the desktop released the tab's renderer to save memory.
+  public var released: Bool
+  /// Live surface operator when reported by a newer host.
+  public var control: Control?
+  /// Active sign-in or user-step prompt on this tab, if any.
+  public var asks: AskPrompt?
+  /// Viewport size reported for this tab, if fixed.
+  public var viewport: Viewport?
+  public var canGoBack: Bool?
+  public var canGoForward: Bool?
+  public var loading: Bool?
 
   public init(
     id: String,
@@ -32,7 +82,14 @@ public struct SessionBrowserTab: Codable, Hashable, Sendable, Identifiable {
     title: String? = nil,
     active: Bool = false,
     by: Opener = .agent,
-    allowed: Bool = true
+    allowed: Bool = true,
+    released: Bool = false,
+    control: Control? = nil,
+    asks: AskPrompt? = nil,
+    viewport: Viewport? = nil,
+    canGoBack: Bool? = nil,
+    canGoForward: Bool? = nil,
+    loading: Bool? = nil
   ) {
     self.id = id
     self.url = url
@@ -40,10 +97,17 @@ public struct SessionBrowserTab: Codable, Hashable, Sendable, Identifiable {
     self.active = active
     self.by = by
     self.allowed = allowed
+    self.released = released
+    self.control = control
+    self.asks = asks
+    self.viewport = viewport
+    self.canGoBack = canGoBack
+    self.canGoForward = canGoForward
+    self.loading = loading
   }
 
   enum CodingKeys: String, CodingKey {
-    case id, url, title, active, by, allowed
+    case id, url, title, active, by, allowed, released, control, asks, viewport, canGoBack, canGoForward, loading
   }
 
   public init(from decoder: any Decoder) throws {
@@ -61,6 +125,13 @@ public struct SessionBrowserTab: Codable, Hashable, Sendable, Identifiable {
     self.active = try container.decode(Bool.self, forKey: .active)
     self.by = try container.decode(Opener.self, forKey: .by)
     self.allowed = try container.decode(Bool.self, forKey: .allowed)
+    self.released = try container.decodeIfPresent(Bool.self, forKey: .released) ?? false
+    self.control = try container.decodeIfPresent(Control.self, forKey: .control)
+    self.asks = try container.decodeIfPresent(AskPrompt.self, forKey: .asks)
+    self.viewport = try container.decodeIfPresent(Viewport.self, forKey: .viewport)
+    self.canGoBack = try container.decodeIfPresent(Bool.self, forKey: .canGoBack)
+    self.canGoForward = try container.decodeIfPresent(Bool.self, forKey: .canGoForward)
+    self.loading = try container.decodeIfPresent(Bool.self, forKey: .loading)
   }
 
   /// Primary label shown for the tab: non-empty title, else URL, else its id.
@@ -166,6 +237,53 @@ public struct SessionBrowserTab: Codable, Hashable, Sendable, Identifiable {
   }
 }
 
+/// Named page-size presets matching `PAGE_SIZES` in `src/shared/browser.ts`.
+public enum BrowserPageSizePreset: String, CaseIterable, Hashable, Sendable, Identifiable {
+  case desktop, tablet, phone
+
+  public var id: String { rawValue }
+
+  public var width: Int {
+    switch self {
+    case .desktop: 1280
+    case .tablet: 768
+    case .phone: 390
+    }
+  }
+
+  public var height: Int {
+    switch self {
+    case .desktop: 800
+    case .tablet: 1024
+    case .phone: 844
+    }
+  }
+
+  public var dimensionsText: String { "\(width) \u{00D7} \(height)" }
+}
+
+/// Computes uniform down-scaling of a fixed browser viewport inside a stage container.
+public struct BrowserViewportFit: Hashable, Sendable {
+  public var width: Double
+  public var height: Double
+  public var scale: Double
+
+  public var percent: Int { max(1, Int((scale * 100).rounded())) }
+
+  public static func fit(
+    viewportWidth: Double, viewportHeight: Double, containerWidth: Double, containerHeight: Double
+  ) -> BrowserViewportFit {
+    guard viewportWidth > 0, viewportHeight > 0, containerWidth > 0, containerHeight > 0 else {
+      return BrowserViewportFit(width: max(1, containerWidth), height: max(1, containerHeight), scale: 1)
+    }
+    let scale = min(1, min(containerWidth / viewportWidth, containerHeight / viewportHeight))
+    return BrowserViewportFit(
+      width: max(1, (viewportWidth * scale).rounded()),
+      height: max(1, (viewportHeight * scale).rounded()),
+      scale: scale)
+  }
+}
+
 extension HostClient {
   /// Lists a session's open browser tabs reported to the host by a desktop window.
   /// Older hosts that do not implement `browser.tabs` throw `HostRequestError` with
@@ -174,6 +292,70 @@ extension HostClient {
     let result = try await channel.request("browser.tabs", ["sessionId": .string(sessionId)])
     guard case .array(let list) = result["tabs"] else { return [] }
     return list.compactMap { try? $0.decode(as: SessionBrowserTab.self) }
+  }
+
+  /// Answers a surface ask-user step (such as signing in to a browser tab): `"done"` or `"skipped"`.
+  public func answerControlAsk(sessionId: String, entryId: String, done: Bool) async throws {
+    try await send(
+      "control.answerAsk",
+      ["sessionId": .string(sessionId), "entryId": .string(entryId), "outcome": .string(done ? "done" : "skipped")])
+  }
+
+  /// Takes over the desktop app the session's agent is using; calls pause until `handBackComputer`.
+  public func takeOverComputer(_ sessionId: String) async throws {
+    try await send("computer.takeOver", ["sessionId": .string(sessionId)])
+  }
+
+  /// Updates the host's Computer use switch when the host permits remote owner edits (D2).
+  public func setComputerUseEnabled(_ enabled: Bool) async throws -> HostSettings {
+    try await call("settings.update", ["patch": ["computerUse": ["enabled": .bool(enabled)]]])
+  }
+
+  /// Optional live browser control RPCs forwarded when supported by a newer host; throws
+  /// `unknown_method` on older hosts so the UI can fall back gracefully.
+  public func browserTakeOver(_ sessionId: String, tabId: String) async throws {
+    try await send("browser.takeOver", ["sessionId": .string(sessionId), "tabId": .string(tabId)])
+  }
+
+  public func browserHandBack(_ sessionId: String, durationMs: Int = 0) async throws {
+    try await send("browser.handedBack", ["sessionId": .string(sessionId), "durationMs": .int(max(0, durationMs))])
+  }
+
+  public func browserSelectTab(_ sessionId: String, tabId: String) async throws {
+    try await send("browser.selectTab", ["sessionId": .string(sessionId), "tabId": .string(tabId)])
+  }
+
+  public func browserNewTab(_ sessionId: String, url: String? = nil) async throws {
+    var params: JSONObject = ["sessionId": .string(sessionId)]
+    if let url, !url.isEmpty { params["url"] = .string(url) }
+    try await send("browser.newTab", .object(params))
+  }
+
+  public func browserCloseTab(_ sessionId: String, tabId: String) async throws {
+    try await send("browser.closeTab", ["sessionId": .string(sessionId), "tabId": .string(tabId)])
+  }
+
+  public func browserNavigate(_ sessionId: String, tabId: String, url: String) async throws {
+    try await send(
+      "browser.navigate", ["sessionId": .string(sessionId), "tabId": .string(tabId), "url": .string(url)])
+  }
+
+  public func browserReload(_ sessionId: String, tabId: String) async throws {
+    try await send("browser.reload", ["sessionId": .string(sessionId), "tabId": .string(tabId)])
+  }
+
+  public func browserSetPageSize(_ sessionId: String, tabId: String, preset: BrowserPageSizePreset) async throws {
+    try await send(
+      "browser.resize",
+      [
+        "sessionId": .string(sessionId),
+        "tabId": .string(tabId),
+        "size": .string(preset.rawValue),
+      ])
+  }
+
+  public func browserRevokeAccess(_ sessionId: String, tabId: String) async throws {
+    try await send("browser.revokeAccess", ["sessionId": .string(sessionId), "tabId": .string(tabId)])
   }
 }
 

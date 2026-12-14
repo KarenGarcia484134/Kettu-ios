@@ -196,7 +196,8 @@ extension GitStatus {
     }
     if push.kind == "noRemote" {
       guard gh == .ready else {
-        return GitSyncPlan(pull: off(.pull, .noRemote), push: off(.publishRepo, gh == .signedOut ? .ghSignedOut : .ghMissing))
+        return GitSyncPlan(
+          pull: off(.pull, .noRemote), push: off(.publishRepo, gh == .signedOut ? .ghSignedOut : .ghMissing))
       }
       return GitSyncPlan(pull: off(.pull, .noRemote), push: on(.publishRepo, 0))
     }
@@ -405,7 +406,8 @@ extension GitStatus {
       case .merged:
         if let defaultBranch, head.branch != defaultBranch {
           values.base = defaultBranch
-          return Step(kind: .merged, tone: .merged, values: values, primary: Step.Button(action: .switchDefault), secondary: open)
+          return Step(
+            kind: .merged, tone: .merged, values: values, primary: Step.Button(action: .switchDefault), secondary: open)
         }
         values.base = defaultBranch ?? pr.base
         return Step(kind: .merged, tone: .merged, values: values, primary: open)
@@ -416,12 +418,14 @@ extension GitStatus {
       if pr.checks.state == .failing {
         values.count = pr.checks.failed
         values.name = pr.failingRuns.first ?? ""
-        return Step(kind: .fixChecks, tone: .danger, values: values, primary: Step.Button(action: .handOffFix), secondary: open)
+        return Step(
+          kind: .fixChecks, tone: .danger, values: values, primary: Step.Button(action: .handOffFix), secondary: open)
       }
       if pr.readyToMerge {
         values.count = pr.checks.passed
         values.approved = pr.review == .approved
-        return Step(kind: .merge, tone: .success, values: values, primary: Step.Button(action: .mergeOnGitHub), secondary: open)
+        return Step(
+          kind: .merge, tone: .success, values: values, primary: Step.Button(action: .mergeOnGitHub), secondary: open)
       }
       return Step(kind: .waiting, variant: pr.waitingReason.rawValue, tone: .quiet, values: values, primary: open)
     }

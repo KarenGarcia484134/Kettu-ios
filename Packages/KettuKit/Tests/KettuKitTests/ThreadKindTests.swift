@@ -54,7 +54,8 @@ private let warned: JSONValue = [
 
   @Test func leavesAnOutcomeItDoesNotKnowToTheHostOnlyCard() {
     let entry = ThreadEntry(json: [
-      "kind": "settings_change", "id": "e:5", "items": [item], "asked": true, "expiresAt": 1, "outcome": ["kind": "later"],
+      "kind": "settings_change", "id": "e:5", "items": [item], "asked": true, "expiresAt": 1,
+      "outcome": ["kind": "later"],
       "after": nil,
     ])
     #expect(entry == .unsupported(id: "e:5", kind: "settings_change"))

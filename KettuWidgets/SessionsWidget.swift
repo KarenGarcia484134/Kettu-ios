@@ -144,9 +144,25 @@ private struct SmallSessions: View {
           Spacer(minLength: 4)
           Text(verbatim: "Kettu").font(.system(size: 11)).foregroundStyle(Palette.faint)
         } else {
+          Image(.kettuIcon)
+            .resizable()
+            .frame(width: 15, height: 15)
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
           Text("Sessions").foregroundStyle(Palette.ink)
           Spacer(minLength: 4)
-          Text(verbatim: "Kettu").font(.system(size: 11)).foregroundStyle(Palette.faint)
+          if !entry.empty {
+            Link(destination: SessionsSnapshot.newSessionURL) {
+              HStack(spacing: 2.5) {
+                Image(icon: .plus).font(.system(size: 9.5, weight: .semibold))
+                Text("New")
+              }
+              .font(.system(size: 10.5, weight: .semibold))
+              .foregroundStyle(accented ? Palette.ink : Palette.primaryInk)
+              .padding(.horizontal, 7)
+              .padding(.vertical, 2.5)
+              .background(accented ? Color.primary.opacity(0.12) : Palette.primaryBg, in: Capsule())
+            }
+          }
         }
       }
       .font(.system(size: 12.5, weight: .semibold))
@@ -280,37 +296,28 @@ private struct SmallSessionsEmpty: View {
           .foregroundStyle(Palette.ink3)
           .lineLimit(2)
       } else {
-        HStack(spacing: 5) {
-          Image(icon: .checkCircle)
-            .font(.system(size: 17))
-            .foregroundStyle(accented ? Palette.ink : Palette.ok)
-          Text("All clear")
-            .font(.system(size: 14.5, weight: .semibold))
-            .foregroundStyle(Palette.ink)
-        }
+        Image(icon: .checkCircle)
+          .font(.system(size: 22))
+          .foregroundStyle(accented ? Palette.ink : Palette.ok)
+        Text("All clear")
+          .font(.system(size: 14, weight: .semibold))
+          .foregroundStyle(Palette.ink)
+          .padding(.top, 2)
         Text("Nothing needs you, and nothing runs.")
           .font(.system(size: 11.5))
           .foregroundStyle(Palette.ink3)
           .lineLimit(2)
       }
       Spacer(minLength: 0)
-      if !empty {
-        HStack {
-          if let done = finishedToday, done > 0 {
-            Text("\(done) finished today").foregroundStyle(Palette.ink3)
+      if !empty, let done = finishedToday, done > 0 {
+        Text("\(done) finished today")
+          .font(.system(size: 10.5))
+          .foregroundStyle(Palette.ink3)
+          .padding(.top, 6)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .overlay(alignment: .top) {
+            Rectangle().fill(Palette.lineSubtle).frame(height: 0.5)
           }
-          Spacer(minLength: 4)
-          Link(destination: SessionsSnapshot.newSessionURL) {
-            Text("+ New")
-              .fontWeight(.semibold)
-              .foregroundStyle(accented ? Palette.ink : Palette.primaryInk)
-          }
-        }
-        .font(.system(size: 10.5))
-        .padding(.top, 6)
-        .overlay(alignment: .top) {
-          Rectangle().fill(Palette.lineSubtle).frame(height: 0.5)
-        }
       }
     }
   }
@@ -326,16 +333,20 @@ private struct MediumSessions: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      SessionsHeader(snapshot: snap, accented: accented, showNewButton: true)
+      SessionsHeader(snapshot: snap, accented: accented, showNewButton: !entry.empty)
 
       if snap.rows.isEmpty {
         Spacer(minLength: 0)
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
           if entry.empty {
-            Image(.kettuIcon)
-              .resizable()
-              .frame(width: 28, height: 28)
-              .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            Image(icon: .computer)
+              .font(.system(size: 20))
+              .foregroundStyle(Palette.ink2)
+              .frame(width: 40, height: 40)
+              .background(
+                accented ? Color.primary.opacity(0.10) : Palette.subtle,
+                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+              )
           } else {
             Image(icon: .checkCircle)
               .font(.system(size: 22))
@@ -345,10 +356,13 @@ private struct MediumSessions: View {
             Text(entry.empty ? "Open Kettu" : "All clear")
               .font(.system(size: 14.5, weight: .semibold))
               .foregroundStyle(Palette.ink)
-            Text(entry.empty ? "Open Kettu to see your sessions here." : "Nothing needs you, and nothing runs.")
-              .font(.system(size: 12))
-              .foregroundStyle(Palette.ink3)
-              .lineLimit(2)
+            Text(
+              entry.empty
+                ? "Connect a computer to see live sessions here." : "Nothing needs you, and nothing runs."
+            )
+            .font(.system(size: 12))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(2)
           }
         }
         Spacer(minLength: 0)
@@ -363,12 +377,17 @@ private struct MediumSessions: View {
           let second = snap.rows[1]
           let more = max(0, (snap.needs + snap.running) - 2)
           Link(destination: second.url) {
-            HStack(spacing: 5) {
-              if let agentId = second.agentId {
-                AgentMark(agentId, size: 12, mono: accented)
+            HStack(spacing: 7) {
+              if let steps = second.steps {
+                TaskRing(states: steps, size: 16, line: 2)
+              } else {
+                AgentMark(second.agentId ?? "", size: 13, mono: accented)
+                  .frame(width: 20, height: 20)
+                  .background(accented ? Color.primary.opacity(0.10) : Palette.card, in: Circle())
+                  .overlay(Circle().strokeBorder(Palette.line, lineWidth: 0.5))
               }
               Text(verbatim: second.title)
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Palette.ink)
                 .lineLimit(1)
               Spacer(minLength: 4)
@@ -376,6 +395,16 @@ private struct MediumSessions: View {
                 Text(verbatim: "\(min(done + 1, total))/\(total)")
                   .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                   .foregroundStyle(accented ? Palette.ink : Palette.control)
+              } else if let host = second.hostName {
+                Text(verbatim: "\(RelativeShort.text(second.since, now: entry.date)) · \(host)")
+                  .font(.system(size: 10.5).monospacedDigit())
+                  .foregroundStyle(Palette.faint)
+                  .lineLimit(1)
+              } else {
+                Text(verbatim: RelativeShort.text(second.since, now: entry.date))
+                  .font(.system(size: 10.5).monospacedDigit())
+                  .foregroundStyle(Palette.faint)
+                  .lineLimit(1)
               }
               if more > 0 {
                 Text("+\(more)")
@@ -383,7 +412,12 @@ private struct MediumSessions: View {
                   .foregroundStyle(Palette.faint)
               }
             }
-            .padding(.horizontal, 2)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+              accented ? Color.primary.opacity(0.08) : Palette.subtle,
+              in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
           }
         } else {
           HStack {
@@ -566,10 +600,17 @@ struct SessionsHeader: View {
         Text(verbatim: "·").fontWeight(.regular).foregroundStyle(Palette.faint)
       }
       if snapshot.running > 0 {
-        DotMatrix(phase: .chase, size: 11.5)
+        if snapshot.needs == 0 {
+          DotMatrix(phase: .chase, size: 11.5)
+        }
         Text("\(snapshot.running) running")
+          .foregroundStyle(snapshot.needs > 0 && !accented ? Palette.control : Palette.ink)
       }
       if snapshot.needs == 0 && snapshot.running == 0 {
+        Image(.kettuIcon)
+          .resizable()
+          .frame(width: 15, height: 15)
+          .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
         Text("Sessions")
       }
       Spacer(minLength: 6)
@@ -698,11 +739,11 @@ struct SessionsActionRowCard: View {
         Button(intent: AllowRequestIntent(notice)) {
           Text("Allow once")
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(accented ? Palette.ink : .white)
+            .foregroundStyle(accented ? Palette.ink : Palette.primaryInk)
             .frame(maxWidth: .infinity)
             .padding(.vertical, compact ? 4.5 : 5)
             .background(
-              accented ? Color.primary.opacity(0.22) : Palette.fox,
+              accented ? Color.primary.opacity(0.22) : Palette.primaryBg,
               in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
         }
@@ -1017,7 +1058,7 @@ private struct RectangularSessions: View {
                 .foregroundStyle(.secondary)
               Text(
                 verbatim: first.isCommand == true
-                  ? "$ \(first.displayLine)" : (first.line ?? String(localized: "Wrapping up…"))
+                  ? first.displayLine : (first.line ?? String(localized: "Wrapping up…"))
               )
               .font(first.isCommand == true ? .system(size: 10, design: .monospaced) : .system(size: 10.5))
               .foregroundStyle(.secondary)
@@ -1067,7 +1108,7 @@ private struct RectangularSessions: View {
             .padding(.top, 1)
           }
         } else {
-          Text(verbatim: first.isCommand == true ? "$ \(first.displayLine)" : first.displayLine)
+          Text(verbatim: first.displayLine)
             .font(first.isCommand == true ? .system(size: 10.5, design: .monospaced) : .system(size: 11))
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -1088,11 +1129,23 @@ private struct InlineSessions: View {
 
   var body: some View {
     if snapshot.needs > 0 && snapshot.running > 0 {
-      Text("\(snapshot.needs) need you · \(snapshot.running) running")
+      Label {
+        Text("\(snapshot.needs) need you · \(snapshot.running) running")
+      } icon: {
+        Image(icon: .hand)
+      }
     } else if snapshot.needs > 0 {
-      Text("\(snapshot.needs) need you")
+      Label {
+        Text("\(snapshot.needs) need you")
+      } icon: {
+        Image(icon: .hand)
+      }
     } else if snapshot.running > 0 {
-      Text("\(snapshot.running) running")
+      Label {
+        Text("\(snapshot.running) running")
+      } icon: {
+        Image(icon: .activity)
+      }
     } else {
       Text("All clear")
     }
@@ -1102,7 +1155,7 @@ private struct InlineSessions: View {
 // MARK: 辅助扩展与样例
 
 extension SessionsSnapshot {
-  static var newSessionURL: URL { URL(string: "kettu://new-session")! }
+  nonisolated static var newSessionURL: URL { URL(string: "kettu://new-session")! }
 
   /// 供小组件画廊和占位视图使用的完整 4 行高保真样例数据。
   nonisolated static func sample(now: Date) -> SessionsSnapshot {
@@ -1134,7 +1187,7 @@ extension SessionsSnapshot {
 
 extension SessionsSnapshot.Row {
   /// 点击跳转目标 URL。
-  var url: URL {
+  nonisolated var url: URL {
     var link = URLComponents()
     link.scheme = "kettu"
     link.host = isTask ? "task" : "session"

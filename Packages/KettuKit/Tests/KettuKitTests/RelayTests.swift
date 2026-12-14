@@ -192,7 +192,8 @@ private func base64URLDecoded(_ text: String) -> Data? {
     let file = try #require(RelayVectors.file)
     let pin = file.ownRelay.pin
     let id = file.key.id
-    #expect(HostRelay(json: ["id": .string(id), "urls": ["https://203.0.113.7:7443"], "pin": .string(pin)])?.pin == pin)
+    #expect(
+      HostRelay(json: ["id": .string(id), "urls": ["https://203.0.113.7:7443"], "pin": .string(pin)])?.pin == pin)
     #expect(HostRelay(json: ["id": .string(id), "urls": ["http://203.0.113.7:7443"], "pin": .string(pin)])?.pin == nil)
     #expect(HostRelay(json: ["id": .string(id), "urls": ["https://203.0.113.7"], "pin": "AAAA"])?.pin == nil)
   }
@@ -864,7 +865,7 @@ private struct MoveSetup: Sendable {
     listening: Bool = true, standby: Bool = false, timing: RemoteChannel.Timing = fastTiming
   ) async throws -> MoveSetup {
     let setup = await RelaySetup(addresses: [loopback])
-    setup.relays.latency.withLock { $0 = .milliseconds(30) }
+    setup.relays.latency.withLock { $0 = .milliseconds(100) }
     await setup.base.host.useRelay(setup.hostRelay)
     await setup.base.host.listen(at: listening ? [loopback] : [])
     await setup.base.host.speak(3)
@@ -1303,6 +1304,144 @@ private struct MoveSetup: Sendable {
       "own": ["url": .string(nextOwn), "rtt": 12],
     ])
     try await waitFor { setup.base.store.hosts.first?.relay?.own == OwnRelayEndpoint(url: nextOwn, pin: nil) }
+    await channel.stop()
+  }
+}
+
+@Suite struct RelayStabilityAndKeepalive {
+  @Test func verifiesDefaultDirectAndRelayKeepaliveTimings() {
+    let timing = RemoteChannel.Timing()
+    #expect(timing.quiet == .seconds(10))
+    #expect(timing.answer == .seconds(5))
+    #expect(timing.waitingQuiet == .seconds(2))
+    #expect(timing.waitingAnswer == .seconds(3))
+    #expect(timing.relayWaitingQuiet == .seconds(3))
+    #expect(timing.relayWaitingEarlyCompare == .seconds(2))
+    #expect(timing.relayWaitingAnswer == .seconds(6))
+  }
+
+  @Test func triggersEarlyCompareOnStalledRelayRequestAndRescuesSessionWithoutDrop() async throws {
+    let setup = await RelaySetup()
+    let named = HostRelay(id: setup.hostRelay.id, urls: [regionRelay, mainRelay])
+    await setup.base.host.useRelay(named)
+    await setup.base.host.speak(3)
+
+    var known = setup.base.known
+    known.relay = named
+    known.lastRelay = regionRelay
+
+    var timing = fastTiming
+    timing.quiet = .seconds(60)
+    timing.answer = .seconds(60)
+    timing.compareAfter = .seconds(60)
+    timing.relayWaitingQuiet = .milliseconds(60)
+    timing.relayWaitingEarlyCompare = .milliseconds(50)
+    timing.relayWaitingAnswer = .milliseconds(1500)
+
+    let channel = setup.channel(known: known, timing: timing)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches == [.relay(origin: regionRelay, region: "hk", own: false)])
+
+    // Silence the active regionRelay connection; early compare fires at 60+50=110ms (well before
+    // the 1560ms hard disconnect), seamlessly switches to mainRelay, and answers the request.
+    await setup.base.host.silence()
+    let started = ContinuousClock.now
+    let answer = try await channel.request("echo", "rescued")
+    let elapsed = ContinuousClock.now - started
+    #expect(answer == "rescued")
+    #expect(elapsed < .milliseconds(1200))
+    try await recorder.until { $0.reaches.last == .relay(origin: mainRelay, region: nil, own: false) }
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+  }
+
+  @Test func cancelsRelayHardDropWhenTrafficArrivesBetweenEarlyCompareAndAnswerDeadline() async throws {
+    let setup = await RelaySetup()
+    await setup.base.host.useRelay(setup.hostRelay)
+    await setup.base.host.speak(3)
+
+    var timing = fastTiming
+    timing.quiet = .seconds(60)
+    timing.answer = .seconds(60)
+    timing.compareAfter = .seconds(60)
+    timing.relayWaitingQuiet = .milliseconds(60)
+    timing.relayWaitingEarlyCompare = .milliseconds(50)
+    timing.relayWaitingAnswer = .milliseconds(500)
+
+    let channel = setup.channel(timing: timing)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+
+    // Mute host replies and delay pong until 180ms after the ping (past early compare at 50ms,
+    // before hard drop at 500ms); traffic arriving cancels the hard drop on the same socket.
+    await setup.base.host.delayPong(.milliseconds(180))
+    await setup.base.host.mute(true)
+    let pending = Task { try await channel.request("echo", "delayed") }
+    try await waitFor { await setup.base.host.pings >= 1 }
+    try await Task.sleep(for: .milliseconds(250))
+    await setup.base.host.mute(false)
+    // Release response by sending a follow-up or letting the pong clear the timer; verify no drop.
+    #expect(await setup.base.host.connections == 1)
+    #expect(recorder.states == [.connecting, .connected])
+    try await Task.sleep(for: .milliseconds(350))
+    #expect(await setup.base.host.connections == 1)
+    pending.cancel()
+    await channel.stop()
+  }
+
+  @Test func hardDisconnectsStalledRelayRequestAfterRelayWaitingAnswer() async throws {
+    let setup = await RelaySetup()
+    await setup.base.host.useRelay(setup.hostRelay)
+    await setup.base.host.speak(3)
+
+    var timing = fastTiming
+    timing.quiet = .seconds(60)
+    timing.answer = .seconds(60)
+    timing.compareAfter = .seconds(60)
+    // Keep direct timings much shorter so this proves relay sessions use relayWaiting* timings.
+    timing.waitingQuiet = .milliseconds(20)
+    timing.waitingAnswer = .milliseconds(20)
+    timing.relayWaitingQuiet = .milliseconds(60)
+    timing.relayWaitingEarlyCompare = .milliseconds(50)
+    timing.relayWaitingAnswer = .milliseconds(220)
+
+    let channel = setup.channel(timing: timing)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+
+    await setup.base.host.silence()
+    let started = ContinuousClock.now
+    let pending = Task { try await channel.request("echo", "stalled-relay") }
+    try await waitFor { await setup.base.host.connections == 2 }
+    let elapsed = ContinuousClock.now - started
+    // Hard disconnect must occur after relayWaitingQuiet + relayWaitingAnswer (280ms), not 40ms or 110ms.
+    #expect(elapsed >= .milliseconds(240))
+    #expect(elapsed < .seconds(2))
+    pending.cancel()
+    await channel.stop()
+  }
+
+  @Test func avoidsDroppedRelayOnReconnectWithoutRegionService() async throws {
+    let setup = await RelaySetup()
+    let named = HostRelay(id: setup.hostRelay.id, urls: [mainRelay, regionRelay])
+    await setup.base.host.useRelay(named)
+    await setup.base.host.speak(3)
+
+    var known = setup.base.known
+    known.relay = named
+    known.lastRelay = regionRelay
+
+    let channel = setup.channel(known: known)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches == [.relay(origin: regionRelay, region: "hk", own: false)])
+
+    // Dropping regionRelay puts it into 90s cooldown; reconnect must try healthy mainRelay first.
+    let openedBeforeDrop = setup.relays.opened.count
+    await setup.base.host.drop()
+    try await recorder.until { $0.reaches.last == .relay(origin: mainRelay, region: nil, own: false) }
+    #expect(setup.relays.opened.dropFirst(openedBeforeDrop).first?.host() == URL(string: mainRelay)?.host())
     await channel.stop()
   }
 }

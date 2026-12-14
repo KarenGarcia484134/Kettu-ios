@@ -339,6 +339,14 @@ struct LiveShown {
     guard let count = shown.facts.runningCount, count > 1 else { return nil }
     return String(localized: "+\(count - 1) running")
   }
+
+  /// Sync-paused message naming the computer when known, never using the internal term "host".
+  var pausedMessage: String {
+    if let computer = shown.hostName, !computer.isEmpty {
+      return String(localized: "No word from \(computer) for 30 min. Dismiss it, or open Kettu to sync.")
+    }
+    return String(localized: "No word from your computer for 30 min. Dismiss it, or open Kettu to sync.")
+  }
 }
 
 extension LiveShown {
@@ -373,42 +381,35 @@ private struct ActivityCard: View {
   /// Actionable sync-paused card replacing legacy blank placeholders when stale or disconnected.
   @ViewBuilder private var pausedView: some View {
     HStack(spacing: 8) {
-      LiveMark(agentId: nil, size: 20).opacity(0.75)
+      Image(icon: .wifiOff)
+        .font(.system(size: 16))
+        .foregroundStyle(LiveInk.tertiary)
       Text("Live Activity sync paused")
         .font(.system(size: 14.5, weight: .semibold))
-        .foregroundStyle(LiveInk.secondary)
+        .foregroundStyle(LiveInk.primary)
         .lineLimit(1)
       Spacer(minLength: 8)
-      Image(icon: .wifiOff)
-        .font(.system(size: 13))
-        .foregroundStyle(LiveInk.tertiary)
     }
-    Text("No update from host for 30m. Dismiss now or open Kettu to resync.")
-      .font(.system(size: 12.5))
+    Text(shown.pausedMessage)
+      .font(.system(size: 13))
       .foregroundStyle(LiveInk.secondary)
       .lineLimit(2)
-      .padding(.top, 8)
+      .padding(.top, 7)
     HStack(spacing: 8) {
       Button(intent: DismissActivityIntent()) {
-        HStack(spacing: 5) {
-          Image(icon: .close).font(.system(size: 13))
-          Text("Dismiss")
-        }
-        .font(.system(size: 13.5, weight: .medium))
-        .foregroundStyle(LiveInk.secondary)
-        .frame(maxWidth: .infinity, minHeight: 34)
-        .background(LiveInk.well, in: Capsule())
+        Text("Dismiss")
+          .font(.system(size: 13.5, weight: .medium))
+          .foregroundStyle(LiveInk.primary)
+          .frame(maxWidth: .infinity, minHeight: 34)
+          .background(LiveInk.surface, in: Capsule())
       }
       .buttonStyle(.plain)
 
-      HStack(spacing: 5) {
-        Image(icon: .external).font(.system(size: 13))
-        Text("Sync in Kettu")
-      }
-      .font(.system(size: 13.5, weight: .medium))
-      .foregroundStyle(LiveInk.primaryText)
-      .frame(maxWidth: .infinity, minHeight: 34)
-      .background(LiveInk.primaryFill, in: Capsule())
+      Text("Sync in Kettu")
+        .font(.system(size: 13.5, weight: .medium))
+        .foregroundStyle(LiveInk.primaryText)
+        .frame(maxWidth: .infinity, minHeight: 34)
+        .background(LiveInk.primaryFill, in: Capsule())
     }
     .padding(.top, 10)
   }
@@ -466,20 +467,27 @@ private struct ActivityCard: View {
           .font(.system(size: 14.5, weight: .semibold))
           .lineLimit(1)
         Spacer(minLength: 8)
-        HStack(spacing: 4) {
-          Image(icon: .lock).font(.system(size: 12))
-          if let host = shown.shown.hostName {
-            Text(verbatim: host).lineLimit(1)
-          }
+        if let since = shown.shown.facts.since {
+          Text(
+            "Waiting \(Text(.currentDate, format: .offset(to: since, allowedFields: [.hour, .minute], maxFieldCount: 1, sign: .never)))"
+          )
+          .font(.system(size: 12.5, weight: .medium))
+          .monospacedDigit()
+          .foregroundStyle(LiveInk.tertiary)
+          .lineLimit(1)
+          .multilineTextAlignment(.trailing)
+        } else if let host = shown.shown.hostName {
+          Text(verbatim: host)
+            .font(.system(size: 12.5))
+            .foregroundStyle(LiveInk.tertiary)
+            .lineLimit(1)
         }
-        .font(.system(size: 12.5))
-        .foregroundStyle(LiveInk.tertiary)
       }
-      Text("Lock Screen details hidden · Tap to open Kettu")
-        .font(.system(size: 12.5))
-        .foregroundStyle(LiveInk.secondary)
-        .lineLimit(1)
-        .padding(.top, 8)
+      PrivacyWell(
+        text: String(localized: "Lock Screen details hidden · Tap to open Kettu"),
+        iconColor: LiveInk.attention
+      )
+      .padding(.top, 10)
     } else {
       HStack(spacing: 8) {
         LiveMark(agentId: shown.shown.facts.agentId, size: 20)
@@ -501,7 +509,6 @@ private struct ActivityCard: View {
       }
       if let body = shown.cleanAskBody ?? shown.ask {
         RequestWell(
-          icon: shown.requestIcon,
           text: body,
           mono: shown.requestIcon == .terminal || shown.requestIcon == .fileEdit,
           diffAdded: shown.shown.facts.diffAdded,
@@ -509,13 +516,19 @@ private struct ActivityCard: View {
         )
         .padding(.top, 9)
       }
-      HostLine(session: shown.session, hostName: shown.shown.hostName, platform: shown.platform)
-        .padding(.top, 6)
+      let quick = shown.shown.facts.quickOptions
+      let hidesHostLine =
+        quick != nil && (quick?.items.count ?? 0) >= 2 && !shown.shown.facts.requireFaceIDToAllow
+        && shown.shown.facts.risk != .destructive
+      if !hidesHostLine {
+        HostLine(session: shown.session, hostName: shown.shown.hostName, platform: shown.platform)
+          .padding(.top, 6)
+      }
       if shown.shown.facts.risk == .destructive {
         DestructiveButtons(answer: shown.shown.answer, height: 39).padding(.top, 11)
       } else if shown.shown.facts.requireFaceIDToAllow {
         FaceIDLockedButtons(answer: shown.shown.answer, height: 39).padding(.top, 11)
-      } else if let quick = shown.shown.facts.quickOptions, let answer = shown.shown.answer {
+      } else if let quick, let answer = shown.shown.answer {
         QuickOptionsView(answer: answer, quick: quick, compact: false).padding(.top, 10)
       } else if let answer = shown.shown.answer {
         AnswerButtons(answer: answer, height: 39).padding(.top, 11)
@@ -529,6 +542,7 @@ private struct ActivityCard: View {
   @ViewBuilder private var running: some View {
     HStack(spacing: 8) {
       LiveMark(agentId: shown.isPrivacyHidden ? nil : shown.shown.facts.agentId, size: 20)
+      RunPulseDot(size: 7)
       Text(
         verbatim: shown.isPrivacyHidden
           ? String(localized: "Running session") : (shown.shown.title ?? String(localized: "Running"))
@@ -537,13 +551,10 @@ private struct ActivityCard: View {
       .lineLimit(1)
       Spacer(minLength: 8)
       if let started = shown.shown.facts.turnStartedAt {
-        HStack(spacing: 5) {
-          RunPulseDot(size: 6)
-          LiveElapsedTimer(started: started)
-        }
-        .font(.system(size: 12.5, weight: .medium))
-        .foregroundStyle(LiveInk.runText)
-        .layoutPriority(1)
+        LiveElapsedTimer(started: started)
+          .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(LiveInk.runText)
+          .layoutPriority(1)
       }
     }
 
@@ -601,12 +612,21 @@ private struct ActivityCard: View {
     } else {
       HStack(spacing: 7) {
         Image(icon: .checkCircle).font(.system(size: 17)).foregroundStyle(LiveInk.success)
-        Text("Finished").fontWeight(.semibold)
         if let summary = shown.endedSummary {
-          Text(verbatim: "· \(summary)").foregroundStyle(LiveInk.secondary).lineLimit(1)
+          Text("Finished · \(summary)")
+            .foregroundStyle(LiveInk.successText)
+            .lineLimit(1)
+        } else {
+          Text("Finished")
+            .foregroundStyle(LiveInk.successText)
+            .lineLimit(1)
         }
       }
-      .font(.system(size: 14.5))
+      .font(.system(size: 13.5, weight: .medium))
+      .padding(.horizontal, 10)
+      .padding(.vertical, 8)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(LiveInk.successFill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
       .padding(.top, 9)
     }
     HStack(spacing: 8) {
@@ -903,7 +923,6 @@ private struct IslandExpandedBottom: View {
               .lineLimit(quick?.items.isEmpty == true ? 2 : 1)
           } else if let body = shown.cleanAskBody ?? shown.ask {
             RequestWell(
-              icon: shown.requestIcon,
               text: body,
               mono: shown.requestIcon == .terminal || shown.requestIcon == .fileEdit,
               diffAdded: shown.shown.facts.diffAdded,
@@ -1093,31 +1112,25 @@ private struct IslandExpandedBottom: View {
         }
 
       case .paused, .unavailable:
-        Text("No host update for 30m. Live timer paused to avoid stale status.")
+        Text(shown.pausedMessage)
           .font(.system(size: 12.5))
           .foregroundStyle(LiveInk.secondary)
           .lineLimit(2)
         HStack(spacing: 8) {
           Button(intent: DismissActivityIntent()) {
-            HStack(spacing: 5) {
-              Image(icon: .close).font(.system(size: 13))
-              Text("Dismiss")
-            }
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(LiveInk.secondary)
-            .frame(maxWidth: .infinity, minHeight: 33)
-            .background(LiveInk.well, in: Capsule())
+            Text("Dismiss")
+              .font(.system(size: 13, weight: .medium))
+              .foregroundStyle(LiveInk.primary)
+              .frame(maxWidth: .infinity, minHeight: 33)
+              .background(LiveInk.surface, in: Capsule())
           }
           .buttonStyle(.plain)
 
-          HStack(spacing: 5) {
-            Image(icon: .external).font(.system(size: 13))
-            Text("Sync in Kettu")
-          }
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(LiveInk.primaryText)
-          .frame(maxWidth: .infinity, minHeight: 33)
-          .background(LiveInk.primaryFill, in: Capsule())
+          Text("Sync in Kettu")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(LiveInk.primaryText)
+            .frame(maxWidth: .infinity, minHeight: 33)
+            .background(LiveInk.primaryFill, in: Capsule())
         }
       }
     }
@@ -1189,7 +1202,7 @@ private struct IslandTrailing: View {
         if let short = shown.resetsCompact {
           Text(verbatim: short)
             .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(LiveInk.dangerText)
+            .foregroundStyle(LiveInk.primary)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .padding(.trailing, 2)
@@ -1384,17 +1397,18 @@ private struct LiveElapsedTimer: View {
 /// Privacy-hidden detail well shared across waiting, running, and ended states.
 private struct PrivacyWell: View {
   let text: String
+  var iconColor: Color = LiveInk.tertiary
 
   var body: some View {
     HStack(spacing: 6) {
-      Image(icon: .lock).font(.system(size: 13)).foregroundStyle(LiveInk.tertiary)
+      Image(icon: .lock).font(.system(size: 13.5)).foregroundStyle(iconColor)
       Text(verbatim: text)
         .font(.system(size: 12.5))
         .foregroundStyle(LiveInk.secondary)
         .lineLimit(1)
     }
     .padding(.horizontal, 10)
-    .padding(.vertical, 7)
+    .padding(.vertical, 8)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(LiveInk.well, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
     .overlay(
@@ -1439,7 +1453,7 @@ private struct OpenInAppBannerButton: View {
   }
 }
 
-/// Action row for destructive permissions: offers only Deny and Open, never inline Allow.
+/// Action row for destructive permissions: offers only Deny and neutral Open, never inline Allow.
 private struct DestructiveButtons: View {
   let answer: PushNotice?
   let height: CGFloat
@@ -1457,15 +1471,12 @@ private struct DestructiveButtons: View {
         }
         .buttonStyle(.plain)
       }
-      HStack(spacing: 5) {
-        Image(icon: .external).font(.system(size: 13.5))
-        Text("Open")
-      }
-      .foregroundStyle(LiveInk.primaryText)
-      .frame(maxWidth: .infinity, minHeight: height)
-      .background(LiveInk.primaryFill, in: Capsule())
+      Text("Open")
+        .foregroundStyle(LiveInk.primary)
+        .frame(maxWidth: .infinity, minHeight: height)
+        .background(LiveInk.surface, in: Capsule())
     }
-    .font(.system(size: 14, weight: .medium))
+    .font(.system(size: 14.5, weight: .medium))
   }
 }
 
@@ -1500,9 +1511,8 @@ private struct FaceIDLockedButtons: View {
   }
 }
 
-/// Request detail well: semantic icon + command/file/question text + optional diff line counts.
+/// Request detail well: Kettu fox mark + command/file/question text + optional diff line counts.
 private struct RequestWell: View {
-  let icon: ImageResource
   let text: String
   var mono = true
   var diffAdded: Int?
@@ -1510,10 +1520,8 @@ private struct RequestWell: View {
   var compact = false
 
   var body: some View {
-    HStack(spacing: 7) {
-      Image(icon: icon)
-        .font(.system(size: compact ? 13.5 : 14.5))
-        .foregroundStyle(LiveInk.fox)
+    HStack(spacing: 8) {
+      LiveFoxMark(size: compact ? 15 : 17)
       Text(verbatim: text)
         .font(mono ? .system(size: compact ? 13 : 13.5, design: .monospaced) : .system(size: 13.5))
         .foregroundStyle(LiveInk.primary)
@@ -1858,7 +1866,10 @@ private struct QuickOptionsView: View {
           height: compact ? 27 : 31
         )
       }
-    } else if quick.items.count == 2 && quick.items.allSatisfy({ Self.isShortLabel($0.label) }) {
+    } else if quick.items.count == 2
+      && !quick.items.contains(where: { $0.style == .recommended })
+      && quick.items.allSatisfy({ Self.isShortLabel($0.label) })
+    {
       HStack(spacing: 8) {
         optionButton(quick.items[0], index: nil, centered: true, height: compact ? 35 : 39)
         optionButton(quick.items[1], index: nil, centered: true, height: compact ? 35 : 39)
@@ -2002,6 +2013,54 @@ private struct LiveMark: View {
         .accessibilityHidden(true)
     }
   }
+}
+
+/// Kettu's flat vector fox mark for dark Live Activity request wells.
+private struct LiveFoxMark: View {
+  let size: CGFloat
+
+  var body: some View {
+    ZStack {
+      ForEach(Array(Self.parts.enumerated()), id: \.offset) { _, part in
+        VectorShape(path: part.path, viewBox: Self.viewBox).fill(part.color)
+      }
+    }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
+  }
+
+  private static let viewBox = CGRect(x: 296.5, y: 303, width: 648, height: 648)
+
+  private static let parts: [(path: CGPath, color: Color)] = [
+    (
+      "M 328 324.5 C 353 323.5 493.8 388.3 559.5 494.5 C 526 560.5 425 635.5 350.5 638.5 C 311.5 583.8 292.6 489.2 300 408 C 307.2 358.1 316.5 325.1 328 324.5 Z",
+      0xFF9452
+    ),
+    (
+      "M 328 324.5 C 382 369.5 426 446.5 454.5 540.5 C 425 580 380 617 350.5 638.5 C 311.5 583.8 292.6 489.2 300 408 C 307.2 358.1 316.5 325.1 328 324.5 Z",
+      0xFFD2B2
+    ),
+    (
+      "M 912 324.5 C 887 323.5 746.2 388.3 680.5 494.5 C 714 560.5 815 635.5 889.5 638.5 C 928.5 583.8 947.4 489.2 940 408 C 932.8 358.1 923.5 325.1 912 324.5 Z",
+      0xFF7F3E
+    ),
+    (
+      "M 912 324.5 C 858 369.5 814 446.5 785.5 540.5 C 815 580 860 617 889.5 638.5 C 928.5 583.8 947.4 489.2 940 408 C 932.8 358.1 923.5 325.1 912 324.5 Z",
+      0xFFC29E
+    ),
+    (
+      "M 362 633 C 417.3 543.8 521.9 488 620 488 C 718.1 488 822.7 543.8 878 633 C 882 651 861.6 709.9 847.6 719.9 C 786.5 754.8 730.1 804.6 687.6 847.9 C 657.2 879.4 630 928 620 928 C 610 928 582.8 879.4 552.4 847.9 C 509.9 804.6 453.5 754.8 392.4 719.9 C 378.4 709.9 358 651 362 633 Z",
+      0xFF6A2B
+    ),
+    (
+      "M 360.5 624.5 C 413.1 605.5 475.4 636.9 512.5 675.5 C 589.4 755.3 595 844.1 620 922 L 624 925 L 626.9 928.8 C 622.9 929.5 623 929.5 620 929.5 C 590.6 929.5 568.5 890.1 539.5 860.5 C 497.5 817.6 443.1 769.4 383.5 735.5 C 359.9 722.1 339.5 712.3 323.5 700.5 C 306.7 688.1 309.8 670 319.5 657.5 C 330.1 643.8 345.8 629.8 360.5 624.5 Z",
+      0xFFE6D2
+    ),
+    (
+      "M 879.5 624.5 C 826.9 605.5 764.6 636.9 727.5 675.5 C 650.6 755.3 645 844.1 620 922 L 616 925 L 613.1 928.8 C 617.1 929.5 617 929.5 620 929.5 C 649.4 929.5 671.5 890.1 700.5 860.5 C 742.5 817.6 796.9 769.4 856.5 735.5 C 880.1 722.1 900.5 712.3 916.5 700.5 C 933.3 688.1 930.2 670 920.5 657.5 C 909.9 643.8 894.2 629.8 879.5 624.5 Z",
+      0xFFDAC0
+    ),
+  ].map { (SVGPath.parse($0.0), Color(hex: $0.1)) }
 }
 
 /// Host operating system glyph mapping.

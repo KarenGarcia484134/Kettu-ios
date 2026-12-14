@@ -228,6 +228,7 @@ extension ImageResource {
     .starFill: "star-fill",
     .stop: "stop",
     .stopCircle: "stop-circle",
+    .subagent: "subagent",
     .subsession: "subsession",
     .sun: "sun",
     .swap: "swap",

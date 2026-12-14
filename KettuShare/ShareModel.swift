@@ -55,7 +55,8 @@ final class ShareModel {
     offline = choices.offlineHosts
     // A new session on the computer of the latest session, else the first with a project.
     let latest = self.choices.sessions.first.flatMap { self.choices.host($0.hostId) }
-    hostId = (latest?.projects.isEmpty == false ? latest : nil)?.id
+    hostId =
+      (latest?.projects.isEmpty == false ? latest : nil)?.id
       ?? self.choices.hosts.first { !$0.projects.isEmpty }?.id
     pickDefaults()
     if hostId == nil { session = self.choices.sessions.first }

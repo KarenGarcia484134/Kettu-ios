@@ -3,6 +3,7 @@ import KettuKit
 import Observation
 import UIKit
 import UserNotifications
+import WidgetKit
 import os
 
 /// This device's notifications from its hosts: the APNs token and the Live Activity's, sent with
@@ -71,6 +72,7 @@ final class NotificationsModel {
   @ObservationIgnored private var deviceToken: String?
   @ObservationIgnored let activities = LiveActivities()
   @ObservationIgnored private var lastAsks: PendingAsks?
+  @ObservationIgnored private var lastControlNeedsCount: Int?
   /// The target last sent to each host since launch, so a connection sends it only when it changed.
   @ObservationIgnored private var sent: [String: NotificationsUpdate.Target] = [:]
   @ObservationIgnored private var followed: [String: Task<Void, Never>] = [:]
@@ -420,6 +422,13 @@ final class NotificationsModel {
       : nil
     activities.syncGlobal(
       draft: draft, liveHostIds: liveIds, activeHostIds: activeIds, enabled: liveActivity, force: force)
+    let needsCount = activeHosts.reduce(0) { sum, host in
+      sum + host.cachedNeedsYouCount
+    }
+    if lastControlNeedsCount != needsCount {
+      lastControlNeedsCount = needsCount
+      ControlCenter.shared.reloadControls(ofKind: "sh.kettu.ios.control.requests")
+    }
   }
 
   /// Reuses the latest fetched PendingAsks to sync Live Activities immediately.
@@ -484,7 +493,8 @@ final class NotificationsModel {
 
   /// 注册全套锁屏通知长按动作分类：
   /// - 权限审批：允许一次（需解锁）/ 打开 / 拒绝（开启审批锁时隐藏允许一次）
-  /// - 单选提问（2–3 项）：选第 1/2/3 项（需解锁）/ 打开
+  /// - 单选提问（2–3 项）：选第 1/2/3 项（需解锁）/ 打字回答（免解锁）/ 打开
+  /// - 自由输入单题提问：打字回答（免解锁）/ 打开
   /// - 会话事件（完成/报错/Routine）：打开 / 静音此会话（后台静默执行）
   /// - 套餐限额：打开用量页
   static func categories() -> Set<UNNotificationCategory> {
@@ -513,6 +523,14 @@ final class NotificationsModel {
     let choice3 = UNNotificationAction(
       identifier: "\(PushNotice.questionOptionPrefix)2", title: String(localized: "Choose 3"),
       options: [.authenticationRequired], icon: UNNotificationActionIcon(templateImageName: "check"))
+    // Inline text reply does not grant new permissions, so it does not require unlock (same as Deny).
+    let replyText = UNTextInputNotificationAction(
+      identifier: PushNotice.questionReplyAction,
+      title: String(localized: "Reply with text…"),
+      options: [],
+      icon: UNNotificationActionIcon(templateImageName: "reply"),
+      textInputButtonTitle: String(localized: "Send"),
+      textInputPlaceholder: String(localized: "Type an answer…"))
 
     let allows = UserDefaults.standard.bool(forKey: AppLock.allowKey) ? [open] : [allow, open]
     return [
@@ -523,10 +541,13 @@ final class NotificationsModel {
       UNNotificationCategory(
         identifier: PushNotice.denyOnlyCategory, actions: [open, deny], intentIdentifiers: [], options: []),
       UNNotificationCategory(
-        identifier: PushNotice.question2Category, actions: [choice1, choice2, open], intentIdentifiers: [], options: []),
-      UNNotificationCategory(
-        identifier: PushNotice.question3Category, actions: [choice1, choice2, choice3, open], intentIdentifiers: [],
+        identifier: PushNotice.question2Category, actions: [choice1, choice2, replyText, open], intentIdentifiers: [],
         options: []),
+      UNNotificationCategory(
+        identifier: PushNotice.question3Category, actions: [choice1, choice2, choice3, replyText, open],
+        intentIdentifiers: [], options: []),
+      UNNotificationCategory(
+        identifier: PushNotice.questionReplyCategory, actions: [replyText, open], intentIdentifiers: [], options: []),
       UNNotificationCategory(
         identifier: PushNotice.sessionCategory, actions: [open, mute], intentIdentifiers: [], options: []),
       UNNotificationCategory(

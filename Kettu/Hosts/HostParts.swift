@@ -1,6 +1,13 @@
 import KettuKit
 import SwiftUI
 
+extension HostRequestError {
+  /// True when the connected host predates or disables this RPC method.
+  var isUnsupportedMethod: Bool {
+    code == "unknown_method" || code == "unavailable" || code == "not_implemented"
+  }
+}
+
 // What the Hosts pages share: the pages under a host's Manage, its logo on a tile, the title bar
 // that names the host, rows with a second line, and errors.
 
@@ -33,6 +40,11 @@ enum HostPage: Hashable {
   case report
   case reportRecording(RecordedSpan)
   case advanced
+  case providers
+  case sshServers
+  case memory
+  case cloudSync
+  case notifications
 }
 
 /// A page under Manage, which reads what the owner manages on the host first.
@@ -59,6 +71,11 @@ struct HostManagePage: View {
     case .report: ReportPage(host: host)
     case .reportRecording(let span): ReportPage(host: host, recordedSpan: span)
     case .advanced: AdvancedPage(host: host)
+    case .providers: ModelProvidersPage(host: host)
+    case .sshServers: SshServersPage(host: host)
+    case .memory: HostMemoryPage(host: host)
+    case .cloudSync: HostSyncPage(host: host)
+    case .notifications: HostNotificationsSettingsPage(host: host)
     }
   }
 }

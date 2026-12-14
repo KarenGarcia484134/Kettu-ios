@@ -87,6 +87,28 @@ struct HostIcon: View {
   }
 }
 
+/// Compact OS mark drawn from a raw platform string (e.g. `"darwin"`, `"win32"`, `"linux"`).
+struct HostPlatformIcon: View {
+  let platform: String?
+  var size: CGFloat = 12
+
+  var body: some View {
+    Group {
+      if let system = HostSystem(platform) {
+        let pad = system.padding
+        VectorShape(path: system.path, viewBox: CGRect(x: -pad, y: -pad, width: 24 + 2 * pad, height: 24 + 2 * pad))
+          .fill(style: FillStyle(eoFill: true))
+          .frame(width: size, height: size)
+      } else {
+        Image(icon: .laptop)
+          .font(.system(size: size))
+          .frame(width: size, height: size)
+      }
+    }
+    .accessibilityHidden(true)
+  }
+}
+
 extension Image {
   /// A host's icon as a template image, for menus and labels the system draws; with `tint`, in
   /// that one color, for a system menu that would otherwise tint it with the accent.

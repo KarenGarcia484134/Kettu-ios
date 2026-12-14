@@ -17,6 +17,15 @@ struct HomeSessionMenu: View {
   @Environment(\.openURL) private var openURL
 
   var body: some View {
+    if summary.isBotWork, let botRef = summary.bot, let resolved = app.resolveBot(for: botRef, fallbackHost: host) {
+      Section {
+        Button {
+          app.open(BotRef(hostId: resolved.host.id, botId: resolved.bot.id))
+        } label: {
+          Label("Open Bot chat", image: .bot)
+        }
+      }
+    }
     if summary.working {
       Section {
         Button {
@@ -27,8 +36,8 @@ struct HomeSessionMenu: View {
       }
     }
     Section {
-      // The computer pins and archives only top-level sessions; a sub-session goes with its parent.
-      if summary.parentId == nil {
+      // The computer pins and archives only top-level user sessions; sub-sessions and read-only bot_work cannot be pinned.
+      if summary.parentId == nil && !summary.isBotWork {
         Button {
           host.pin(summary.id, summary.pinnedAt == nil)
         } label: {
@@ -48,8 +57,10 @@ struct HomeSessionMenu: View {
           Image(icon: summary.attention == .unread ? .circle : .inbox)
         }
       }
-      Button(action: rename) {
-        Label("Rename…", image: .edit)
+      if !summary.isBotWork {
+        Button(action: rename) {
+          Label("Rename…", image: .edit)
+        }
       }
       if let muted = NotificationsModel.shared.states[host.id]?.choices.muted.contains(summary.id) {
         Button {
@@ -73,10 +84,12 @@ struct HomeSessionMenu: View {
       } label: {
         Label("Fork", image: .gitFork)
       }
-      Button {
-        app.open(.newSubSession(SessionRef(hostId: host.id, sessionId: summary.id)))
-      } label: {
-        Label("New sub-session", image: .subsession)
+      if !summary.isBotWork {
+        Button {
+          app.open(.newSubSession(SessionRef(hostId: host.id, sessionId: summary.id)))
+        } label: {
+          Label("New sub-session", image: .subsession)
+        }
       }
     }
     let pr = summary.pr.flatMap { pr in URL(string: pr.url).map { (pr.number, $0) } }

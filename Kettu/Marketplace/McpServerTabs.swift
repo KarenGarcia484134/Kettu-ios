@@ -695,8 +695,6 @@ struct McpSettingsTab: View {
           Text("Sign in").frame(maxWidth: .infinity, alignment: .leading)
           if case .connected? = model.connections[server.id] {
             Button("Sign out") { Task { await model.disconnect(server) } }.buttonStyle(.secondary(.small))
-          } else if server.spec.oauthFlow == "browser" {
-            Text("Sign in on \(host.displayName)").font(Typography.facts).foregroundStyle(Palette.ink3)
           } else {
             Button("Sign in") {
               Task {

@@ -64,6 +64,22 @@ extension HostClient {
 
   // Changing files. Paths are relative to the project; a path with `/` in `rename` moves it.
 
+  /// Writes UTF-8 text to an existing project file. When `version` is non-nil, the host checks
+  /// the file's SHA-256 first and fails with `conflict` if another actor changed it since read;
+  /// `nil` overwrites regardless. Hosts before 0.1.6 throw `unknown_method`.
+  public func writeFile(
+    _ projectPath: String, path: String, text: String, version: String?
+  ) async throws -> FileWritten {
+    try await call(
+      "files.write",
+      [
+        "projectPath": .string(projectPath),
+        "path": .string(path),
+        "text": .string(text),
+        "version": version.map(JSONValue.string) ?? .null,
+      ])
+  }
+
   /// A new empty file or folder; the folders above it are made when missing, and one already
   /// there is never replaced. Hosts before 0.1.6 throw `unknown_method`.
   public func createFile(_ projectPath: String, path: String, folder: Bool) async throws {
@@ -97,4 +113,37 @@ extension HostClient {
     if permanently { params["permanently"] = .bool(true) }
     try await send("files.delete", .object(params))
   }
+}
+
+/// The saved file's new SHA-256 version and byte length returned by `files.write`.
+public struct FileWritten: Codable, Hashable, Sendable {
+  public var version: String
+  public var size: Int
+
+  public init(version: String, size: Int) {
+    self.version = version
+    self.size = size
+  }
+}
+
+/// Byte limits matching `src/shared/files.ts` for inline editing.
+public enum FileWriteLimits {
+  public static let textBytes = 1024 * 1024
+  public static let htmlBytes = 10_000_000
+
+  public static func limit(for path: String) -> Int {
+    let lower = path.lowercased()
+    if lower.hasSuffix(".html") || lower.hasSuffix(".htm") {
+      return htmlBytes
+    }
+    return textBytes
+  }
+}
+
+extension HostRequestError {
+  /// True when `files.write`, `files.create`, or `files.rename` rejected due to version or name conflict.
+  public var isFileConflict: Bool { code == "conflict" }
+
+  /// True when `files.delete` could not move to system Trash and requires permanent deletion confirmation.
+  public var isTrashUnavailable: Bool { code == "unavailable" }
 }

@@ -110,7 +110,7 @@ struct UsageRangeSheet: View {
       return .custom(from: item?.from ?? today, to: item?.to ?? today)
     }
     let items: [(LocalizedStringKey, UsageRange)] = [
-      ("90 days", .days(90)), ("A year", .days(365)), ("All time", .all), ("Yesterday", period(.yesterday)),
+      ("Yesterday", period(.yesterday)),
       ("This week", period(.thisWeek)), ("Last week", period(.lastWeek)), ("This month", period(.thisMonth)),
       ("Last month", period(.lastMonth)), ("This year", period(.thisYear)),
     ]
@@ -210,8 +210,8 @@ private struct MonthCalendar: View {
         }
       }
       .accessibilityHidden(true)
-      let lead = calendar.days(from: calendar.weekStart(of: month), to: month)
-      let count = calendar.days(from: month, to: next)
+      let lead = max(0, calendar.days(from: calendar.weekStart(of: month), to: month))
+      let count = max(0, calendar.days(from: month, to: next))
       LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 7), spacing: 0) {
         ForEach(0..<(lead + count), id: \.self) { index in
           if index < lead {

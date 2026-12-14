@@ -1,6 +1,8 @@
 import AVFoundation
+import ImageIO
 import Photos
 import UIKit
+import UniformTypeIdentifiers
 
 /// Records a device's screen as the phone shows it: each decoded frame is encoded again into an
 /// H.264 movie at the time it arrived, since the host records nothing itself. Used on the
@@ -83,8 +85,13 @@ nonisolated final class DeviceRecorder: @unchecked Sendable {
   }
 }
 
-/// Saves what the user took of a device into Photos, asking only to add.
-enum PhotoSaver {
+/// Saves pictures, device screenshots, and recordings into Photos, asking only to add.
+///
+/// Must remain `nonisolated`: the app builds with `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, and
+/// `PHPhotoLibrary.performChanges(_:)` invokes its change block on PhotoKit's private background
+/// queue. An implicitly `@MainActor`-isolated closure traps in `swift_task_reportUnexpectedExecutor`
+/// and crashes immediately when saving.
+nonisolated enum PhotoSaver {
   enum Failure: LocalizedError {
     case denied
 
@@ -93,11 +100,65 @@ enum PhotoSaver {
     }
   }
 
+  /// Image formats that Photos ingests losslessly as raw photo resources.
+  private static let nativePhotoTypes: Set<String> = [
+    UTType.jpeg.identifier,
+    UTType.png.identifier,
+    UTType.heic.identifier,
+    UTType.heif.identifier,
+    UTType.gif.identifier,
+    UTType.tiff.identifier,
+    UTType.bmp.identifier,
+  ]
+
   static func save(image: UIImage) async throws {
     try await allowed()
     try await PHPhotoLibrary.shared().performChanges {
       PHAssetCreationRequest.creationRequestForAsset(from: image)
     }
+  }
+
+  /// Saves raw picture bytes losslessly when Photos supports the format natively (preserving
+  /// original encoding, alpha, and GIF animation), falling back to the rendered `UIImage`
+  /// for SVG, WebP, or any format Photos declines to ingest directly.
+  static func save(imageData: Data, fallback: UIImage, filename: String) async throws {
+    try await allowed()
+    if let typeIdentifier = rawPhotoTypeIdentifier(imageData) {
+      let cleanName = sanitizedFilename(filename)
+      do {
+        try await PHPhotoLibrary.shared().performChanges {
+          let options = PHAssetResourceCreationOptions()
+          options.uniformTypeIdentifier = typeIdentifier
+          if let cleanName { options.originalFilename = cleanName }
+          let request = PHAssetCreationRequest.forAsset()
+          request.addResource(with: .photo, data: imageData, options: options)
+        }
+        return
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch {
+        // Fall through to rendered UIImage if Photos declines the raw bytes.
+      }
+    }
+    try await PHPhotoLibrary.shared().performChanges {
+      PHAssetCreationRequest.creationRequestForAsset(from: fallback)
+    }
+  }
+
+  private static func rawPhotoTypeIdentifier(_ data: Data) -> String? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+      let typeIdentifier = CGImageSourceGetType(source) as String?,
+      nativePhotoTypes.contains(typeIdentifier)
+    else { return nil }
+    return typeIdentifier
+  }
+
+  private static func sanitizedFilename(_ raw: String) -> String? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let leaf = (trimmed as NSString).lastPathComponent
+    guard !leaf.isEmpty, leaf != ".", leaf != "..", leaf != "/" else { return nil }
+    return leaf
   }
 
   /// Saves the movie and deletes its file.

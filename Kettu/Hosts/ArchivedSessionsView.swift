@@ -107,10 +107,14 @@ struct ArchivedSessionsView: View {
     }
     .environment(\.defaultMinListRowHeight, 0)
     .plainList()
-    .contentMargins(.bottom, selecting ? 92 : 24, for: .scrollContent)
     .overlay {
       if shown.isEmpty {
         emptyState
+      }
+    }
+    .kettuAnchoredBottomBar(extraBottomMargin: 24, ignoresKeyboardOnContent: false) {
+      if selecting {
+        batchActionBar
       }
     }
     .searchable(
@@ -122,11 +126,6 @@ struct ArchivedSessionsView: View {
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden(selecting)
     .toolbar { toolbarContent }
-    .kettuSafeAreaBar(edge: .bottom) {
-      if selecting {
-        batchActionBar
-      }
-    }
     .alert(
       deletingOne.map { Text("Delete \u{201C}\($0.shownTitle)\u{201D}?") } ?? Text("Delete this session?"),
       isPresented: Binding(get: { deletingOne != nil }, set: { if !$0 { deletingOne = nil } }),

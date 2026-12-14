@@ -284,25 +284,34 @@ private struct TaskNeedDock: View {
       Button {
         actions.openDocument(round.id)
       } label: {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
           Image(icon: .doc).font(Typography.icon(17)).foregroundStyle(Palette.iconInk)
-          Text(
-            "\(Text(document.title).fontWeight(.medium).foregroundStyle(Palette.ink)) \(Text("· Version \(document.version)").font(.system(size: 13)).foregroundStyle(Palette.ink3))"
-          )
-          .lineLimit(1)
-          Spacer(minLength: 6)
-          HStack(spacing: 2) {
-            if document.version > 1 { Text("Compare with version \(document.version - 1)") }
-            Image(icon: .chevronRight).font(Typography.icon(14))
+          VStack(alignment: .leading, spacing: 2) {
+            Text(document.title)
+              .font(.system(size: 14.5, weight: .medium))
+              .foregroundStyle(Palette.ink)
+              .lineLimit(1)
+            HStack(spacing: 0) {
+              Text("Version \(document.version)")
+                .foregroundStyle(Palette.ink3)
+              if document.version > 1 {
+                Text(verbatim: " · ")
+                  .foregroundStyle(Palette.ink3)
+                Text("Compare with version \(document.version - 1)")
+                  .fontWeight(.medium)
+                  .foregroundStyle(Palette.primaryInk)
+              }
+            }
+            .font(.system(size: 12.5))
+            .lineLimit(1)
           }
-          .font(.system(size: 13))
-          .foregroundStyle(Palette.ink3)
-          .fixedSize()
+          Spacer(minLength: 6)
+          Image(icon: .chevronRight).font(Typography.icon(14)).foregroundStyle(Palette.ink3)
         }
-        .font(.system(size: 14.5))
         .padding(.leading, 11)
-        .padding(.trailing, 8)
-        .frame(minHeight: 44)
+        .padding(.trailing, 10)
+        .padding(.vertical, 9)
+        .frame(minHeight: 50)
         .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
       }
@@ -379,9 +388,17 @@ private struct TaskNeedDock: View {
             Task { await model.review(round.id, approve: true, note: nil) }
           } label: {
             if let next = TaskWords.nextAfter(view, round) {
-              Label { Text("Approve, go to \(next)") } icon: { Image(icon: .check) }
+              Label {
+                Text("Approve, go to \(next)")
+              } icon: {
+                Image(icon: .check)
+              }
             } else {
-              Label { Text("Approve") } icon: { Image(icon: .check) }
+              Label {
+                Text("Approve")
+              } icon: {
+                Image(icon: .check)
+              }
             }
           }
           .buttonStyle(.dock(.primary))
@@ -389,7 +406,11 @@ private struct TaskNeedDock: View {
           Button {
             Task { if await model.review(round.id, approve: false, note: note.noteValue) { note = "" } }
           } label: {
-            Label { Text("Send back") } icon: { Image(icon: .reply) }
+            Label {
+              Text("Send back")
+            } icon: {
+              Image(icon: .reply)
+            }
           }
           .buttonStyle(.dock(.secondary))
         }
@@ -401,7 +422,11 @@ private struct TaskNeedDock: View {
           Task { await model.answer(roundId, outcome: chosen, note: note.noteValue) }
         } label: {
           if let chosen {
-            Label { Text(chosen) } icon: { Image(icon: .check) }
+            Label {
+              Text(chosen)
+            } icon: {
+              Image(icon: .check)
+            }
           } else {
             Text("Choose an outcome")
           }
@@ -416,7 +441,11 @@ private struct TaskNeedDock: View {
         Button {
           actions.openSession(sessionId)
         } label: {
-          Label { Text("Open session") } icon: { Image(icon: .external) }
+          Label {
+            Text("Open session")
+          } icon: {
+            Image(icon: .external)
+          }
         }
         .buttonStyle(.dock(.primary))
       } others: {
@@ -432,7 +461,11 @@ private struct TaskNeedDock: View {
           Button {
             actions.openSession(sessionId)
           } label: {
-            Label { Text("Open session") } icon: { Image(icon: .external) }
+            Label {
+              Text("Open session")
+            } icon: {
+              Image(icon: .external)
+            }
           }
           .buttonStyle(.dock(.secondary))
         }
@@ -452,7 +485,11 @@ private struct TaskNeedDock: View {
     Button {
       Task { if await model.retry(stepId, note: note.noteValue) { note = "" } }
     } label: {
-      Label { Text("Retry") } icon: { Image(icon: .refresh) }
+      Label {
+        Text("Retry")
+      } icon: {
+        Image(icon: .refresh)
+      }
     }
     .buttonStyle(.dock(.primary))
   }
@@ -467,9 +504,17 @@ private struct TaskNeedDock: View {
       actions.pick(stepId)
     } label: {
       if case .limit = reason {
-        Label { Text("Pin someone else…") } icon: { Image(icon: .pin) }
+        Label {
+          Text("Pin someone else…")
+        } icon: {
+          Image(icon: .pin)
+        }
       } else {
-        Label { Text("Choose who does it") } icon: { Image(icon: .pin) }
+        Label {
+          Text("Choose who does it")
+        } icon: {
+          Image(icon: .pin)
+        }
       }
     }
     if retries(reason) {

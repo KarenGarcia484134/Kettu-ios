@@ -42,6 +42,8 @@ struct Pill: View {
   var tone: Tone = .neutral
   var icon: ImageResource?
   var outline = false
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.kettuProtectedSurface) private var protectedSurface
 
   init(_ text: Text, tone: Tone = .neutral, icon: ImageResource? = nil, outline: Bool = false) {
     self.text = text
@@ -55,7 +57,8 @@ struct Pill: View {
   }
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+    let radius = Palette.radii(dark: colorScheme == .dark, protected: protectedSurface).pill
+    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
     HStack(spacing: 4) {
       if let icon { Image(icon: icon).font(Typography.icon(13)) }
       text.lineLimit(1)
@@ -203,17 +206,65 @@ struct MarkTile<Content: View>: View {
   }
 }
 
-/// The kit's segmented control (`.seg`): a gray track with the chosen segment lifted on it; with
-/// `glass`, a capsule of Liquid Glass for a bar; `large` the 36-point segments of a sheet's or a
-/// page's main choice (`.seg.lg`). A choice gives a selection haptic.
+/// 记录分段控件各槽位在轨道坐标系中的位置。
+private struct SegmentedSlotFramesKey: PreferenceKey {
+  static var defaultValue: [Int: CGRect] = [:]
+
+  static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
+    value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+  }
+}
+
+/// 记录分段控件轨道总宽度。
+private struct SegmentedTrackWidthKey: PreferenceKey {
+  static var defaultValue: CGFloat = 0
+
+  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+    let next = nextValue()
+    if next > 0 { value = next }
+  }
+}
+
+/// 监听按下状态但不拦截点击与外层滚动的分段按钮样式。
+private struct SegmentedItemButtonStyle: ButtonStyle {
+  let onPressedChanged: (Bool) -> Void
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .onChange(of: configuration.isPressed) { _, pressed in
+        onPressedChanged(pressed)
+      }
+  }
+}
+
+/// 全站统一分段控件（`.seg`）：
+/// - 独立滑动胶囊采用前缘领先拉伸曲线（前缘 155ms / 后缘 225ms），支持按下微缩与水平拖拽切换；
+/// - `glass` 为导航栏/工具条液态玻璃样式，`large` 为大号主选样式；
+/// - 完整尊重系统「减弱动态效果」辅助功能偏好。
 struct Segmented<Value: Hashable>: View {
+  private enum SlideDirection {
+    case none, left, right
+  }
+
   @Binding var selection: Value
   let options: [Value]
   var small = false
   var glass = false
   var large = false
   let label: (Value) -> Text
-  @Namespace private var lift
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var slotFrames: [Int: CGRect] = [:]
+  @State private var trackWidth: CGFloat = 0
+  @State private var pillLeading: CGFloat = 0
+  @State private var pillTrailing: CGFloat = 0
+  @State private var pillReady = false
+  @State private var direction: SlideDirection = .none
+  @State private var animateSlide = false
+  @State private var buttonPressed = false
+  @State private var dragPressed = false
+
+  private let trackSpace = "kettu-segmented-track"
 
   init(
     selection: Binding<Value>, options: [Value], small: Bool = false, glass: Bool = false, large: Bool = false,
@@ -227,12 +278,46 @@ struct Segmented<Value: Hashable>: View {
     self.label = label
   }
 
+  private var selectedIndex: Int? {
+    options.firstIndex(of: selection)
+  }
+
+  private var isPressed: Bool {
+    buttonPressed || dragPressed
+  }
+
+  private var leadingAnimation: Animation? {
+    guard animateSlide, !reduceMotion else { return nil }
+    let duration: Double =
+      switch direction {
+      case .left: 0.155
+      case .right: 0.225
+      case .none: 0.20
+      }
+    return .timingCurve(0.25, 0.9, 0.3, 1.0, duration: duration)
+  }
+
+  private var trailingAnimation: Animation? {
+    guard animateSlide, !reduceMotion else { return nil }
+    let duration: Double =
+      switch direction {
+      case .right: 0.155
+      case .left: 0.225
+      case .none: 0.20
+      }
+    return .timingCurve(0.25, 0.9, 0.3, 1.0, duration: duration)
+  }
+
+  private var pressAnimation: Animation? {
+    reduceMotion ? nil : .timingCurve(0.25, 0.9, 0.3, 1.0, duration: 0.13)
+  }
+
   var body: some View {
     let inner: CGFloat = glass ? 16 : 9
-    // Tighten horizontal padding and allow slightly tighter scaling when 5+ segments share compact width.
+    // 5 段及以上在紧凑宽度下收紧水平内边距，允许字号略微自适应。
     let compact = !glass && small && options.count >= 5
     HStack(spacing: 0) {
-      ForEach(options, id: \.self) { option in
+      ForEach(Array(options.enumerated()), id: \.element) { index, option in
         let on = option == selection
         Button {
           selection = option
@@ -246,19 +331,78 @@ struct Segmented<Value: Hashable>: View {
             .padding(.horizontal, glass ? 14 : compact ? 4 : 6)
             .frame(maxWidth: glass ? nil : .infinity, minHeight: small ? 28 : large ? 36 : 32)
             .background {
-              if on {
+              if !pillReady, on {
                 RoundedRectangle(cornerRadius: inner, style: .continuous)
                   .fill(Palette.raised)
                   .shadow(color: .black.opacity(0.1), radius: 1, y: 1)
-                  .matchedGeometryEffect(id: "on", in: lift)
               }
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+          SegmentedItemButtonStyle { pressed in
+            buttonPressed = pressed
+          }
+        )
+        .background(
+          GeometryReader { proxy in
+            Color.clear.preference(
+              key: SegmentedSlotFramesKey.self,
+              value: [index: proxy.frame(in: .named(trackSpace))]
+            )
+          }
+        )
         .accessibilityAddTraits(on ? .isSelected : [])
       }
     }
+    .background {
+      GeometryReader { proxy in
+        Color.clear.preference(key: SegmentedTrackWidthKey.self, value: proxy.size.width)
+      }
+    }
+    .background {
+      if pillReady, selectedIndex != nil, trackWidth > 0 {
+        RoundedRectangle(cornerRadius: inner, style: .continuous)
+          .fill(Palette.raised)
+          .shadow(color: .black.opacity(0.1), radius: 1, y: 1)
+          .scaleEffect(isPressed && !reduceMotion ? 0.965 : 1)
+          .animation(pressAnimation, value: isPressed)
+          .padding(.leading, pillLeading)
+          .animation(leadingAnimation, value: pillLeading)
+          .padding(.trailing, pillTrailing)
+          .animation(trailingAnimation, value: pillTrailing)
+          .allowsHitTesting(false)
+      }
+    }
+    .coordinateSpace(name: trackSpace)
+    .onPreferenceChange(SegmentedSlotFramesKey.self) { frames in
+      slotFrames = frames
+      syncPill(animated: false)
+    }
+    .onPreferenceChange(SegmentedTrackWidthKey.self) { width in
+      trackWidth = width
+      syncPill(animated: false)
+    }
+    .onChange(of: selection) { _, _ in
+      syncPill(animated: true)
+    }
+    .onChange(of: options) { _, _ in
+      syncPill(animated: false)
+    }
+    .simultaneousGesture(
+      DragGesture(minimumDistance: 8, coordinateSpace: .named(trackSpace))
+        .onChanged { value in
+          // 仅在明显偏向水平滑动时接管拖拽切换，不阻塞外层列表垂直滚动。
+          guard abs(value.translation.width) >= abs(value.translation.height) else { return }
+          dragPressed = true
+          if let hit = optionIndex(at: value.location.x), hit < options.count, options[hit] != selection {
+            selection = options[hit]
+          }
+        }
+        .onEnded { _ in
+          dragPressed = false
+        }
+    )
     .padding(glass ? 3 : 2)
     .background {
       if glass {
@@ -267,11 +411,64 @@ struct Segmented<Value: Hashable>: View {
         RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Palette.subtle)
       }
     }
-    .animation(.snappy(duration: 0.22), value: selection)
     .sensoryFeedback(.selection, trigger: selection)
-    // One element around the segments, so a label the caller gives names the control once instead
-    // of being read on every segment.
+    // 将外层容器标记为统一的无障碍容器，避免每个分段重复朗读标题。
     .accessibilityElement(children: .contain)
+  }
+
+  /// 计算给定水平坐标最接近的槽位索引，供横向拖拽切换使用。
+  private func optionIndex(at x: CGFloat) -> Int? {
+    guard !options.isEmpty else { return nil }
+    if !slotFrames.isEmpty {
+      var bestIndex: Int?
+      var bestDistance = CGFloat.greatestFiniteMagnitude
+      for (index, rect) in slotFrames where index < options.count {
+        let distance = abs(x - rect.midX)
+        if distance < bestDistance {
+          bestDistance = distance
+          bestIndex = index
+        }
+      }
+      if let bestIndex { return bestIndex }
+    }
+    guard trackWidth > 0 else { return nil }
+    let clamped = min(max(x, 0), trackWidth - 0.1)
+    return min(options.count - 1, max(0, Int((clamped / trackWidth) * CGFloat(options.count))))
+  }
+
+  /// 将滑块胶囊同步到当前选中项；尺寸校准无动画落位，用户切换播放前缘拉伸过渡。
+  private func syncPill(animated: Bool) {
+    guard let index = selectedIndex, trackWidth > 0 else { return }
+    let targetLeading: CGFloat
+    let targetTrailing: CGFloat
+    if let rect = slotFrames[index], rect.width > 0 {
+      targetLeading = max(0, rect.minX)
+      targetTrailing = max(0, trackWidth - rect.maxX)
+    } else if !glass, !options.isEmpty {
+      let slotWidth = trackWidth / CGFloat(options.count)
+      targetLeading = slotWidth * CGFloat(index)
+      targetTrailing = max(0, trackWidth - slotWidth * CGFloat(index + 1))
+    } else {
+      return
+    }
+
+    if !pillReady || !animated || reduceMotion {
+      animateSlide = false
+      direction = .none
+      pillLeading = targetLeading
+      pillTrailing = targetTrailing
+      pillReady = true
+      return
+    }
+
+    if abs(targetLeading - pillLeading) > 0.5 {
+      direction = targetLeading > pillLeading ? .right : .left
+    } else {
+      direction = .none
+    }
+    animateSlide = true
+    pillLeading = targetLeading
+    pillTrailing = targetTrailing
   }
 }
 
@@ -280,8 +477,11 @@ struct Banner<Content: View>: View {
   var tone: Tone?
   var icon: ImageResource?
   @ViewBuilder var content: Content
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.kettuProtectedSurface) private var protectedSurface
 
   var body: some View {
+    let radius = Palette.radii(dark: colorScheme == .dark, protected: protectedSurface).banner
     HStack(alignment: .firstTextBaseline, spacing: 10) {
       if let icon { Image(icon: icon).font(Typography.icon(17)) }
       content.frame(maxWidth: .infinity, alignment: .leading)
@@ -290,18 +490,23 @@ struct Banner<Content: View>: View {
     .foregroundStyle(tone?.ink ?? Palette.ink2)
     .padding(.horizontal, 13)
     .padding(.vertical, 11)
-    .background(tone?.tint ?? Palette.subtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .background(tone?.tint ?? Palette.subtle, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
   }
 }
 
-extension View {
-  /// The kit's card (`.card`): white, radius 18, the hairline ring; `sunk` for the gray one and
-  /// `attention` for one that waits for the user.
-  func kitCard(padding: CGFloat? = 14, sunk: Bool = false, attention: Bool = false, radius: CGFloat = 18)
-    -> some View
-  {
-    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-    return self.padding(padding ?? 0)
+private struct KitCardModifier: ViewModifier {
+  let padding: CGFloat?
+  let sunk: Bool
+  let attention: Bool
+  let explicitRadius: CGFloat?
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.kettuProtectedSurface) private var protectedSurface
+
+  func body(content: Content) -> some View {
+    let resolved = explicitRadius ?? Palette.radii(dark: colorScheme == .dark, protected: protectedSurface).card
+    let shape = RoundedRectangle(cornerRadius: resolved, style: .continuous)
+    content
+      .padding(padding ?? 0)
       .background {
         if sunk {
           shape.fill(Palette.subtle)
@@ -312,6 +517,16 @@ extension View {
       .overlay {
         if attention { shape.strokeBorder(Palette.attRing, lineWidth: 1) }
       }
+  }
+}
+
+extension View {
+  /// The kit's card (`.card`): white, theme card radius (default 18), the hairline ring; `sunk`
+  /// for the gray one and `attention` for one that waits for the user.
+  func kitCard(padding: CGFloat? = 14, sunk: Bool = false, attention: Bool = false, radius: CGFloat? = nil)
+    -> some View
+  {
+    modifier(KitCardModifier(padding: padding, sunk: sunk, attention: attention, explicitRadius: radius))
   }
 }
 
@@ -339,8 +554,11 @@ struct SearchField: View {
   var raised = false
   /// `--bg-selected` instead of the sunk gray, for a field on the gray desk among its chips.
   var desk = false
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.kettuProtectedSurface) private var protectedSurface
 
   var body: some View {
+    let radius = Palette.radii(dark: colorScheme == .dark, protected: protectedSurface).control
     HStack(spacing: 7) {
       Image(icon: .search).font(Typography.icon(17)).foregroundStyle(Palette.ink3)
       TextField(text: $text, prompt: prompt.foregroundStyle(Palette.faint)) { prompt }
@@ -359,7 +577,7 @@ struct SearchField: View {
     .padding(.horizontal, 11)
     .frame(minHeight: 38)
     .background {
-      let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+      let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
       if raised { Color.clear.raised(.card, in: shape) } else { shape.fill(desk ? Palette.selected : Palette.subtle) }
     }
   }

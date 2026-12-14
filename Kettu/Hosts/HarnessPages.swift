@@ -406,7 +406,6 @@ struct HarnessRow: View {
         ? task.error ?? String(localized: "Install failed") : String(localized: "Installing on \(host.displayName)…")
     }
     if agent.installsPackage { return agent.progress?.last ?? String(localized: "Installing…") }
-    if agent.uninstalled == true { return String(localized: "Removed from Kettu") }
     if AgentGuide.installKind(agent) == .package {
       return agent.package?.isSdk == true
         ? String(localized: "Installs on first use")
@@ -416,6 +415,8 @@ struct HarnessRow: View {
       return agent.vendor.map { String(localized: "Install shows the ways \($0) documents.") }
         ?? String(localized: "Install shows the ways its maker documents.")
     }
+    // 已卸载项统一按普通“未安装”展示，避免旧版主机下发“已卸载”文案。
+    if agent.uninstalled == true { return String(localized: "Not on \(host.displayName) yet") }
     return agent.detail ?? String(localized: "Not on \(host.displayName) yet")
   }
 
@@ -539,7 +540,7 @@ struct HarnessInstallSection: View {
       if methods.isEmpty, AgentGuide.installKind(agent) == .package, let name = agent.package?.name {
         Text("Kettu installs \(name) into its own data folder and runs it on your Node.js.")
           .font(Typography.facts).foregroundStyle(Palette.ink3)
-      } else if methods.isEmpty, let detail = agent.detail {
+      } else if methods.isEmpty, agent.uninstalled != true, let detail = agent.detail {
         // What it needs first, such as Node.js, in the host's words.
         Text(verbatim: detail).font(Typography.facts).foregroundStyle(Palette.ink3).textSelection(.enabled)
       }
@@ -634,15 +635,7 @@ struct HarnessPage: View {
           .disabled(busy)
         }
       }
-      if harness.uninstalled == true {
-        Section {
-          TwoLineLabel(
-            title: Text("Removed from Kettu"),
-            note: Text("Install it again to use it; its configuration and sessions were kept."),
-            icon: .download)
-          Button("Install") { askInstall(harness) }.disabled(busy || harness.isInstalling)
-        }
-      } else if AgentGuide.installKind(harness) != nil || harness.installsPackage {
+      if harness.uninstalled == true || AgentGuide.installKind(harness) != nil || harness.installsPackage {
         HarnessInstallSection(host: host, agent: harness, busy: busy) { askInstall(harness) }
       } else if harness.task?.kind == "update" {
         Section {

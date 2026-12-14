@@ -165,6 +165,7 @@ extension NeedItem {
     guard let ask = ask(asks) else { return .other }
     switch ask {
     case .permission(let tool): return .permission(tool.effectivePermissionRisk)
+    case .decision: return .decision
     case .questions: return .question
     case .plan: return .plan
     default: return .other

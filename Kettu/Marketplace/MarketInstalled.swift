@@ -14,11 +14,14 @@ struct InstalledList: View {
   private var needle: String { model.query.trimmingCharacters(in: .whitespaces).lowercased() }
 
   private var isCompletelyEmpty: Bool {
-    model.kept != nil
+    model.installedFilter != .themes
+      && model.kept != nil
       && model.kettuPlugins.installed.isEmpty
       && (model.kept?.skills.isEmpty ?? true)
       && (model.kept?.mcp.isEmpty ?? true)
       && library.entries.isEmpty
+      && ThemeStore.shared.installed.isEmpty
+      && ThemeStore.shared.brokenActiveTheme == nil
   }
 
   var body: some View {
@@ -26,12 +29,9 @@ struct InstalledList: View {
       InstalledEmptyState(model: model, sheet: $sheet)
       BuiltIntoKettuEntrySection(model: model)
     } else {
-      if needle.isEmpty {
+      if needle.isEmpty && model.installedFilter != .themes {
         InstalledNeedsAttentionSection(model: model, sheet: $sheet)
-        if model.installedFilter == .overview {
-          InstalledUpdatesCardSection(model: model)
-        }
-        InstalledImportSummarySection(model: model, sheet: $sheet)
+        InstalledSummaryCardSection(model: model, sheet: $sheet)
       }
 
       switch model.installedFilter {
@@ -48,6 +48,8 @@ struct InstalledList: View {
         mcpSection(showEmptyNote: true)
       case .workflows:
         workflowsSection(showEmptyNote: true)
+      case .themes:
+        InstalledThemesSection(model: model, needle: needle)
       }
     }
   }
@@ -57,13 +59,15 @@ struct InstalledList: View {
     let hasSkills = !filteredSkills.isEmpty
     let hasServers = !filteredServers.isEmpty
     let hasWorkflows = !filteredWorkflows.isEmpty
+    let hasThemes = !ThemeStore.shared.installed.isEmpty
 
     if hasPlugins { pluginsSection(showEmptyNote: false) }
     if hasSkills { skillsSection(showEmptyNote: false) }
     if hasServers { mcpSection(showEmptyNote: false) }
     if hasWorkflows { workflowsSection(showEmptyNote: false) }
+    if hasThemes { InstalledThemesSection(model: model, needle: needle, compactOverview: true) }
 
-    if !hasPlugins && !hasSkills && !hasServers && !hasWorkflows && !needle.isEmpty {
+    if !hasPlugins && !hasSkills && !hasServers && !hasWorkflows && !hasThemes && !needle.isEmpty {
       Section {
         MarketNote(text: Text("Nothing installed matches “\(model.query)”."))
       }
@@ -315,7 +319,21 @@ private struct InstalledNeedsAttentionSection: View {
           attentionRow(item)
         }
       } header: {
-        MarketGroupHeader(title: Text("Needs attention"), count: items.count) { EmptyView() }
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Image(icon: .alert)
+            .font(Typography.icon(14, .semibold))
+            .foregroundStyle(Palette.att)
+          Text("Needs attention")
+            .font(Typography.scaled(17, .semibold, relativeTo: .headline))
+            .foregroundStyle(Palette.ink)
+            .textCase(nil)
+          Text(verbatim: "\(items.count)")
+            .font(Typography.scaled(14, .regular, relativeTo: .subheadline))
+            .foregroundStyle(Palette.ink3)
+            .monospacedDigit()
+          Spacer(minLength: 8)
+        }
+        .padding(.bottom, 2)
       }
     }
   }
@@ -422,7 +440,7 @@ private struct InstalledNeedsAttentionSection: View {
             id: "mcp-signin:\(server.id)",
             art: model.art(.kept(server)),
             title: server.title,
-            warning: String(localized: "Sign in expired"),
+            warning: String(localized: "Sign-in expired"),
             detail: String(localized: "Agents can't use \(server.title) until you sign in again"),
             isError: false,
             actionTitle: "Sign in",
@@ -438,13 +456,13 @@ private struct InstalledNeedsAttentionSection: View {
             isError: true,
             actionTitle: "Check",
             kind: .mcpError(server, reason)))
-      } else if mcpLib.toolChanges[server.id] != nil {
+      } else if let changes = mcpLib.toolChanges[server.id] {
         items.append(
           AttentionItem(
             id: "mcp-tools:\(server.id)",
             art: model.art(.kept(server)),
             title: server.title,
-            warning: String(localized: "Tools changed"),
+            warning: String(localized: "^[\(changes.count) tool](inflect: true) changed"),
             detail: String(localized: "Review updated tools before agents run them"),
             isError: false,
             actionTitle: "Review",
@@ -461,7 +479,7 @@ private struct InstalledNeedsAttentionSection: View {
             id: "plugin-held:\(plugin.id)",
             art: art,
             title: name,
-            warning: String(localized: "Update waiting"),
+            warning: String(localized: "Update needs approval"),
             detail: String(localized: "Version \(held.version ?? "new") asks for additional permissions"),
             isError: false,
             actionTitle: "Review",
@@ -523,71 +541,76 @@ private struct InstalledNeedsAttentionSection: View {
   }
 }
 
-// MARK: Summary cards (Updates & Import from agents)
+// MARK: Unified summary card (Updates & Import from agents)
 
-private struct InstalledUpdatesCardSection: View {
-  let model: MarketplaceModel
-
-  var body: some View {
-    let names = model.pendingUpdateNames
-    if !names.isEmpty {
-      Section {
-        HStack(alignment: .center, spacing: 12) {
-          VStack(alignment: .leading, spacing: 3) {
-            Text("^[\(names.count) update](inflect: true)")
-              .font(Typography.scaled(15.5, .semibold, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
-            Text(verbatim: names.joined(separator: ", "))
-              .font(Typography.scaled(13, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink3)
-              .lineLimit(2)
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          MarketPillButton(title: "Update all", busy: model.busy.contains("update-all")) {
-            Task { await model.updateAll() }
-          }
-        }
-        .padding(.vertical, 4)
-      }
-    }
-  }
-}
-
-private struct InstalledImportSummarySection: View {
+private struct InstalledSummaryCardSection: View {
   let model: MarketplaceModel
   @Binding var sheet: MarketSheet?
 
   private var host: HostModel { model.host }
 
   var body: some View {
+    let updateNames = model.installedFilter == .overview ? model.pendingUpdateNames : []
     let freshMcp = McpLibrary.of(host).fresh
     let ownSkills = model.ownSkillsNotKept
-    let total = freshMcp.count + ownSkills.count
-    if total > 0 {
-      let agents = agentNames(freshMcp: freshMcp, ownSkills: ownSkills)
-      let heading =
-        agents.isEmpty
-        ? String(localized: "^[\(total) more](inflect: true) found on \(host.displayName)")
-        : String(localized: "\(total) more in \(agents.formatted(.list(type: .and)))")
+    let importTotal = freshMcp.count + ownSkills.count
+
+    if !updateNames.isEmpty || importTotal > 0 {
       Section {
-        HStack(alignment: .center, spacing: 12) {
-          VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: heading)
-              .font(Typography.scaled(15.5, .semibold, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
-            Text("They set these up themselves, so your other agents can't use them yet.")
-              .font(Typography.scaled(13, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink3)
-              .fixedSize(horizontal: false, vertical: true)
+        if !updateNames.isEmpty {
+          HStack(alignment: .center, spacing: 12) {
+            summaryBadge(icon: .download)
+            VStack(alignment: .leading, spacing: 2) {
+              Text("^[\(updateNames.count) update](inflect: true)")
+                .font(Typography.scaled(15.5, .semibold, relativeTo: .callout))
+                .foregroundStyle(Palette.ink)
+              Text(verbatim: updateNames.formatted(.list(type: .and)))
+                .font(Typography.scaled(13, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink3)
+                .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            MarketPillButton(title: "Update all", busy: model.busy.contains("update-all")) {
+              Task { await model.updateAll() }
+            }
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          MarketPillButton(title: "Review") {
-            sheet = .importAll
-          }
+          .padding(.vertical, 4)
         }
-        .padding(.vertical, 4)
+        if importTotal > 0 {
+          let agents = agentNames(freshMcp: freshMcp, ownSkills: ownSkills)
+          let heading =
+            agents.isEmpty
+            ? String(localized: "^[\(importTotal) more](inflect: true) found on \(host.displayName)")
+            : String(localized: "\(importTotal) more in \(agents.formatted(.list(type: .and)))")
+          HStack(alignment: .center, spacing: 12) {
+            summaryBadge(icon: .search)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(verbatim: heading)
+                .font(Typography.scaled(15.5, .semibold, relativeTo: .callout))
+                .foregroundStyle(Palette.ink)
+              Text("They set these up themselves, so your other agents can't use them yet.")
+                .font(Typography.scaled(13, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            MarketPillButton(title: "Review") {
+              sheet = .importAll
+            }
+          }
+          .padding(.vertical, 4)
+        }
       }
     }
+  }
+
+  private func summaryBadge(icon: ImageResource) -> some View {
+    Image(icon: icon)
+      .font(Typography.icon(14, .semibold))
+      .foregroundStyle(Palette.control)
+      .frame(width: 30, height: 30)
+      .background(Palette.primaryBg, in: Circle())
+      .accessibilityHidden(true)
   }
 
   private func agentNames(freshMcp: [McpDiscoveryRow], ownSkills: [AgentOwnSkill]) -> [String] {
@@ -643,7 +666,7 @@ private struct InstalledPluginRowView: View {
 
   @ViewBuilder private var subtitle: some View {
     if plugin.held != nil {
-      inlineWarning("Update waiting", isError: false)
+      inlineWarning("Update needs approval", isError: false)
     } else if plugin.state == .needsSetup {
       inlineWarning("Needs setup", isError: false)
     } else if plugin.state == .error {
@@ -730,7 +753,7 @@ private struct InstalledMcpRowView: View {
   var body: some View {
     let mcpLib = McpLibrary.of(model.host)
     let check = mcpLib.state(of: server, connection: model.connections[server.id])
-    let hasToolChanges = mcpLib.toolChanges[server.id] != nil
+    let toolChangesCount = mcpLib.toolChanges[server.id]?.count ?? 0
 
     HStack(spacing: 12) {
       NavigationLink {
@@ -743,7 +766,7 @@ private struct InstalledMcpRowView: View {
               .font(Typography.scaled(15.5, .semibold, relativeTo: .callout))
               .foregroundStyle(Palette.ink)
               .lineLimit(1)
-            statusView(check: check, hasToolChanges: hasToolChanges)
+            statusView(check: check, toolChangesCount: toolChangesCount)
           }
           .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -759,17 +782,17 @@ private struct InstalledMcpRowView: View {
     .marketRowInsets(tight: true)
   }
 
-  @ViewBuilder private func statusView(check: McpCheck?, hasToolChanges: Bool) -> some View {
+  @ViewBuilder private func statusView(check: McpCheck?, toolChangesCount: Int) -> some View {
     if !server.on {
       Text("Off")
         .font(Typography.scaled(12.5, relativeTo: .caption))
         .foregroundStyle(Palette.ink3)
     } else if case .needsSignIn? = check {
-      inlineWarning("Sign in expired", isError: false)
+      inlineWarning("Sign-in expired", isError: false)
     } else if case .error? = check {
       inlineWarning("Couldn't connect", isError: true)
-    } else if hasToolChanges {
-      inlineWarning("Tools changed", isError: false)
+    } else if toolChangesCount > 0 {
+      inlineWarning("^[\(toolChangesCount) tool](inflect: true) changed", isError: false)
     } else {
       Text(verbatim: healthySubtitle(check: check))
         .font(Typography.scaled(12.5, relativeTo: .caption))

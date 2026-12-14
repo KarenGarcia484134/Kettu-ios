@@ -462,21 +462,35 @@ struct HeldOutsideBar: View {
   }
 }
 
-/// In the composer's place while the computer is away.
+/// In the composer's place while the computer is away, with an optional Continue on another computer button.
 struct AwayBar: View {
   let host: HostModel
   let since: Date?
+  var continueOnAnother: (() -> Void)? = nil
 
   var body: some View {
-    NoComposerBar(icon: .wifiOff) {
-      if let since {
-        Text(
-          "\(Text(verbatim: host.displayName).fontWeight(.medium).foregroundStyle(Palette.ink)) is not connected: offline since \(OfflineCapsule.time(since)). You can send messages again once it is back."
-        )
-      } else {
-        Text(
-          "\(Text(verbatim: host.displayName).fontWeight(.medium).foregroundStyle(Palette.ink)) is not connected. You can send messages again once it is back."
-        )
+    VStack(spacing: 8) {
+      NoComposerBar(icon: .wifiOff) {
+        if let since {
+          Text(
+            "\(Text(verbatim: host.displayName).fontWeight(.medium).foregroundStyle(Palette.ink)) is not connected: offline since \(OfflineCapsule.time(since)). You can send messages again once it is back."
+          )
+        } else {
+          Text(
+            "\(Text(verbatim: host.displayName).fontWeight(.medium).foregroundStyle(Palette.ink)) is not connected. You can send messages again once it is back."
+          )
+        }
+      }
+      if let continueOnAnother {
+        Button(action: continueOnAnother) {
+          Label {
+            Text("Continue on another computer…")
+          } icon: {
+            Image(icon: .swap)
+          }
+        }
+        .buttonStyle(.secondary(.regular))
+        .padding(.bottom, 4)
       }
     }
   }

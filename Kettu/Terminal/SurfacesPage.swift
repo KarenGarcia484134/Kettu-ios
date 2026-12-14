@@ -22,7 +22,13 @@ private var lastShown: [String: SessionSurface] = [:]
 /// on its tab, over the shown one, which fills the page. Plus opens a terminal or one of the
 /// computer's devices. A terminal asks for Face ID after five minutes away, as the project's does.
 struct SurfacesPage: View {
+  enum InitialFocus: Hashable {
+    case terminal
+    case device
+  }
+
   let session: SessionModel
+  var initialFocus: InitialFocus?
 
   @Environment(AppModel.self) private var app: AppModel?
   @Environment(\.dismiss) private var dismiss
@@ -45,14 +51,17 @@ struct SurfacesPage: View {
   @State private var startedFirst = false
   @State private var keyboard = false
   @State private var keysOpen = false
+  /// Anchored tap-guard bubble location when user taps a device while the agent operates it.
+  @State private var deviceTapBubble: CGPoint?
   /// When the recording of the device shown began, while it records.
   @State private var recordingSince: Date?
   /// The shown device's appearance, `light` or `dark`; nil where the host can't set it.
   @State private var appearance: String?
   @State private var toast: MarketToast?
 
-  init(session: SessionModel) {
+  init(session: SessionModel, initialFocus: InitialFocus? = nil) {
     self.session = session
+    self.initialFocus = initialFocus
     _devices = State(initialValue: MobileDevicesModel.of(session.host))
     _terminals = State(initialValue: TerminalsModel.of(session.host))
   }
@@ -78,13 +87,23 @@ struct SurfacesPage: View {
     }
   }
 
-  /// The surface on screen: the one chosen while it is still there, else the one shown last, the
-  /// first terminal, the first device, then the session's browser tabs.
+  /// The surface on screen: the one chosen while it is still there, else honoring `initialFocus`,
+  /// else the one shown last, the first terminal, the first device, then the session's browser tabs.
   private var shown: SessionSurface? {
     var surfaces = terminalList.map { SessionSurface.terminal($0.id) } + deviceList.map { .device($0.id) }
     if !browserTabList.isEmpty { surfaces.append(.browser) }
     let opening = devices.opening[sessionId].map(SessionSurface.device)
     if let choice, surfaces.contains(choice) || choice == opening { return choice }
+    if let initialFocus {
+      switch initialFocus {
+      case .device:
+        if let firstDevice = deviceList.first { return .device(firstDevice.id) }
+        if let opening { return opening }
+        if devicesOffered { return nil }
+      case .terminal:
+        if let firstTerminal = terminalList.first { return .terminal(firstTerminal.id) }
+      }
+    }
     if let last = lastShown[sessionId], surfaces.contains(last) { return last }
     return surfaces.first
   }
@@ -516,14 +535,6 @@ struct SurfacesPage: View {
           .disabled(device.state == .unavailable)
         }
       }
-      MenuRule()
-      Text("Pages the agent opens are in Kettu's browser on \(host.displayName).")
-        .font(Typography.pill)
-        .foregroundStyle(Palette.ink3)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 12)
-        .padding(.top, 2)
-        .padding(.bottom, 6)
     }
   }
 
@@ -584,6 +595,8 @@ struct SurfacesPage: View {
       }
       .frame(maxHeight: .infinity, alignment: .top)
     } else if terminals == nil && devicesOffered {
+      DevicePicker(host: host, model: devices, sessionId: sessionId)
+    } else if initialFocus == .device && deviceList.isEmpty && devicesOffered && choice == nil {
       DevicePicker(host: host, model: devices, sessionId: sessionId)
     } else if terminals == nil || terminals?.loaded == false || terminals?.creating == true {
       ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -745,21 +758,28 @@ struct SurfacesPage: View {
     let agent = host.harnessName(info.owner?.agentId ?? agentId)
     switch info.control {
     case .agent:
-      OperatorBar(title: Text("\(agent) is using this terminal"), note: Text("Take over to type here")) {
-        switchButton(kind: .secondary) {
-          Text("Take over")
-        } action: {
-          control(model, info, take: true)
-        }
-      }
+      SurfaceOperatorCard(
+        mode: .agent(
+          title: Text("\(agent) is using this terminal"),
+          subtitle: Text("Take over to type here"),
+          busy: switching,
+          onStop: {
+            Task {
+              do { try await model.client.input(info.id, data: "\u{03}") } catch { model.failed(error) }
+            }
+          },
+          onTakeOver: { control(model, info, take: true) }
+        )
+      )
     case .you:
-      OperatorBar(title: Text("You have this terminal"), note: Text("\(agent) is waiting")) {
-        switchButton(kind: .secondary) {
-          Label("Hand back", image: .reply)
-        } action: {
-          control(model, info, take: false)
-        }
-      }
+      SurfaceOperatorCard(
+        mode: .you(
+          title: Text("You have this terminal"),
+          subtitle: Text("\(agent) is waiting"),
+          busy: switching,
+          onHandBack: { control(model, info, take: false) }
+        )
+      )
     default: EmptyView()
     }
   }
@@ -793,7 +813,10 @@ struct SurfacesPage: View {
   /// Over the blurred output: Face ID, why it is locked, and Unlock.
   private var lockedView: some View {
     VStack(spacing: 6) {
-      Image(systemName: "faceid").font(.system(size: 32)).foregroundStyle(TerminalPalette.text).padding(.bottom, 6)
+      Image(systemName: AppLock.biometrySystemImage)
+        .font(.system(size: 32))
+        .foregroundStyle(TerminalPalette.text)
+        .padding(.bottom, 6)
       Text("Terminal locked").font(.headline).foregroundStyle(TerminalPalette.text)
       Text("You were away for more than 5 minutes. The shells kept running on \(host.displayName).")
         .font(.subheadline)
@@ -815,41 +838,102 @@ struct SurfacesPage: View {
   // MARK: Device
 
   private func deviceSurface(_ device: MobileDevice) -> some View {
-    DeviceStage(host: host, model: devices, device: device, sessionId: sessionId, keyboard: $keyboard)
-      .overlay {
-        if device.operatedBy?.user == false { EdgeLight().ignoresSafeArea(.container, edges: .bottom) }
-      }
-      // Under the screen rather than over it, so the bar hides none of what the agent does.
-      .safeAreaInset(edge: .bottom, spacing: 0) {
-        if recordingSince != nil {
-          recordingBar
-        } else if let device = streaming {
-          deviceBar(device)
+    let driverAgent =
+      device.operatedBy?.agentName
+      ?? host.agentName(
+        device.operatedBy?.sessionId.flatMap { host.summaries[$0]?.agentId } ?? agentId)
+    return GeometryReader { geo in
+      ZStack {
+        DeviceStage(
+          host: host, model: devices, device: device, sessionId: sessionId, agentName: driverAgent,
+          keyboard: $keyboard,
+          onAgentTap: { point in
+            withAnimation(.snappy(duration: 0.18)) {
+              deviceTapBubble = CGPoint(
+                x: min(max(point.x, 130), max(130, geo.size.width - 130)),
+                y: min(max(point.y + 44, 72), max(72, geo.size.height - 100))
+              )
+            }
+          }
+        )
+        if let loc = deviceTapBubble, device.operatedBy?.user == false {
+          SurfaceTapGuardBubble(
+            title: Text("\(driverAgent) is using \(device.name)"),
+            detail: Text("Take over to touch and type on it yourself."),
+            busy: switching,
+            onTakeOver: {
+              deviceTapBubble = nil
+              Task { await takeOverDevice(device) }
+            },
+            onDismiss: {
+              withAnimation(.easeOut(duration: 0.15)) { deviceTapBubble = nil }
+            }
+          )
+          .position(loc)
+          .transition(.scale(scale: 0.92).combined(with: .opacity))
         }
       }
+    }
+    .onChange(of: device.operatedBy?.user) { _, isUser in
+      if isUser != false { deviceTapBubble = nil }
+    }
+    // Under the screen rather than over it, so the bar hides none of what the agent does.
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if recordingSince != nil {
+        recordingBar
+      } else if let device = streaming {
+        deviceBar(device)
+      }
+    }
   }
 
-  /// Who acts on the device: its agent with Stop, which takes over; or the user, with Hand back.
+  /// Who acts on the device: separated Stop (cancels turn) and Take over (hands control to user),
+  /// or compact Hand back bar once taken over.
   @ViewBuilder private func deviceBar(_ device: MobileDevice) -> some View {
     if let driver = device.operatedBy {
       let agent = driver.agentName ?? host.agentName(driver.sessionId.flatMap { host.summaries[$0]?.agentId })
       if driver.user {
-        OperatorBar(title: Text("You took over \(device.name)"), note: Text("\(agent) is waiting")) {
-          Button {
-            Task { await devices.handBack(device, in: sessionId) }
-          } label: {
-            Label("Hand back", image: .reply)
-          }
-          .buttonStyle(KettuButtonStyle(kind: .secondary, size: .regular, pill: true))
-        }
+        SurfaceOperatorCard(
+          mode: .you(
+            title: Text("You took over \(device.name)"),
+            subtitle: Text("\(agent) is waiting"),
+            busy: switching,
+            onHandBack: { Task { await handBackDevice(device) } }
+          )
+        )
       } else {
-        OperatorBar(
-          title: Text("\(agent) is using \(device.name)"),
-          note: device.input ? Text("Touch the screen to take over") : nil
-        ) {
-          DangerStop(height: 36) { Task { await devices.takeOver(device, in: sessionId) } }
-        }
+        SurfaceOperatorCard(
+          mode: .agent(
+            title: Text("\(agent) is using \(device.name)"),
+            subtitle: Text("Take over to touch and type on it yourself"),
+            busy: switching,
+            onStop: { Task { await stopSessionTurn() } },
+            onTakeOver: { Task { await takeOverDevice(device) } }
+          )
+        )
       }
+    }
+  }
+
+  private func takeOverDevice(_ device: MobileDevice) async {
+    switching = true
+    defer { switching = false }
+    await devices.takeOver(device, in: sessionId)
+  }
+
+  private func handBackDevice(_ device: MobileDevice) async {
+    switching = true
+    defer { switching = false }
+    await devices.handBack(device, in: sessionId)
+  }
+
+  private func stopSessionTurn() async {
+    switching = true
+    defer { switching = false }
+    do {
+      try await host.client.cancel(sessionId)
+    } catch {
+      devices.error = host.words(for: error) ?? error.localizedDescription
     }
   }
 
@@ -994,8 +1078,10 @@ struct SurfacesPage: View {
 
   // MARK: Actions
 
-  /// A session with nothing open starts a terminal, as the desktop's panel does.
+  /// A session with nothing open starts a terminal, as the desktop's panel does, unless opened
+  /// specifically for Devices.
   private func startFirst() {
+    guard initialFocus != .device else { return }
     guard !startedFirst, terminalList.isEmpty, deviceList.isEmpty, browserTabList.isEmpty,
       terminals != nil, canType
     else { return }
@@ -1020,8 +1106,9 @@ struct SurfacesPage: View {
   }
 }
 
-/// A tab of the terminals and devices row: its kind's icon, its name, a dot for a running command
-/// or a step it asks for, and who operates it drawn on the whole tab.
+/// A tab of the live surfaces row (Terminal, Devices, Browser): unified 9-dot `DotMatrix` in the
+/// icon slot when agent uses it (orange) or asks you (purple), and kind icon/favicon otherwise
+/// (tinted sky blue when you took over).
 struct SurfaceTab: View {
   let icon: ImageResource
   let name: String
@@ -1029,6 +1116,7 @@ struct SurfaceTab: View {
   var dot: Color?
   var note: String?
   var busy = false
+  var favicon: UIImage?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
@@ -1036,6 +1124,16 @@ struct SurfaceTab: View {
     HStack(spacing: 6) {
       if busy {
         ProgressView().controlSize(.mini).frame(width: 15)
+      } else if state == .agent {
+        DotMatrix(phase: .chase, size: 12, tint: Palette.paneAgent)
+      } else if state == .asks {
+        DotMatrix(phase: .chase, size: 12, tint: Palette.paneAsks)
+      } else if let favicon {
+        Image(uiImage: favicon)
+          .resizable()
+          .scaledToFit()
+          .frame(width: 14, height: 14)
+          .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
       } else {
         Image(icon: icon).font(Typography.icon(15)).opacity(0.9)
       }

@@ -2,13 +2,13 @@ import KettuKit
 import SwiftUI
 
 extension HostModel {
-  /// How the computer is connected, as Home's menus say it: "Direct", "Official relay · Shanghai",
+  /// How the computer is connected, as Home's menus say it: "Local network", "Official relay · Tokyo",
   /// "Own relay · relay.example", or "Offline since yesterday, 18:02".
   var homeConnection: String {
     switch signal {
     case .online:
       switch reach {
-      case .direct?: return String(localized: "Direct")
+      case .direct?: return String(localized: "Local network")
       case .relay(let origin, _, _, true)?:
         return String(localized: "Own relay · \(OwnRelay.name(origin))")
       case .relay(let origin, let region, let regionNames, false)?:
@@ -19,7 +19,7 @@ extension HostModel {
       default: return String(localized: "Official relay")
       }
     case .connecting: return String(localized: "Connecting…")
-    case .reconnecting: return String(localized: "Reconnecting…")
+    case .reconnecting: return String(localized: "Reconnecting")
     case .failed: return String(localized: "Can't connect")
     case .offline:
       let since: Date? = if case .hostOffline(let date?) = state { date } else { cachedAt }

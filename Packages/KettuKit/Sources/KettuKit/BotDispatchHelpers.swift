@@ -617,3 +617,154 @@ public struct BotWorkApprovalTarget: Equatable, Hashable, Sendable {
     )
   }
 }
+
+/// Resolved submission route for an interactive approval inside a `bot_work` session.
+public enum BotWorkApprovalRoute: Equatable, Hashable, Sendable {
+  /// The Bot is still handling the request internally (not yet escalated to the user).
+  case botHandling
+  /// Submit directly to `(targetHostId, targetSessionId)` with optional fallback to the Bot's
+  /// chat session when an older host rejects direct `bot_work` approvals with `restricted`.
+  case direct(
+    targetHostId: String,
+    targetSessionId: String,
+    fallbackHostId: String? = nil,
+    fallbackSessionId: String? = nil
+  )
+  /// Direct approval was rejected with `restricted` and no automatic fallback is available.
+  case fallbackBanner
+}
+
+/// Pure routing and execution-level helpers for direct in-place approvals in `bot_work` sessions.
+public enum BotWorkApprovalRouting {
+  /// Finds the `BotRequest` corresponding to a `bot_work` session, preferring an explicit `requestId` match.
+  public static func findWorkRequest(
+    in requests: [BotRequest], workSessionId: String, requestId: String? = nil
+  ) -> BotRequest? {
+    if let requestId, !requestId.isEmpty,
+      let byId = requests.first(where: { $0.id == requestId })
+    {
+      return byId
+    }
+    return requests.first { $0.sessionId == workSessionId }
+  }
+
+  /// True when a host RPC error code indicates an older host rejecting direct `bot_work` approvals.
+  public static func shouldFallback(errorCode: String?) -> Bool {
+    errorCode == "restricted"
+  }
+
+  /// True when `error` is a `HostRequestError` with code `restricted`.
+  public static func shouldFallback(from error: any Error) -> Bool {
+    guard let hostError = error as? HostRequestError else { return false }
+    return shouldFallback(errorCode: hostError.code)
+  }
+
+  /// Resolves how a waiting permission, question, plan approval, or MCP elicitation inside `bot_work`
+  /// should be rendered and submitted:
+  /// 1. If a previous direct attempt failed with `restricted` without fallback, show `.fallbackBanner`.
+  /// 2. If `workRequest` is present and not waiting for user approval, keep `.botHandling`.
+  /// 3. If escalated across hosts and the Bot's Home Host is online, submit directly to `escalatedSessionId`
+  ///    on the Home Host so both hosts and concurrency slots stay in sync.
+  /// 4. Otherwise submit directly to `workSessionId` with optional fallback to the Bot's main/escalated chat
+  ///    session for backward compatibility with older hosts predating direct `bot_work` approval.
+  public static func resolveRoute(
+    workHostId: String,
+    workSessionId: String,
+    workRequest: BotRequest?,
+    botHomeHostId: String?,
+    botHomeHostOnline: Bool,
+    botMainSessionId: String?,
+    botsLoaded: Bool = true,
+    directRestrictedByHost: Bool = false
+  ) -> BotWorkApprovalRoute {
+    func nonEmpty(_ value: String?) -> String? {
+      guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+        return nil
+      }
+      return trimmed
+    }
+
+    if directRestrictedByHost {
+      return .fallbackBanner
+    }
+
+    if let workRequest {
+      let awaitsUser = workRequest.status == .waitingUser || workRequest.status == .approvalTimeout
+      if !awaitsUser {
+        return .botHandling
+      }
+    } else if !botsLoaded {
+      return .botHandling
+    }
+
+    let escalatedSid = nonEmpty(workRequest?.escalatedSessionId)
+    let resolvedMainSid = escalatedSid ?? nonEmpty(botMainSessionId)
+    let resolvedHomeHostId = nonEmpty(botHomeHostId) ?? workHostId
+    let isCrossHostEscalation =
+      escalatedSid != nil && resolvedHomeHostId != workHostId && botHomeHostOnline
+
+    if isCrossHostEscalation, let escalatedSid {
+      return .direct(targetHostId: resolvedHomeHostId, targetSessionId: escalatedSid)
+    }
+
+    let hasUsableFallback =
+      resolvedMainSid != nil && (resolvedHomeHostId == workHostId || botHomeHostOnline)
+    return .direct(
+      targetHostId: workHostId,
+      targetSessionId: workSessionId,
+      fallbackHostId: hasUsableFallback ? resolvedHomeHostId : nil,
+      fallbackSessionId: hasUsableFallback ? resolvedMainSid : nil
+    )
+  }
+
+  /// Resolves the Bot's own execution permission level for a `bot_work` session (distinct from the
+  /// user's watch-only view): prefers `request.level`, then `request.scope.level`, then unambiguous
+  /// session mode options.
+  public static func executionLevel(
+    agentId: String, request: BotRequest?, config: [ConfigOption]? = nil
+  ) -> BotGrantLevel? {
+    if let level = request?.level {
+      return level
+    }
+    if let scopeLevel = request?.scope.level {
+      switch scopeLevel {
+      case .read: return .read
+      case .edit: return .write
+      case .commands: return .commands
+      }
+    }
+    guard
+      let modeVal = config?.first(where: { $0.category == .mode })?.stringValue?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+      !modeVal.isEmpty
+    else {
+      return nil
+    }
+    let lower = modeVal.lowercased()
+    if lower == "plan" || lower == "read-only" || lower == "read" {
+      return .read
+    }
+    if BotPermissionMode.isFullAccess(modeVal) {
+      return .full
+    }
+    switch BotPermissionMode.harness(of: agentId) {
+    case "claude-code":
+      if modeVal == "auto" { return .commands }
+      if modeVal == "acceptEdits" { return .write }
+      return nil
+    case "codex":
+      if modeVal == "agent" { return .commands }
+      if modeVal == "workspace-write" { return .write }
+      return nil
+    case "deepseek":
+      if modeVal == "workspace-write" { return .write }
+      return nil
+    case "antigravity":
+      if modeVal == "auto" { return .commands }
+      if modeVal == "accept-edits" { return .write }
+      return nil
+    default:
+      return nil
+    }
+  }
+}

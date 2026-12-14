@@ -24,19 +24,44 @@ enum ModeIcon {
     let text = "\(value) \(name)".lowercased()
     return ["bypass", "full", "yolo", "danger"].contains { text.contains($0) }
   }
+
+  /// Short composer pill label (`Ask`, `Auto-edit`, `Plan`, `Auto`, `Bypass`) matching the hi-fi design;
+  /// falls back to the mode's full name for custom harness modes.
+  static func shortLabel(_ value: String, name: String) -> String {
+    let raw = value.lowercased()
+    let lower = "\(value) \(name)".lowercased()
+    if isFullAccess(value, name: name) {
+      return raw.contains("bypass") ? String(localized: "Bypass") : String(localized: "Bypass")
+    }
+    if lower.contains("plan") || lower.contains("read-only") || lower.contains("read only") {
+      return String(localized: "Plan")
+    }
+    if lower.contains("accept") || lower.contains("auto-edit") || lower.contains("autoedit") {
+      return String(localized: "Auto-edit")
+    }
+    if raw == "auto" || lower == "auto" || name.lowercased() == "auto" {
+      return String(localized: "Auto")
+    }
+    if lower.contains("ask") || raw == "default" {
+      return String(localized: "Ask")
+    }
+    return name
+  }
 }
 
-/// The mode button: its icon and name, or the icon alone where the row needs the room.
+/// The mode button: its icon and short label, or the icon alone where the row needs the room.
 struct ModeChipLabel: View {
   let mode: ConfigOption
   var compact = false
 
   var body: some View {
-    let full = ModeIcon.isFullAccess(mode.stringValue ?? "", name: mode.valueName)
+    let raw = mode.stringValue ?? ""
+    let full = ModeIcon.isFullAccess(raw, name: mode.valueName)
+    let label = ModeIcon.shortLabel(raw, name: mode.valueName)
     HStack(spacing: 5) {
-      Image(icon: ModeIcon.icon(mode.stringValue ?? "", name: mode.valueName))
-        .font(Typography.icon(18))
-      if !compact { Text(mode.valueName).fontWeight(.medium).fixedSize() }
+      Image(icon: ModeIcon.icon(raw, name: mode.valueName))
+        .font(Typography.icon(17))
+      if !compact { Text(verbatim: label).fontWeight(.medium).fixedSize() }
     }
     .foregroundStyle(full ? Palette.dangerStrong : Palette.ink)
   }
@@ -60,6 +85,7 @@ struct ModeMenu: View {
   let pick: (String) -> Void
   /// 防止面容 ID 验证过程中连续点击重复拉起系统认证弹窗。
   @State private var confirmingFullAccess = false
+  @AppStorage(AppLock.fullAccessKey) private var requiresFullAccessVerification = false
 
   init(
     option: ConfigOption,
@@ -85,14 +111,16 @@ struct ModeMenu: View {
     let choices = option.choices ?? []
     let plain = choices.filter { !ModeIcon.isFullAccess($0.value, name: $0.name) }
     let full = choices.filter { ModeIcon.isFullAccess($0.value, name: $0.name) }
+    let showsBiometricHint = !full.isEmpty && requiresFullAccessVerification
+    let hasFooter = (footerNote?.isEmpty == false) || showsBiometricHint
     Group {
-      if let footerNote, !footerNote.isEmpty {
+      if hasFooter {
         MenuCard(maxHeight: maxHeight, scrollToID: option.stringValue) {
           rows(plain: plain, full: full)
         } header: {
           heading
         } footer: {
-          footer(note: footerNote)
+          footer(note: footerNote, biometricHint: showsBiometricHint)
         }
       } else {
         MenuCard(maxHeight: maxHeight, scrollToID: option.stringValue) {
@@ -102,7 +130,7 @@ struct ModeMenu: View {
         }
       }
     }
-    .frame(maxWidth: 330)
+    .frame(maxWidth: 340)
     .disabled(option.idleOnly == true && running)
     .sensoryFeedback(.selection, trigger: option.stringValue)
   }
@@ -124,21 +152,34 @@ struct ModeMenu: View {
     }
   }
 
-  private func footer(note: String) -> some View {
+  private func footer(note: String?, biometricHint: Bool) -> some View {
     VStack(alignment: .leading, spacing: 4) {
       MenuRule()
-      VStack(alignment: .leading, spacing: 3) {
-        Text(verbatim: note)
-          .font(Typography.scaled(11.5, relativeTo: .caption2))
-          .foregroundStyle(Palette.ink3)
-          .fixedSize(horizontal: false, vertical: true)
-        if let footerActionTitle, let onFooterAction {
-          Button(action: onFooterAction) {
-            Text(verbatim: footerActionTitle)
-              .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
-              .foregroundStyle(Palette.primaryInk)
+      VStack(alignment: .leading, spacing: 5) {
+        if biometricHint {
+          HStack(spacing: 6) {
+            Image(icon: AppLock.biometryIcon)
+              .font(Typography.icon(14))
+              .foregroundStyle(Palette.ink3)
+            Text(AppLock.fullAccessRequiredHint)
+              .font(Typography.scaled(12, relativeTo: .caption))
+              .foregroundStyle(Palette.ink3)
+              .fixedSize(horizontal: false, vertical: true)
           }
-          .buttonStyle(.plain)
+        }
+        if let note, !note.isEmpty {
+          Text(verbatim: note)
+            .font(Typography.scaled(11.5, relativeTo: .caption2))
+            .foregroundStyle(Palette.ink3)
+            .fixedSize(horizontal: false, vertical: true)
+          if let footerActionTitle, let onFooterAction {
+            Button(action: onFooterAction) {
+              Text(verbatim: footerActionTitle)
+                .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
+                .foregroundStyle(Palette.primaryInk)
+            }
+            .buttonStyle(.plain)
+          }
         }
       }
       .padding(.horizontal, 12)

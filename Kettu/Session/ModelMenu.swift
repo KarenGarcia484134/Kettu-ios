@@ -14,6 +14,30 @@ final class ModelSlide {
   }
 }
 
+/// Selection payload emitted when the user picks a custom provider model or official model in `ModelMenu`.
+struct ModelMenuProviderSelection: Equatable, Sendable {
+  /// Nil when switching back to the agent's official account.
+  let provider: HostModelProvider?
+  let `protocol`: ProviderProtocol?
+  let modelId: String
+  let modelName: String
+}
+
+/// Composer notice state for a pending next-turn or staged handoff provider switch.
+struct SessionProviderNotice: Equatable, Sendable {
+  enum Mode: Equatable, Sendable {
+    case sameProtocol
+    case handoff
+  }
+
+  let target: SessionProviderTarget
+  let targetProviderName: String
+  let targetModelName: String
+  let mode: Mode
+  let previousProvider: SessionProviderView?
+  let previousModelValue: String
+}
+
 /// The model menu, the desktop's model picker as a card: the agent's models with their speed,
 /// quality and cost bars, More models, the effort, the agent's switches, Switch agent, and a line
 /// at the foot about the last thing touched. More models and Switch agent are levels inside the
@@ -24,6 +48,14 @@ struct ModelMenu: View {
   let options: [ConfigOption]
   let running: Bool
   let set: (String, ConfigValue) -> Void
+  /// Active custom provider shown as selected in this picker (nil when official).
+  var activeProvider: SessionProviderView? = nil
+  /// Authoritative provider recorded on the session for switch classification (defaults to `activeProvider`).
+  var baseProvider: SessionProviderView? = nil
+  /// Whether the session already has user turns (drives `Next turn` vs `Handoff` classification).
+  var hasTurns = false
+  /// Called when a provider-capable session picks either a custom provider model or an official model.
+  var onPickProvider: ((ModelMenuProviderSelection) -> Void)? = nil
   /// Picks another agent. With `choose` the values chosen for it go along.
   var switchTo: ((String) -> Void)?
   var agentTitle: LocalizedStringKey = "Switch agent"
@@ -40,6 +72,9 @@ struct ModelMenu: View {
   var maxHeight: CGFloat = 640
   /// The model button's slide, where the menu opens over a session's composer.
   var slide: ModelSlide?
+  /// When true, renders as a bottom sheet with sheet header (`Model` + agent/account subtitle + close)
+  /// instead of a floating bordered card.
+  var sheetMode = false
   @State private var level = Level.main
   @State private var forward = true
   @State private var query = ""
@@ -55,19 +90,363 @@ struct ModelMenu: View {
     case main, more, agents
   }
 
+  private enum AgentScrollID: Hashable {
+    case role(String)
+    case agent(String)
+  }
+
   private static let mainRows = 4
   private let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
   private var agent: AgentStatus? { host.agents.first { $0.id == agentId } }
   private var modelOption: ConfigOption? { options.first { $0.category == .model } }
-  private var effort: ConfigOption? { options.first { $0.category == .thoughtLevel && !$0.isBoolean } }
+  private var rawEffort: ConfigOption? { options.first { $0.category == .thoughtLevel && !$0.isBoolean } }
+  private var effort: ConfigOption? {
+    guard let activeProvider else { return rawEffort }
+    let knownLevels = host.agentOptions.first { $0.agentId == agentId }?.levels
+    return AgentProviderRouting.resolveEffortOption(
+      agentId: agentId,
+      providerView: activeProvider,
+      providerRecord: activeProviderRecord,
+      knownLevels: knownLevels,
+      fallbackOption: rawEffort
+    )
+  }
   private var canSwitch: Bool { switchTo != nil || choose != nil }
   private var ultracode: Bool { ComposerOptions.ultracodeOn(options) }
   private func idleOnly(_ option: ConfigOption) -> Bool { option.idleOnly == true && running }
 
+  private var providerCapable: Bool {
+    onPickProvider != nil && AgentProviderRouting.supportsModelProviders(agentId)
+  }
+
+  private var boundProviders: [(provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String)] {
+    providerCapable ? host.boundProviders(for: agentId) : []
+  }
+
+  private var effectiveBaseProvider: SessionProviderView? {
+    baseProvider ?? activeProvider
+  }
+
+  private var useGroupedMenu: Bool {
+    providerCapable && (!boundProviders.isEmpty || activeProvider != nil || effectiveBaseProvider != nil)
+  }
+
+  private var activeProviderRecord: HostModelProvider? {
+    activeProvider.flatMap { host.provider(id: $0.providerId) }
+  }
+
+  private var activeProviderName: String? {
+    activeProvider.map { activeProviderRecord?.name ?? $0.providerId }
+  }
+
+  private var currentProviderTarget: SessionProviderTarget {
+    if let base = effectiveBaseProvider {
+      let record = host.provider(id: base.providerId)
+      return .provider(
+        providerId: base.providerId,
+        protocol: AgentProviderRouting.resolveProtocol(
+          agentId: agentId, activeProvider: base, providerRecord: record),
+        model: base.model
+      )
+    }
+    return .official
+  }
+
+  private var activeGroupedSelectionId: String {
+    if let activeProvider {
+      return AgentProviderRouting.encodeProviderModelChoice(
+        providerId: activeProvider.providerId, modelId: activeProvider.model)
+    }
+    return modelOption?.stringValue ?? ""
+  }
+
+  private struct GroupedEntry: Identifiable {
+    let id: String
+    let title: String
+    let rawModelId: String
+    let subtitle: String?
+    let moreSubtitle: String?
+    let provider: HostModelProvider?
+    let `protocol`: ProviderProtocol?
+    let providerName: String
+    let markId: String
+    let rating: ModelRating?
+    let switchMode: ProviderSwitchMode
+    let disabled: Bool
+    let footCaption: String
+    let searchText: String
+    let officialChoice: ConfigOption.Choice?
+  }
+
+  private struct GroupedSection: Identifiable {
+    let id: String
+    let title: String
+    let detail: String?
+    let warn: Bool
+    let entries: [GroupedEntry]
+  }
+
+  private var officialVendorDetail: String? {
+    if let tier = agent?.account?.planTier, !tier.isEmpty { return tier }
+    if let label = agent?.account?.label, !label.isEmpty { return label }
+    switch AgentProviderRouting.harnessId(of: agentId) {
+    case "codex": return "OpenAI"
+    case "claude-code": return "Anthropic"
+    case "gemini": return "Google"
+    case "deepseek": return "DeepSeek"
+    default: return nil
+    }
+  }
+
+  private var groupedSections: [GroupedSection] {
+    guard useGroupedMenu else { return [] }
+    var sections: [GroupedSection] = []
+    var seenProviderIds: Set<String> = []
+    let officialTitle = String(localized: "Official")
+
+    for bound in boundProviders {
+      let provider = bound.provider
+      seenProviderIds.insert(provider.id)
+      let isUnreachable = provider.status.state == .unreachable
+      let isAuthBad = provider.status.state == .authError
+      let isDown = isUnreachable || isAuthBad
+      let balance = ProviderFormat.balance(provider.balance)
+      let detail: String? =
+        isUnreachable
+        ? String(localized: "Not running")
+        : isAuthBad
+          ? String(localized: "Auth error")
+          : balance
+
+      let enabled = provider.models.filter(\.enabled)
+      var candidates = enabled.isEmpty ? provider.models : enabled
+      let ensureIds = [
+        activeProvider?.providerId == provider.id ? activeProvider?.model : nil,
+        candidates.isEmpty && !bound.mainModel.isEmpty ? bound.mainModel : nil,
+      ].compactMap { $0?.isEmpty == false ? $0 : nil }
+      for ensureId in ensureIds where !candidates.contains(where: { $0.id == ensureId }) {
+        candidates.insert(ProviderModel(id: ensureId, name: nil, enabled: true, source: .custom), at: 0)
+      }
+
+      let entries: [GroupedEntry] = candidates.map { entry in
+        makeCustomEntry(
+          provider: provider,
+          protocol: bound.protocol,
+          entry: entry,
+          isUnreachable: isUnreachable,
+          isAuthBad: isAuthBad,
+          isDown: isDown
+        )
+      }
+      if !entries.isEmpty {
+        sections.append(
+          GroupedSection(
+            id: provider.id,
+            title: provider.name.uppercased(),
+            detail: detail,
+            warn: isDown,
+            entries: entries
+          ))
+      }
+    }
+
+    if let activeProvider, !seenProviderIds.contains(activeProvider.providerId) {
+      let providerRecord = activeProviderRecord
+      let name = providerRecord?.name ?? activeProvider.providerId
+      let modelEntry =
+        providerRecord?.models.first(where: { $0.id == activeProvider.model })
+        ?? ProviderModel(id: activeProvider.model, name: nil, enabled: true, source: .custom)
+      let proto = AgentProviderRouting.resolveProtocol(
+        agentId: agentId, activeProvider: activeProvider, providerRecord: providerRecord)
+      let fallbackProvider =
+        providerRecord
+        ?? HostModelProvider(
+          id: activeProvider.providerId,
+          name: name,
+          models: [modelEntry]
+        )
+      let entry = makeCustomEntry(
+        provider: fallbackProvider,
+        protocol: proto,
+        entry: modelEntry,
+        isUnreachable: fallbackProvider.status.state == .unreachable,
+        isAuthBad: fallbackProvider.status.state == .authError,
+        isDown: fallbackProvider.status.state == .unreachable || fallbackProvider.status.state == .authError
+      )
+      sections.insert(
+        GroupedSection(
+          id: activeProvider.providerId,
+          title: name.uppercased(),
+          detail: nil,
+          warn: false,
+          entries: [entry]
+        ),
+        at: 0
+      )
+    }
+
+    let officialChoices = modelOption?.choices ?? []
+    if !officialChoices.isEmpty {
+      let officialMode = AgentProviderRouting.classifySwitch(
+        agentId: agentId,
+        hasTurns: hasTurns,
+        current: currentProviderTarget,
+        next: .official
+      )
+      let vendorDetail = officialVendorDetail
+      let entries: [GroupedEntry] = officialChoices.map { choice in
+        let facts = ModelFacts.of(choice, agentId: agentId)
+        let caption: String =
+          switch officialMode {
+          case .handoff:
+            String(localized: "Handoff \u{00B7} \(vendorDetail ?? officialTitle)")
+          case .sameProtocol:
+            String(localized: "Next turn \u{00B7} \(vendorDetail ?? officialTitle)")
+          case .inPlace:
+            facts.line ?? choice.name
+          }
+        let searchTerms = [
+          facts.name, choice.name, choice.value, choice.modelId ?? "", officialTitle,
+          vendorDetail ?? "", host.agentName(agentId),
+        ].joined(separator: " ")
+        return GroupedEntry(
+          id: choice.value,
+          title: facts.name,
+          rawModelId: choice.modelId ?? choice.value,
+          subtitle: facts.line,
+          moreSubtitle: facts.line,
+          provider: nil,
+          protocol: nil,
+          providerName: officialTitle,
+          markId: facts.mark,
+          rating: facts.rating,
+          switchMode: officialMode,
+          disabled: modelOption.map(idleOnly) ?? false,
+          footCaption: caption,
+          searchText: searchTerms,
+          officialChoice: choice
+        )
+      }
+      sections.append(
+        GroupedSection(
+          id: "__official__",
+          title: officialTitle.uppercased(),
+          detail: vendorDetail,
+          warn: false,
+          entries: entries
+        ))
+    }
+
+    return sections
+  }
+
+  private func makeCustomEntry(
+    provider: HostModelProvider,
+    protocol proto: ProviderProtocol,
+    entry: ProviderModel,
+    isUnreachable: Bool,
+    isAuthBad: Bool,
+    isDown: Bool
+  ) -> GroupedEntry {
+    let displayName = AgentProviderRouting.displayModelName(modelId: entry.id, modelName: entry.name)
+    let ctx = entry.contextWindow.map(ProviderFormat.contextTokens).flatMap { $0.isEmpty ? nil : $0 }
+    let idPart = displayName != entry.id ? entry.id : nil
+    let subtitle = [provider.name, idPart, ctx].compactMap(\.self).joined(separator: " \u{00B7} ")
+    let moreSubParts = [idPart, ctx].compactMap(\.self)
+    let moreSubtitle = moreSubParts.isEmpty ? nil : moreSubParts.joined(separator: " \u{00B7} ")
+    let synthChoice = ConfigOption.Choice(value: entry.id, name: displayName)
+    let rating = ModelRating.of(row: synthChoice)
+    let markId = ModelVendor.mark(of: synthChoice, agentId: agentId)
+    let switchMode = AgentProviderRouting.classifySwitch(
+      agentId: agentId,
+      hasTurns: hasTurns,
+      current: currentProviderTarget,
+      next: .provider(providerId: provider.id, protocol: proto, model: entry.id)
+    )
+    let infoLine = [provider.name, ctx].compactMap(\.self).joined(separator: " \u{00B7} ")
+    let caption: String =
+      if isUnreachable {
+        String(localized: "\(provider.name) is not running")
+      } else if isAuthBad {
+        String(localized: "Check API key for \(provider.name)")
+      } else {
+        switch switchMode {
+        case .handoff: String(localized: "Handoff \u{00B7} \(infoLine)")
+        case .sameProtocol: String(localized: "Next turn \u{00B7} \(infoLine)")
+        case .inPlace: infoLine.isEmpty ? displayName : infoLine
+        }
+      }
+    let searchTerms = [displayName, entry.id, provider.name, ctx ?? ""].joined(separator: " ")
+    return GroupedEntry(
+      id: AgentProviderRouting.encodeProviderModelChoice(providerId: provider.id, modelId: entry.id),
+      title: displayName,
+      rawModelId: entry.id,
+      subtitle: subtitle.isEmpty ? nil : subtitle,
+      moreSubtitle: moreSubtitle,
+      provider: provider,
+      protocol: proto,
+      providerName: provider.name,
+      markId: markId,
+      rating: rating,
+      switchMode: switchMode,
+      disabled: isDown,
+      footCaption: caption,
+      searchText: searchTerms,
+      officialChoice: nil
+    )
+  }
+
+  /// Shortcut models shown on the Main level when grouped multi-provider mode is active:
+  /// top 4 from the currently active source (active provider, or official, or first bound provider).
+  private var mainGroupedEntries: [GroupedEntry] {
+    let sections = groupedSections
+    let sourceEntries: [GroupedEntry] =
+      if let activeProvider, let section = sections.first(where: { $0.id == activeProvider.providerId }) {
+        section.entries
+      } else if let official = sections.first(where: { $0.id == "__official__" }), !official.entries.isEmpty {
+        official.entries
+      } else {
+        sections.first?.entries ?? []
+      }
+    let first = Array(sourceEntries.prefix(Self.mainRows))
+    let activeId = activeGroupedSelectionId
+    guard let chosen = sourceEntries.first(where: { $0.id == activeId }),
+      !first.contains(where: { $0.id == chosen.id })
+    else { return first }
+    return Array(first.prefix(Self.mainRows - 1)) + [chosen]
+  }
+
+  private var moreGroupedTotalCount: Int {
+    groupedSections.reduce(0) { $0 + $1.entries.count }
+  }
+
+  private var litGrouped: GroupedEntry? {
+    let shown = mainGroupedEntries
+    return shown.first { $0.id == pointed } ?? shown.first { $0.id == activeGroupedSelectionId }
+  }
+
+  private func pickGroupedEntry(_ entry: GroupedEntry) {
+    if let onPickProvider {
+      onPickProvider(
+        ModelMenuProviderSelection(
+          provider: entry.provider,
+          protocol: entry.protocol,
+          modelId: entry.officialChoice?.value ?? entry.rawModelId,
+          modelName: entry.title
+        ))
+    } else if let choice = entry.officialChoice, let modelOption {
+      set(modelOption.id, .string(choice.value))
+    }
+    close()
+  }
+
   var body: some View {
     let level = startsOnAgents && level == .main ? Level.agents : level
-    VStack(alignment: .leading, spacing: 0) {
+    let content = VStack(alignment: .leading, spacing: 0) {
+      if sheetMode && level == .main {
+        sheetHeader
+      }
       Group {
         switch level {
         case .main: main
@@ -81,16 +460,6 @@ struct ModelMenu: View {
     .background(alignment: .bottom) {
       if ultracode && level == .main { UltraFloor().frame(height: 170).transition(.opacity) }
     }
-    .background(Palette.raised)
-    .clipShape(shape)
-    .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
-    // Cast by the card's shape rather than its contents, so a switch or bar moving inside does not
-    // draw the shadow again on every frame.
-    .background {
-      shape.fill(Palette.raised)
-        .shadow(color: .black.opacity(0.2), radius: 28, y: 16)
-        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
-    }
     .animation(.easeInOut(duration: 0.5), value: ultracode)
     .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.28), value: level)
     .simultaneousGesture(
@@ -102,6 +471,52 @@ struct ModelMenu: View {
     .sensoryFeedback(.selection, trigger: modelOption?.stringValue)
     .sensoryFeedback(.selection, trigger: slide?.pressed) { _, now in now != nil }
     .onDisappear { slide?.frames = [:] }
+
+    if sheetMode {
+      content
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Palette.raised)
+    } else {
+      content
+        .background(Palette.raised)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
+        // Cast by the card's shape rather than its contents, so a switch or bar moving inside does not
+        // draw the shadow again on every frame.
+        .background {
+          shape.fill(Palette.raised)
+            .shadow(color: .black.opacity(0.2), radius: 28, y: 16)
+            .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+        }
+    }
+  }
+
+  /// Sheet header shown when presented as a bottom sheet from the session composer (`g3-session/model.html`).
+  private var sheetHeader: some View {
+    let secondary = activeProviderName ?? agent?.account?.planTier ?? agent?.account?.label
+    let subtitleParts = [
+      host.agentName(agentId),
+      secondary,
+    ].compactMap(\.self).filter { !$0.isEmpty }
+    return HStack(spacing: 10) {
+      VStack(alignment: .leading, spacing: 1) {
+        Text("Model")
+          .font(Typography.navTitle)
+          .foregroundStyle(Palette.ink)
+        if !subtitleParts.isEmpty {
+          Text(verbatim: subtitleParts.joined(separator: " \u{00B7} "))
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+        }
+      }
+      Spacer(minLength: 0)
+      SheetCloseButton()
+    }
+    .padding(.leading, 20)
+    .padding(.trailing, 16)
+    .padding(.top, 16)
+    .padding(.bottom, 6)
   }
 
   private var levelTransition: AnyTransition {
@@ -154,47 +569,77 @@ struct ModelMenu: View {
   // MARK: Levels
 
   private var main: some View {
-    let shown = shownModels
-    let rated = shown.contains { ModelFacts.of($0, agentId: agentId).rating != nil }
-    let litValue = self.lit?.value
+    let grouped = useGroupedMenu
+    let groupedShown = grouped ? mainGroupedEntries : []
+    let groupedTotal = grouped ? moreGroupedTotalCount : 0
+    let shown = grouped ? [] : shownModels
+    let rated =
+      grouped
+      ? groupedShown.contains { $0.rating != nil }
+      : shown.contains { ModelFacts.of($0, agentId: agentId).rating != nil }
+    let litValue = grouped ? litGrouped?.id : self.lit?.value
+    let footerLine: String =
+      if let hint {
+        hint
+      } else if grouped {
+        litGrouped?.footCaption ?? " "
+      } else {
+        lit.map { ModelFacts.of($0, agentId: agentId).line ?? $0.name } ?? " "
+      }
     return ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        if let modelOption, !shown.isEmpty {
+        if grouped {
+          if !groupedShown.isEmpty {
+            head(rated: rated)
+            VStack(spacing: 0) {
+              ForEach(groupedShown) { entry in
+                groupedMainRow(entry, rated: rated, lit: litValue)
+              }
+            }
+          }
+          if groupedTotal > 0 {
+            moreModelsButton(count: groupedTotal)
+          }
+        } else if let modelOption, !shown.isEmpty {
           head(rated: rated)
           VStack(spacing: 0) {
             ForEach(shown, id: \.value) { modelRow($0, option: modelOption, rated: rated, lit: litValue) }
           }
           if !moreModels.isEmpty {
-            Button {
-              push(.more)
-            } label: {
-              HStack(spacing: 8) {
-                Text("More models").foregroundStyle(Palette.ink2)
-                Spacer(minLength: 8)
-                Text(moreModels.count, format: .number)
-                  .font(Self.small)
-                  .foregroundStyle(Palette.faint)
-                  .monospacedDigit()
-                chevron
-              }
-              .font(Self.label)
-              .padding(.horizontal, 12)
-              .frame(minHeight: 40)
-              .contentShape(Rectangle())
-            }
-            .buttonStyle(PickerRowStyle())
+            moreModelsButton(count: moreModels.count)
           }
         }
         settings
-        foot(Text(verbatim: hint ?? lit.map { ModelFacts.of($0, agentId: agentId).line ?? $0.name } ?? " "))
+        foot(Text(verbatim: footerLine))
       }
       .padding(6)
       .onGeometryChange(for: CGFloat.self, of: \.size.height) { mainHeight = $0 }
     }
     .scrollBounceBehavior(.basedOnSize)
     .scrollIndicators(.hidden)
-    .frame(maxHeight: maxHeight)
-    .fixedSize(horizontal: false, vertical: true)
+    .frame(maxHeight: sheetMode ? .infinity : maxHeight)
+    .fixedSize(horizontal: false, vertical: !sheetMode)
+  }
+
+  private func moreModelsButton(count: Int) -> some View {
+    Button {
+      push(.more)
+    } label: {
+      HStack(spacing: 8) {
+        Text("More models").foregroundStyle(Palette.ink2)
+        Spacer(minLength: 8)
+        Text(count, format: .number)
+          .font(Self.small)
+          .foregroundStyle(Palette.faint)
+          .monospacedDigit()
+        chevron
+      }
+      .font(Self.label)
+      .padding(.horizontal, 12)
+      .frame(minHeight: 40)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(PickerRowStyle())
   }
 
   /// Effort, model-config selects, the agent's switches and Switch agent, under a hairline.
@@ -216,7 +661,71 @@ struct ModelMenu: View {
     }
   }
 
-  private var more: some View {
+  @ViewBuilder private var more: some View {
+    if useGroupedMenu {
+      groupedMore
+    } else {
+      officialMore
+    }
+  }
+
+  private var groupedMore: some View {
+    let allSections = groupedSections
+    let totalCount = allSections.reduce(0) { $0 + $1.entries.count }
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let filteredSections: [GroupedSection] =
+      if trimmed.isEmpty {
+        allSections
+      } else {
+        allSections.compactMap { section in
+          let matches = section.entries.filter { $0.searchText.localizedCaseInsensitiveContains(trimmed) }
+          return matches.isEmpty
+            ? nil
+            : GroupedSection(
+              id: section.id, title: section.title, detail: section.detail, warn: section.warn, entries: matches)
+        }
+      }
+    let shownCount = filteredSections.reduce(0) { $0 + $1.entries.count }
+    return VStack(alignment: .leading, spacing: 0) {
+      backRow(Text("More models")) {
+        if trimmed.isEmpty {
+          Text(totalCount, format: .number)
+        } else {
+          Text("\(shownCount) of \(totalCount)")
+        }
+      }
+      SearchBox(prompt: "Search models", text: $query, focused: $searching)
+      ScrollView {
+        VStack(alignment: .leading, spacing: 0) {
+          if filteredSections.isEmpty {
+            Text("No models match")
+              .font(Typography.scaled(14, relativeTo: .subheadline))
+              .foregroundStyle(Palette.ink3)
+              .frame(maxWidth: .infinity)
+              .padding(.vertical, 24)
+          }
+          ForEach(filteredSections) { section in
+            groupedSectionHead(section)
+            ForEach(section.entries) { entry in
+              groupedMoreRow(entry)
+            }
+          }
+        }
+      }
+      .scrollBounceBehavior(.basedOnSize)
+      .mask {
+        LinearGradient(
+          stops: [.init(color: .black, location: 0.9), .init(color: .clear, location: 1)], startPoint: .top,
+          endPoint: .bottom)
+      }
+      .frame(maxHeight: .infinity)
+      foot(Text("From \(source)"))
+    }
+    .padding(6)
+    .frame(height: levelHeight)
+  }
+
+  private var officialMore: some View {
     let shown = filtered(moreModels) { $0.name }
     let groups = Self.groups(shown)
     return VStack(alignment: .leading, spacing: 0) {
@@ -261,33 +770,50 @@ struct ModelMenu: View {
   private var agents: some View {
     let list = host.agents.menuAgents.filter { $0.disabled != true }
     let shown = filtered(list) { host.agentName($0.id) }
-    let listMaxHeight = FloatingMenuLayout.scrollRegionMaxHeight(
-      cardMaxHeight: maxHeight,
-      fixedHeaderHeight: list.count > 7 ? 88 : 48,
-      fixedFooterHeight: 28
-    )
-    return VStack(alignment: .leading, spacing: 0) {
-      backRow(Text(agentTitle)) { EmptyView() }
-      // A long list of agents can be searched; a short one shows whole.
-      if list.count > 7 { SearchBox(prompt: "Search agents", text: $query, focused: $searching) }
-      ScrollView {
-        VStack(spacing: 0) {
-          let roles = shownRoles
-          if !roles.isEmpty {
-            groupHead(String(localized: "Roles"))
-            ForEach(roles) { roleRow($0) }
-            groupHead(String(localized: "Agents"))
+    let searchable = list.count > 7
+    let scrollTarget = AnyHashable(activeRole.map(AgentScrollID.role) ?? .agent(agentId))
+    // Keep header/footer chrome pinned whenever the search field is shown (so opening the keyboard
+    // never swaps view branches and drops focus) or when there is enough room for a usable list.
+    let pinChrome =
+      searchable
+      || FloatingMenuLayout.keepsPinnedChrome(
+        cardMaxHeight: maxHeight,
+        fixedChromeHeight: 76
+      )
+    return MenuMaxHeightCapLayout(maxHeight: maxHeight) {
+      VStack(alignment: .leading, spacing: 0) {
+        if pinChrome {
+          backRow(Text(agentTitle)) { EmptyView() }
+          // A long list of agents can be searched; a short one shows whole.
+          if searchable { SearchBox(prompt: "Search agents", text: $query, focused: $searching) }
+          MenuAdaptiveScroll(scrollToID: scrollTarget) {
+            agentList(shown)
           }
-          ForEach(shown) { agentRow($0) }
+          foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
+        } else {
+          MenuAdaptiveScroll(scrollToID: scrollTarget) {
+            backRow(Text(agentTitle)) { EmptyView() }
+            agentList(shown)
+            foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
+          }
         }
       }
-      .scrollBounceBehavior(.basedOnSize)
-      .frame(maxHeight: listMaxHeight)
-      .fixedSize(horizontal: false, vertical: true)
-      foot(agentNote.map { Text($0) } ?? Text("Agents on \(host.displayName)"))
+      .padding(6)
     }
-    .padding(6)
-    .frame(maxHeight: maxHeight)
+  }
+
+  @ViewBuilder private func agentList(_ shown: [AgentStatus]) -> some View {
+    let roles = shownRoles
+    if !roles.isEmpty {
+      groupHead(String(localized: "Roles"))
+      ForEach(roles) { role in
+        roleRow(role).id(AgentScrollID.role(role.ref))
+      }
+      groupHead(String(localized: "Agents"))
+    }
+    ForEach(shown) { item in
+      agentRow(item).id(AgentScrollID.agent(item.id))
+    }
   }
 
   /// A second level keeps the main level's height, so the card does not jump; the keyboard takes
@@ -301,7 +827,7 @@ struct ModelMenu: View {
   /// Model, and the three columns over the bars.
   private func head(rated: Bool) -> some View {
     HStack(spacing: 12) {
-      Text("Model")
+      if !sheetMode { Text("Model") }
       Spacer(minLength: 0)
       if rated {
         HStack(spacing: Self.barGap) {
@@ -338,6 +864,152 @@ struct ModelMenu: View {
   private static let mark: CGFloat = 18
   private static let check: CGFloat = 12
   private static let rowRadius: CGFloat = 12
+
+  private func groupedMainRow(_ entry: GroupedEntry, rated: Bool, lit: String?) -> some View {
+    let chosen = activeGroupedSelectionId == entry.id
+    let isLit = lit == entry.id
+    let dimmed = pointed != nil && pointed != entry.id
+    return Button {
+      pickGroupedEntry(entry)
+    } label: {
+      HStack(spacing: 10) {
+        AgentMark(entry.markId, size: Self.mark)
+          .frame(width: Typography.iconSpace(20))
+        VStack(alignment: .leading, spacing: 1) {
+          HStack(spacing: 4) {
+            Text(verbatim: entry.title)
+              .font(Self.name)
+              .foregroundStyle(entry.disabled ? Palette.ink3 : Palette.ink)
+            if chosen {
+              Image(icon: .check)
+                .font(Typography.icon(Self.check, .semibold))
+                .foregroundStyle(Palette.control)
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
+            }
+          }
+          if let subtitle = entry.subtitle {
+            Text(verbatim: subtitle)
+              .font(Self.small)
+              .foregroundStyle(Palette.ink3)
+          }
+        }
+        .lineLimit(1)
+        Spacer(minLength: 10)
+        if let rating = entry.rating {
+          Bars(rating: rating, lit: isLit, width: Self.barWidth, gap: Self.barGap)
+        } else if rated, entry.provider == nil {
+          Text("Varies")
+            .font(Self.small)
+            .foregroundStyle(Palette.faint)
+            .frame(width: Self.barWidth * 3 + Self.barGap * 2)
+        }
+      }
+      .padding(.horizontal, 12)
+      .padding(.vertical, 6)
+      .frame(minHeight: 48)
+      .background(
+        pointed == entry.id ? Palette.selected : .clear,
+        in: RoundedRectangle(cornerRadius: Self.rowRadius, style: .continuous)
+      )
+      .opacity(entry.disabled ? 0.45 : (dimmed ? 0.5 : 1))
+      .animation(.easeOut(duration: 0.2), value: dimmed)
+      .contentShape(Rectangle())
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(
+        Text(verbatim: [entry.title, entry.subtitle].compactMap(\.self).joined(separator: ", "))
+      )
+    }
+    .buttonStyle(PressReport { down in pressed = down ? entry.id : (pressed == entry.id ? nil : pressed) })
+    .disabled(entry.disabled)
+    .onGeometryChange(for: CGRect.self) {
+      $0.frame(in: .global)
+    } action: {
+      slide?.frames[entry.id] = $0
+    }
+    .accessibilityAddTraits(chosen ? .isSelected : [])
+  }
+
+  private func groupedSectionHead(_ section: GroupedSection) -> some View {
+    HStack(spacing: 8) {
+      Text(verbatim: section.title)
+        .font(Self.heading)
+        .foregroundStyle(Palette.faint)
+        .lineLimit(1)
+      Spacer(minLength: 8)
+      if let detail = section.detail, !detail.isEmpty {
+        Text(verbatim: detail)
+          .font(Typography.scaled(11, relativeTo: .caption2))
+          .foregroundStyle(section.warn ? Palette.warning : Palette.faint)
+          .lineLimit(1)
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.top, 12)
+    .padding(.bottom, 4)
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(.isHeader)
+  }
+
+  private func groupedMoreRow(_ entry: GroupedEntry) -> some View {
+    let chosen = activeGroupedSelectionId == entry.id
+    let switchBadge: String? =
+      if !chosen, hasTurns {
+        switch entry.switchMode {
+        case .sameProtocol: String(localized: "Next turn")
+        case .handoff: String(localized: "Handoff")
+        case .inPlace: nil
+        }
+      } else {
+        nil
+      }
+    return Button {
+      pickGroupedEntry(entry)
+    } label: {
+      HStack(alignment: .center, spacing: 10) {
+        AgentMark(entry.markId, size: Self.mark)
+          .frame(width: Typography.iconSpace(20))
+        VStack(alignment: .leading, spacing: 1) {
+          Text(verbatim: entry.title)
+            .font(Self.name)
+            .foregroundStyle(entry.disabled ? Palette.ink3 : Palette.ink)
+            .fixedSize(horizontal: false, vertical: true)
+          if let subtitle = entry.moreSubtitle, !subtitle.isEmpty {
+            Text(verbatim: subtitle)
+              .font(Self.small)
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if let switchBadge {
+          Text(verbatim: switchBadge)
+            .font(Typography.scaled(11, .medium, relativeTo: .caption2))
+            .foregroundStyle(Palette.ink3)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Palette.subtle, in: Capsule())
+            .fixedSize()
+        }
+        if chosen {
+          Image(icon: .check)
+            .font(Typography.icon(Self.check + 1, .semibold))
+            .foregroundStyle(Palette.control)
+        }
+      }
+      .padding(.horizontal, 12)
+      .padding(.vertical, 9)
+      .frame(minHeight: 42)
+      .background(
+        chosen ? Palette.selected : .clear,
+        in: RoundedRectangle(cornerRadius: Self.rowRadius, style: .continuous)
+      )
+      .opacity(entry.disabled ? 0.45 : 1)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(PickerRowStyle())
+    .disabled(entry.disabled)
+    .accessibilityAddTraits(chosen ? .isSelected : [])
+  }
 
   private func modelRow(_ choice: ConfigOption.Choice, option: ConfigOption, rated: Bool, lit: String?) -> some View {
     let chosen = option.stringValue == choice.value
@@ -483,7 +1155,7 @@ struct ModelMenu: View {
   /// A switch of the agent's, such as Fast mode; Ultracode's name shimmers in violet while it is
   /// on. One held still during a turn is dimmed, and a tap says why.
   private func switchRow(_ option: ConfigOption) -> some View {
-    let on = if case .bool(true) = option.value { true } else { false }
+    let on = option.isBooleanOn
     let ultra = ComposerOptions.ultracode([option]) != nil
     let locked = idleOnly(option)
     let binding = Binding(

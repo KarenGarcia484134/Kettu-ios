@@ -1,19 +1,58 @@
 import KettuKit
 import SwiftUI
 
-/// Bot 4 栏配置中心（与桌面端 Bot v3 1:1 同源：大脑 / 授权 / 入口 / 系统），
-/// 顶部采用 iOS 原生分段控制器，四个分区各自拆分为独立非泛型子视图以规避 Release 模式深层 modifier 链栈溢出。
+/// Single-page scrollable Bot settings (Desktop 12-08 hi-fi):
+/// - Top identity card (avatar w/ edit badge, name, `@handle · on <Computer>`, chevron -> identity editor);
+/// - Horizontal section-jump chips: `Role`, `Model`, `Access`, `Who can call it`, `Notifications`, `Limits`, `Computer`, `Pause or delete`;
+/// - Preserves ALL PR #214 capabilities (persistent Default chat level, MCP tool grants, webhook auth modes, etc.).
 struct BotSettingsView: View {
+  enum Anchor: String, CaseIterable, Identifiable {
+    case role
+    case model
+    case access
+    case whoCanCall
+    case notifications
+    case limits
+    case computer
+    case pauseOrDelete
+
+    var id: String { rawValue }
+
+    var title: LocalizedStringKey {
+      switch self {
+      case .role: "Role"
+      case .model: "Model"
+      case .access: "Access"
+      case .whoCanCall: "Who can call it"
+      case .notifications: "Notifications"
+      case .limits: "Limits"
+      case .computer: "Computer"
+      case .pauseOrDelete: "Pause or delete"
+      }
+    }
+
+    init(initialTab: BotSettingsRoute.Tab) {
+      switch initialTab {
+      case .brain: self = .role
+      case .access: self = .access
+      case .triggers: self = .whoCanCall
+      case .system: self = .computer
+      }
+    }
+  }
+
   let host: HostModel
   let botId: String
+  private let initialAnchor: Anchor
 
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
 
-  @State private var tab: BotSettingsRoute.Tab
+  @State private var activeAnchor: Anchor
+  @State private var didInitialScroll = false
+  @State private var identitySheetOpen = false
   @State private var avatarPickerOpen = false
   @State private var addResourceOpen = false
-  @State private var addingMemory = false
   @State private var newWebhookOpen = false
   @State private var deleteSheetOpen = false
   @State private var newWebhookSecret: BotWebhookSecretResult?
@@ -29,7 +68,9 @@ struct BotSettingsView: View {
   init(host: HostModel, botId: String, initialTab: BotSettingsRoute.Tab = .brain) {
     self.host = host
     self.botId = botId
-    _tab = State(initialValue: initialTab)
+    let anchor = Anchor(initialTab: initialTab)
+    self.initialAnchor = anchor
+    _activeAnchor = State(initialValue: anchor)
   }
 
   private var bot: BotView? { host.bot(botId) }
@@ -38,24 +79,23 @@ struct BotSettingsView: View {
   var body: some View {
     Group {
       if let bot {
-        VStack(spacing: 0) {
-          segmentedTabBar
-          Form {
-            switch tab {
-            case .brain:
-              BotBrainSettingsContent(
-                host: host,
-                bot: bot,
-                online: online,
-                onPickAvatar: { avatarPickerOpen = true },
-                onAddMemory: { addingMemory = true },
-                onOpenAllMemories: {
-                  app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: .memory)))
-                },
-                onSave: saveChanges,
-                onFailure: { failure = $0 }
-              )
-            case .access:
+        ScrollViewReader { proxy in
+          VStack(spacing: 0) {
+            sectionJumpBar(proxy: proxy)
+
+            Form {
+              // Top Identity Card
+              identityCardSection(bot)
+
+              // 1. Role
+              BotRoleSettingsSection(host: host, bot: bot, onSave: saveChanges)
+                .id(Anchor.role)
+
+              // 2. Model (Agent, Model, Reasoning effort, Default chat level)
+              BotModelSettingsSection(host: host, bot: bot, online: online, onSave: saveChanges)
+                .id(Anchor.model)
+
+              // 3. Access (Projects/Folders/Computers, SSH, MCP tool grants, Bot files)
               BotAccessSettingsContent(
                 host: host,
                 bot: bot,
@@ -70,7 +110,9 @@ struct BotSettingsView: View {
                 },
                 onSave: saveChanges
               )
-            case .triggers:
+              .id(Anchor.access)
+
+              // 4. Who can call it (You, Channels, Webhooks, Routines, Privacy & Collaboration)
               BotTriggersSettingsContent(
                 host: host,
                 bot: bot,
@@ -79,41 +121,79 @@ struct BotSettingsView: View {
                 onNewWebhook: { newWebhookOpen = true },
                 onSave: saveChanges
               )
-            case .system:
-              BotSystemSettingsContent(
+              .id(Anchor.whoCanCall)
+
+              // 5. Notifications
+              BotNotificationsSettingsSection(
+                notify: bot.notify ?? .standard,
+                online: online,
+                onSave: saveChanges
+              )
+              .id(Anchor.notifications)
+
+              // 6. Limits
+              BotLimitsSettingsSection(
+                limits: bot.limits,
+                online: online,
+                onSave: saveChanges
+              )
+              .id(Anchor.limits)
+
+              // 7. Computer
+              BotComputerSettingsSection(
                 host: host,
                 bot: bot,
                 online: online,
                 movingHome: movingHome,
+                onPickMoveHome: { moveHomeTarget = $0 }
+              )
+              .id(Anchor.computer)
+
+              // 8. Pause or delete
+              BotLifecycleSettingsSection(
+                host: host,
+                bot: bot,
+                online: online,
                 exporting: exporting,
                 exportedURL: exportedURL,
-                onPickMoveHome: { moveHomeTarget = $0 },
                 onExport: { exportBot(bot) },
-                onRequestDelete: { deleteSheetOpen = true },
-                onSave: saveChanges
+                onRequestDelete: { deleteSheetOpen = true }
               )
+              .id(Anchor.pauseOrDelete)
+            }
+            .deskForm()
+          }
+          .background(Palette.desk.ignoresSafeArea())
+          .onAppear {
+            guard !didInitialScroll else { return }
+            didInitialScroll = true
+            if initialAnchor != .role {
+              DispatchQueue.main.async {
+                withAnimation(.snappy(duration: 0.25)) {
+                  proxy.scrollTo(initialAnchor, anchor: .top)
+                }
+              }
             }
           }
-          .scrollContentBackground(.hidden)
-          .background(Palette.app)
         }
-        .background(Palette.app)
-        .kettuNavigationTitle(Text(verbatim: bot.name), subtitle: String(localized: "Bot settings"))
+        .kettuNavigationTitle(Text("Bot settings"), subtitle: bot.name)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(host.id)/\(botId)/\(online)") {
           guard online else { return }
           async let targetsTask: Void = host.refreshBotTargets()
           async let sshTask: Void = host.refreshSshServers()
-          async let proposalsTask: Void = host.refreshBotMemoryProposals(botId)
           async let spaceTask = try? host.botSpaceList(botId)
           async let routinesTask = try? host.client.routines()
-          _ = await (targetsTask, sshTask, proposalsTask)
+          _ = await (targetsTask, sshTask)
           if let list = await spaceTask {
             spaceSummary = list
           }
           if let list = await routinesTask {
             routines = list.routines.filter { $0.botId == botId }
           }
+        }
+        .sheet(isPresented: $identitySheetOpen) {
+          BotIdentityEditorSheet(host: host, bot: bot, onSave: saveChanges)
         }
         .sheet(isPresented: $avatarPickerOpen) {
           BotAvatarPickerSheet(
@@ -129,11 +209,6 @@ struct BotSettingsView: View {
           BotAddResourceSheet(host: host, existing: bot.effectiveGrants) { added in
             let merged = BotGrant.merging(bot.effectiveGrants, with: added)
             saveChanges(BotChanges(grants: merged))
-          }
-        }
-        .sheet(isPresented: $addingMemory) {
-          NavigationStack {
-            MemoryEntryPage(host: host, scope: .bot(bot.id), id: nil)
           }
         }
         .sheet(isPresented: $newWebhookOpen) {
@@ -177,7 +252,7 @@ struct BotSettingsView: View {
           Button("Cancel", role: .cancel) { moveHomeTarget = nil }
         } message: {
           Text(
-            "All chats, memory, workspace files, and configuration will move to \(moveHomeTarget?.name ?? "the other computer"). Make sure no active tasks are running."
+            "All chats, memory, files, and configuration will move to \(moveHomeTarget?.name ?? "the other computer"). Make sure no active tasks are running."
           )
         }
         .failureAlert($failure)
@@ -187,23 +262,109 @@ struct BotSettingsView: View {
     }
   }
 
-  /// 顶部原生 4 分段控件（严格采用系统控件，4 栏短标题一屏完整展示）。
-  private var segmentedTabBar: some View {
-    Picker("Settings section", selection: $tab) {
-      ForEach(BotSettingsRoute.Tab.allCases) { item in
-        Text(item.title).tag(item)
+  // MARK: - Section Jump Bar & Identity Card
+
+  private func sectionJumpBar(proxy: ScrollViewProxy) -> some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 6) {
+        ForEach(Anchor.allCases) { anchor in
+          let active = activeAnchor == anchor
+          Button {
+            activeAnchor = anchor
+            withAnimation(.snappy(duration: 0.25)) {
+              proxy.scrollTo(anchor, anchor: .top)
+            }
+          } label: {
+            Text(anchor.title)
+              .font(Typography.scaled(12.5, active ? .semibold : .medium, relativeTo: .caption))
+              .foregroundStyle(active ? Palette.primaryInk : Palette.ink2)
+              .padding(.horizontal, 11)
+              .padding(.vertical, 6)
+              .background(active ? Palette.primaryBg : Palette.card, in: Capsule())
+              .overlay {
+                Capsule().strokeBorder(active ? Palette.control.opacity(0.35) : Palette.line, lineWidth: 0.5)
+              }
+          }
+          .buttonStyle(.plain)
+        }
       }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 9)
     }
-    .pickerStyle(.segmented)
-    .padding(.horizontal, 16)
-    .padding(.vertical, 9)
-    .background(Palette.app)
+    .background(Palette.desk)
     .overlay(alignment: .bottom) {
       Rectangle().fill(Palette.lineSubtle).frame(height: 0.5)
     }
   }
 
-  // MARK: - 操作方法
+  private func identityCardSection(_ bot: BotView) -> some View {
+    Section {
+      HStack(spacing: 13) {
+        Button {
+          avatarPickerOpen = true
+        } label: {
+          BotAvatarView(
+            avatar: bot.avatar,
+            size: 52,
+            status: bot.status,
+            isPrivate: bot.isPrivate,
+            offline: !online,
+            host: host,
+            botId: bot.id,
+            fallbackName: bot.name,
+            ground: Palette.card
+          )
+          .overlay(alignment: .bottomTrailing) {
+            Image(icon: .edit)
+              .font(Typography.icon(9.5, .bold))
+              .foregroundStyle(.white)
+              .padding(3.5)
+              .background(Palette.ink, in: Circle())
+              .offset(x: 3, y: 3)
+          }
+        }
+        .buttonStyle(.plain)
+        .disabled(!online)
+
+        Button {
+          identitySheetOpen = true
+        } label: {
+          HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2.5) {
+              Text(verbatim: bot.name)
+                .font(Typography.scaled(16.5, .semibold, relativeTo: .headline))
+                .foregroundStyle(Palette.ink)
+                .lineLimit(1)
+              Text(
+                verbatim: bot.handle.isEmpty
+                  ? String(localized: "on \(host.displayName)")
+                  : String(localized: "@\(bot.handle) · on \(host.displayName)")
+              )
+              .font(Typography.scaled(12.5, relativeTo: .caption))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+              if !bot.description.isEmpty {
+                Text(verbatim: bot.description)
+                  .font(Typography.scaled(12.5, relativeTo: .caption))
+                  .foregroundStyle(Palette.ink2)
+                  .lineLimit(1)
+              }
+            }
+            Spacer(minLength: 6)
+            Image(icon: .chevronRight)
+              .font(Typography.icon(12))
+              .foregroundStyle(.tertiary)
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!online)
+      }
+      .padding(.vertical, 3)
+    }
+  }
+
+  // MARK: - Actions
 
   private func saveChanges(_ changes: BotChanges) {
     Task {
@@ -244,115 +405,228 @@ struct BotSettingsView: View {
   }
 }
 
-// MARK: - 1. 角色与大脑 (Brain)：身份头 + 默认对话引擎 + ROLE.md 全屏文档 + Bot 记忆
+// MARK: - Identity Editor Sheet
 
-private struct BotBrainSettingsContent: View {
+private struct BotIdentityEditorSheet: View {
   let host: HostModel
   let bot: BotView
-  let online: Bool
-  let onPickAvatar: () -> Void
-  let onAddMemory: () -> Void
-  let onOpenAllMemories: () -> Void
   let onSave: (BotChanges) -> Void
-  let onFailure: (String?) -> Void
 
-  @State private var nameDraft = ""
-  @State private var handleDraft = ""
-  @State private var descDraft = ""
-  @State private var loadedBotId: String?
-  @State private var busyProposalId: String?
+  @Environment(\.dismiss) private var dismiss
+  @State private var nameDraft: String
+  @State private var handleDraft: String
+  @State private var descDraft: String
 
-  private var memory: HostMemory { HostMemory.of(host) }
-  private var scope: MemoryScope { .bot(bot.id) }
-  private var proposals: [BotMemoryProposal] { host.botMemoryProposals[bot.id] ?? [] }
-  private var entries: [MemoryEntry] { memory.entries(scope) ?? [] }
-
-  var body: some View {
-    Group {
-      identitySection
-      defaultEngineSection
-      roleSection
-      memorySection
-    }
-    .onAppear { syncIdentityIfNeeded() }
-    .onChange(of: bot.id) { _, _ in syncIdentityIfNeeded(force: true) }
-    .task {
-      await memory.follow()
-    }
-    .task(id: "\(host.id)/\(bot.id)/\(online)") {
-      guard online else { return }
-      await memory.want(scope)
-    }
+  init(host: HostModel, bot: BotView, onSave: @escaping (BotChanges) -> Void) {
+    self.host = host
+    self.bot = bot
+    self.onSave = onSave
+    _nameDraft = State(initialValue: bot.name)
+    _handleDraft = State(initialValue: bot.handle)
+    _descDraft = State(initialValue: bot.description)
   }
 
-  private var identitySection: some View {
-    let dirty = nameDraft != bot.name || handleDraft != bot.handle || descDraft != bot.description
-    return Section("Identity") {
-      HStack(spacing: 14) {
-        Button(action: onPickAvatar) {
-          BotAvatarView(
-            avatar: bot.avatar,
-            size: 56,
-            status: bot.status,
-            isPrivate: bot.isPrivate,
-            host: host,
-            botId: bot.id,
-            fallbackName: bot.name,
-            ground: Palette.card
-          )
-          .overlay(alignment: .bottomTrailing) {
-            Image(icon: .edit)
-              .font(Typography.icon(10, .bold))
-              .foregroundStyle(.white)
-              .padding(4)
-              .background(Palette.ink, in: Circle())
-              .offset(x: 3, y: 3)
-          }
-        }
-        .buttonStyle(.plain)
-        .disabled(!online)
+  private var canSave: Bool {
+    !nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && (nameDraft != bot.name || handleDraft != bot.handle || descDraft != bot.description)
+  }
 
-        VStack(alignment: .leading, spacing: 6) {
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("Name & handle") {
           TextField("Bot name", text: $nameDraft)
-            .font(Typography.scaled(16, .semibold, relativeTo: .headline))
           HStack(spacing: 2) {
             Text(verbatim: "@").foregroundStyle(Palette.ink3)
             TextField("handle", text: $handleDraft)
               .textInputAutocapitalization(.never)
               .autocorrectionDisabled()
-              .font(Typography.mono(13.5, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink2)
+              .font(Typography.mono(14, relativeTo: .callout))
           }
         }
-      }
-      .padding(.vertical, 2)
 
-      TextField("One-line summary", text: $descDraft, axis: .vertical)
-        .lineLimit(1...3)
-
-      if dirty {
-        Button("Save identity") {
-          onSave(
-            BotChanges(
-              name: nameDraft.trimmingCharacters(in: .whitespacesAndNewlines),
-              handle: handleDraft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              description: descDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            ))
+        Section("One-line summary") {
+          TextField("What does this Bot help you with?", text: $descDraft, axis: .vertical)
+            .lineLimit(2...4)
         }
-        .disabled(!online || nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }
+      .deskForm()
+      .navigationTitle("Edit identity")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") { dismiss() }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Save") {
+            onSave(
+              BotChanges(
+                name: nameDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+                handle: handleDraft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                description: descDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+              ))
+            dismiss()
+          }
+          .disabled(!canSave)
+        }
+      }
+    }
+    .presentationDetents([.medium, .large])
+  }
+}
+
+// MARK: - 1. Role Section & Full-Screen ROLE.md Editor
+
+private struct BotRoleSettingsSection: View {
+  let host: HostModel
+  let bot: BotView
+  let onSave: (BotChanges) -> Void
+
+  var body: some View {
+    let trimmedRole = bot.roleMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lines = trimmedRole.isEmpty ? 0 : trimmedRole.components(separatedBy: .newlines).count
+    let hasDelivery = trimmedRole.range(of: #"(?im)^#{1,3}\s+.*(交付|deliver)"#, options: .regularExpression) != nil
+    let headline = BotDisplay.roleFirstSentence(for: bot)
+
+    Section {
+      NavigationLink {
+        BotRoleEditorPage(host: host, bot: bot, onSave: onSave)
+      } label: {
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 6) {
+            Text(verbatim: headline.isEmpty ? String(localized: "No role written yet") : headline)
+              .font(Typography.scaled(15, .medium, relativeTo: .body))
+              .foregroundStyle(headline.isEmpty ? Palette.ink3 : Palette.ink)
+              .lineLimit(1)
+            if hasDelivery {
+              Text("Delivery rules")
+                .font(Typography.scaled(10.5, .semibold, relativeTo: .caption2))
+                .foregroundStyle(Palette.primaryInk)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2)
+                .background(Palette.primaryBg, in: Capsule())
+                .fixedSize()
+            }
+          }
+          Text(
+            lines > 0
+              ? String(localized: "ROLE.md · ^[\(lines) line](inflect: true) · Tap to read or edit")
+              : String(localized: "Describe responsibilities and code delivery rules")
+          )
+          .font(Typography.scaled(12, relativeTo: .caption))
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+        }
+        .padding(.vertical, 2)
+      }
+    } header: {
+      HStack {
+        Text("Role")
+        Spacer()
+        if let changedAt = bot.roleChangedAt {
+          Text("Updated \(BotV2Labels.relativeTime(changedAt))")
+            .font(.caption2)
+            .textCase(nil)
+            .foregroundStyle(Palette.ink3)
+        }
+      }
+    } footer: {
+      Text(
+        "What \(bot.name) owns, how it works, and any code delivery rules. Shared with every chat and dispatched task."
+      )
+    }
+  }
+}
+
+/// Full-screen `ROLE.md` reader & editor with Edit / Preview toggle.
+private struct BotRoleEditorPage: View {
+  let host: HostModel
+  let bot: BotView
+  let onSave: (BotChanges) -> Void
+
+  @State private var editing: Bool
+  @State private var draft: String
+
+  private var online: Bool { host.state.isConnected }
+
+  init(host: HostModel, bot: BotView, onSave: @escaping (BotChanges) -> Void) {
+    self.host = host
+    self.bot = bot
+    self.onSave = onSave
+    let empty = bot.roleMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    _editing = State(initialValue: empty)
+    _draft = State(initialValue: bot.roleMarkdown)
+  }
+
+  var body: some View {
+    Group {
+      if editing {
+        TextEditor(text: $draft)
+          .font(Typography.scaled(15, relativeTo: .body))
+          .scrollContentBackground(.hidden)
+          .padding(.horizontal, 16)
+          .padding(.vertical, 12)
+          .background(Palette.app)
+      } else {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 12) {
+            let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+              ContentUnavailableView(
+                "No role yet",
+                image: .doc,
+                description: Text("Write what \(bot.name) handles and how it delivers code changes.")
+              )
+              .padding(.top, 48)
+            } else {
+              MarkdownText(markdown: trimmed)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 20)
+          .padding(.vertical, 16)
+        }
+        .background(Palette.app)
+      }
+    }
+    .kettuNavigationTitle(Text("ROLE.md"), subtitle: bot.name)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        Button(editing ? "Preview" : "Edit") {
+          editing.toggle()
+        }
+        .disabled(!online && !editing)
+      }
+      if draft != bot.roleMarkdown {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Save") {
+            onSave(BotChanges(roleMarkdown: draft))
+            editing = false
+          }
+          .disabled(!online)
+        }
       }
     }
   }
+}
 
-  /// 默认对话引擎：前置至首屏，支持 Agent / Model / Effort，彻底移除残留 chatLevel。
-  private var defaultEngineSection: some View {
+// MARK: - 2. Model Section (Agent, Model, Reasoning effort, Default chat level)
+
+private struct BotModelSettingsSection: View {
+  let host: HostModel
+  let bot: BotView
+  let online: Bool
+  let onSave: (BotChanges) -> Void
+
+  var body: some View {
     let agents = host.botAgentChoices
     let agentEntry = host.agentOptions.first(where: { $0.agentId == bot.agentId })
     let modelOpt = agentEntry?.config.first(where: { $0.category == .model && !$0.isBoolean })
     let selectedModel = (bot.model?.isEmpty == false ? bot.model : nil) ?? modelOpt?.stringValue
     let effortOpt = agentEntry?.effortOption(for: selectedModel)
 
-    return Section {
+    Section {
       Picker(
         "Agent",
         selection: Binding(
@@ -412,296 +686,30 @@ private struct BotBrainSettingsContent: View {
         }
         .disabled(!online)
       }
+
+      Picker(
+        "Default chat level",
+        selection: Binding(
+          get: { bot.chatLevel ?? BotView.defaultChatLevel },
+          set: { onSave(BotChanges(chatLevel: $0)) }
+        )
+      ) {
+        ForEach(BotGrantLevel.allCases, id: \.self) { level in
+          Text(verbatim: BotV2Labels.grantLevelTitle(level)).tag(level)
+        }
+      }
+      .disabled(!online)
     } header: {
-      Text("Default engine")
+      Text("Model")
     } footer: {
-      Text("Direct chats follow the composer’s native permission mode; dispatched project work stays within Access.")
-    }
-  }
-
-  /// ROLE.md 摘要行：点击推入全屏纯净文档阅读与编辑页。
-  private var roleSection: some View {
-    let trimmedRole = bot.roleMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
-    let lines = trimmedRole.isEmpty ? 0 : trimmedRole.components(separatedBy: .newlines).count
-    let hasDelivery = trimmedRole.range(of: #"(?im)^#{1,3}\s+.*(交付|deliver)"#, options: .regularExpression) != nil
-    let headline = firstRoleLine(from: trimmedRole)
-
-    return Section {
-      NavigationLink {
-        BotRoleEditorPage(host: host, bot: bot, onSave: onSave)
-      } label: {
-        VStack(alignment: .leading, spacing: 4) {
-          HStack(spacing: 6) {
-            Text(verbatim: headline ?? String(localized: "No role written yet"))
-              .font(Typography.scaled(15, .medium, relativeTo: .body))
-              .foregroundStyle(headline == nil ? Palette.ink3 : Palette.ink)
-              .lineLimit(1)
-            if hasDelivery {
-              Text("Delivery rules")
-                .font(Typography.scaled(10.5, .semibold, relativeTo: .caption2))
-                .foregroundStyle(Palette.primaryInk)
-                .padding(.horizontal, 6.5)
-                .padding(.vertical, 2)
-                .background(Palette.primaryBg, in: Capsule())
-                .fixedSize()
-            }
-          }
-          Text(
-            lines > 0
-              ? String(localized: "^[\(lines) line](inflect: true) · Tap to read or edit")
-              : String(localized: "Describe responsibilities and code delivery rules")
-          )
-          .font(Typography.scaled(12, relativeTo: .caption))
-          .foregroundStyle(Palette.ink3)
-          .lineLimit(1)
-        }
-        .padding(.vertical, 2)
-      }
-    } header: {
-      HStack {
-        Text("ROLE.md")
-        Spacer()
-        if let changedAt = bot.roleChangedAt {
-          Text("Updated \(BotV2Labels.relativeTime(changedAt))")
-            .font(.caption2)
-            .textCase(nil)
-            .foregroundStyle(Palette.ink3)
-        }
-      }
-    } footer: {
-      Text("Include a Delivery section if you want \(bot.name) to push, open PRs, or merge automatically.")
-    }
-  }
-
-  /// Bot 记忆中心：内置待审提案审批 + 记忆条目直达文档阅读/编辑。
-  private var memorySection: some View {
-    let previewLimit = 5
-    let shownEntries = Array(entries.prefix(previewLimit))
-    let totalCount = max(bot.memoryCount, entries.count)
-
-    return Section {
-      ForEach(proposals) { proposal in
-        VStack(alignment: .leading, spacing: 6) {
-          HStack(spacing: 6) {
-            Circle().fill(Palette.attDot).frame(width: 6.5, height: 6.5)
-            Text(verbatim: proposal.title)
-              .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
-              .lineLimit(2)
-          }
-          if !proposal.description.isEmpty {
-            Text(verbatim: proposal.description)
-              .font(Typography.scaled(12.5, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink2)
-              .lineLimit(2)
-          }
-          HStack(spacing: 8) {
-            Button("Remember") {
-              answerProposal(proposal, remember: true)
-            }
-            .buttonStyle(.primary(.small, fill: true))
-            .disabled(!online || busyProposalId == proposal.id)
-
-            Button("Skip") {
-              answerProposal(proposal, remember: false)
-            }
-            .buttonStyle(.quiet(.small, fill: true))
-            .disabled(!online || busyProposalId == proposal.id)
-          }
-          .padding(.top, 2)
-        }
-        .padding(.vertical, 3)
-      }
-
-      if shownEntries.isEmpty && proposals.isEmpty {
-        Text("No shared memories yet. Tap + Add to write one for \(bot.name).")
-          .font(Typography.scaled(13, relativeTo: .footnote))
-          .foregroundStyle(Palette.ink3)
-      } else {
-        ForEach(shownEntries) { entry in
-          NavigationLink {
-            MemoryEntryPage(host: host, scope: scope, id: entry.id)
-          } label: {
-            VStack(alignment: .leading, spacing: 3) {
-              Text(verbatim: entry.title)
-                .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
-                .foregroundStyle(Palette.ink)
-                .lineLimit(1)
-              if !entry.description.isEmpty {
-                Text(verbatim: entry.description)
-                  .font(Typography.scaled(12.5, relativeTo: .footnote))
-                  .foregroundStyle(Palette.ink2)
-                  .lineLimit(1)
-              }
-              HStack(spacing: 5) {
-                MemoryWriterMark(agentId: entry.source.agentId, size: 11)
-                Text(verbatim: MemoryText.writer(entry, on: host))
-                Text(verbatim: "·")
-                Text(verbatim: BotV2Labels.relativeTime(entry.updatedAt))
-              }
-              .font(Typography.scaled(11.5, relativeTo: .caption2))
-              .foregroundStyle(Palette.ink3)
-            }
-            .padding(.vertical, 2)
-          }
-        }
-
-        if entries.count > previewLimit {
-          Button(action: onOpenAllMemories) {
-            HStack {
-              Text("View all \(totalCount) memories")
-                .foregroundStyle(Palette.primaryInk)
-              Spacer()
-              Image(icon: .chevronRight)
-                .font(Typography.icon(12))
-                .foregroundStyle(.tertiary)
-            }
-          }
-        }
-      }
-
-      NavigationLink {
-        HostMemoryPage(host: host)
-      } label: {
-        Label("Manage all in Settings › Memory", image: .layers)
-      }
-    } header: {
-      HStack {
-        Text("Bot memory (\(totalCount))")
-        Spacer()
-        Button(action: onAddMemory) {
-          Label("Add", image: .plus)
-            .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
-            .textCase(nil)
-            .foregroundStyle(Palette.primaryInk)
-        }
-        .buttonStyle(.plain)
-        .disabled(!online)
-      }
-    } footer: {
-      Text("Priority: Project › \(bot.name) › Global. Shared across every chat with \(bot.name).")
-    }
-  }
-
-  private func syncIdentityIfNeeded(force: Bool = false) {
-    guard force || loadedBotId != bot.id else { return }
-    nameDraft = bot.name
-    handleDraft = bot.handle
-    descDraft = bot.description
-    loadedBotId = bot.id
-  }
-
-  private func answerProposal(_ proposal: BotMemoryProposal, remember: Bool) {
-    busyProposalId = proposal.id
-    Task {
-      defer { busyProposalId = nil }
-      do {
-        try await host.answerBotMemoryProposal(botId: bot.id, proposal: proposal, remember: remember)
-        if remember { await memory.readLayer(scope) }
-      } catch {
-        onFailure(host.words(for: error))
-      }
-    }
-  }
-
-  private func firstRoleLine(from markdown: String) -> String? {
-    for raw in markdown.components(separatedBy: .newlines) {
-      let cleaned =
-        raw
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-        .replacingOccurrences(of: #"^#{1,6}\s+"#, with: "", options: .regularExpression)
-        .replacingOccurrences(of: #"^[-*+]\s+"#, with: "", options: .regularExpression)
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      if !cleaned.isEmpty { return cleaned }
-    }
-    return nil
-  }
-}
-
-/// 全屏纯净 ROLE.md 文档阅读与编辑页（默认富文本阅读，点击 Edit 切换纯净文档编辑并即时保存）。
-private struct BotRoleEditorPage: View {
-  let host: HostModel
-  let bot: BotView
-  let onSave: (BotChanges) -> Void
-
-  @State private var editing: Bool
-  @State private var draft: String
-
-  private var online: Bool { host.state.isConnected }
-
-  init(host: HostModel, bot: BotView, onSave: @escaping (BotChanges) -> Void) {
-    self.host = host
-    self.bot = bot
-    self.onSave = onSave
-    let empty = bot.roleMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    _editing = State(initialValue: empty)
-    _draft = State(initialValue: bot.roleMarkdown)
-  }
-
-  var body: some View {
-    Group {
-      if editing {
-        TextEditor(text: $draft)
-          .font(Typography.scaled(15, relativeTo: .body))
-          .scrollContentBackground(.hidden)
-          .padding(.horizontal, 16)
-          .padding(.vertical, 12)
-          .background(Palette.app)
-      } else {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 12) {
-            let trimmed = bot.roleMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-              ContentUnavailableView(
-                "No role yet",
-                image: .doc,
-                description: Text("Write what \(bot.name) handles and how it delivers code changes.")
-              )
-              .padding(.top, 48)
-            } else {
-              MarkdownText(markdown: trimmed)
-            }
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 20)
-          .padding(.vertical, 16)
-        }
-        .background(Palette.app)
-      }
-    }
-    .kettuNavigationTitle(Text("ROLE.md"), subtitle: bot.name)
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar {
-      if editing {
-        ToolbarItem(placement: .cancellationAction) {
-          Button("Cancel") {
-            draft = bot.roleMarkdown
-            editing = false
-          }
-        }
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Save") {
-            if draft != bot.roleMarkdown {
-              onSave(BotChanges(roleMarkdown: draft))
-            }
-            editing = false
-          }
-          .disabled(!online)
-        }
-      } else {
-        ToolbarItem(placement: .topBarTrailing) {
-          Button("Edit") {
-            draft = bot.roleMarkdown
-            editing = true
-          }
-          .disabled(!online)
-        }
-      }
+      Text(
+        "Default engine for new chats and tasks. Direct chats start at this permission level; dispatched project work stays within Access."
+      )
     }
   }
 }
 
-// MARK: - 2. 授权与边界 (Access)：两层权限说明 + 项目/电脑 + SSH + 工作区直达
+// MARK: - 3. Access Section (Projects, Folders, Computers, SSH, MCP Tool Grants, Files)
 
 private struct BotAccessSettingsContent: View {
   let host: HostModel
@@ -715,44 +723,21 @@ private struct BotAccessSettingsContent: View {
 
   var body: some View {
     let grants = bot.effectiveGrants
-    let hostGrants = grants.filter {
-      if case .ssh = $0 { return false }
-      return true
-    }
+    let hostGrants = grants.filter(\.isPlaceGrant)
     let sshGrants = grants.filter {
       if case .ssh = $0 { return true }
       return false
     }
+    let mcpToolGrants = grants.filter(\.isMcpToolGrant)
 
-    return Group {
-      // 两层权限边界轻说明条
+    Group {
       Section {
-        HStack(alignment: .top, spacing: 11) {
-          Image(icon: .shieldCheck)
-            .font(Typography.icon(17, .medium))
-            .foregroundStyle(Palette.primaryInk)
-            .padding(.top, 1)
-          VStack(alignment: .leading, spacing: 3) {
-            Text("Two-layer permission boundary")
-              .font(Typography.scaled(14, .semibold, relativeTo: .subheadline))
-              .foregroundStyle(Palette.ink)
-            Text(
-              "Direct chats follow the composer’s native permission mode. Work sessions dispatched to projects are always bounded by the grants below and any outside entry cap."
-            )
-            .font(Typography.scaled(12.5, relativeTo: .footnote))
-            .foregroundStyle(Palette.ink2)
-          }
-        }
-        .padding(.vertical, 3)
-
         Button(action: onAddResource) {
           Label("Add project, folder, computer, or SSH…", image: .plusCircle)
             .foregroundStyle(Palette.primaryInk)
         }
         .disabled(!online)
-      }
 
-      Section("Projects, folders & computers (\(hostGrants.count))") {
         if hostGrants.isEmpty {
           Text("No projects or computers granted yet. \(bot.name) will ask you in chat before touching anything.")
             .font(Typography.scaled(13, relativeTo: .footnote))
@@ -762,32 +747,22 @@ private struct BotAccessSettingsContent: View {
             grantRow(grant)
           }
         }
-      }
 
-      Section("Managed SSH servers (\(sshGrants.count))") {
-        if sshGrants.isEmpty {
-          Text("No SSH servers granted.")
-            .font(Typography.scaled(13, relativeTo: .footnote))
-            .foregroundStyle(Palette.ink3)
-        } else {
-          ForEach(sshGrants) { grant in
-            grantRow(grant)
-          }
+        ForEach(sshGrants) { grant in
+          grantRow(grant)
         }
-      }
 
-      Section {
         Button(action: onOpenWorkspace) {
-          HStack(spacing: 11) {
+          HStack(spacing: 10) {
             Image(icon: .folderOpen)
-              .font(Typography.icon(17))
+              .font(Typography.icon(16))
               .foregroundStyle(Palette.folder)
             VStack(alignment: .leading, spacing: 2) {
-              Text("\(bot.name)’s workspace")
+              Text("\(bot.name)’s files")
                 .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
                 .foregroundStyle(Palette.ink)
               if let spaceSummary {
-                Text("\(spaceSummary.totalFileCount) items · \(BotV2Labels.byteSizeText(spaceSummary.totalBytes))")
+                Text("\(spaceSummary.totalFileCount) files · \(BotV2Labels.byteSizeText(spaceSummary.totalBytes))")
                   .font(Typography.scaled(12, relativeTo: .caption))
                   .foregroundStyle(Palette.ink3)
                   .monospacedDigit()
@@ -806,9 +781,42 @@ private struct BotAccessSettingsContent: View {
         }
         .buttonStyle(.plain)
       } header: {
-        Text("Workspace")
+        Text("Access")
       } footer: {
-        Text("Chats run inside this folder without extra project grants.")
+        Text(
+          "Projects, computers, and SSH servers \(bot.name) may touch when dispatched. Outside channels stay capped by their own entry limit."
+        )
+      }
+
+      Section {
+        Toggle(
+          "Show work sessions under projects",
+          isOn: Binding(
+            get: { bot.showsWorkInProjects },
+            set: { onSave(BotChanges(showWorkInProjects: $0)) }
+          )
+        )
+        .disabled(!online)
+      } header: {
+        Text("Project sidebar")
+      } footer: {
+        Text(
+          "List \(bot.name)'s project work sessions under their projects while running and after completion. Turn off to manage them inside \(bot.name)'s view only."
+        )
+      }
+
+      if !mcpToolGrants.isEmpty {
+        Section {
+          ForEach(mcpToolGrants) { grant in
+            mcpToolGrantRow(grant)
+          }
+        } header: {
+          Text("MCP tool grants (\(mcpToolGrants.count))")
+        } footer: {
+          Text(
+            "MCP tools permanently allowed for \(bot.name) run without asking again. Revoke any tool to require confirmation."
+          )
+        }
       }
     }
   }
@@ -874,10 +882,49 @@ private struct BotAccessSettingsContent: View {
           BotGrantLevelPill(level: lvl, compact: true)
         }
         .disabled(!online)
+
+      case .mcpTool:
+        Button("Revoke", role: .destructive) {
+          removeGrant(grant)
+        }
+        .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+        .buttonStyle(.plain)
+        .disabled(!online)
       }
     }
     .swipeActions(edge: .trailing) {
       Button("Remove", role: .destructive) {
+        removeGrant(grant)
+      }
+      .disabled(!online)
+    }
+  }
+
+  private func mcpToolGrantRow(_ grant: BotGrant) -> some View {
+    HStack(spacing: 10) {
+      Image(icon: .mcp)
+        .font(Typography.icon(16))
+        .foregroundStyle(Palette.iconInk)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(verbatim: grant.displayName)
+          .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+        Text(verbatim: grantSubtitle(grant))
+          .font(Typography.scaled(12, relativeTo: .caption))
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+      }
+      Spacer(minLength: 6)
+      Button("Revoke", role: .destructive) {
+        removeGrant(grant)
+      }
+      .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
+      .buttonStyle(.plain)
+      .disabled(!online)
+    }
+    .swipeActions(edge: .trailing) {
+      Button("Revoke", role: .destructive) {
         removeGrant(grant)
       }
       .disabled(!online)
@@ -890,6 +937,7 @@ private struct BotAccessSettingsContent: View {
     case .folder: .folderOpen
     case .computer: .computer
     case .ssh: .server
+    case .mcpTool: .mcp
     }
   }
 
@@ -903,6 +951,12 @@ private struct BotAccessSettingsContent: View {
       String(localized: "Whole computer · all projects")
     case .ssh(let serverId, _, _):
       host.sshServers.first { $0.id == serverId }?.endpoint ?? serverId
+    case .mcpTool(let server, _, let grantedAt):
+      if let grantedAt, grantedAt > 0 {
+        "\(server) · \(String(localized: "Allowed \(BotV2Labels.relativeTime(Double(grantedAt)))"))"
+      } else {
+        server.isEmpty ? String(localized: "Always allow") : server
+      }
     }
   }
 
@@ -917,7 +971,7 @@ private struct BotAccessSettingsContent: View {
   }
 }
 
-// MARK: - 3. 入口与触发 (Triggers)：直达入口 + 外部渠道 + Webhooks + Routines + 同页联动的私密与协作
+// MARK: - 4. Who can call it (Channels, Webhooks, Routines, Privacy & Collaboration)
 
 private struct BotTriggersSettingsContent: View {
   let host: HostModel
@@ -934,60 +988,43 @@ private struct BotTriggersSettingsContent: View {
     let isPrivate = collab.isPrivate
     let otherBots = host.bots.filter { $0.id != bot.id }
 
-    return Group {
-      // 私密模式激活时顶部实时提示，与下方开关同页闭环
-      if isPrivate {
-        Section {
+    Group {
+      Section {
+        if isPrivate {
           HStack(alignment: .top, spacing: 10) {
             Image(icon: .lock)
-              .font(Typography.icon(16, .medium))
+              .font(Typography.icon(15, .medium))
               .foregroundStyle(Palette.warning)
               .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
               Text("Private mode is on")
                 .font(Typography.scaled(14, .semibold, relativeTo: .subheadline))
                 .foregroundStyle(Palette.ink)
-              Text(
-                "Outside group channels, webhooks, and handoffs from other Bots are paused. Only your own chats and exceptions below remain active."
-              )
-              .font(Typography.scaled(12.5, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink2)
+              Text("Channels, webhooks, and handoffs from other Bots are paused while Private Bot is enabled.")
+                .font(Typography.scaled(12.5, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink2)
             }
           }
           .padding(.vertical, 2)
         }
-      }
 
-      // 1. 你的直达入口
-      Section("You") {
-        HStack(spacing: 10) {
-          Image(icon: .chat)
-            .font(Typography.icon(16))
-            .foregroundStyle(Palette.iconInk)
-          VStack(alignment: .leading, spacing: 2) {
-            Text("Bot page & mobile")
-              .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
-            Text("Default chat and any extra chats you open")
-              .font(Typography.scaled(12, relativeTo: .caption))
-              .foregroundStyle(Palette.ink3)
-          }
-          Spacer()
-          Text("Always on")
-            .font(Typography.scaled(12, relativeTo: .caption))
-            .foregroundStyle(Palette.ink3)
-        }
-        .padding(.vertical, 2)
-      }
-
-      // 2. 外部渠道（私密模式下实时灰显提示）
-      Section {
+        // Chat channels
         if host.botChannels.isEmpty {
-          Text(
-            "No chat channel plugins installed on \(host.displayName). Install Telegram, Feishu, or GitHub plugins from Marketplace."
-          )
-          .font(Typography.scaled(13, relativeTo: .footnote))
-          .foregroundStyle(Palette.ink3)
+          NavigationLink(value: AppRoute.marketplace(hostId: host.id, tab: .plugins)) {
+            HStack(spacing: 10) {
+              Image(icon: .plug)
+                .font(Typography.icon(16))
+                .foregroundStyle(Palette.iconInk)
+              VStack(alignment: .leading, spacing: 2) {
+                Text("No channel plugin installed")
+                  .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
+                  .foregroundStyle(Palette.ink)
+                Text("Install Telegram, Feishu, or GitHub from Marketplace")
+                  .font(Typography.scaled(12, relativeTo: .caption))
+                  .foregroundStyle(Palette.ink3)
+              }
+            }
+          }
         } else {
           ForEach(host.botChannels) { channel in
             let isOneToOne = channel.effectiveMode == .connections
@@ -997,7 +1034,7 @@ private struct BotTriggersSettingsContent: View {
               BotChannelEntryPage(host: host, botId: bot.id, channelKey: channel.channelKey)
             } label: {
               HStack(spacing: 10) {
-                BotPluginIconTile(channel: channel, size: 34, cornerRadius: 9)
+                BotPluginIconTile(channel: channel, size: 32, cornerRadius: 8)
                 VStack(alignment: .leading, spacing: 2) {
                   Text(verbatim: channel.shownTitle(locale: locale))
                     .font(Typography.scaled(15, .medium, relativeTo: .body))
@@ -1024,26 +1061,16 @@ private struct BotTriggersSettingsContent: View {
             .opacity(isPrivate ? 0.52 : 1)
           }
         }
-      } header: {
-        HStack {
-          Text("Chat channels")
-          if isPrivate {
-            Spacer()
-            Text("Paused by Private")
-              .font(.caption2)
-              .textCase(nil)
-              .foregroundStyle(Palette.warning)
-          }
-        }
-      }
 
-      // 3. Webhooks（私密模式下同页实时灰显禁用）
-      Section {
+        // Webhooks (preserving PR #214 auth mode pill & detail page)
         ForEach(webhooks) { hook in
           NavigationLink {
             BotWebhookDetailPage(host: host, botId: bot.id, webhookId: hook.id)
           } label: {
-            HStack {
+            HStack(spacing: 6) {
+              Image(icon: .link)
+                .font(Typography.icon(15))
+                .foregroundStyle(Palette.iconInk)
               VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: hook.name)
                   .font(Typography.scaled(15, .medium, relativeTo: .body))
@@ -1052,6 +1079,7 @@ private struct BotTriggersSettingsContent: View {
                   .foregroundStyle(Palette.ink3)
               }
               Spacer()
+              BotWebhookAuthModePill(mode: hook.authMode)
               BotGrantLevelPill(level: hook.maxLevel, compact: true)
               if !hook.enabled {
                 BotMiniTag("Off")
@@ -1066,27 +1094,8 @@ private struct BotTriggersSettingsContent: View {
             .foregroundStyle(Palette.primaryInk)
         }
         .disabled(!online || isPrivate)
-      } header: {
-        HStack {
-          Text("Webhooks (\(webhooks.count))")
-          if isPrivate {
-            Spacer()
-            Text("Paused by Private")
-              .font(.caption2)
-              .textCase(nil)
-              .foregroundStyle(Palette.warning)
-          }
-        }
-      } footer: {
-        if isPrivate {
-          Text("Turn off Private Bot below to accept webhooks again.")
-        } else if bot.webhookBaseUrl == nil {
-          Text("Sign in to a Kettu account on \(host.displayName) to receive external webhook calls.")
-        }
-      }
 
-      // 4. 定时任务 Routines
-      Section("Routines (\(routines.count))") {
+        // Routines
         ForEach(routines) { routine in
           HStack(spacing: 10) {
             Image(icon: .routines)
@@ -1113,10 +1122,8 @@ private struct BotTriggersSettingsContent: View {
           Label("Manage Routines", image: .routines)
             .foregroundStyle(Palette.primaryInk)
         }
-      }
 
-      // 5. 私密模式与 Bot 间协作（并入同页，拨动私密开关立即在上方实时联动）
-      Section {
+        // Privacy & Bot handoffs
         Toggle(
           "Private Bot",
           isOn: Binding(
@@ -1145,9 +1152,11 @@ private struct BotTriggersSettingsContent: View {
           .disabled(!online)
         }
       } header: {
-        Text("Privacy & Bot collaboration")
+        Text("Who can call it")
       } footer: {
-        Text("Private Bots stay hidden from other Bots and only accept private owner chats (no groups or webhooks).")
+        Text(
+          "Ways to reach \(bot.name) besides your own chats: chat channels, webhooks, Routines, and handoffs from other Bots."
+        )
       }
 
       if collab.isPrivate && !otherBots.isEmpty {
@@ -1180,139 +1189,58 @@ private struct BotTriggersSettingsContent: View {
           Text("Bots selected here may still hand work to \(bot.name) when you ask them directly.")
         }
       }
-
-      if let handoffs = bot.handoffs, !handoffs.isEmpty {
-        Section("Recent handoffs") {
-          ForEach(handoffs) { h in
-            VStack(alignment: .leading, spacing: 3) {
-              HStack {
-                Text(verbatim: h.title.isEmpty ? String(localized: "Handed-off task") : h.title)
-                  .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
-                Spacer()
-                BotMiniTag(verbatim: h.status.rawValue.capitalized)
-              }
-              Text(verbatim: BotV2Labels.relativeTime(h.createdAt))
-                .font(Typography.scaled(12, relativeTo: .caption))
-                .foregroundStyle(Palette.ink3)
-            }
-          }
-        }
-      }
     }
   }
 }
 
-// MARK: - 4. 运行与系统 (System)：主电脑搬迁 + 限额 + 通知 + 暂停/导出/删除
+// MARK: - 5. Notifications Section
 
-private struct BotSystemSettingsContent: View {
-  let host: HostModel
-  let bot: BotView
+private struct BotNotificationsSettingsSection: View {
+  let notify: BotNotify
   let online: Bool
-  let movingHome: Bool
-  let exporting: Bool
-  let exportedURL: URL?
-  let onPickMoveHome: (BotHostTarget) -> Void
-  let onExport: () -> Void
-  let onRequestDelete: () -> Void
   let onSave: (BotChanges) -> Void
 
   var body: some View {
-    let notify = bot.notify ?? .standard
-    let otherOnlineTargets = host.botTargets.filter { !$0.isSelf && $0.online && $0.hostId != nil }
-
-    return Group {
-      Section("Home computer") {
-        LabeledContent("Lives on", value: host.displayName)
-        if !otherOnlineTargets.isEmpty {
-          Menu {
-            ForEach(otherOnlineTargets) { target in
-              Button(target.name) {
-                onPickMoveHome(target)
-              }
-            }
-          } label: {
-            HStack {
-              if movingHome { DotMatrix(phase: .chase, size: 14, tint: Palette.primaryInk) } else { Image(icon: .swap) }
-              Text("Move to another computer…")
-            }
+    Section {
+      Toggle(
+        "Waiting for approval",
+        isOn: Binding(
+          get: { notify.waiting },
+          set: {
+            var n = notify; n.waiting = $0; onSave(BotChanges(notify: n))
           }
-          .disabled(!online || movingHome || bot.activeCount > 0)
-        }
-      }
-
-      BotLimitsSettingsSection(
-        limits: bot.limits,
-        online: online,
-        onSave: onSave
+        )
       )
-
-      Section("Notifications") {
-        Toggle(
-          "Waiting for approval",
-          isOn: Binding(
-            get: { notify.waiting },
-            set: {
-              var n = notify; n.waiting = $0; onSave(BotChanges(notify: n))
-            }
-          )
-        )
-        Toggle(
-          "Task finished",
-          isOn: Binding(
-            get: { notify.done },
-            set: {
-              var n = notify; n.done = $0; onSave(BotChanges(notify: n))
-            }
-          )
-        )
-        Toggle(
-          "Task failed",
-          isOn: Binding(
-            get: { notify.failed },
-            set: {
-              var n = notify; n.failed = $0; onSave(BotChanges(notify: n))
-            }
-          )
-        )
-      }
-      .disabled(!online)
-
-      Section("Lifecycle") {
-        Button {
-          host.setBotPaused(bot.id, paused: !bot.paused)
-        } label: {
-          Label(bot.paused ? "Resume \(bot.name)" : "Pause \(bot.name)", image: bot.paused ? .play : .pause)
-        }
-        .disabled(!online)
-
-        if let exportedURL {
-          ShareLink(item: exportedURL) {
-            Label("Share .zip archive", image: .share)
+      Toggle(
+        "Task finished",
+        isOn: Binding(
+          get: { notify.done },
+          set: {
+            var n = notify; n.done = $0; onSave(BotChanges(notify: n))
           }
-        } else {
-          Button(action: onExport) {
-            HStack {
-              if exporting {
-                DotMatrix(phase: .chase, size: 14, tint: Palette.primaryInk)
-              } else {
-                Image(icon: .download)
-              }
-              Text(exporting ? "Exporting .zip…" : "Export Bot (.zip)")
-            }
+        )
+      )
+      Toggle(
+        "Task failed",
+        isOn: Binding(
+          get: { notify.failed },
+          set: {
+            var n = notify; n.failed = $0; onSave(BotChanges(notify: n))
           }
-          .disabled(!online || exporting)
-        }
-
-        Button("Delete \(bot.name)…", role: .destructive, action: onRequestDelete)
-          .disabled(!online)
-      }
+        )
+      )
+    } header: {
+      Text("Notifications")
+    } footer: {
+      Text("Choose when Kettu notifies you about this Bot’s background work.")
     }
+    .disabled(!online)
   }
 }
 
-/// 系统 Tab 下的可选防跑飞限额区块（独立子视图以避免重型表单中的泛型修饰器链过深）。
+// MARK: - 6. Limits Section
+
 private struct BotLimitsSettingsSection: View {
-  /// 预设可选档位（与桌面端保持一致）。
   private static let concurrentChoices = [1, 2, 3, 4, 5, 6, 8, 10]
   private static let dailyChoices = [10, 20, 50, 100, 200, 500]
   private static let unattendedRoundChoices = [5, 10, 20, 50]
@@ -1391,23 +1319,108 @@ private struct BotLimitsSettingsSection: View {
         }
       }
     } header: {
-      Text("Optional limits")
+      Text("Limits")
     } footer: {
       Text(
-        "All limits are off by default. Daily limits only cap unattended triggers (channels, Routines, and webhooks); your direct chats are never blocked."
+        "Guardrails for unattended triggers (channels, Routines, and webhooks). Your own direct chats are never blocked."
       )
     }
     .disabled(!online)
   }
 
-  /// 若当前已设值不在预设档位中，将其有序并入，防止已有自定义值无法选中显示。
   private static func choices(_ preset: [Int], current: Int?) -> [Int] {
     guard let current, !preset.contains(current) else { return preset }
     return (preset + [current]).sorted()
   }
 }
 
-// MARK: - 双分段添加资源 Sheet（Projects & Computers / SSH Servers）
+// MARK: - 7. Computer Section
+
+private struct BotComputerSettingsSection: View {
+  let host: HostModel
+  let bot: BotView
+  let online: Bool
+  let movingHome: Bool
+  let onPickMoveHome: (BotHostTarget) -> Void
+
+  var body: some View {
+    let otherOnlineTargets = host.botTargets.filter { !$0.isSelf && $0.online && $0.hostId != nil }
+    Section {
+      LabeledContent("Lives on", value: host.displayName)
+      if !otherOnlineTargets.isEmpty {
+        Menu {
+          ForEach(otherOnlineTargets) { target in
+            Button(target.name) {
+              onPickMoveHome(target)
+            }
+          }
+        } label: {
+          HStack {
+            if movingHome { DotMatrix(phase: .chase, size: 14, tint: Palette.primaryInk) } else { Image(icon: .swap) }
+            Text("Move to another computer…")
+          }
+        }
+        .disabled(!online || movingHome || bot.activeCount > 0)
+      }
+    } header: {
+      Text("Computer")
+    } footer: {
+      Text("Where \(bot.name)’s chats, memory, and files live. It can still dispatch tasks to any authorized computer.")
+    }
+  }
+}
+
+// MARK: - 8. Pause or delete Section
+
+private struct BotLifecycleSettingsSection: View {
+  let host: HostModel
+  let bot: BotView
+  let online: Bool
+  let exporting: Bool
+  let exportedURL: URL?
+  let onExport: () -> Void
+  let onRequestDelete: () -> Void
+
+  var body: some View {
+    Section {
+      Button {
+        host.setBotPaused(bot.id, paused: !bot.paused)
+      } label: {
+        Label(bot.paused ? "Resume \(bot.name)" : "Pause \(bot.name)", image: bot.paused ? .play : .pause)
+      }
+      .disabled(!online)
+
+      if let exportedURL {
+        ShareLink(item: exportedURL) {
+          Label("Share .zip archive", image: .share)
+        }
+      } else {
+        Button(action: onExport) {
+          HStack {
+            if exporting {
+              DotMatrix(phase: .chase, size: 14, tint: Palette.primaryInk)
+            } else {
+              Image(icon: .download)
+            }
+            Text(exporting ? "Exporting .zip…" : "Export Bot (.zip)")
+          }
+        }
+        .disabled(!online || exporting)
+      }
+
+      Button("Delete \(bot.name)…", role: .destructive, action: onRequestDelete)
+        .disabled(!online)
+    } header: {
+      Text("Pause or delete")
+    } footer: {
+      Text(
+        "Pausing keeps \(bot.name)’s memory and files intact while turning away new work. Deleting can export a .zip first."
+      )
+    }
+  }
+}
+
+// MARK: - Add Resources Sheet (Projects & Computers / SSH Servers)
 
 struct BotAddResourceSheet: View {
   enum Kind: String, CaseIterable {

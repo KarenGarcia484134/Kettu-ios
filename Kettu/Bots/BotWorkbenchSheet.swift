@@ -1522,6 +1522,33 @@ private struct BotWorkspaceFilePreviewSheet: View {
   @State private var errorMessage: String?
   @State private var copied = false
 
+  @State private var binaryLoading = false
+  @State private var previewImage: UIImage?
+  @State private var quickLookURL: URL?
+  @State private var downloadedFile: URL?
+  @State private var downloading = false
+  @State private var downloadProgress: Double?
+  @State private var downloadError: String?
+  @State private var sharingFile: SharedFileItem?
+  @State private var viewingMedia: MediaTarget?
+
+  private var workspacePath: String? {
+    let trimmed = fileContent?.workspacePath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return trimmed.isEmpty ? nil : trimmed
+  }
+
+  private var effectiveMediaKind: MediaKind? {
+    if let kind = fileContent?.mediaFile?.kind { return kind }
+    if let kind = FilePath.mediaKind(entry.path) { return kind }
+    if FilePath.isDocument(entry.path) { return .document }
+    return nil
+  }
+
+  private var mediaItem: MediaItem? {
+    guard let workspacePath else { return nil }
+    return MediaItem(path: entry.path, projectPath: workspacePath, sessionId: nil)
+  }
+
   var body: some View {
     VStack(spacing: 0) {
       SheetHeader(
@@ -1537,11 +1564,7 @@ private struct BotWorkspaceFilePreviewSheet: View {
           ContentUnavailableView("Couldn't read file", image: .alert, description: Text(verbatim: errorMessage))
         } else if let fileContent {
           if fileContent.binary {
-            ContentUnavailableView(
-              "Binary file",
-              image: .file,
-              description: Text("Reveal this file on \(host.displayName) to open it with a desktop app.")
-            )
+            binaryPreviewBody(fileContent)
           } else {
             ScrollView {
               VStack(alignment: .leading, spacing: 10) {
@@ -1567,7 +1590,162 @@ private struct BotWorkspaceFilePreviewSheet: View {
         }
       }
 
-      if let fileContent, !fileContent.binary, !fileContent.content.isEmpty {
+      footerBar
+    }
+    .kettuSheet(desk: true)
+    .presentationDetents([.medium, .large])
+    .fullScreenCover(item: $viewingMedia) { target in
+      MediaViewer(host: host, items: target.items, start: target.index)
+    }
+    .sheet(item: $sharingFile) { item in
+      ActivityShareSheet(url: item.url)
+        .ignoresSafeArea()
+    }
+    .onDisappear {
+      cleanupDownloadedFile()
+    }
+    .task {
+      do {
+        let loaded = try await host.botWorkspaceRead(botId, path: entry.path)
+        fileContent = loaded
+        loading = false
+        if loaded.binary {
+          await prepareBinaryPreview(loaded)
+        }
+      } catch {
+        errorMessage = host.words(for: error)
+        loading = false
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func binaryPreviewBody(_ content: BotWorkspaceFileContent) -> some View {
+    if binaryLoading {
+      ProgressView()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else if let previewImage {
+      ScrollView {
+        VStack(spacing: 12) {
+          Button {
+            if let item = mediaItem {
+              viewingMedia = MediaTarget(items: [item], index: 0)
+            }
+          } label: {
+            Image(uiImage: previewImage)
+              .resizable()
+              .scaledToFit()
+              .frame(maxWidth: .infinity)
+              .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+              .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                  .strokeBorder(Palette.line, lineWidth: 0.5)
+              )
+          }
+          .buttonStyle(.plain)
+          if let downloadError {
+            Text(verbatim: downloadError)
+              .font(Typography.facts)
+              .foregroundStyle(Palette.dangerStrong)
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 24)
+      }
+    } else if let quickLookURL {
+      QuickLookPreview(url: quickLookURL)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      let icon: ImageResource =
+        switch effectiveMediaKind {
+        case .image: .image
+        case .video: .video
+        case .audio: .music
+        case .document: .pdf
+        case .other, nil: .file
+        }
+      VStack(spacing: 12) {
+        Spacer(minLength: 0)
+        Image(icon: icon)
+          .font(Typography.icon(38))
+          .foregroundStyle(Palette.ink3)
+        Text(verbatim: entry.name)
+          .font(Typography.scaled(16, .semibold, relativeTo: .headline))
+          .foregroundStyle(Palette.ink)
+          .multilineTextAlignment(.center)
+          .lineLimit(2)
+        if workspacePath != nil {
+          Text(
+            effectiveMediaKind == .video || effectiveMediaKind == .image
+              ? "Open in the full-screen viewer or download to share."
+              : "Download this file to preview or open it in another app."
+          )
+          .font(Typography.facts)
+          .foregroundStyle(Palette.ink3)
+          .multilineTextAlignment(.center)
+        } else {
+          Text("Reveal this file on \(host.displayName) to open it with a desktop app.")
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+            .multilineTextAlignment(.center)
+        }
+        if let downloadError {
+          Text(verbatim: downloadError)
+            .font(Typography.facts)
+            .foregroundStyle(Palette.dangerStrong)
+            .multilineTextAlignment(.center)
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 24)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+
+  @ViewBuilder
+  private var footerBar: some View {
+    if let fileContent {
+      if fileContent.binary {
+        if workspacePath != nil || host.state.isConnected {
+          SheetFooter(line: true) {
+            if let item = mediaItem, effectiveMediaKind == .video || effectiveMediaKind == .image {
+              Button {
+                viewingMedia = MediaTarget(items: [item], index: 0)
+              } label: {
+                Label("Open in viewer", image: .expand)
+              }
+              .buttonStyle(.primary(.regular, fill: true))
+              .disabled(!host.state.isConnected)
+            }
+            if workspacePath != nil {
+              Button {
+                Task { await downloadAndShare() }
+              } label: {
+                if downloading {
+                  HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    if let progress = downloadProgress {
+                      Text(verbatim: "\(Int(progress * 100))%")
+                        .monospacedDigit()
+                    }
+                  }
+                } else {
+                  Label("Download & Share", image: .share)
+                }
+              }
+              .buttonStyle(.secondary(.regular, fill: true))
+              .disabled(!host.state.isConnected || downloading)
+            }
+            Button {
+              Task { _ = try? await host.botWorkspaceReveal(botId, path: entry.path) }
+            } label: {
+              Label("Reveal", image: .external)
+            }
+            .buttonStyle(.quiet(.regular))
+            .disabled(!host.state.isConnected)
+          }
+        }
+      } else if !fileContent.content.isEmpty {
         SheetFooter(line: true) {
           Button {
             UIPasteboard.general.string = fileContent.content
@@ -1591,16 +1769,97 @@ private struct BotWorkspaceFilePreviewSheet: View {
         }
       }
     }
-    .kettuSheet(desk: true)
-    .presentationDetents([.medium, .large])
-    .task {
-      do {
-        fileContent = try await host.botWorkspaceRead(botId, path: entry.path)
-      } catch {
-        errorMessage = host.words(for: error)
+  }
+
+  private func prepareBinaryPreview(_ content: BotWorkspaceFileContent) async {
+    guard let root = workspacePath else { return }
+    let kind = effectiveMediaKind
+    let size = content.mediaFile?.size ?? Int(content.size)
+    guard size <= 64 * 1024 * 1024 else { return }
+
+    switch kind {
+    case .image:
+      binaryLoading = true
+      defer { binaryLoading = false }
+      if let url = await fetchBinaryToTemp(projectPath: root, expectedSize: size),
+        let data = try? Data(contentsOf: url),
+        let decoded = UIImage(data: data)
+      {
+        downloadedFile = url
+        previewImage = decoded
       }
-      loading = false
+    case .document, .audio:
+      binaryLoading = true
+      defer { binaryLoading = false }
+      if let url = await fetchBinaryToTemp(projectPath: root, expectedSize: size) {
+        downloadedFile = url
+        quickLookURL = url
+      }
+    case .video, .other, nil:
+      break
     }
+  }
+
+  private func fetchBinaryToTemp(projectPath: String, expectedSize: Int) async -> URL? {
+    if let downloaded = try? await host.client.downloadFileToTemp(path: entry.path, projectPath: projectPath) {
+      return downloaded.url
+    }
+    let reader = MediaRangeReader(client: host.client, projectPath: projectPath, path: entry.path)
+    var data = Data()
+    let targetSize = max(expectedSize, 1)
+    while data.count < targetSize {
+      guard
+        case .granted(_, _, let got, let bytes) = try? await reader.read(
+          offset: data.count, length: 2 * 1024 * 1024),
+        got > 0
+      else { break }
+      data.append(bytes)
+    }
+    guard !data.isEmpty else { return nil }
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: "kettu-bot-preview-\(UUID().uuidString)", directoryHint: .isDirectory)
+    guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+      return nil
+    }
+    let url = folder.appending(path: FilePath.name(entry.path))
+    guard (try? data.write(to: url)) != nil else { return nil }
+    return url
+  }
+
+  private func downloadAndShare() async {
+    guard let root = workspacePath else { return }
+    if let existing = downloadedFile, FileManager.default.fileExists(atPath: existing.path) {
+      sharingFile = SharedFileItem(url: existing, name: entry.name)
+      return
+    }
+    downloading = true
+    downloadProgress = 0
+    downloadError = nil
+    defer {
+      downloading = false
+      downloadProgress = nil
+    }
+    do {
+      let downloaded = try await host.client.downloadFileToTemp(
+        path: entry.path, projectPath: root
+      ) { received, total in
+        guard total > 0 else { return }
+        let ratio = min(1, Double(received) / Double(total))
+        Task { @MainActor in self.downloadProgress = ratio }
+      }
+      cleanupDownloadedFile()
+      downloadedFile = downloaded.url
+      sharingFile = SharedFileItem(url: downloaded.url, name: downloaded.name)
+    } catch {
+      downloadError = host.words(for: error)
+    }
+  }
+
+  private func cleanupDownloadedFile() {
+    guard let url = downloadedFile else { return }
+    downloadedFile = nil
+    let folder = url.deletingLastPathComponent()
+    Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: folder) }
   }
 }
 

@@ -22,6 +22,38 @@ struct SessionRow: View {
   private var failed: Bool { summary.attention == .error }
   private var running: Bool { (summary.status.isRunning || subagents.contains(where: \.working)) && !waiting }
 
+  private var isWorktree: Bool { summary.worktree?.isLive == true }
+  private var isMuted: Bool {
+    NotificationsModel.shared.states[host.id]?.choices.muted.contains(summary.id) == true
+  }
+
+  private var titleBadge: AnyView? {
+    guard isWorktree || !subagents.isEmpty else { return nil }
+    return AnyView(
+      HStack(spacing: 5) {
+        if isWorktree {
+          Image(icon: .gitFork)
+            .font(Typography.icon(13))
+            .foregroundStyle(Palette.faint)
+            .accessibilityLabel("In a worktree")
+        }
+        if !subagents.isEmpty {
+          SubagentBadge(host: host, subagents: subagents)
+        }
+      }
+    )
+  }
+
+  private var mutedMark: AnyView? {
+    guard isMuted else { return nil }
+    return AnyView(
+      Image(icon: .bellOff)
+        .font(Typography.icon(12.5))
+        .foregroundStyle(Palette.faint)
+        .accessibilityLabel("Notifications muted")
+    )
+  }
+
   var body: some View {
     Row(
       title: Text(summary.shownTitle),
@@ -29,7 +61,8 @@ struct SessionRow: View {
       unread: summary.attention == .unread,
       pinned: summary.pinnedAt != nil,
       detail: detail?.font(.subheadline),
-      badge: subagents.isEmpty ? nil : AnyView(SubagentBadge(host: host, subagents: subagents))
+      badge: titleBadge,
+      timeMark: mutedMark
     ) {
       Bubble {
         if failed {

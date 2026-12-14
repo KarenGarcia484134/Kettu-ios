@@ -1,12 +1,20 @@
 import KettuKit
 import SwiftUI
 
-/// A file the page pushes: its preview, at a line when a search found it there.
+/// A file the page pushes: its preview, at a line when a search found it there, or straight into
+/// the editor right after creating a new file.
 struct FileTarget: Hashable, Identifiable {
   var path: String
   var line: Int?
+  var editOnOpen: Bool = false
 
-  var id: String { "\(path):\(line ?? 0)" }
+  var id: String { "\(path):\(line ?? 0):\(editOnOpen ? 1 : 0)" }
+}
+
+private struct NewItemTarget: Identifiable {
+  var folder: String
+  var isFolder: Bool
+  var id: String { "\(folder)#\(isFolder)" }
 }
 
 private struct FilterKey: Equatable {
@@ -14,9 +22,9 @@ private struct FilterKey: Equatable {
   var list: FileList?
 }
 
-/// The session's project on the host as a tree, read-only: changed files carry git's letter in
-/// its color, folders that hold changes a dot, and the filter matches as it is typed; `?` first
-/// searches inside the files on the host.
+/// The session's project on the host as a tree: changed files carry git's letter in its color,
+/// folders that hold changes a dot, and the filter matches as it is typed; `?` first searches
+/// inside the files on the host. Files and folders can be created, renamed, deleted, and edited.
 struct FilesPage: View {
   let session: SessionModel
   @State private var model: FilesModel
@@ -25,6 +33,12 @@ struct FilesPage: View {
   @State private var showing: Showing = .all
   /// Pushes the session's terminals once Open in terminal made one.
   @State private var terminalOpened = false
+  @State private var newItem: NewItemTarget?
+  @State private var renamingPath: String?
+  @State private var renameDraft = ""
+  @State private var deletingPath: String?
+  @State private var deletingPermanentlyPath: String?
+  @State private var fileActionError: String?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.dismiss) private var dismiss
   @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 34
@@ -67,9 +81,6 @@ struct FilesPage: View {
           .padding(.bottom, 8)
       }
     }
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      if !model.offline && model.query.isEmpty { viewOnlyNote }
-    }
     .panelPage(Text("Files"), subtitle: host.projectName(model.projectPath))
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) { moreMenu }
@@ -84,6 +95,66 @@ struct FilesPage: View {
     .navigationDestination(isPresented: $terminalOpened) {
       SessionPanelPage(panel: .surfaces, session: session)
     }
+    .sheet(item: $newItem) { target in
+      NewFileItemSheet(
+        model: model,
+        folder: target.folder,
+        isFolder: target.isFolder
+      ) { createdPath in
+        newItem = nil
+        if !target.isFolder {
+          opened = FileTarget(path: createdPath, editOnOpen: true)
+        }
+      }
+    }
+    .alert(
+      "Rename",
+      isPresented: Binding(get: { renamingPath != nil }, set: { if !$0 { renamingPath = nil } })
+    ) {
+      TextField("Name", text: $renameDraft)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+      Button("Rename") {
+        guard let target = renamingPath else { return }
+        let name = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        renamingPath = nil
+        Task { await performRename(at: target, to: name) }
+      }
+      .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || renameDraft.contains("/"))
+      Button("Cancel", role: .cancel) { renamingPath = nil }
+    } message: {
+      if let target = renamingPath {
+        Text("Enter a new name for “\(FilePath.name(target))”.")
+      }
+    }
+    .alert(
+      deletingPath.map { Text("Delete “\(FilePath.name($0))”?") } ?? Text("Delete?"),
+      isPresented: Binding(get: { deletingPath != nil }, set: { if !$0 { deletingPath = nil } })
+    ) {
+      Button("Move to Trash", role: .destructive) {
+        guard let target = deletingPath else { return }
+        deletingPath = nil
+        Task { await performDelete(at: target, permanently: false) }
+      }
+      Button("Cancel", role: .cancel) { deletingPath = nil }
+    } message: {
+      Text("You can put it back from the Trash on \(host.displayName).")
+    }
+    .alert(
+      deletingPermanentlyPath.map { Text("Delete “\(FilePath.name($0))” for good?") } ?? Text("Delete for good?"),
+      isPresented: Binding(
+        get: { deletingPermanentlyPath != nil }, set: { if !$0 { deletingPermanentlyPath = nil } })
+    ) {
+      Button("Delete for good", role: .destructive) {
+        guard let target = deletingPermanentlyPath else { return }
+        deletingPermanentlyPath = nil
+        Task { await performDelete(at: target, permanently: true) }
+      }
+      Button("Cancel", role: .cancel) { deletingPermanentlyPath = nil }
+    } message: {
+      Text("\(host.displayName) couldn't move it to the Trash. Deleting it for good can't be undone.")
+    }
+    .failureAlert($fileActionError)
     .fullScreenCover(item: $viewing) { target in
       MediaViewer(host: host, items: target.items, start: target.index) { path in
         viewing = nil
@@ -97,6 +168,19 @@ struct FilesPage: View {
 
   private var moreMenu: some View {
     Menu {
+      if !model.offline {
+        Button {
+          newItem = NewItemTarget(folder: "", isFolder: false)
+        } label: {
+          Label("New file", image: .fileAdd)
+        }
+        Button {
+          newItem = NewItemTarget(folder: "", isFolder: true)
+        } label: {
+          Label("New folder", image: .folderAdd)
+        }
+        Divider()
+      }
       Toggle(isOn: $model.showHidden) {
         Label("Show hidden files", image: .eye)
       }
@@ -162,32 +246,6 @@ struct FilesPage: View {
     .padding(.horizontal, 16)
     .padding(.top, 12)
     .padding(.bottom, 2)
-  }
-
-  /// The phone only reads; the note says to ask the agent instead.
-  private var viewOnlyNote: some View {
-    HStack(spacing: 6) {
-      Image(icon: .eye).font(Typography.icon(15))
-      Text("View only. Ask the agent to change a file.").lineLimit(1).minimumScaleFactor(0.85)
-    }
-    .font(Typography.scaled(13, relativeTo: .footnote))
-    .foregroundStyle(Palette.ink3)
-    .padding(.horizontal, 16)
-    .padding(.top, 14)
-    .padding(.bottom, 6)
-    .frame(maxWidth: .infinity)
-    .background {
-      // The tree fades out behind the note.
-      LinearGradient(
-        stops: [
-          .init(color: Palette.app.opacity(0), location: 0),
-          .init(color: Palette.app, location: 0.5),
-        ], startPoint: .top, endPoint: .bottom
-      )
-      .ignoresSafeArea(edges: .bottom)
-      .allowsHitTesting(false)
-    }
-    .accessibilityElement(children: .combine)
   }
 
   @ViewBuilder private var content: some View {
@@ -318,7 +376,11 @@ struct FilesPage: View {
     }
     .buttonStyle(PanelRowStyle(selected: model.selected == row.path))
     .contextMenu {
-      if !row.isFolder && change != .deleted { fileActions(row.path) }
+      if row.isFolder {
+        folderActions(row.path)
+      } else if change != .deleted {
+        fileActions(row.path)
+      }
     } preview: {
       LiftedRow(path: row.path, change: change)
     }
@@ -326,7 +388,76 @@ struct FilesPage: View {
     .id(row.path)
   }
 
+  @ViewBuilder private func folderActions(_ path: String) -> some View {
+    if !model.offline {
+      Button {
+        newItem = NewItemTarget(folder: path, isFolder: false)
+      } label: {
+        Label("New file", image: .fileAdd)
+      }
+      Button {
+        newItem = NewItemTarget(folder: path, isFolder: true)
+      } label: {
+        Label("New folder", image: .folderAdd)
+      }
+      Divider()
+    }
+    Button {
+      UIPasteboard.general.string = Self.absolute(path, in: model.projectPath)
+    } label: {
+      Label("Copy path", image: .copy)
+    }
+    Button {
+      UIPasteboard.general.string = path
+    } label: {
+      Label("Copy relative path", image: .copy)
+    }
+    if host.terminalAllowed && !model.offline {
+      Button {
+        Task { await openTerminal(inFolder: path) }
+      } label: {
+        Label("Open in terminal", image: .terminal)
+      }
+    }
+    if !model.offline {
+      ShareLink(
+        item: HostFolderArchiveExport(
+          client: host.client, projectPath: model.projectPath, paths: [path],
+          archiveName: "\(FilePath.name(path)).zip"),
+        preview: SharePreview("\(FilePath.name(path)).zip")
+      ) {
+        Label("Download as ZIP…", image: .download)
+      }
+      Divider()
+      Button {
+        renameDraft = FilePath.name(path)
+        renamingPath = path
+      } label: {
+        Label("Rename", image: .rename)
+      }
+      Button(role: .destructive) {
+        deletingPath = path
+      } label: {
+        Label("Delete", image: .trash)
+      }
+    }
+  }
+
   @ViewBuilder private func fileActions(_ path: String) -> some View {
+    if !model.offline {
+      let parent = FilePath.folder(path)
+      Button {
+        newItem = NewItemTarget(folder: parent, isFolder: false)
+      } label: {
+        Label("New file", image: .fileAdd)
+      }
+      Button {
+        newItem = NewItemTarget(folder: parent, isFolder: true)
+      } label: {
+        Label("New folder", image: .folderAdd)
+      }
+      Divider()
+    }
     Button {
       UIPasteboard.general.string = Self.absolute(path, in: model.projectPath)
     } label: {
@@ -351,12 +482,25 @@ struct FilesPage: View {
         Label("Open in terminal", image: .terminal)
       }
     }
-    Divider()
     ShareLink(
       item: HostFileExport(client: host.client, projectPath: model.projectPath, path: path),
       preview: SharePreview(FilePath.name(path))
     ) {
       Label("Share…", image: .share)
+    }
+    if !model.offline {
+      Divider()
+      Button {
+        renameDraft = FilePath.name(path)
+        renamingPath = path
+      } label: {
+        Label("Rename", image: .rename)
+      }
+      Button(role: .destructive) {
+        deletingPath = path
+      } label: {
+        Label("Delete", image: .trash)
+      }
     }
   }
 
@@ -367,11 +511,35 @@ struct FilesPage: View {
 
   /// A new terminal of the session's, started in the file's folder, then the session's terminals.
   private func openTerminal(beside path: String) async {
+    await openTerminal(inFolder: FilePath.folder(path))
+  }
+
+  private func openTerminal(inFolder folder: String) async {
     guard let terminals = TerminalsModel.of(host) else { return }
-    let folder = FilePath.folder(path)
     await terminals.create(
       in: model.projectPath, folder: folder.isEmpty ? nil : folder, sessionId: session.id, cols: 80, rows: 24)
     if terminals.error == nil { terminalOpened = true }
+  }
+
+  private func performRename(at path: String, to newName: String) async {
+    guard !newName.isEmpty, !newName.contains("/") else { return }
+    do {
+      _ = try await model.renameItem(at: path, to: newName)
+    } catch let error as HostRequestError where error.isFileConflict {
+      fileActionError = String(localized: "“\(newName)” already exists here. Choose another name.")
+    } catch {
+      fileActionError = host.words(for: error) ?? error.localizedDescription
+    }
+  }
+
+  private func performDelete(at path: String, permanently: Bool) async {
+    do {
+      try await model.deleteItem(at: path, permanently: permanently)
+    } catch let error as HostRequestError where error.isTrashUnavailable && !permanently {
+      deletingPermanentlyPath = path
+    } catch {
+      fileActionError = host.words(for: error) ?? error.localizedDescription
+    }
   }
 
   /// Adds the file to the session's draft as the desktop names a file to an agent, then goes back
@@ -588,5 +756,125 @@ private struct LiftedRow: View {
     .padding(.horizontal, 14)
     .frame(width: 360, height: 42)
     .background(Palette.card)
+  }
+}
+
+/// Compact sheet hugging the keyboard for creating a new file or folder (`g6-workbench/file-new`).
+private struct NewFileItemSheet: View {
+  let model: FilesModel
+  let folder: String
+  let isFolder: Bool
+  let onCreated: (String) -> Void
+
+  @State private var name = ""
+  @State private var creating = false
+  @State private var serverError: String?
+  @FocusState private var focused: Bool
+  @Environment(\.dismiss) private var dismiss
+
+  private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var existingNames: Set<String> { model.existingNames(in: folder) }
+
+  private var validationError: String? {
+    if let serverError { return serverError }
+    guard !trimmed.isEmpty else { return nil }
+    if trimmed == "." || trimmed == ".." || trimmed.contains("/") {
+      return String(localized: "Use a single name without slashes.")
+    }
+    if existingNames.contains(trimmed) {
+      return String(localized: "“\(trimmed)” already exists here. Choose another name.")
+    }
+    return nil
+  }
+
+  private var canCreate: Bool {
+    !trimmed.isEmpty && validationError == nil && !creating
+  }
+
+  var body: some View {
+    FittedSheet {
+      SheetHeader(title: Text(isFolder ? "New folder" : "New file"))
+    } content: {
+      VStack(alignment: .leading, spacing: 10) {
+        HStack(spacing: 6) {
+          Image(icon: .folderOpen).font(Typography.icon(15)).foregroundStyle(Palette.ink3)
+          if folder.isEmpty {
+            Text("In \(model.host.projectName(model.projectPath))")
+              .font(Typography.scaled(13.5, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink3)
+          } else {
+            Text("In \(Text(verbatim: folder).font(Typography.mono(13, relativeTo: .footnote)))")
+              .font(Typography.scaled(13.5, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink3)
+          }
+        }
+        .padding(.horizontal, 20)
+
+        TextField(isFolder ? "Folder name" : "File name", text: $name)
+          .font(Typography.mono(16, relativeTo: .body))
+          .foregroundStyle(Palette.ink)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .submitLabel(.done)
+          .focused($focused)
+          .onSubmit {
+            if canCreate { Task { await create() } }
+          }
+          .padding(.horizontal, 14)
+          .frame(height: 46)
+          .background {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+              .fill(Palette.card)
+              .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                  .strokeBorder(validationError != nil ? Palette.dangerStrong : Palette.control, lineWidth: 1.5)
+              )
+          }
+          .padding(.horizontal, 16)
+          .onChange(of: name) { serverError = nil }
+
+        if let validationError {
+          Text(verbatim: validationError)
+            .font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.danger)
+            .padding(.horizontal, 20)
+        } else if !isFolder {
+          Text("It opens in the editor once it is made.")
+            .font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink3)
+            .padding(.horizontal, 20)
+        }
+
+        Button {
+          Task { await create() }
+        } label: {
+          if creating {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+          } else {
+            Text("Create").frame(maxWidth: .infinity)
+          }
+        }
+        .buttonStyle(KettuButtonStyle(kind: .primary, size: .large, fill: true))
+        .disabled(!canCreate)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
+      }
+    }
+    .onAppear { focused = true }
+  }
+
+  private func create() async {
+    guard canCreate else { return }
+    creating = true
+    defer { creating = false }
+    do {
+      let path = try await model.createItem(in: folder, name: trimmed, isFolder: isFolder)
+      onCreated(path)
+    } catch let error as HostRequestError where error.isFileConflict {
+      serverError = String(localized: "“\(trimmed)” already exists here. Choose another name.")
+    } catch {
+      serverError = model.host.words(for: error) ?? error.localizedDescription
+    }
   }
 }

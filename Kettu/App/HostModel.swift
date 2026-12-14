@@ -44,6 +44,10 @@ final class HostModel: Identifiable {
   private(set) var tasks: [String: TaskSummary] = [:]
   /// The host's Bots, dispatch requests, and installed plugin Bot channels; empty on older hosts.
   private(set) var bots: [BotView] = []
+  /// Each Bot observed on its own so views reading `bot(_:)` redraw only when that Bot changes.
+  @ObservationIgnored private let botById = ObservedByKey<String, BotView>()
+  /// Last published Bot snapshot by id, used to diff changed Bots into `botById`.
+  @ObservationIgnored private var publishedBotsById: [String: BotView] = [:]
   private(set) var botRequests: [BotRequest] = []
   private(set) var botChannels: [BotChannelView] = []
   /// 按 Bot ID 索引的外部会话待确认记忆提议缓存。
@@ -63,7 +67,7 @@ final class HostModel: Identifiable {
   private(set) var cachedHomeTree: [HomeNode] = []
   /// The same parents by Home's groups, in the order each shows.
   private(set) var homeGroups = HomeGroups()
-  @ObservationIgnored private var homeIndex = HomeTreeIndex()
+  @ObservationIgnored var homeIndex = HomeTreeIndex()
   @ObservationIgnored private var homeTotals = HomeTotals()
   /// The cache's revision of the summaries last published.
   @ObservationIgnored private var summaryRevision = 0
@@ -81,6 +85,10 @@ final class HostModel: Identifiable {
   private(set) var noProject: NoProject?
   private(set) var agents: [AgentStatus] = []
   private(set) var agentOptions: [AgentOptions] = []
+  /// Host model providers (`providers.list`), kept fresh on connect and `providers.changed`.
+  private(set) var providers: [HostModelProvider] = []
+  /// Per-agent model provider bindings and defaults (`agentProviders.listAll`).
+  private(set) var agentProviders: [String: AgentProvidersConfig] = [:]
   /// This connection's prepared session, which New session shows the options of.
   private(set) var prepared: SessionSummary?
   /// The lists have been read at least once, from the host or from what this device saved of it.
@@ -93,6 +101,10 @@ final class HostModel: Identifiable {
   var actionError: String?
   /// Whether its GitHub CLI can star Kettu's repository and whether it is starred; nil until asked.
   var star: GitHubStarState?
+  /// Latest remote desktop capability and runtime status reported by this host; nil until probed.
+  private(set) var remoteDesktopStatus: RemoteDesktopHostStatus?
+  /// True when the host responded that remote desktop is unsupported (older host or headless daemon).
+  private(set) var remoteDesktopUnsupported = false
   /// The other clients that have a session this device watches in front, by session, as the host
   /// last said; the host's own window and other devices, never this one.
   private(set) var viewers: [String: [SessionViewer]] = [:]
@@ -147,6 +159,7 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var followers: [UUID: AsyncStream<HostUpdate>.Continuation] = [:]
   @ObservationIgnored private var terminalFeed: AsyncStream<ChannelMessage>.Continuation?
   @ObservationIgnored private var deviceFeed: AsyncStream<ChannelMessage>.Continuation?
+  @ObservationIgnored private var remoteDesktopFeeds: [UUID: AsyncStream<ChannelMessage>.Continuation] = [:]
   /// Where the lists and threads are saved; nil once the host is removed, so nothing is saved again.
   @ObservationIgnored private(set) var deviceCache: DeviceCache?
   /// Where its sessions' drafts are kept; nil once the host is removed, like the cache.
@@ -187,6 +200,33 @@ final class HostModel: Identifiable {
     return stream
   }
 
+  /// Connection states and `remoteDesktop.*` events for an active remote desktop viewer.
+  func remoteDesktopMessages() -> AsyncStream<ChannelMessage> {
+    let (stream, continuation) = AsyncStream<ChannelMessage>.makeStream()
+    let token = UUID()
+    remoteDesktopFeeds[token] = continuation
+    continuation.onTermination = { [weak self] _ in
+      Task { @MainActor in self?.remoteDesktopFeeds[token] = nil }
+    }
+    continuation.yield(.state(state))
+    return stream
+  }
+
+  /// Refreshes remote desktop capability and permission status from the host when connected.
+  func refreshRemoteDesktopStatus() async {
+    guard state.isConnected else { return }
+    do {
+      let status = try await RemoteDesktopClient(channel: client.channel).status()
+      remoteDesktopStatus = status
+      remoteDesktopUnsupported = !status.supported
+    } catch let error as HostRequestError where error.isUnsupportedMethod || error.code == "forbidden" {
+      remoteDesktopStatus = nil
+      remoteDesktopUnsupported = true
+    } catch {
+      // Preserve last known status on transient network errors.
+    }
+  }
+
   /// Copies each list that changed out of the cache, and hands each open session its own summary.
   private func publish() {
     var moved = false
@@ -211,8 +251,16 @@ final class HostModel: Identifiable {
       tasks = cache.tasks
       moved = true
     }
-    let nextBots = BotView.homeOrdered(Array(cache.bots.values))
-    if bots != nextBots { bots = nextBots }
+    if publishedBotsById != cache.bots {
+      let before = publishedBotsById
+      publishedBotsById = cache.bots
+      for id in Set(before.keys).union(publishedBotsById.keys)
+      where before[id] != publishedBotsById[id] {
+        botById[id] = publishedBotsById[id]
+      }
+      let nextBots = BotView.homeOrdered(Array(publishedBotsById.values))
+      if bots != nextBots { bots = nextBots }
+    }
     let nextBotRequests = cache.botRequests.values.sorted { $0.updatedAt > $1.updatedAt }
     if botRequests != nextBotRequests { botRequests = nextBotRequests }
     if botChannels != cache.botChannels { botChannels = cache.botChannels }
@@ -688,6 +736,8 @@ final class HostModel: Identifiable {
     browserTabs.clear()
     terminalFeed?.finish()
     deviceFeed?.finish()
+    remoteDesktopFeeds.values.forEach { $0.finish() }
+    remoteDesktopFeeds.removeAll()
     if let remote { Task { await remote.stop() } }
   }
 
@@ -963,7 +1013,7 @@ final class HostModel: Identifiable {
   }
 
   func bot(_ id: String) -> BotView? {
-    cache.bots[id]
+    botById[id]
   }
 
   func requests(forBot botId: String) -> [BotRequest] {
@@ -972,7 +1022,7 @@ final class HostModel: Identifiable {
 
   /// Installed plugin channels explicitly bound and enabled on `botId`.
   func boundChannels(forBot botId: String) -> [BotChannelView] {
-    guard let bot = cache.bots[botId] else { return [] }
+    guard let bot = bot(botId) else { return [] }
     return botChannels.filter { bot.binding(for: $0.channelKey)?.enabled == true }
   }
 
@@ -1187,20 +1237,74 @@ final class HostModel: Identifiable {
     return result
   }
 
-  /// 归档 Bot 对话（支持归档默认对话，后端按模型 X 自动接棒）。
+  /// Archives a Bot chat optimistically, reconciling with the host snapshot or rolling back on failure.
   func archiveBotChat(botId: String, chatId: String) async throws -> BotView {
-    let updated = try await client.archiveBotChat(botId: botId, chatId: chatId)
-    cache.apply(.botChanged(updated))
-    saveLists()
-    return updated
+    let previous = cache.bots[botId]
+    let optimistic = previous.flatMap { Self.optimisticBotChat($0, chatId: chatId, archived: true) }
+    if let optimistic {
+      cache.apply(.botChanged(optimistic))
+    }
+    do {
+      let updated = try await client.archiveBotChat(botId: botId, chatId: chatId)
+      cache.apply(.botChanged(updated))
+      saveLists()
+      return updated
+    } catch {
+      if let previous, let optimistic, cache.bots[botId] == optimistic {
+        cache.apply(.botChanged(previous))
+      }
+      throw error
+    }
   }
 
-  /// 恢复已归档对话。
+  /// Restores an archived Bot chat optimistically, reconciling with the host snapshot or rolling back on failure.
   func restoreBotChat(botId: String, chatId: String) async throws -> BotView {
-    let updated = try await client.restoreBotChat(botId: botId, chatId: chatId)
-    cache.apply(.botChanged(updated))
-    saveLists()
-    return updated
+    let previous = cache.bots[botId]
+    let optimistic = previous.flatMap { Self.optimisticBotChat($0, chatId: chatId, archived: false) }
+    if let optimistic {
+      cache.apply(.botChanged(optimistic))
+    }
+    do {
+      let updated = try await client.restoreBotChat(botId: botId, chatId: chatId)
+      cache.apply(.botChanged(updated))
+      saveLists()
+      return updated
+    } catch {
+      if let previous, let optimistic, cache.bots[botId] == optimistic {
+        cache.apply(.botChanged(previous))
+      }
+      throw error
+    }
+  }
+
+  /// Applies a local archive/restore transition to a cached BotView before the host replies.
+  private static func optimisticBotChat(_ bot: BotView, chatId: String, archived: Bool) -> BotView? {
+    guard var chats = bot.chats, let index = chats.firstIndex(where: { $0.id == chatId }) else {
+      return nil
+    }
+    var next = bot
+    let target = chats[index]
+    if archived {
+      if target.sessionId == nil {
+        chats.remove(at: index)
+      } else {
+        chats[index].archived = true
+      }
+      next.chats = chats
+      if next.defaultChatId == chatId || (target.sessionId != nil && next.mainSessionId == target.sessionId) {
+        let nextDefault = chats.filter(\.isDefaultCandidate).max(by: { $0.updatedAt < $1.updatedAt })
+        next.defaultChatId = nextDefault?.id
+        next.mainSessionId = nextDefault?.sessionId
+      }
+    } else {
+      chats[index].archived = false
+      next.chats = chats
+      if next.defaultChatId == nil && chats[index].isDefaultCandidate {
+        next.defaultChatId = chatId
+        next.mainSessionId = chats[index].sessionId
+      }
+    }
+    return next == bot ? nil : next
   }
 
   /// 永久删除一条 Bot 对话及其底层会话。
@@ -1471,11 +1575,28 @@ final class HostModel: Identifiable {
     }
   }
 
-  func sendBotMain(botId: String, text: String) async throws -> BotSendMainResult {
-    let result = try await client.sendBotMain(botId: botId, text: text)
+  func sendBotMain(
+    botId: String, text: String, content: [UserContent]? = nil,
+    sourceSessionId: String? = nil, sourceHostId: String? = nil, start: BotChatStart? = nil
+  ) async throws -> BotSendMainResult {
+    let result = try await client.sendBotMain(
+      botId: botId, text: text, content: content,
+      sourceSessionId: sourceSessionId, sourceHostId: sourceHostId, start: start)
     cache.apply(.botChanged(result.bot))
     saveLists()
     return result
+  }
+
+  /// Answers a Bot just-in-time target authorization request (`sessions.answerBotTargetAccess`).
+  func answerBotTargetAccess(
+    _ sessionId: String, entryId: String, decision: BotTargetAccessDecision,
+    projectMode: BotHostProjectMode? = nil, projectPaths: [String]? = nil, level: BotGrantLevel? = nil,
+    registerProject: Bool? = nil
+  ) async throws {
+    try await client.answerBotTargetAccess(
+      sessionId, entryId: entryId, decision: decision,
+      projectMode: projectMode, projectPaths: projectPaths, level: level,
+      registerProject: registerProject)
   }
 
   /// Dispatches a Bot work session to the Home Host or an authorized paired remote computer.
@@ -1638,6 +1759,7 @@ final class HostModel: Identifiable {
       createdAdmin?.connectionChanged(connected: state == .connected)
       terminalFeed?.yield(.state(state))
       deviceFeed?.yield(.state(state))
+      remoteDesktopFeeds.values.forEach { $0.yield(.state(state)) }
       if state == .connected {
         closing = nil
         nextTry = nil
@@ -1678,6 +1800,7 @@ final class HostModel: Identifiable {
       resumed()
       terminalFeed?.yield(.resumed)
       deviceFeed?.yield(.resumed)
+      remoteDesktopFeeds.values.forEach { $0.yield(.resumed) }
     case .resync:
       // The host dropped patches for this device, which fell behind; the lists were kept.
       screens.releaseKept()
@@ -1700,6 +1823,8 @@ final class HostModel: Identifiable {
       }
       if reason.forgetsDevice {
         browserTabs.clear()
+        remoteDesktopStatus = nil
+        remoteDesktopUnsupported = false
         sessionModels.values.forEach { $0.forget(because: reason) }
         sessionModels = [:]
         cachedAt = nil
@@ -1723,12 +1848,31 @@ final class HostModel: Identifiable {
         deviceFeed?.yield(.event(json))
         return
       }
+      if RemoteDesktopEvent.isRemoteDesktopEvent(type) {
+        if type == "remoteDesktop.status",
+          case .status(let status)? = try? RemoteDesktopEvent(json: json)
+        {
+          remoteDesktopStatus = status
+          remoteDesktopUnsupported = !status.supported
+        }
+        remoteDesktopFeeds.values.forEach { $0.yield(.event(json)) }
+        return
+      }
       // A host with no sessions at its last reload says so with its first summary.
       if !reportsRunState, json["summary"]?["turnStartedAt"] != nil { reportsRunState = true }
       guard let event = try? HostEvent(json: json) else { return }
       switch event {
       case .sessionPatches(let batch): receive([batch])
       case .sshLeases(let leases): applySshLeases(leases)
+      case .agentInboxChanged(let change): app?.agentInbox.applyEvent(hostId: id, event: change)
+      case .providersChanged:
+        Task { await self.refreshProviders() }
+        listeners.values.forEach { $0.yield(json) }
+        followers.values.forEach { $0.yield(.event(json)) }
+      case .agentProvidersChanged:
+        Task { await self.refreshAgentProviders() }
+        listeners.values.forEach { $0.yield(json) }
+        followers.values.forEach { $0.yield(.event(json)) }
       case .other(_, let json):
         if let artifactEvent = ArtifactEvent(json: json) {
           switch artifactEvent {
@@ -1811,6 +1955,71 @@ final class HostModel: Identifiable {
     setCloudEnabled(enabled)
   }
 
+  /// Refreshes cached model providers from `providers.list`.
+  func refreshProviders() async {
+    guard state.isConnected, let loaded = try? await client.listProviders() else { return }
+    providers = loaded
+  }
+
+  /// Refreshes cached agent-provider bindings from `agentProviders.listAll`.
+  func refreshAgentProviders() async {
+    guard state.isConnected, let loaded = try? await client.listAllAgentProviders() else { return }
+    agentProviders = loaded
+  }
+
+  /// Returns a cached model provider by ID.
+  func provider(id providerId: String) -> HostModelProvider? {
+    providers.first { $0.id == providerId }
+  }
+
+  /// Returns the cached provider bindings and default selection for one agent.
+  func agentProviderConfig(for agentId: String) -> AgentProvidersConfig {
+    agentProviders[agentId] ?? AgentProvidersConfig()
+  }
+
+  /// Resolves the bound custom providers for an agent, preserving binding order and skipping unavailable routes.
+  func boundProviders(for agentId: String) -> [(
+    provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String
+  )] {
+    guard AgentProviderRouting.supportsModelProviders(agentId) else { return [] }
+    let byId = Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0) })
+    var out: [(provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String)] = []
+    for binding in agentProviderConfig(for: agentId).bindings {
+      guard let provider = byId[binding.providerId] else { continue }
+      let route = AgentProviderRouting.resolveRoute(agentId: agentId, provider: provider, binding: binding)
+      guard let proto = route.upstreamProtocol else { continue }
+      out.append((provider, proto, binding.mainModel))
+    }
+    return out
+  }
+
+  /// Resolves the agent's default provider selection for new sessions, or nil when official is default.
+  func defaultProviderView(for agentId: String) -> SessionProviderView? {
+    guard let selection = agentProviderConfig(for: agentId).defaultSelection,
+      selection.kind == .provider,
+      let providerId = selection.providerId
+    else { return nil }
+    guard let bound = boundProviders(for: agentId).first(where: { $0.provider.id == providerId }) else {
+      return nil
+    }
+    let model =
+      (selection.model?.isEmpty == false ? selection.model : nil)
+      ?? (!bound.mainModel.isEmpty ? bound.mainModel : nil)
+      ?? bound.provider.models.first(where: \.enabled)?.id
+      ?? bound.provider.models.first?.id
+    guard let model, !model.isEmpty else { return nil }
+    return SessionProviderView(providerId: providerId, model: model, protocol: bound.protocol)
+  }
+
+  /// Persists the agent's default model/provider selection on the host (best-effort).
+  func rememberAgentModelSelection(agentId: String, choice: AgentDefaultProviderChoice) {
+    Task {
+      if let updated = try? await client.setAgentDefaultProvider(agentId, choice: choice) {
+        agentProviders[agentId] = updated
+      }
+    }
+  }
+
   /// Starts a full reload for the latest connection, cancelling any superseded reload first.
   private func startReload() {
     reloadGeneration += 1
@@ -1859,8 +2068,13 @@ final class HostModel: Identifiable {
       async let targetsList = try? client.botTargets()
       async let hostCloud = try? client.cloudEnabled()
       async let noProjectRead = try? client.noProject()
-      let (tasks, bots, targets, cloud, noProject) = await (
-        tasksList, botsList, targetsList, hostCloud, noProjectRead
+      async let inboxList = try? client.agentInboxList(status: .all)
+      async let providersList = try? client.listProviders()
+      async let agentProvidersMap = try? client.listAllAgentProviders()
+      async let rdStatusTask: Void = refreshRemoteDesktopStatus()
+      let (tasks, bots, targets, cloud, noProject, inbox, loadedProviders, loadedAgentProviders, _) = await (
+        tasksList, botsList, targetsList, hostCloud, noProjectRead, inboxList, providersList, agentProvidersMap,
+        rdStatusTask
       )
       guard !Task.isCancelled, reloadGeneration == generation, state == .connected else {
         await screensBack
@@ -1874,6 +2088,9 @@ final class HostModel: Identifiable {
       if let targets { botTargets = targets }
       if let cloud { setCloudEnabled(cloud) }
       if let noProject { cache.load(noProject: noProject) }
+      if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox) }
+      if let loadedProviders { providers = loadedProviders }
+      if let loadedAgentProviders { agentProviders = loadedAgentProviders }
       cachedAt = nil
       listsDropped = false
       saveLists()

@@ -324,22 +324,33 @@ struct BotTargetAccessCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 8) {
-        Image(icon: entry.requestedProjectPath == nil ? .computer : .folder)
+        Image(icon: entry.registerProjectOnly ? .folderAdd : (entry.requestedProjectPath == nil ? .computer : .folder))
           .font(Typography.icon(17))
           .foregroundStyle(Palette.att)
         VStack(alignment: .leading, spacing: 2) {
-          Text("\(entry.botName) asks for \(targetLabel)")
-            .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
-            .foregroundStyle(Palette.ink)
-          Text(
-            verbatim:
-              "\(entry.hostName) · \(entry.requestedFolder == true ? String(localized: "Folder") : entry.requestedProjectPath == nil ? String(localized: "Whole computer") : String(localized: "Project"))"
-          )
-          .font(Typography.scaled(12, relativeTo: .caption))
-          .foregroundStyle(Palette.ink3)
+          if entry.registerProjectOnly {
+            Text("Register \(targetLabel) as project")
+              .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
+              .foregroundStyle(Palette.ink)
+            Text(verbatim: "\(entry.hostName) · \(String(localized: "Register folder as project"))")
+              .font(Typography.scaled(12, relativeTo: .caption))
+              .foregroundStyle(Palette.ink3)
+          } else {
+            Text("\(entry.botName) asks for \(targetLabel)")
+              .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
+              .foregroundStyle(Palette.ink)
+            Text(
+              verbatim:
+                "\(entry.hostName) · \(entry.requestedFolder == true ? String(localized: "Folder") : entry.requestedProjectPath == nil ? String(localized: "Whole computer") : String(localized: "Project"))"
+            )
+            .font(Typography.scaled(12, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+          }
         }
         Spacer()
-        BotGrantLevelPill(level: chosenLevel, compact: true)
+        if !entry.registerProjectOnly {
+          BotGrantLevelPill(level: chosenLevel, compact: true)
+        }
       }
 
       if !entry.reason.isEmpty {
@@ -349,56 +360,85 @@ struct BotTargetAccessCard: View {
       }
 
       if !answersInDock {
-        // 允许就地降级权限级别（不能高于请求级别）
-        let allowedLevels = BotGrantLevel.upTo(entry.requestedLevel)
-        if allowedLevels.count > 1 {
-          Menu {
-            ForEach(allowedLevels, id: \.self) { lvl in
-              Button {
-                chosenLevel = lvl
-              } label: {
-                if chosenLevel == lvl {
-                  Label(BotV2Labels.grantLevelTitle(lvl), image: .check)
-                } else {
-                  Text(verbatim: BotV2Labels.grantLevelTitle(lvl))
+        if entry.registerProjectOnly {
+          HStack(spacing: 8) {
+            Button("Register folder as project") {
+              answer(.allowPermanent, registerProject: true)
+            }
+            .buttonStyle(.primary(.regular, fill: true))
+            .disabled(busy || !model.host.state.isConnected)
+
+            Button("Deny") {
+              answer(.decline)
+            }
+            .buttonStyle(.quiet(.regular, fill: true))
+            .disabled(busy || !model.host.state.isConnected)
+          }
+        } else {
+          // Allow downgrading the granted permission level inline (never above the requested level).
+          let allowedLevels = BotGrantLevel.upTo(entry.requestedLevel)
+          if allowedLevels.count > 1 {
+            Menu {
+              ForEach(allowedLevels, id: \.self) { lvl in
+                Button {
+                  chosenLevel = lvl
+                } label: {
+                  if chosenLevel == lvl {
+                    Label(BotV2Labels.grantLevelTitle(lvl), image: .check)
+                  } else {
+                    Text(verbatim: BotV2Labels.grantLevelTitle(lvl))
+                  }
                 }
               }
+            } label: {
+              HStack(spacing: 5) {
+                Text("Grant level:")
+                  .foregroundStyle(Palette.ink3)
+                Text(verbatim: BotV2Labels.grantLevelTitle(chosenLevel))
+                  .fontWeight(.medium)
+                  .foregroundStyle(Palette.ink)
+                Image(icon: .chevronDown).font(Typography.icon(10, .semibold)).foregroundStyle(Palette.ink3)
+              }
+              .font(Typography.scaled(12.5, relativeTo: .caption))
+              .padding(.horizontal, 10)
+              .padding(.vertical, 6)
+              .background(Palette.subtle, in: Capsule())
             }
-          } label: {
-            HStack(spacing: 5) {
-              Text("Grant level:")
-                .foregroundStyle(Palette.ink3)
-              Text(verbatim: BotV2Labels.grantLevelTitle(chosenLevel))
-                .fontWeight(.medium)
-                .foregroundStyle(Palette.ink)
-              Image(icon: .chevronDown).font(Typography.icon(10, .semibold)).foregroundStyle(Palette.ink3)
+            .menuOrder(.fixed)
+          }
+
+          VStack(spacing: 8) {
+            if entry.canPromoteLocalFolderToProject {
+              Button {
+                answer(.allowPermanent, registerProject: true)
+              } label: {
+                Label("Add as project & allow", image: .folderAdd)
+                  .frame(maxWidth: .infinity)
+              }
+              .buttonStyle(.primary(.regular, fill: true))
+              .disabled(busy || !model.host.state.isConnected)
             }
-            .font(Typography.scaled(12.5, relativeTo: .caption))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Palette.subtle, in: Capsule())
-          }
-          .menuOrder(.fixed)
-        }
 
-        HStack(spacing: 8) {
-          Button("Just this once") {
-            answer(.allowOnce)
-          }
-          .buttonStyle(.secondary(.regular, fill: true))
-          .disabled(busy || !model.host.state.isConnected)
+            HStack(spacing: 8) {
+              Button("Just this once") {
+                answer(.allowOnce)
+              }
+              .buttonStyle(.secondary(.regular, fill: true))
+              .disabled(busy || !model.host.state.isConnected)
 
-          Button("Add to grants") {
-            answer(.allowPermanent)
-          }
-          .buttonStyle(.secondary(.regular, fill: true))
-          .disabled(busy || !model.host.state.isConnected)
+              Button(entry.requestedFolder == true ? "Add folder to grants" : "Add to grants") {
+                answer(.allowPermanent)
+              }
+              .buttonStyle(.secondary(.regular, fill: true))
+              .disabled(busy || !model.host.state.isConnected)
 
-          Button("Deny") {
-            answer(.decline)
+              Button("Deny") {
+                answer(.decline)
+              }
+              .buttonStyle(.quiet(.regular, fill: true))
+              .disabled(busy || !model.host.state.isConnected)
+            }
           }
-          .buttonStyle(.quiet(.regular, fill: true))
-          .disabled(busy || !model.host.state.isConnected)
         }
       }
     }
@@ -410,18 +450,19 @@ struct BotTargetAccessCard: View {
     .failureAlert($failure)
   }
 
-  private func answer(_ decision: BotTargetAccessDecision) {
+  private func answer(_ decision: BotTargetAccessDecision, registerProject: Bool? = nil) {
     busy = true
     let mode: BotHostProjectMode? = entry.requestedProjectPath == nil ? .allProjects : .selectedProjects
     let paths: [String]? = entry.requestedProjectPath.map { [$0] }
     Task {
       defer { busy = false }
       do {
-        try await model.host.client.answerBotTargetAccess(
+        try await model.host.answerBotTargetAccess(
           model.id, entryId: entry.id, decision: decision,
           projectMode: decision == .decline ? nil : mode,
           projectPaths: decision == .decline ? nil : paths,
-          level: decision == .decline ? nil : chosenLevel
+          level: decision == .decline ? nil : chosenLevel,
+          registerProject: decision == .allowPermanent ? registerProject : nil
         )
       } catch {
         failure = model.host.words(for: error)
@@ -437,10 +478,16 @@ struct BotTargetAccessLine: View {
     let target = entry.requestedProjectName ?? entry.hostName
     let text: String =
       switch entry.outcome {
-      case .allowed(let permanent, _, _, let lvl):
-        permanent
-          ? String(localized: "Added \(target) to grants (\(BotV2Labels.grantLevelShort(lvl ?? entry.requestedLevel)))")
-          : String(localized: "Allowed \(target) once (\(BotV2Labels.grantLevelShort(lvl ?? entry.requestedLevel)))")
+      case .allowed(let permanent, _, _, let lvl, let promotedProject):
+        if promotedProject {
+          String(
+            localized:
+              "Added \(target) as project & authorized (\(BotV2Labels.grantLevelShort(lvl ?? entry.requestedLevel)))")
+        } else if permanent {
+          String(localized: "Added \(target) to grants (\(BotV2Labels.grantLevelShort(lvl ?? entry.requestedLevel)))")
+        } else {
+          String(localized: "Allowed \(target) once (\(BotV2Labels.grantLevelShort(lvl ?? entry.requestedLevel)))")
+        }
       case .declined: String(localized: "Denied access to \(target)")
       case .expired: String(localized: "Access request for \(target) expired")
       case .ended, nil: String(localized: "Access request for \(target) ended")
@@ -853,13 +900,31 @@ struct BotWorkRequestCard: View {
       }
 
       if let perm = entry.permission, entry.permissionResult == nil {
-        // 正常 Bot 对话页由底部原生 RequestDock 统一承接；无 Dock 场景下经由当前 Bot 对话的 model.answerer 应答。
         if !answersInDock {
-          HStack(spacing: 8) {
-            ForEach(perm.options.prefix(3)) { option in
-              Button(option.name) {
+          let botMcpOption = perm.options.first { $0.id == kettuAllowBotMcpOptionId }
+          let standardOptions = perm.options.filter { $0.id != kettuAllowBotMcpOptionId }
+          VStack(spacing: 8) {
+            if !standardOptions.isEmpty {
+              HStack(spacing: 8) {
+                ForEach(standardOptions.prefix(3)) { option in
+                  Button {
+                    answered += 1
+                    model.answerer.permission(perm.requestId, option)
+                  } label: {
+                    Text(verbatim: workOptionLabel(option))
+                  }
+                  .buttonStyle(.secondary(.regular, fill: true))
+                  .disabled(!model.host.state.isConnected)
+                }
+              }
+            }
+            if let botMcpOption {
+              Button {
                 answered += 1
-                model.answerer.permission(perm.requestId, option)
+                model.answerer.permission(perm.requestId, botMcpOption)
+              } label: {
+                Label("Always allow for this Bot", image: .bot)
+                  .frame(maxWidth: .infinity)
               }
               .buttonStyle(.secondary(.regular, fill: true))
               .disabled(!model.host.state.isConnected)
@@ -869,9 +934,13 @@ struct BotWorkRequestCard: View {
       } else if let res = entry.permissionResult {
         let label: String =
           switch res {
-          case .answered(_, let kind, let details):
+          case .answered(let optionId, let kind, let details):
             if details?.questions?.isEmpty == false {
               String(localized: "Answered")
+            } else if optionId == kettuAllowBotMcpOptionId {
+              String(localized: "Always allowed for this Bot")
+            } else if optionId == kettuAllowSessionOptionId {
+              String(localized: "Always allowed in this session")
             } else {
               kind.allows ? String(localized: "Allowed") : String(localized: "Declined")
             }
@@ -891,15 +960,114 @@ struct BotWorkRequestCard: View {
     }
     .sensoryFeedback(.success, trigger: answered)
   }
+
+  private func workOptionLabel(_ option: PendingPermission.Option) -> String {
+    if option.id == kettuAllowBotMcpOptionId { return String(localized: "Always allow for this Bot") }
+    if option.id == kettuAllowSessionOptionId { return String(localized: "Always allow in this session") }
+    return option.name
+  }
 }
 
-// MARK: - 8b. Bot 只读工作会话内的待审批只读提示卡
+// MARK: - 8b. Direct In-Place Bot Work Approval & Legacy Restricted Fallback
 
-/// 在只读 `bot_work` 子会话中替代可交互 `PermissionCard`：禁止直接对 `workSessionId` 审批，
-/// 未升级时展示 Bot 正在处理中，已升级时引导一键回到承接审批的 Bot 对话页。
+/// Resolves the live `BotWorkApprovalRoute` and fallback-capable `RequestAnswerer` for a `bot_work` session.
+struct BotWorkApprovalContext {
+  let route: BotWorkApprovalRoute
+  let answerer: RequestAnswerer
+  let workRequest: BotRequest?
+  let homeHost: HostModel
+  let bot: BotView?
+  let botName: String
+
+  @MainActor
+  static func resolve(model: SessionModel, app: AppModel) -> BotWorkApprovalContext {
+    let botRef = model.summary?.bot ?? model.host.summary(model.id)?.bot
+    let homeHost = botRef?.homeHostId.flatMap { app.host($0) } ?? model.host
+    let bot = botRef.flatMap { homeHost.bot($0.botId) }
+    let botName = bot?.name ?? botRef?.botName ?? String(localized: "Bot")
+    let workRequest = BotWorkApprovalRouting.findWorkRequest(
+      in: homeHost.botRequests, workSessionId: model.id, requestId: botRef?.requestId)
+    let target = bot.map { BotWorkApprovalTarget.resolve(bot: $0, request: workRequest) }
+    let botMainSessionId = target?.chatSessionId ?? bot?.mainSessionId ?? bot?.defaultChat?.sessionId
+
+    let route = BotWorkApprovalRouting.resolveRoute(
+      workHostId: model.host.id,
+      workSessionId: model.id,
+      workRequest: workRequest,
+      botHomeHostId: homeHost.id,
+      botHomeHostOnline: homeHost.state.isConnected,
+      botMainSessionId: botMainSessionId,
+      botsLoaded: true,
+      directRestrictedByHost: model.botWorkDirectRestricted
+    )
+
+    let answerer: RequestAnswerer
+    if case .direct(let targetHostId, let targetSessionId, let fallbackHostId, let fallbackSessionId) = route {
+      let targetHost = app.host(targetHostId) ?? model.host
+      let fallbackHost = fallbackHostId.flatMap { app.host($0) }
+      answerer = RequestAnswerer(
+        host: targetHost,
+        sessionId: targetSessionId,
+        fallbackHost: fallbackHost,
+        fallbackSessionId: fallbackSessionId,
+        failed: { [weak model] in model?.fail($0) },
+        onRestricted: { [weak model] in model?.botWorkDirectRestricted = true }
+      )
+    } else {
+      answerer = model.answerer
+    }
+
+    return BotWorkApprovalContext(
+      route: route, answerer: answerer, workRequest: workRequest,
+      homeHost: homeHost, bot: bot, botName: botName)
+  }
+}
+
+/// Renders pending permissions, questions, plan approvals, and MCP elicitations directly in place
+/// inside `bot_work` sessions, falling back cleanly when the Bot is still handling internally or
+/// when an older host rejects direct approval with `restricted`.
+struct BotWorkPermissionEntryView: View {
+  let tool: ToolEntry
+  let model: SessionModel
+
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    let context = BotWorkApprovalContext.resolve(model: model, app: app)
+    switch context.route {
+    case .direct:
+      Group {
+        if case .form(let server, let message, let fields) = tool.permission?.elicitation,
+          ElicitationFormCard.draws(fields)
+        {
+          ElicitationFormCard(tool: tool, server: server, message: message, fields: fields, model: model)
+        } else if case .url(let server, let message, let url) = tool.permission?.elicitation {
+          ElicitationLinkCard(tool: tool, server: server, message: message, url: url, model: model)
+        } else if tool.permission?.questions?.isEmpty == false {
+          QuestionCard(tool: tool, model: model)
+        } else if tool.permission?.plan != nil {
+          PlanApprovalCard(tool: tool, model: model)
+        } else {
+          PermissionCard(tool: tool, model: model)
+        }
+      }
+      .environment(\.requestAnswerer, context.answerer)
+
+    case .fallbackBanner:
+      BotWorkReadOnlyPermissionCard(tool: tool, model: model, forceFallbackBanner: true)
+
+    case .botHandling:
+      BotWorkReadOnlyPermissionCard(tool: tool, model: model, forceFallbackBanner: false)
+    }
+  }
+}
+
+/// Status or fallback card shown inside `bot_work` when the Bot is still handling a request
+/// internally or when an older host requires answering inside the Bot chat.
 struct BotWorkReadOnlyPermissionCard: View {
   let tool: ToolEntry
   let model: SessionModel
+  var forceFallbackBanner: Bool = false
 
   @Environment(AppModel.self) private var app
 
@@ -920,13 +1088,12 @@ struct BotWorkReadOnlyPermissionCard: View {
   }
 
   private var workRequest: BotRequest? {
-    homeHost.botRequests.first {
-      $0.sessionId == model.id || (botRef?.requestId != nil && $0.id == botRef?.requestId)
-    }
+    BotWorkApprovalRouting.findWorkRequest(
+      in: homeHost.botRequests, workSessionId: model.id, requestId: botRef?.requestId)
   }
 
   private var escalated: Bool {
-    workRequest?.status == .waitingUser
+    forceFallbackBanner || workRequest?.status == .waitingUser || workRequest?.status == .approvalTimeout
   }
 
   var body: some View {
@@ -941,7 +1108,11 @@ struct BotWorkReadOnlyPermissionCard: View {
         }
 
         VStack(alignment: .leading, spacing: 2) {
-          if escalated {
+          if forceFallbackBanner {
+            Text("Answer in Bot chat")
+              .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink)
+          } else if escalated {
             Text("Waiting for your approval")
               .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
               .foregroundStyle(Palette.ink)
@@ -965,8 +1136,13 @@ struct BotWorkReadOnlyPermissionCard: View {
           let targetChatId = bot.map { BotWorkApprovalTarget.resolve(bot: $0, request: workRequest).chatId } ?? "main"
           app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: botId, chatId: targetChatId)))
         } label: {
-          Label("Open \(botName)", image: .external)
-            .frame(maxWidth: .infinity)
+          Label(
+            forceFallbackBanner
+              ? String(localized: "Answer in Bot chat")
+              : String(localized: "Open \(botName)"),
+            image: .external
+          )
+          .frame(maxWidth: .infinity)
         }
         .buttonStyle(.secondary(.regular, fill: true))
       }
@@ -980,7 +1156,7 @@ struct BotWorkReadOnlyPermissionCard: View {
   }
 }
 
-// MARK: - 9. Bot 只读工作会话底部栏（Stop / Tell <Bot> / Copy as mine）
+// MARK: - 9. Bot Watch-Only Work Session Bar (Stop / Tell <Bot> / Copy as mine)
 
 struct BotWorkReadOnlyBar: View {
   let model: SessionModel
@@ -1008,6 +1184,16 @@ struct BotWorkReadOnlyBar: View {
     bot?.name ?? botRef?.botName ?? String(localized: "Bot")
   }
 
+  private var workRequest: BotRequest? {
+    BotWorkApprovalRouting.findWorkRequest(
+      in: homeHost.botRequests, workSessionId: model.id, requestId: botRef?.requestId)
+  }
+
+  private var executionLevel: BotGrantLevel? {
+    BotWorkApprovalRouting.executionLevel(
+      agentId: session.agentId, request: workRequest, config: model.config)
+  }
+
   private var isRunning: Bool {
     session.status == .running || session.status == .starting || session.status == .awaitingPermission
   }
@@ -1015,22 +1201,53 @@ struct BotWorkReadOnlyBar: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
     VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 8) {
+      HStack(alignment: .top, spacing: 8) {
         if let bot {
           BotAvatarView(
             avatar: bot.avatar, size: 22, status: bot.status, host: homeHost, botId: bot.id,
-            fallbackName: bot.name, ground: Palette.card)
+            fallbackName: bot.name, ground: Palette.card
+          )
+          .padding(.top, 1)
         } else {
           Image(icon: .bot).font(Typography.icon(16)).foregroundStyle(Palette.ink2)
+            .padding(.top, 1)
         }
-        Text("Managed by \(botName) · Read-only")
-          .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-          .foregroundStyle(Palette.ink2)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(
+            isRunning
+              ? String(localized: "\(botName) is running this session · Watch-only")
+              : String(localized: "\(botName) ran this session · Watch-only")
+          )
+          .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink)
           .lineLimit(1)
-        Spacer()
-        if isRunning {
-          DotMatrix(phase: .chase, size: 11, tint: Palette.online)
+          Text("You can only watch here. Guide the Bot in chat or copy this session to take over.")
+            .font(Typography.scaled(11.5, relativeTo: .caption2))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(2)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        HStack(spacing: 6) {
+          if let executionLevel {
+            let isFull = executionLevel == .full
+            Text(
+              isRunning
+                ? String(localized: "Runs at \(BotV2Labels.grantLevelShort(executionLevel))")
+                : String(localized: "Ran at \(BotV2Labels.grantLevelShort(executionLevel))")
+            )
+            .font(Typography.scaled(10.5, .semibold, relativeTo: .caption2))
+            .foregroundStyle(isFull ? Palette.dangerStrong : Palette.ink2)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(isFull ? Palette.dangerTint : Palette.subtle, in: Capsule())
+            .fixedSize()
+          }
+          if isRunning {
+            DotMatrix(phase: .chase, size: 11, tint: Palette.online)
+          }
+        }
+        .padding(.top, 1)
       }
 
       HStack(spacing: 8) {

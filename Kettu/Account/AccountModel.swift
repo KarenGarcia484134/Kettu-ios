@@ -46,6 +46,8 @@ final class AccountModel {
       platform: UIDevice.current.canonicalPlatform)
   }
 
+  /// The Kettu website home page.
+  var websiteURL: URL { core.page("/") }
   /// The website's documentation.
   var docsURL: URL { core.page("/docs/") }
   /// The website's list of releases.

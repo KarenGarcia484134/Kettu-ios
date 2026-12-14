@@ -13,6 +13,7 @@ struct DocumentViewer: View {
   let version: Int
   let files: ArtifactSchemeHandler
   var byline: String?
+  var showSource = false
   /// How far the page moved down since the last call; up is negative.
   var onScroll: ((CGFloat) -> Void)?
   @State private var blocks: [DocumentBlock] = []
@@ -21,18 +22,26 @@ struct DocumentViewer: View {
     ScrollView {
       let (title, rest) = DocumentBlock.title(blocks)
       VStack(alignment: .leading, spacing: 0) {
-        if let title {
-          Text(title)
-            .font(Typography.prose(23, relativeTo: .title2).weight(.semibold))
+        if showSource {
+          Text(verbatim: markdown)
+            .font(Typography.mono(13.5, relativeTo: .footnote))
             .foregroundStyle(Palette.ink)
-            .accessibilityAddTraits(.isHeader)
-            .padding(.bottom, 4)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+          if let title {
+            Text(title)
+              .font(Typography.prose(23, relativeTo: .title2).weight(.semibold))
+              .foregroundStyle(Palette.ink)
+              .accessibilityAddTraits(.isHeader)
+              .padding(.bottom, 4)
+          }
+          if let byline {
+            Text(verbatim: byline).font(.system(size: 12)).foregroundStyle(Palette.ink3).padding(.bottom, 16)
+          }
+          DocumentContent(
+            blocks: rest, version: version, files: files, font: Typography.prose(15.5, relativeTo: .callout))
         }
-        if let byline {
-          Text(verbatim: byline).font(.system(size: 12)).foregroundStyle(Palette.ink3).padding(.bottom, 16)
-        }
-        DocumentContent(
-          blocks: rest, version: version, files: files, font: Typography.prose(15.5, relativeTo: .callout))
       }
       .padding(.horizontal, 22)
       .padding(.top, 26)

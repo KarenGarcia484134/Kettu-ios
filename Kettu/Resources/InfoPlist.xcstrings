@@ -62,13 +62,13 @@
         "en": {
           "stringUnit": {
             "state": "new",
-            "value": "Kettu saves to your photos the pages you save as pictures, and the screenshots and recordings you take of a mobile device."
+            "value": "Kettu saves images from conversations and files, pages you export as pictures, and device screenshots and recordings to your photos."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kettu 把你存成图片的页面，以及给移动设备截的图和录的屏存进相册。"
+            "value": "Kettu 将对话和文件中的图片、导出为图片的页面，以及移动设备的截图和录屏存入你的照片。"
           }
         }
       }

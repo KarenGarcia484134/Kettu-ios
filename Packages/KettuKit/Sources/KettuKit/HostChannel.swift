@@ -85,6 +85,11 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
 
   /// The host is older than the method, which it does not know.
   public var unknownMethod: Bool { code == "unknown_method" }
+
+  /// 旧版宿主（< v0.1.57）在 `settings.update` 中尚不支持单个 MCP 服务器的 `terminal` 字段。
+  public var rejectsMarketServerTerminal: Bool {
+    code == "invalid_params" && message.contains("Unknown setting") && message.contains(".terminal\"")
+  }
 }
 
 /// The device's line to one host, carrying the same host protocol a window speaks: requests by

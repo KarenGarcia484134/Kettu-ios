@@ -160,7 +160,7 @@ struct HostMemoryPage: View {
         }
       } footer: {
         FormFootnoteMark {
-          Text("Kept on \(host.displayName) only, never synced to your other computers.")
+          Text("Kept on \(host.displayName). Cloud sync carries it to your other computers, end-to-end encrypted.")
         }
       }
     } else {

@@ -129,7 +129,10 @@ extension HostClient {
   public func gitPublishRepository(_ projectPath: String, name: String, isPublic: Bool) async throws -> GitStatus {
     try await operation(
       "git.publish",
-      ["projectPath": .string(projectPath), "name": .string(name), "visibility": .string(isPublic ? "public" : "private")])
+      [
+        "projectPath": .string(projectPath), "name": .string(name),
+        "visibility": .string(isPublic ? "public" : "private"),
+      ])
   }
 
   private func operation(_ method: String, _ params: JSONValue) async throws -> GitStatus {

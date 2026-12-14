@@ -46,7 +46,8 @@ struct BoardPage: View {
         if !ended.isEmpty || !done.isEmpty {
           section(Text("Earlier (board section)"), top: waiting.isEmpty && running.isEmpty && live.isEmpty ? 12 : 22)
           if !ended.isEmpty {
-            groupHead(icon: .bot, Text("Sub-agents"), count: ended.count, failed: ended.count(where: \.endedInError))
+            groupHead(
+              icon: .subagent, Text("Sub-agents"), count: ended.count, failed: ended.count(where: \.endedInError))
             ForEach(ended) { agent in endedAgentRow(agent) }
           }
           if !done.isEmpty {
@@ -126,7 +127,7 @@ struct BoardPage: View {
 
   private func waitingRow(_ agent: SessionSummary) -> some View {
     HStack(spacing: 11) {
-      Tile(icon: .bot, size: .small, white: true)
+      Tile(icon: .subagent, size: .small, white: true)
       rowText(Text(verbatim: agent.shownTitle), wants(agent), waiting: true)
       Button("Review (board)") { open(agent) }
         .buttonStyle(KettuButtonStyle(kind: .primary, size: .small))
@@ -153,7 +154,7 @@ struct BoardPage: View {
       open(agent)
     } label: {
       HStack(spacing: 11) {
-        Tile(icon: .bot, size: .small)
+        Tile(icon: .subagent, size: .small)
         let start = (details[agent.id]?.turnStartedAt ?? agent.createdAt) / 1000
         TimelineView(.periodic(from: .now, by: 1)) { context in
           let took = Elapsed.text(context.date.timeIntervalSince1970 - start)

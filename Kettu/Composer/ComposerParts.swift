@@ -284,27 +284,42 @@ struct ModelChipLabel: View {
   let options: [ConfigOption]
   let fallback: String
   var online = true
-  /// The role a session is being started as, before the model: "Reviewer · Opus".
+  /// The role a session is being started as, before the model: "Reviewer \u{00B7} Opus".
   var role: String?
+  /// Active custom provider display name when the session routes through a custom provider.
+  var providerName: String? = nil
+  /// Active custom provider model display name when a custom provider is selected.
+  var modelOverride: String? = nil
 
   var body: some View {
     let model = options.first { $0.category == .model }
     let effortName = options.first { $0.category == .thoughtLevel && !$0.isBoolean }?.shownEffortName
     let speed = ComposerOptions.activeSpeed(options)
     let ultra = ComposerOptions.ultracodeOn(options)
-    let plain = Text(model?.valueName ?? fallback).fontWeight(.medium).foregroundStyle(Palette.ink)
+    let resolvedModel = modelOverride ?? model?.valueName ?? fallback
+    let modelText = Text(verbatim: resolvedModel).fontWeight(.medium).foregroundStyle(Palette.ink)
+    let withProvider: Text =
+      if let providerName, !providerName.isEmpty {
+        Text(
+          "\(modelText)\(Text(verbatim: " \u{00B7} \(providerName)").foregroundStyle(Palette.threadMuted))"
+        )
+      } else {
+        modelText
+      }
     let modelName =
-      role.map { Text("\(Text(verbatim: $0).fontWeight(.medium).foregroundStyle(Palette.ink)) · \(plain)") } ?? plain
+      role.map {
+        Text("\(Text(verbatim: $0).fontWeight(.medium).foregroundStyle(Palette.ink)) \u{00B7} \(withProvider)")
+      } ?? withProvider
     HStack(spacing: 6) {
       OnlineMark(agentId: agentId, size: 16, online: online)
-      if let speed, speed.isSelect {
+      if let speed, speed.isSelect, providerName == nil {
         ViewThatFits(in: .horizontal) {
           selectRow(modelName: modelName, speed: speed, effortName: effortName, ultra: ultra, compact: false)
           selectRow(modelName: modelName, speed: speed, effortName: effortName, ultra: ultra, compact: true)
         }
       } else {
         let bolt = Text(Image(icon: .bolt)).font(Typography.icon(14)).foregroundStyle(Palette.control)
-        let name = speed != nil ? Text("\(modelName) \(bolt)") : modelName
+        let name = (speed != nil && providerName == nil) ? Text("\(modelName) \(bolt)") : modelName
         if ultra {
           name
           ShimmerText(text: Text("Ultracode").fontWeight(.medium))
@@ -390,8 +405,7 @@ enum ComposerOptions {
   }
 
   static func ultracodeOn(_ options: [ConfigOption]) -> Bool {
-    if case .bool(true) = ultracode(options)?.value { return true }
-    return false
+    ultracode(options)?.isBooleanOn == true
   }
 
   static func activeSpeed(_ options: [ConfigOption]) -> ActiveSpeed? {
@@ -402,15 +416,18 @@ enum ComposerOptions {
     options.activeSpeed != nil
   }
 
-  /// The model button's VoiceOver label, naming the active speed tier and effort level while shown.
-  static func modelLabel(_ options: [ConfigOption], fallback: String) -> Text {
-    let model = options.first { $0.category == .model }?.valueName ?? fallback
-    let speed = options.activeSpeed?.label
+  /// The model button's VoiceOver label, naming the active provider, speed tier, and effort level while shown.
+  static func modelLabel(
+    _ options: [ConfigOption], fallback: String, providerName: String? = nil, modelOverride: String? = nil
+  ) -> Text {
+    let model = modelOverride ?? options.first { $0.category == .model }?.valueName ?? fallback
+    let speed = providerName == nil ? options.activeSpeed?.label : nil
     let effort =
       ultracodeOn(options)
       ? nil
       : options.first { $0.category == .thoughtLevel && !$0.isBoolean }?.shownEffortName
-    let details = [model, speed, effort].compactMap(\.self).joined(separator: ", ")
+    let details = [model, providerName, speed, effort].compactMap { $0?.isEmpty == false ? $0 : nil }
+      .joined(separator: ", ")
     return Text("Model, \(details)")
   }
 }

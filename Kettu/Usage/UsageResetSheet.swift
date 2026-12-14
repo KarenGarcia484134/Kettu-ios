@@ -95,6 +95,10 @@ struct UsageResetSheet: View {
     #endif
   }
 
+  private var agentTitle: String {
+    resets.flatMap { app.host($0.hostId)?.harnessName($0.agentId) } ?? title
+  }
+
   /// "Codex", the agent the account is signed in to, with the account's email.
   private var accountLine: String {
     let harness = resets.flatMap { app.host($0.hostId)?.harnessName($0.agentId) }
@@ -112,7 +116,7 @@ struct UsageResetSheet: View {
     let list =
       (try? AttributedString(markdown: names.map { "**\($0)**" }.formatted(.list(type: .and))))
       ?? AttributedString(names.formatted(.list(type: .and)))
-    let agent = resets.flatMap { app.host($0.hostId)?.harnessName($0.agentId) } ?? title
+    let agent = agentTitle
     return Group {
       if names.isEmpty {
         Text("\(agent)’s usage windows start over now. This can’t be undone.")
@@ -183,10 +187,10 @@ struct UsageResetSheet: View {
       let code = try await host.client.spendReset(resets.agentId, creditId: chosen, requestId: requestId)
       switch code {
       case .reset:
-        done(String(localized: "Reset used: the usage windows of \(title) started again."))
-        dismiss()
         _ = try? await host.client.refreshLimits(resets.agentId)
-      case .nothingToReset: failure = String(localized: "\(title) had nothing to reset.")
+        done(String(localized: "Reset used: the usage windows of \(agentTitle) started again."))
+        dismiss()
+      case .nothingToReset: failure = String(localized: "\(agentTitle) had nothing to reset.")
       case .noCredit: failure = String(localized: "That reset is no longer available.")
       case .alreadyRedeemed: failure = String(localized: "That reset was already used.")
       case .other: failure = String(localized: "The reset was not used.")

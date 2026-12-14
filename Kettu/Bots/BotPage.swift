@@ -1,11 +1,12 @@
 import KettuKit
 import SwiftUI
 
-/// Bot 主页（Bot v3 三端统一方案）：
-/// - 点击 Home 上任一 Bot 头像固定推入此主页（无论只有主对话还是多对话均不跳变路径）。
-/// - 顶部：2 枚动态工作瓷砖（Tasks / Workspace）+ 下方独立干净的「Bot 记忆」单行入口（含条数与待审提案提示）。
-/// - 主体：与 `ProjectPage` 1:1 同构的完整 Chats 列表（搜索框 + Default 默认对话 + Your chats 并行对话 + Channels 渠道对话 + 末尾 Archived chats + 左滑归档与右键菜单）。
-/// - 底部：悬浮液态玻璃新建栏 `New chat with <Bot>` + 默认模型胶囊。
+/// Bot page (Desktop 12-08 A·V layout):
+/// - Centered profile header (64pt avatar, Name + `@handle`, live status line, ROLE.md first sentence);
+/// - Full-width segmented control (`Tasks | Memory | Files`) with fox-orange counts only for items waiting on you;
+/// - Compact segment preview with summary row pushing the full page;
+/// - Chats list (`Main chat`, your chats, `Channels`, `Archived chats` pushing dedicated page);
+/// - Bottom `"New chat with <Bot>"` bar (or paused / offline read-only bar).
 struct BotPage: View {
   let host: HostModel
   let botId: String
@@ -13,12 +14,16 @@ struct BotPage: View {
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
 
-  @State private var query = ""
-  @State private var spaceCount: Int?
-  @State private var spaceBytes: Int64?
+  @State private var segment: BotPanelRoute.Tab = .tasks
+  @State private var space: BotSpaceList?
   @State private var creatingChat = false
   @State private var showArchived = false
   @State private var showPausedCalls = false
+  @State private var showQuickDispatch = false
+  @State private var addingMemory = false
+  @State private var selectedTask: BotRequest?
+  @State private var selectedMemoryEntry: MemoryEntry?
+  @State private var selectedFile: BotWorkspaceEntry?
   @State private var renameTarget: BotChat?
   @State private var renameDraft = ""
   @State private var deleteTarget: BotChat?
@@ -66,12 +71,9 @@ struct BotPage: View {
     .failureAlert($actionFailure)
     .task(id: "\(host.id)/\(botId)/\(online)") {
       guard online else { return }
-      async let space = try? host.botSpaceList(botId)
+      async let spaceRes = try? host.botSpaceList(botId)
       async let proposals: Void = host.refreshBotMemoryProposals(botId)
-      if let list = await space {
-        spaceCount = list.totalFileCount
-        spaceBytes = list.totalBytes
-      }
+      space = await spaceRes
       _ = await proposals
     }
     .trackBotVisibility(host: host, botId: botId)
@@ -80,78 +82,127 @@ struct BotPage: View {
   private func content(_ bot: BotView) -> some View {
     let chats = bot.allChats
     let openChats = chats.filter { !$0.archived }
-    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-    func matches(_ chat: BotChat) -> Bool {
-      guard !trimmed.isEmpty else { return true }
-      let title = chatTitle(chat, bot: bot).lowercased()
-      let channelName = (chat.channel?.chatTitle ?? "").lowercased()
-      return title.contains(trimmed) || channelName.contains(trimmed)
-    }
-
     let defaultChat = bot.defaultChat
     let userChats =
       chats
-      .filter { $0.kind != .channel && !$0.archived && $0.id != defaultChat?.id && matches($0) }
+      .filter { $0.kind != .channel && !$0.archived && $0.id != defaultChat?.id }
       .sorted { $0.updatedAt > $1.updatedAt }
     let channelChats =
       chats
-      .filter { $0.kind == .channel && !$0.archived && matches($0) }
+      .filter { $0.kind == .channel && !$0.archived }
       .sorted { $0.updatedAt > $1.updatedAt }
-    let archivedChats =
-      chats
-      .filter { $0.archived && matches($0) }
-      .sorted { $0.updatedAt > $1.updatedAt }
+    let archivedChats = chats.filter(\.archived)
 
-    let activeCount = openChats.count
     let canDismiss: (BotChat) -> Bool = { chat in
       chat.sessionId != nil || openChats.count > 1
     }
 
+    let personalChatsCount = (defaultChat != nil ? 1 : 0) + userChats.count
+
     return List {
       Group {
-        // 状态横幅（离线或暂停）
+        // 1. Centered Bot A·V Profile Header
+        BotAVProfileHeader(
+          host: host,
+          bot: bot,
+          waitingCount: waitingTasksCount,
+          activeCount: activeTasksCount
+        )
+
+        // 2. Offline / Paused status banner
         if !online {
           offlineBanner
             .padding(.horizontal, 16)
-            .padding(.top, 8)
+            .padding(.bottom, 10)
         } else if bot.paused {
           pausedBanner(bot)
             .padding(.horizontal, 16)
-            .padding(.top, 8)
+            .padding(.bottom, 10)
         }
 
-        // 顶部 2 枚动态工作瓷砖（Tasks / Workspace）+ 独立干净的 Bot 记忆入口行
-        if trimmed.isEmpty {
-          BotOverviewHeader(
-            waitingTasksCount: waitingTasksCount,
-            activeTasksCount: activeTasksCount,
-            spaceCount: spaceCount,
-            spaceBytes: spaceBytes,
-            memoryCount: bot.memoryCount,
-            memoryProposals: host.botMemoryProposals[botId] ?? [],
-            onOpenTasks: {
-              app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: .tasks)))
-            },
-            onOpenWorkspace: {
-              app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: .space)))
-            },
-            onOpenMemory: {
-              app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: .memory)))
+        // 3. Full-width segmented control (Tasks | Memory | Files) in its own fixed-height row
+        // so preview height changes never re-measure or flash the sliding bar cell.
+        BotAVSegmentedBar(
+          selection: $segment,
+          waitingTasksCount: waitingTasksCount,
+          memoryProposalCount: memoryProposalCount
+        )
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+
+        // 4. Compact preview for the active segment
+        BotAVSegmentPreview(
+          host: host,
+          bot: bot,
+          tab: segment,
+          space: space,
+          onOpenPanel: { tab in
+            app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: tab)))
+          },
+          onOpenTask: { req in
+            selectedTask = req
+          },
+          onOpenChat: { chatId in
+            app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: chatId)))
+          },
+          onOpenMemoryEntry: { entry in
+            selectedMemoryEntry = entry
+          },
+          onAddMemory: { addingMemory = true },
+          onOpenFile: { entry in
+            selectedFile = entry
+          },
+          onAddFile: {
+            app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: .space)))
+          },
+          onOpenPausedCalls: { showPausedCalls = true },
+          onFailure: { actionFailure = $0 }
+        )
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+
+        // 4. Chats section (Main chat + your chats)
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Text("Chats")
+            .font(Typography.section)
+            .foregroundStyle(Palette.ink2)
+          Text(personalChatsCount, format: .number)
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+            .monospacedDigit()
+          Text(verbatim: "·")
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+          Text("One shared memory")
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+          Spacer(minLength: 8)
+          if online && !bot.paused {
+            Button {
+              startNewChat(bot)
+            } label: {
+              HStack(spacing: 3) {
+                Image(icon: .plus).font(Typography.icon(11, .semibold))
+                Text("New")
+              }
+              .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
+              .foregroundStyle(Palette.primaryInk)
             }
-          )
-          .padding(.horizontal, 16)
-          .padding(.top, 10)
-          .padding(.bottom, 6)
+            .buttonStyle(.plain)
+            .disabled(creatingChat)
+          }
         }
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 4)
 
-        // Default（当前默认对话，接收 @handle 与后台任务回报，支持平权归档/重命名/删除）
-        if let defaultChat, matches(defaultChat) {
+        if let defaultChat {
           let dismissable = canDismiss(defaultChat)
-          SectionTitle(text: Text("Default"), count: 1) { EmptyView() }
           chatRow(defaultChat, bot: bot, isDefault: true, canDismiss: dismissable)
+            .id(defaultChat.id)
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-              if dismissable {
+              if dismissable && online {
                 Button {
                   archiveChat(defaultChat, bot: bot)
                 } label: {
@@ -164,20 +215,34 @@ struct BotPage: View {
             }
         }
 
-        // Your chats（用户并行对话）
-        if !userChats.isEmpty {
-          SectionTitle(text: Text("Your chats"), count: userChats.count) { EmptyView() }
-          ForEach(userChats) { chat in
-            let dismissable = canDismiss(chat)
-            chatRow(chat, bot: bot, isDefault: false, canDismiss: dismissable)
+        ForEach(userChats) { chat in
+          let dismissable = canDismiss(chat)
+          chatRow(chat, bot: bot, isDefault: false, canDismiss: dismissable)
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+              if dismissable && online {
+                Button {
+                  archiveChat(chat, bot: bot)
+                } label: {
+                  Label(
+                    chat.sessionId == nil ? "Close" : "Archive",
+                    image: chat.sessionId == nil ? .close : .archive)
+                }
+                .tint(Palette.ink3)
+              }
+            }
+        }
+
+        // 5. Channels (external DM/Group chats)
+        if !channelChats.isEmpty {
+          SectionTitle(text: Text("Channels"), count: channelChats.count) { EmptyView() }
+          ForEach(channelChats) { chat in
+            chatRow(chat, bot: bot, isDefault: false, canDismiss: true)
               .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                if dismissable {
+                if online {
                   Button {
                     archiveChat(chat, bot: bot)
                   } label: {
-                    Label(
-                      chat.sessionId == nil ? "Close" : "Archive",
-                      image: chat.sessionId == nil ? .close : .archive)
+                    Label("Archive", image: .archive)
                   }
                   .tint(Palette.ink3)
                 }
@@ -185,55 +250,42 @@ struct BotPage: View {
           }
         }
 
-        // Channels（外部渠道私聊/群对话）
-        if !channelChats.isEmpty {
-          SectionTitle(text: Text("Channels"), count: channelChats.count) { EmptyView() }
-          ForEach(channelChats) { chat in
-            chatRow(chat, bot: bot, isDefault: false, canDismiss: true)
-              .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                Button {
-                  archiveChat(chat, bot: bot)
-                } label: {
-                  Label("Archive", image: .archive)
-                }
-                .tint(Palette.ink3)
-              }
-          }
-        }
-
-        // Archived chats 末尾入口（包含前默认对话在内的一切已归档对话）
+        // 6. Archived chats entry pushing dedicated page
         if !archivedChats.isEmpty {
           archivedSectionRow(count: archivedChats.count)
-          if showArchived || !trimmed.isEmpty {
-            ForEach(archivedChats) { chat in
-              chatRow(chat, bot: bot, isDefault: false, canDismiss: false, archived: true)
-                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                  Button {
-                    restoreChat(chat, bot: bot)
-                  } label: {
-                    Label("Restore", image: .undo)
-                  }
-                  .tint(Palette.control)
-                }
-            }
-          }
         }
       }
       .plainRow()
     }
     .environment(\.defaultMinListRowHeight, 0)
     .plainList()
-    .contentMargins(.bottom, 24, for: .scrollContent)
-    .searchable(
-      text: $query,
-      placement: .navigationBarDrawer(displayMode: .always),
-      prompt: Text("Search ^[\(activeCount) chat](inflect: true)")
-    )
+    .kettuAnchoredBottomBar(extraBottomMargin: 24) { bottomBar(bot) }
     .navigationBarTitleDisplayMode(.inline)
     .toolbar { toolbar(bot) }
-    .kettuSafeAreaBar(edge: .bottom) { newChatBar(bot) }
+    .navigationDestination(isPresented: $showArchived) {
+      BotArchivedChatsView(host: host, botId: bot.id)
+    }
+    .navigationDestination(item: $selectedTask) { req in
+      BotTaskDetailView(host: host, bot: bot, requestId: req.id)
+    }
+    .navigationDestination(item: $selectedMemoryEntry) { entry in
+      BotMemoryEntryView(host: host, bot: bot, entryId: entry.id)
+    }
+    .navigationDestination(item: $selectedFile) { entry in
+      BotSpaceFilePreview(host: host, bot: bot, entry: entry)
+    }
     .sheet(isPresented: $showPausedCalls) {
       BotPausedCallsSheet(bot: bot)
+    }
+    .sheet(isPresented: $showQuickDispatch) {
+      BotQuickDispatchSheet(host: host, bot: bot) { _ in
+        showQuickDispatch = false
+      }
+    }
+    .sheet(isPresented: $addingMemory) {
+      NavigationStack {
+        MemoryEntryPage(host: host, scope: .bot(bot.id), id: nil)
+      }
     }
     .alert(
       "Rename chat",
@@ -250,7 +302,8 @@ struct BotPage: View {
       }
     }
     .alert(
-      deleteTarget.map { String(localized: "Delete “\(chatTitle($0, bot: bot))”?") } ?? "",
+      deleteTarget.map { String(localized: "Delete “\(chatTitle($0, bot: bot, isDefault: bot.isDefaultChat($0)))”?") }
+        ?? "",
       isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
       presenting: deleteTarget
     ) { target in
@@ -272,70 +325,34 @@ struct BotPage: View {
     }
   }
 
-  // MARK: - 导航栏
+  // MARK: - Navigation Bar
 
   @ToolbarContentBuilder
   private func toolbar(_ bot: BotView) -> some ToolbarContent {
-    ToolbarItem(placement: .principal) {
-      HStack(spacing: 8) {
-        BotAvatarView(
-          avatar: bot.avatar,
-          size: 28,
-          status: bot.status,
-          unread: false,
-          isPrivate: bot.isPrivate,
-          offline: !online,
-          host: host,
-          botId: bot.id,
-          fallbackName: bot.name,
-          ground: Palette.app
-        )
-        VStack(alignment: .leading, spacing: 1) {
-          Text(verbatim: bot.name)
-            .font(Typography.scaled(15, .semibold, relativeTo: .headline))
-            .foregroundStyle(Palette.ink)
-            .lineLimit(1)
-          HStack(spacing: 4) {
-            HostIcon(host.info, size: 11)
-            Text(verbatim: bot.handle.isEmpty ? host.displayName : "@\(bot.handle) · \(host.displayName)")
-              .lineLimit(1)
-          }
-          .font(Typography.scaled(11.5, relativeTo: .caption2))
-          .foregroundStyle(Palette.ink3)
-        }
-      }
-    }
-
     ToolbarItem(placement: .topBarTrailing) {
       Menu {
-        Section {
-          Button {
-            startNewChat(bot)
-          } label: {
-            Label("New chat", image: .chatAdd)
-          }
-          .disabled(!online || creatingChat)
-
-          Button {
-            app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: .tasks)))
-          } label: {
-            Label("Tasks", image: .taskDaily)
-          }
+        Button {
+          startNewChat(bot)
+        } label: {
+          Label("New chat", image: .chatAdd)
         }
-        Section {
-          Button {
-            host.setBotPaused(bot.id, paused: !bot.paused)
-          } label: {
-            Label(bot.paused ? "Resume Bot" : "Pause Bot", image: bot.paused ? .play : .pause)
-          }
-          .disabled(!online)
+        .disabled(!online || creatingChat || bot.paused)
 
-          Button {
-            app.open(.botSettings(BotSettingsRoute(hostId: host.id, botId: bot.id, tab: .brain)))
-          } label: {
-            Label("Bot settings", image: .settings)
-          }
+        Button {
+          showQuickDispatch = true
+        } label: {
+          Label("Quick dispatch…", image: .bolt)
         }
+        .disabled(!online || bot.paused)
+
+        Divider()
+
+        Button {
+          host.setBotPaused(bot.id, paused: !bot.paused)
+        } label: {
+          Label(bot.paused ? "Resume \(bot.name)" : "Pause \(bot.name)", image: bot.paused ? .play : .pause)
+        }
+        .disabled(!online)
       } label: {
         Image(icon: .more)
       }
@@ -348,20 +365,12 @@ struct BotPage: View {
         app.open(.botSettings(BotSettingsRoute(hostId: host.id, botId: bot.id, tab: .brain)))
       } label: {
         Image(icon: .settings)
-          .overlay(alignment: .topTrailing) {
-            if memoryProposalCount > 0 {
-              Circle()
-                .fill(Palette.attDot)
-                .frame(width: 7, height: 7)
-                .offset(x: 2, y: -2)
-            }
-          }
       }
       .accessibilityLabel("Bot settings")
     }
   }
 
-  // MARK: - 横幅
+  // MARK: - Status Banners
 
   private var offlineBanner: some View {
     HStack(spacing: 10) {
@@ -372,7 +381,7 @@ struct BotPage: View {
         Text("\(host.displayName) is offline")
           .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
           .foregroundStyle(Palette.ink)
-        Text("Cached chats are shown read-only until it reconnects.")
+        Text("Cached chats and files are read-only until it reconnects.")
           .font(Typography.scaled(12, relativeTo: .caption))
           .foregroundStyle(Palette.ink2)
       }
@@ -387,39 +396,51 @@ struct BotPage: View {
 
   private func pausedBanner(_ bot: BotView) -> some View {
     let callsCount = bot.pausedCalls?.count ?? 0
-    return HStack(spacing: 10) {
-      Image(icon: .pause)
-        .font(Typography.icon(15, .semibold))
-        .foregroundStyle(Palette.ink2)
-      VStack(alignment: .leading, spacing: 2) {
-        Text("Paused")
-          .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
-          .foregroundStyle(Palette.ink)
-        if callsCount > 0 {
-          Button {
-            showPausedCalls = true
-          } label: {
-            Text("^[\(callsCount) external call](inflect: true) turned away while paused ›")
-              .font(Typography.scaled(12, .medium, relativeTo: .caption))
-              .foregroundStyle(Palette.primaryInk)
-          }
-          .buttonStyle(.plain)
-        } else {
-          Text("New tasks and external calls wait until resumed.")
-            .font(Typography.scaled(12, relativeTo: .caption))
-            .foregroundStyle(Palette.ink2)
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 10) {
+        Image(icon: .pause)
+          .font(Typography.icon(15, .semibold))
+          .foregroundStyle(Palette.ink2)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("\(bot.name) is paused")
+            .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink)
+          Text(
+            activeTasksCount > 0
+              ? String(
+                localized:
+                  "It takes no new work; the ^[\(activeTasksCount) job](inflect: true) in hand finish as usual.")
+              : String(localized: "It takes no new work from chats, channels, webhooks, or Routines until resumed.")
+          )
+          .font(Typography.scaled(12, relativeTo: .caption))
+          .foregroundStyle(Palette.ink2)
         }
+        Spacer(minLength: 8)
+        Button("Resume") {
+          host.setBotPaused(bot.id, paused: false)
+        }
+        .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
+        .foregroundStyle(Palette.primaryInk)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .background(Palette.primaryBg, in: Capsule())
+        .buttonStyle(.plain)
       }
-      Spacer(minLength: 8)
-      Button("Resume") {
-        host.setBotPaused(bot.id, paused: false)
+
+      if callsCount > 0 {
+        Button {
+          showPausedCalls = true
+        } label: {
+          HStack(spacing: 4) {
+            Text("^[\(callsCount) call](inflect: true) turned away while paused")
+              .font(Typography.scaled(12, .medium, relativeTo: .caption))
+            Image(icon: .chevronRight).font(Typography.icon(10.5, .semibold))
+          }
+          .foregroundStyle(Palette.primaryInk)
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 25)
       }
-      .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
-      .foregroundStyle(Palette.primaryInk)
-      .padding(.horizontal, 10)
-      .padding(.vertical, 6)
-      .background(Palette.primaryBg, in: Capsule())
-      .buttonStyle(.plain)
     }
     .padding(12)
     .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -428,10 +449,10 @@ struct BotPage: View {
     }
   }
 
-  // MARK: - 对话列表行（与 ProjectPage 行质感对齐）
+  // MARK: - Chat Rows
 
   private func chatRow(
-    _ chat: BotChat, bot: BotView, isDefault: Bool, canDismiss: Bool, archived: Bool = false
+    _ chat: BotChat, bot: BotView, isDefault: Bool, canDismiss: Bool
   ) -> some View {
     let summary = chat.sessionId.flatMap { host.summary($0) }
     let isRunning = summary?.status == .running || summary?.status == .starting
@@ -445,12 +466,13 @@ struct BotPage: View {
       app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: chat.id)))
     } label: {
       HStack(alignment: .top, spacing: 12) {
-        // 左侧对话图标或状态点阵：默认对话使用低调 Home 图标，运行/待审批优先显示状态。
         ZStack {
           if isRunning {
-            DotMatrix(phase: .chase, size: 15, tint: Palette.online)
+            DotMatrix(phase: .chase, size: 15, tint: Palette.fox)
           } else if needsYou {
             Circle().fill(Palette.attDot).frame(width: 9, height: 9)
+          } else if let channelMeta {
+            BotPluginIconTile(channel: channelMeta, size: 26, cornerRadius: 7)
           } else if chat.kind == .channel {
             Image(icon: chat.channel?.direct == true ? .chat : .users)
               .font(Typography.icon(17))
@@ -470,14 +492,12 @@ struct BotPage: View {
 
         VStack(alignment: .leading, spacing: 4) {
           HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(verbatim: chatTitle(chat, bot: bot))
+            Text(verbatim: chatTitle(chat, bot: bot, isDefault: isDefault))
               .font(Typography.scaled(15.5, isDefault || needsYou ? .semibold : .medium, relativeTo: .body))
-              .foregroundStyle(archived ? Palette.ink2 : Palette.ink)
+              .foregroundStyle(Palette.ink)
               .lineLimit(1)
 
-            if let channelMeta {
-              BotChannelMicroTag(channel: channelMeta)
-            } else if chat.kind == .channel {
+            if chat.kind == .channel {
               BotMiniTag(chat.channel?.direct == true ? "DM" : "Group")
             }
 
@@ -515,8 +535,8 @@ struct BotPage: View {
             } else if isDefault {
               Text(
                 bot.handle.isEmpty
-                  ? String(localized: "Default chat · task reports land here")
-                  : String(localized: "Default chat · @\(bot.handle) and task reports land here")
+                  ? String(localized: "Main chat · task reports land here")
+                  : String(localized: "Main chat · @\(bot.handle) and task reports land here")
               )
               .font(Typography.scaled(13, relativeTo: .footnote))
               .foregroundStyle(Palette.ink3)
@@ -542,73 +562,57 @@ struct BotPage: View {
     }
     .buttonStyle(RowPressStyle())
     .contextMenu {
-      if archived {
+      if chat.sessionId != nil {
         Button {
-          restoreChat(chat, bot: bot)
+          renameDraft = chatTitle(chat, bot: bot, isDefault: isDefault)
+          renameTarget = chat
         } label: {
-          Label("Restore chat", image: .undo)
+          Label("Rename", image: .rename)
         }
         .disabled(!online)
+      }
 
+      if !isDefault && chat.isDefaultCandidate {
+        Button {
+          setDefaultChat(chat, bot: bot)
+        } label: {
+          Label("Set as default chat", image: .home)
+        }
+        .disabled(!online)
+      }
+
+      if canDismiss {
+        Button {
+          archiveChat(chat, bot: bot)
+        } label: {
+          Label(
+            chat.sessionId == nil ? "Close empty chat" : "Archive chat",
+            image: chat.sessionId == nil ? .close : .archive)
+        }
+        .disabled(!online)
+      }
+
+      if chat.sessionId != nil {
         Button(role: .destructive) {
           deleteTarget = chat
         } label: {
           Label("Delete chat…", image: .trash)
         }
         .disabled(!online)
-      } else {
-        if chat.sessionId != nil {
-          Button {
-            renameDraft = chatTitle(chat, bot: bot)
-            renameTarget = chat
-          } label: {
-            Label("Rename", image: .edit)
-          }
-          .disabled(!online)
-        }
-
-        if !isDefault && chat.isDefaultCandidate {
-          Button {
-            setDefaultChat(chat, bot: bot)
-          } label: {
-            Label("Set as default chat", image: .home)
-          }
-          .disabled(!online)
-        }
-
-        if canDismiss {
-          Button {
-            archiveChat(chat, bot: bot)
-          } label: {
-            Label(
-              chat.sessionId == nil ? "Close empty chat" : "Archive chat",
-              image: chat.sessionId == nil ? .close : .archive)
-          }
-          .disabled(!online)
-        }
-
-        if chat.sessionId != nil {
-          Button(role: .destructive) {
-            deleteTarget = chat
-          } label: {
-            Label("Delete chat…", image: .trash)
-          }
-          .disabled(!online)
-        }
       }
     }
   }
 
   private func archivedSectionRow(count: Int) -> some View {
     Button {
-      withAnimation(.snappy(duration: 0.22)) { showArchived.toggle() }
+      showArchived = true
     } label: {
       HStack(spacing: 12) {
-        Image(icon: .archive).font(Typography.icon(18)).foregroundStyle(Palette.iconInk).frame(width: 28)
+        Image(icon: .archive).font(Typography.icon(17)).foregroundStyle(Palette.iconInk).frame(width: 28)
         Text("Archived chats").font(Typography.body).foregroundStyle(Palette.ink)
         Spacer(minLength: 8)
         Text(count, format: .number).font(Typography.facts).foregroundStyle(Palette.ink3).monospacedDigit()
-        Image(icon: showArchived ? .chevronDown : .chevronRight)
+        Image(icon: .chevronRight)
           .font(Typography.icon(12))
           .foregroundStyle(.tertiary)
       }
@@ -617,58 +621,101 @@ struct BotPage: View {
       .overlay(alignment: .top) {
         Rectangle().fill(Palette.line).frame(height: 0.5).padding(.horizontal, 20)
       }
-      .padding(.top, 12)
+      .padding(.top, 10)
       .contentShape(Rectangle())
     }
     .buttonStyle(RowPressStyle())
   }
 
-  // MARK: - 底部悬浮液态玻璃新建栏（与 ProjectPage 1:1 同构）
+  // MARK: - Bottom Bar (Active / Paused / Offline)
 
-  private func newChatBar(_ bot: BotView) -> some View {
-    let modelName = bot.model ?? host.agentName(bot.agentId)
-    return Button {
-      startNewChat(bot)
-    } label: {
-      HStack(spacing: 10) {
-        if creatingChat {
-          DotMatrix(phase: .chase, size: 15, tint: Palette.primaryInk)
-        } else {
-          Image(icon: .chatAdd)
-            .font(Typography.icon(18, .medium))
-            .foregroundStyle(Palette.primaryInk)
-        }
-        Text("New chat with \(bot.name)")
-          .font(Typography.scaled(15, .semibold, relativeTo: .callout))
-          .foregroundStyle(Palette.ink)
-          .lineLimit(1)
-        Spacer(minLength: 6)
-        HStack(spacing: 5) {
-          AgentMark(bot.agentId, size: 13)
-          Text(verbatim: modelName)
-            .font(Typography.scaled(12, .medium, relativeTo: .caption))
-            .foregroundStyle(Palette.ink2)
-            .lineLimit(1)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(Palette.subtle, in: Capsule())
+  @ViewBuilder
+  private func bottomBar(_ bot: BotView) -> some View {
+    if !online {
+      HStack(spacing: 9) {
+        Image(icon: .wifiOff)
+          .font(Typography.icon(15, .medium))
+          .foregroundStyle(Palette.warning)
+        Text("\(host.displayName) is offline; you can give it work once it connects")
+          .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink2)
+          .lineLimit(2)
+        Spacer(minLength: 0)
       }
       .padding(.horizontal, 16)
       .padding(.vertical, 12)
+      .kettuGlass(in: Capsule(), fallback: .tray)
+      .padding(.horizontal, 16)
+      .padding(.bottom, 8)
+    } else if bot.paused {
+      HStack(spacing: 10) {
+        Image(icon: .pause)
+          .font(Typography.icon(14, .semibold))
+          .foregroundStyle(Palette.ink2)
+        Text("\(bot.name) is paused; resume it to give it new work")
+          .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink2)
+          .lineLimit(2)
+        Spacer(minLength: 6)
+        Button("Resume") {
+          host.setBotPaused(bot.id, paused: false)
+        }
+        .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
+        .foregroundStyle(Palette.primaryInk)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .background(Palette.primaryBg, in: Capsule())
+        .buttonStyle(.plain)
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 11)
       .kettuGlass(in: Capsule(), interactive: true, fallback: .tray)
-      .contentShape(Capsule())
+      .padding(.horizontal, 16)
+      .padding(.bottom, 8)
+    } else {
+      let modelName = BotDisplay.modelDisplayName(for: bot, on: host)
+      Button {
+        startNewChat(bot)
+      } label: {
+        HStack(spacing: 10) {
+          if creatingChat {
+            DotMatrix(phase: .chase, size: 15, tint: Palette.primaryInk)
+          } else {
+            Image(icon: .chatAdd)
+              .font(Typography.icon(18, .medium))
+              .foregroundStyle(Palette.primaryInk)
+          }
+          Text("New chat with \(bot.name)")
+            .font(Typography.scaled(15, .semibold, relativeTo: .callout))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+          Spacer(minLength: 6)
+          HStack(spacing: 5) {
+            AgentMark(bot.agentId, size: 13)
+            Text(verbatim: modelName)
+              .font(Typography.scaled(12, .medium, relativeTo: .caption))
+              .foregroundStyle(Palette.ink2)
+              .lineLimit(1)
+          }
+          .padding(.horizontal, 9)
+          .padding(.vertical, 5)
+          .background(Palette.subtle, in: Capsule())
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .kettuGlass(in: Capsule(), interactive: true, fallback: .tray)
+        .contentShape(Capsule())
+      }
+      .buttonStyle(.plain)
+      .disabled(creatingChat)
+      .padding(.horizontal, 16)
+      .padding(.bottom, 8)
     }
-    .buttonStyle(.plain)
-    .disabled(!online || creatingChat)
-    .opacity(online ? 1 : 0.45)
-    .padding(.horizontal, 16)
-    .padding(.bottom, 8)
   }
 
-  // MARK: - 辅助操作
+  // MARK: - Helpers
 
-  private func chatTitle(_ chat: BotChat, bot: BotView) -> String {
+  private func chatTitle(_ chat: BotChat, bot: BotView, isDefault: Bool) -> String {
     if let chTitle = chat.channel?.chatTitle, !chTitle.isEmpty {
       return chTitle
     }
@@ -676,7 +723,7 @@ struct BotPage: View {
     if let sid = chat.sessionId, let summaryTitle = host.summary(sid)?.title, !summaryTitle.isEmpty {
       return summaryTitle
     }
-    return String(localized: "New chat")
+    return isDefault ? String(localized: "Main chat") : String(localized: "New chat")
   }
 
   private func startNewChat(_ bot: BotView) {
@@ -696,7 +743,7 @@ struct BotPage: View {
   private func archiveChat(_ chat: BotChat, bot: BotView) {
     let wasDefault = bot.isDefaultChat(chat)
     let isEmpty = chat.sessionId == nil
-    let title = chatTitle(chat, bot: bot)
+    let title = chatTitle(chat, bot: bot, isDefault: wasDefault)
     Task {
       do {
         let updated = try await host.archiveBotChat(botId: bot.id, chatId: chat.id)
@@ -704,23 +751,21 @@ struct BotPage: View {
         let nextDefault = wasDefault ? updated.defaultChat : nil
         let message: String =
           if wasDefault, let nextDefault, nextDefault.sessionId != nil {
-            String(localized: "Archived “\(title)”; “\(chatTitle(nextDefault, bot: updated))” is now default")
+            String(
+              localized:
+                "Archived “\(title)”; “\(chatTitle(nextDefault, bot: updated, isDefault: true))” is now default")
           } else {
             String(localized: "Archived “\(title)”")
           }
         app.toast = Toast(message: message) {
-          Task { _ = try? await host.restoreBotChat(botId: bot.id, chatId: chat.id) }
+          Task {
+            do {
+              _ = try await host.restoreBotChat(botId: bot.id, chatId: chat.id)
+            } catch {
+              actionFailure = host.words(for: error)
+            }
+          }
         }
-      } catch {
-        actionFailure = host.words(for: error)
-      }
-    }
-  }
-
-  private func restoreChat(_ chat: BotChat, bot: BotView) {
-    Task {
-      do {
-        _ = try await host.restoreBotChat(botId: bot.id, chatId: chat.id)
       } catch {
         actionFailure = host.words(for: error)
       }
@@ -738,7 +783,7 @@ struct BotPage: View {
   }
 
   private func setDefaultChat(_ chat: BotChat, bot: BotView) {
-    let title = chatTitle(chat, bot: bot)
+    let title = chatTitle(chat, bot: bot, isDefault: false)
     Task {
       do {
         _ = try await host.setBotDefaultChat(botId: bot.id, chatId: chat.id)
@@ -754,14 +799,16 @@ struct BotPage: View {
 
   private func deleteChat(_ chat: BotChat, bot: BotView) {
     let wasDefault = !chat.archived && bot.isDefaultChat(chat)
-    let title = chatTitle(chat, bot: bot)
+    let title = chatTitle(chat, bot: bot, isDefault: wasDefault)
     Task {
       do {
         let updated = try await host.deleteBotChat(botId: bot.id, chatId: chat.id)
         let nextDefault = wasDefault ? updated.defaultChat : nil
         let message: String =
           if wasDefault, let nextDefault, nextDefault.sessionId != nil {
-            String(localized: "Deleted “\(title)”; “\(chatTitle(nextDefault, bot: updated))” is now default")
+            String(
+              localized:
+                "Deleted “\(title)”; “\(chatTitle(nextDefault, bot: updated, isDefault: true))” is now default")
           } else {
             String(localized: "Deleted “\(title)”")
           }
@@ -773,230 +820,7 @@ struct BotPage: View {
   }
 }
 
-/// Bot 主页顶部工作概览（独立非泛型子视图，避免 Release 模式深层 modifier 链栈溢出）：
-/// 上排为 2 张动态工作瓷砖（任务 / 工作区），下排为独立干净的「Bot 记忆」单行入口卡片。
-private struct BotOverviewHeader: View {
-  let waitingTasksCount: Int
-  let activeTasksCount: Int
-  let spaceCount: Int?
-  let spaceBytes: Int64?
-  let memoryCount: Int
-  let memoryProposals: [BotMemoryProposal]
-  let onOpenTasks: () -> Void
-  let onOpenWorkspace: () -> Void
-  let onOpenMemory: () -> Void
-
-  @Environment(\.colorScheme) private var colorScheme
-
-  var body: some View {
-    let tasksWaiting = waitingTasksCount > 0
-    let tasksRunning = !tasksWaiting && activeTasksCount > 0
-    let totalActive = waitingTasksCount + activeTasksCount
-    let tasksFigure = tasksWaiting ? "\(waitingTasksCount)" : (tasksRunning ? "\(activeTasksCount)" : "0")
-    let tasksSubtitle: Text =
-      if tasksWaiting && activeTasksCount > 0 {
-        Text("\(waitingTasksCount) waiting · \(activeTasksCount) active")
-      } else if tasksWaiting {
-        Text("Needs your attention")
-      } else if tasksRunning {
-        Text("In progress")
-      } else {
-        Text("Idle")
-      }
-
-    let workspaceSubtitle: Text =
-      if let bytes = spaceBytes, bytes > 0 {
-        Text(verbatim: BotV2Labels.byteSizeText(bytes))
-      } else {
-        Text("notes / inbox")
-      }
-
-    return VStack(spacing: 10) {
-      HStack(spacing: 10) {
-        workTile(
-          icon: .taskDaily,
-          iconTint: tasksRunning ? Palette.online : Palette.ink2,
-          title: Text("Tasks"),
-          subtitle: tasksSubtitle,
-          figure: totalActive > 0 ? "\(totalActive)" : tasksFigure,
-          figureMuted: !tasksWaiting && !tasksRunning,
-          attention: tasksWaiting,
-          running: tasksRunning,
-          action: onOpenTasks
-        )
-
-        workTile(
-          icon: .folder,
-          iconTint: Palette.folder,
-          title: Text("Workspace"),
-          subtitle: workspaceSubtitle,
-          figure: spaceCount.map { "\($0)" } ?? "—",
-          figureMuted: (spaceCount ?? 0) == 0,
-          attention: false,
-          running: false,
-          action: onOpenWorkspace
-        )
-      }
-
-      memoryEntryRow
-    }
-  }
-
-  private func workTile(
-    icon: ImageResource,
-    iconTint: Color,
-    title: Text,
-    subtitle: Text,
-    figure: String,
-    figureMuted: Bool,
-    attention: Bool,
-    running: Bool,
-    action: @escaping () -> Void
-  ) -> some View {
-    let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-    let isDark = colorScheme == .dark
-
-    return Button(action: action) {
-      VStack(alignment: .leading, spacing: 9) {
-        HStack(alignment: .center, spacing: 6) {
-          ZStack {
-            if attention {
-              Circle()
-                .fill(Palette.attDot)
-                .shadow(color: Palette.attDot.opacity(isDark ? 0.32 : 0.28), radius: 3, y: 1.5)
-            } else if isDark {
-              Circle()
-                .fill(Color.white.opacity(0.09))
-                .overlay {
-                  Circle().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
-                }
-            } else {
-              Circle()
-                .fill(Palette.card)
-                .shadow(color: Color.black.opacity(0.05), radius: 2, y: 1)
-            }
-            Image(icon: icon)
-              .font(Typography.icon(15, .medium))
-              .foregroundStyle(attention ? Color.white : iconTint)
-          }
-          .frame(width: 30, height: 30)
-
-          Spacer(minLength: 4)
-
-          Text(verbatim: figure)
-            .font(Typography.scaled(22, figureMuted ? .semibold : .bold, relativeTo: .title2))
-            .foregroundStyle(attention ? Palette.att : (figureMuted ? Palette.ink3 : Palette.ink))
-            .monospacedDigit()
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-        }
-
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 5) {
-            title
-              .font(Typography.scaled(14, .semibold, relativeTo: .subheadline))
-              .foregroundStyle(attention ? Palette.att : Palette.ink)
-              .lineLimit(1)
-            if running {
-              DotMatrix(phase: .chase, size: 9, tint: Palette.online)
-            }
-          }
-          subtitle
-            .font(Typography.scaled(11.5, attention ? .medium : .regular, relativeTo: .caption2))
-            .foregroundStyle(attention ? Palette.att : Palette.ink3)
-            .lineLimit(1)
-        }
-      }
-      .padding(.horizontal, 13)
-      .padding(.vertical, 12)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(attention ? Palette.attTint : Palette.subtle, in: shape)
-      .overlay {
-        shape.strokeBorder(attention ? Palette.attRing : Palette.lineSubtle, lineWidth: 0.5)
-      }
-      .contentShape(shape)
-    }
-    .buttonStyle(RowPressStyle())
-  }
-
-  private var memoryEntryRow: some View {
-    let proposalCount = memoryProposals.count
-    let hasProposals = proposalCount > 0
-    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-
-    return Button(action: onOpenMemory) {
-      HStack(spacing: 11) {
-        ZStack {
-          RoundedRectangle(cornerRadius: 9, style: .continuous)
-            .fill(hasProposals ? Palette.attTint : Palette.primaryBg)
-          Image(icon: .idea)
-            .font(Typography.icon(15, .medium))
-            .foregroundStyle(hasProposals ? Palette.att : Palette.primaryInk)
-        }
-        .frame(width: 32, height: 32)
-
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 6) {
-            Text("Bot memory")
-              .font(Typography.scaled(14, .semibold, relativeTo: .subheadline))
-              .foregroundStyle(Palette.ink)
-              .lineLimit(1)
-            Text("^[\(memoryCount) entry](inflect: true)")
-              .font(Typography.scaled(11, .medium, relativeTo: .caption2))
-              .foregroundStyle(Palette.ink2)
-              .monospacedDigit()
-              .padding(.horizontal, 6.5)
-              .padding(.vertical, 2)
-              .background(Palette.card, in: Capsule())
-              .overlay {
-                Capsule().strokeBorder(Palette.lineSubtle, lineWidth: 0.5)
-              }
-          }
-
-          if hasProposals {
-            let firstTitle = memoryProposals.first?.title ?? ""
-            Text(
-              firstTitle.isEmpty
-                ? String(localized: "^[\(proposalCount) proposal](inflect: true) waiting for your review")
-                : String(localized: "\(proposalCount) waiting · \(firstTitle)")
-            )
-            .font(Typography.scaled(12, .medium, relativeTo: .caption))
-            .foregroundStyle(Palette.att)
-            .lineLimit(1)
-          } else {
-            Text("Shared across every chat")
-              .font(Typography.scaled(12, relativeTo: .caption))
-              .foregroundStyle(Palette.ink3)
-              .lineLimit(1)
-          }
-        }
-
-        Spacer(minLength: 6)
-
-        if hasProposals {
-          Circle()
-            .fill(Palette.attDot)
-            .frame(width: 7, height: 7)
-        }
-
-        Image(icon: .chevronRight)
-          .font(Typography.icon(12, .medium))
-          .foregroundStyle(.tertiary)
-      }
-      .padding(.horizontal, 12)
-      .padding(.vertical, 10)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(Palette.subtle, in: shape)
-      .overlay {
-        shape.strokeBorder(hasProposals ? Palette.attRing : Palette.lineSubtle, lineWidth: 0.5)
-      }
-      .contentShape(shape)
-    }
-    .buttonStyle(RowPressStyle())
-  }
-}
-
-/// 暂停期间被拦下的外部来电记录清单 Sheet。
+/// Turned-away calls log sheet when Bot was paused.
 struct BotPausedCallsSheet: View {
   let bot: BotView
   @Environment(\.dismiss) private var dismiss
@@ -1049,9 +873,7 @@ struct BotPausedCallsSheet: View {
   }
 }
 
-/// 在页面生命周期内按独立 token 向 `HostModel` 登记当前正在查看的 Bot 与对话：
-/// - 出现时入栈，离开时仅撤销自身 token，避免导航推入/返回时旧页面的 `onDisappear` 误清前景状态；
-/// - 同一页面切换宿主机、`botId` 或 `chatSessionId`（如空白对话发出首条消息）时，自动迁移或原地更新声明。
+/// Foreground visibility tracking for Bot unread/read synchronization.
 private struct BotVisibilityModifier: ViewModifier {
   let host: HostModel
   let botId: String
@@ -1098,7 +920,6 @@ private struct BotVisibilityModifier: ViewModifier {
 }
 
 extension View {
-  /// 按独立页面 token 上报当前前台可见的 Bot（以及可选的具体对话会话），用于同步主机已读与未读状态。
   func trackBotVisibility(host: HostModel, botId: String, chatSessionId: String? = nil) -> some View {
     modifier(BotVisibilityModifier(host: host, botId: botId, chatSessionId: chatSessionId))
   }

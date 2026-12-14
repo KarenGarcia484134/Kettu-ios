@@ -1,15 +1,20 @@
+import AuthenticationServices
 import KettuKit
 import SwiftUI
 
 /// The Kettu account: who it is, changed on kettu.sh; the plan with its two limits; every app
-/// signed in to it, one signed out by a swipe; and deleting the account on kettu.sh. The app sells
-/// nothing and links to no purchase.
+/// signed in to it, with a visible Sign out button and confirmation; switching accounts; and
+/// deleting the account on kettu.sh. The app sells nothing and links to no purchase.
 struct AccountView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.webAuthenticationSession) private var webAuthenticationSession
   @State private var clients: [AccountClient]?
   @State private var failed = false
   @State private var problem: String?
+  @State private var signingOutClient: AccountClient?
+  @State private var confirmingSwitch = false
+  @State private var switching = false
 
   var body: some View {
     Form {
@@ -53,10 +58,21 @@ struct AccountView: View {
         Text("Signed in on")
       } footer: {
         FormFootnoteMark {
-          Text("Swipe a row to sign it out. A computer you sign out stays paired and still works on your own network.")
+          Text("A computer you sign out stays paired and still works on your local network.")
         }
       }
       Section {
+        Button {
+          confirmingSwitch = true
+        } label: {
+          HStack {
+            Label("Switch account…", image: .swap).foregroundStyle(Palette.ink)
+            Spacer()
+            if switching { ProgressView().controlSize(.small) }
+          }
+        }
+        .disabled(switching)
+
         Link(destination: app.account.manageURL) {
           LabeledContent {
             Image(icon: .external).font(Typography.icon(15)).foregroundStyle(Palette.faint)
@@ -66,11 +82,13 @@ struct AccountView: View {
         }
       } footer: {
         FormFootnoteMark {
-          Text("Opens kettu.sh, where you export your data or delete the account.")
+          Text(
+            "Switching signs out of this account first. Delete account opens kettu.sh, where you can export your data.")
         }
       }
     }
     .formPage(Text("Account"))
+    .kettuProtectedSurface()
     .task {
       await app.account.refresh()
       await load()
@@ -79,7 +97,31 @@ struct AccountView: View {
       await app.account.refresh()
       await load()
     }
-    .onChange(of: app.account.isSignedIn) { if !app.account.isSignedIn { dismiss() } }
+    .onChange(of: app.account.isSignedIn) { if !app.account.isSignedIn && !switching { dismiss() } }
+    .alert(
+      signingOutClient.map { String(localized: "Sign out \($0.name)?") } ?? "",
+      isPresented: Binding(get: { signingOutClient != nil }, set: { if !$0 { signingOutClient = nil } }),
+      presenting: signingOutClient
+    ) { client in
+      Button("Cancel", role: .cancel) {}
+      Button("Sign out", role: .destructive) { signOut(client) }
+    } message: { client in
+      if client.isComputer {
+        Text(
+          "\(client.name) will disconnect from the official Kettu relay and stop sending notifications. It stays paired on your local network."
+        )
+      } else {
+        Text("\(client.name) will be signed out of your Kettu account and lose relay access until signed in again.")
+      }
+    }
+    .alert(String(localized: "Switch Kettu account?"), isPresented: $confirmingSwitch) {
+      Button("Cancel", role: .cancel) {}
+      Button("Switch account") { switchAccount() }
+    } message: {
+      Text(
+        "This \(UIDevice.current.model) will sign out of \(app.account.account?.profile.email ?? String(localized: "your current account")) and open sign-in for another account. Paired computers of this account are hidden until you sign back in."
+      )
+    }
     .alert(
       "Couldn't sign out the device", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })
     ) {
@@ -122,16 +164,9 @@ struct AccountView: View {
   @ViewBuilder private var devices: some View {
     if let clients {
       ForEach(clients) { client in
-        DeviceRow(client: client)
-          .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if !client.current {
-              Button(role: .destructive) {
-                signOut(client)
-              } label: {
-                Label("Sign out", image: .logout)
-              }
-            }
-          }
+        DeviceRow(client: client) {
+          signingOutClient = client
+        }
       }
     } else if failed {
       HStack {
@@ -165,16 +200,34 @@ struct AccountView: View {
       await app.account.refresh()
     }
   }
+
+  private func switchAccount() {
+    switching = true
+    Task {
+      defer { switching = false }
+      await app.account.signOut()
+      let result = await app.account.signIn(using: webAuthenticationSession)
+      if case .signedOut(_, let failed?) = result {
+        problem = failed.notice
+        dismiss()
+      } else if app.account.isSignedIn {
+        await load()
+      } else {
+        dismiss()
+      }
+    }
+  }
 }
 
 /// An app signed in to the account: its system or device, its name, which Kettu with its system,
-/// and when it was last active; this one named as this device.
+/// and when it was last active; other devices show a visible Sign out button.
 private struct DeviceRow: View {
   let client: AccountClient
+  let onSignOut: () -> Void
 
   var body: some View {
-    HStack(spacing: 0) {
-      TwoLineLabelView(title: Text(verbatim: client.name), note: Text(verbatim: client.kettuLine)) {
+    HStack(spacing: 8) {
+      TwoLineLabelView(title: Text(verbatim: client.name), note: Text(verbatim: subtitle)) {
         if client.isComputer {
           HostIcon(client.hostInfo, size: 19, relativeTo: .callout)
         } else {
@@ -184,11 +237,18 @@ private struct DeviceRow: View {
       Spacer(minLength: 8)
       if client.current {
         Pill(Text("This \(UIDevice.current.model)"))
-      } else if let seen = client.lastSeen() {
-        Text(verbatim: seen).font(Typography.scaled(15, relativeTo: .subheadline)).foregroundStyle(Palette.ink2)
+      } else {
+        Button("Sign out", action: onSignOut)
+          .buttonStyle(.danger(.small))
       }
     }
-    .accessibilityElement(children: .combine)
+  }
+
+  private var subtitle: String {
+    if !client.current, let seen = client.lastSeen() {
+      return "\(client.kettuLine) · \(seen)"
+    }
+    return client.kettuLine
   }
 }
 

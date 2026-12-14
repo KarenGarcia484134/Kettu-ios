@@ -5,20 +5,41 @@ import SwiftUI
 /// a size up, the power card when available, and CPU and memory drawn from what the page received
 /// since it opened, kept only while it shows.
 struct HostLoadPage: View {
+  enum TimeWindow: String, CaseIterable, Identifiable {
+    case fiveMinutes = "5m"
+    case fifteenMinutes = "15m"
+    case oneHour = "1h"
+
+    var id: String { rawValue }
+
+    var seconds: TimeInterval {
+      switch self {
+      case .fiveMinutes: 5 * 60
+      case .fifteenMinutes: 15 * 60
+      case .oneHour: 60 * 60
+      }
+    }
+  }
+
   let host: HostModel
   /// When the page appeared, or the reading it found then; its lines start there.
   @State private var since: Date?
+  @State private var window: TimeWindow = .fiveMinutes
 
   var body: some View {
     let live = host.load.shownLive
-    let since = since ?? Date()
+    let now = live?.readings.last?.received ?? Date()
+    let windowStart = now.addingTimeInterval(-window.seconds)
+    let tileSince = since ?? now
+    let chartReadings = live.map { filteredReadings(in: $0, since: windowStart) } ?? []
+    let chartStart = chartReadings.first?.received ?? windowStart
     Form {
       Section {
         heading(live?.load).formBareRow()
         Group {
           if let live {
             VStack(spacing: 10) {
-              LoadTiles(live: live, since: since, detailed: true)
+              LoadTiles(live: live, since: tileSince, detailed: true)
               if let power = live.load.power {
                 LoadPowerCard(power: power)
               }
@@ -37,9 +58,17 @@ struct HostLoadPage: View {
       }
       if let live {
         Section {
-          LoadChart(readings: live.readings(since: since), since: since).formBareRow()
+          LoadChart(readings: chartReadings, since: chartStart).formBareRow()
         } header: {
-          Text("Live")
+          HStack(spacing: 8) {
+            Text("Live")
+            Spacer(minLength: 8)
+            Segmented(selection: $window, options: TimeWindow.allCases, small: true) { option in
+              Text(verbatim: option.rawValue)
+            }
+            .fixedSize()
+            .accessibilityLabel(Text("Time window"))
+          }
         } footer: {
           FormFootnoteMark { note(battery: live.load.battery != nil, power: live.load.power != nil) }
         }
@@ -50,6 +79,11 @@ struct HostLoadPage: View {
     .onAppear {
       if self.since == nil { self.since = host.load.shownLive?.readings.last?.received ?? Date() }
     }
+  }
+
+  private func filteredReadings(in live: LiveLoad, since cutoff: Date) -> [LiveLoad.Reading] {
+    let filtered = live.readings(since: cutoff)
+    return filtered.isEmpty ? live.readings : filtered
   }
 
   /// The computer's mark and name, Live while readings come, and its power and battery (`.group-h`),
@@ -65,9 +99,11 @@ struct HostLoadPage: View {
           PowerMark(power: power).fixedSize().padding(.trailing, 6)
         }
         if let battery {
-          BatteryMark(battery: battery, text: LoadText.battery(battery, time: true, power: load?.power), power: load?.power)
-            .fixedSize()
-            .padding(.trailing, 6)
+          BatteryMark(
+            battery: battery, text: LoadText.battery(battery, time: true, power: load?.power), power: load?.power
+          )
+          .fixedSize()
+          .padding(.trailing, 6)
         }
         live
       }

@@ -4,28 +4,36 @@ import OSLog
 import PhotosUI
 import SwiftUI
 
-/// Reporting a problem from this iPhone: what happened, drafted by a computer's agent from what it
-/// saw while the user has not written their own; then what goes with it, this iPhone's log, its
-/// crash report, a screenshot and a computer's logs, which that computer packs itself. Every part
-/// is shown before anything is sent. This iPhone's part goes with its Kettu account; a computer's
-/// with its own.
+/// Reporting a problem from this iPhone: what happened (auto-drafted or redrafted by an online
+/// computer's agent), up to 4 screenshots, this iPhone's logs/crash/performance reports, selected
+/// computers' logs with configurable time range (`1 hour` / `Today` / `2 days`), and a pre-send
+/// review step that supports both sending to Kettu and exporting/sharing locally.
 struct PhoneReportPage: View {
+  struct ScreenshotItem: Identifiable {
+    let id = UUID()
+    let data: Data
+    let kind: String
+    let thumb: UIImage?
+  }
+
+  private static let maxScreenshots = 4
+
   /// Opened from the notice after a crash, so its report is ticked.
   var crash = false
   @Environment(AppModel.self) private var app
   @State private var text = ""
   /// The draft a computer wrote, and who wrote it on which computer, while it stands unedited.
   @State private var draft: (text: String, agent: String?, host: String)?
+  @State private var redrafting = false
   /// The computers asked for a draft, each once.
   @State private var asked: Set<String> = []
   @State private var withLog = true
   @State private var withCrash: Bool
   @State private var withMetrics = true
   @State private var computers: Set<String> = []
-  @State private var picked: PhotosPickerItem?
-  @State private var screenshot: (data: Data, kind: String)?
-  /// 后台预先生成的缩略图，避免输入文字时每帧主线程解码整张全分辨率截图。
-  @State private var screenshotThumb: UIImage?
+  @State private var computerRange: ReportRange = .today
+  @State private var pickedItems: [PhotosPickerItem] = []
+  @State private var screenshots: [ScreenshotItem] = []
   @State private var packing = false
   /// What goes once packed, for the user to look over.
   @State private var bundle: PhoneBundle?
@@ -45,6 +53,7 @@ struct PhoneReportPage: View {
   @State private var metrics = MetricReports.shared.files
   private var online: [HostModel] { app.hosts.filter(\.state.isConnected) }
   private var device: String { UIDevice.current.model }
+  private var hasSelectedComputers: Bool { online.contains { computers.contains($0.id) } }
 
   var body: some View {
     Form {
@@ -63,20 +72,23 @@ struct PhoneReportPage: View {
           if packing {
             ProgressView()
           } else {
-            Button("Send", action: pack).disabled(description.isEmpty || !app.account.isSignedIn)
+            Button("Review", action: pack).disabled(description.isEmpty)
           }
         }
       }
     }
     .failureAlert($failure, title: "Couldn't report the problem")
     .onAppear { if crash { CrashReports.shared.closeNotice() } }
-    .task(id: online.map(\.id)) { await drafting() }
+    .task(id: online.map(\.id)) { await drafting(force: false) }
     .task(id: withCrash) {
       // Signed out, the crash report can still be shared by hand.
       guard withCrash, !app.account.isSignedIn, !crashes.isEmpty else { return }
-      shared = try? PhoneBundle.make(device: deviceFacts, log: false, crashes: crashes, screenshot: nil).zip
+      shared = try? PhoneBundle.make(device: deviceFacts, log: false, crashes: crashes, screenshots: []).zip
     }
-    .onChange(of: picked) { Task { await loadScreenshot() } }
+    .onChange(of: pickedItems) { _, items in
+      guard !items.isEmpty else { return }
+      Task { await loadScreenshots(items) }
+    }
     .onDisappear {
       if let shared { try? FileManager.default.removeItem(at: shared) }
       bundle?.discard()
@@ -93,7 +105,28 @@ struct PhoneReportPage: View {
         .lineLimit(4...12)
         .formRowInsets(EdgeInsets(top: 12, leading: 14, bottom: 14, trailing: 14))
     } header: {
-      Text("What happened")
+      HStack {
+        Text("What happened")
+        Spacer(minLength: 8)
+        if !online.isEmpty {
+          Button {
+            Task { await drafting(force: true) }
+          } label: {
+            HStack(spacing: 4) {
+              if redrafting {
+                ProgressView().controlSize(.mini)
+              } else {
+                Image(icon: .sparkles).font(Typography.icon(13))
+              }
+              Text("Draft again")
+            }
+            .font(Typography.facts)
+            .foregroundStyle(Palette.primaryInk)
+          }
+          .buttonStyle(.plain)
+          .disabled(redrafting)
+        }
+      }
     } footer: {
       if let draft, draft.text == text {
         FormFootnoteMark {
@@ -106,6 +139,81 @@ struct PhoneReportPage: View {
             }
           }
         }
+      }
+    }
+
+    Section {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 10) {
+          ForEach(screenshots) { item in
+            ZStack(alignment: .topTrailing) {
+              Group {
+                if let img = item.thumb {
+                  Image(uiImage: img).resizable().scaledToFill()
+                } else {
+                  Palette.subtle.overlay(Image(icon: .image).foregroundStyle(Palette.ink3))
+                }
+              }
+              .frame(width: 82, height: 82)
+              .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+              .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                  .strokeBorder(Palette.line, lineWidth: 0.5)
+              )
+
+              Button {
+                withAnimation(.snappy) {
+                  screenshots.removeAll { $0.id == item.id }
+                }
+              } label: {
+                Image(icon: .close)
+                  .font(Typography.icon(11, .bold))
+                  .foregroundStyle(.white)
+                  .frame(width: 22, height: 22)
+                  .background(Color.black.opacity(0.65), in: Circle())
+              }
+              .buttonStyle(.plain)
+              .padding(4)
+              .accessibilityLabel("Remove screenshot")
+            }
+          }
+
+          if screenshots.count < Self.maxScreenshots {
+            PhotosPicker(
+              selection: $pickedItems,
+              maxSelectionCount: Self.maxScreenshots - screenshots.count,
+              matching: .images
+            ) {
+              VStack(spacing: 4) {
+                Image(icon: .plus).font(Typography.icon(20, .medium)).foregroundStyle(Palette.primaryInk)
+                Text("Add")
+                  .font(Typography.scaled(12, .medium, relativeTo: .caption))
+                  .foregroundStyle(Palette.ink2)
+              }
+              .frame(width: 82, height: 82)
+              .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+              .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                  .strokeBorder(Palette.lineStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+              )
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        .padding(.vertical, 6)
+      }
+    } header: {
+      HStack {
+        Text("Screenshots")
+        Spacer()
+        Text(
+          LocalizedStringResource(
+            "Report screenshots count",
+            defaultValue: "\(screenshots.count) of \(Self.maxScreenshots)"
+          )
+        )
+        .fontWeight(.regular)
+        .monospacedDigit()
       }
     }
 
@@ -144,50 +252,26 @@ struct PhoneReportPage: View {
           }
         }
       }
-      if let screenshot = screenshot?.data {
-        HStack(spacing: 0) {
-          Label {
-            VStack(alignment: .leading, spacing: 1) {
-              Text("Screenshot")
-              Text(verbatim: StoredPart.bytes(Int64(screenshot.count)))
-                .font(Typography.facts).foregroundStyle(Palette.ink3)
-            }
-          } icon: {
-            if let image = screenshotThumb {
-              Image(uiImage: image).resizable().scaledToFill()
-                .frame(width: 22, height: 22)
-                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-            } else {
-              Image(icon: .image)
-            }
+      if hasSelectedComputers {
+        VStack(alignment: .leading, spacing: 8) {
+          Text("Computer log time range")
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+          Segmented(selection: $computerRange, options: ReportRange.namedCases, small: true) { range in
+            Text(verbatim: rangeLabel(range))
           }
-          Spacer(minLength: 8)
-          Button {
-            withAnimation {
-              self.screenshot = nil
-              self.screenshotThumb = nil
-              picked = nil
-            }
-          } label: {
-            RoundIcon(icon: .close, size: 26).contentShape(Circle())
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel("Remove the screenshot")
         }
-      } else {
-        PhotosPicker(selection: $picked, matching: .screenshots) {
-          Label("Add a screenshot…", image: .image).foregroundStyle(Palette.ink)
-        }
+        .padding(.vertical, 4)
       }
     } header: {
       Text("Attached")
     } footer: {
       FormFootnoteMark {
         Text(
-          "Logs hold no messages, code or keys, and you see what is in them before anything is sent. Reports go to the Kettu team with your Kettu account."
+          "Logs hold no messages, code or keys, and you see what is in them before anything is sent. Reports go to the Kettu team with your Kettu account, or you can export and share locally."
         )
         if !app.account.isSignedIn {
-          Text("Sign in to Kettu under You to send a report from this \(device).")
+          Text("Sign in to Kettu under You to send directly, or tap Review to export and share locally.")
         }
       }
     }
@@ -201,7 +285,7 @@ struct PhoneReportPage: View {
     }
   }
 
-  // MARK: What goes
+  // MARK: What goes (Pre-send Review + Export & Share)
 
   @ViewBuilder private func review(_ bundle: PhoneBundle) -> some View {
     Section {
@@ -210,7 +294,7 @@ struct PhoneReportPage: View {
       Text("From this \(device)")
     } footer: {
       FormFootnoteMark {
-        Text("\(StoredPart.bytes(bundle.size)) in all, sent with your Kettu account.")
+        Text("\(StoredPart.bytes(bundle.size)) in all, ready to send or export.")
       }
     }
     ForEach(packed, id: \.host.id) { item in
@@ -227,23 +311,47 @@ struct PhoneReportPage: View {
       }
     }
     Section {
-      Button {
-        send(bundle)
-      } label: {
-        HStack(spacing: 8) {
-          if sending { ProgressView().controlSize(.small) }
-          Text("Send to Kettu")
+      VStack(spacing: 10) {
+        if app.account.isSignedIn {
+          Button {
+            send(bundle)
+          } label: {
+            HStack(spacing: 8) {
+              if sending { ProgressView().controlSize(.small).tint(Palette.primaryInk) }
+              Text("Send to Kettu")
+            }
+            .frame(maxWidth: .infinity)
+          }
+          .buttonStyle(.primary(.large, fill: true))
+          .disabled(sending)
         }
-        .frame(maxWidth: .infinity)
+
+        ShareLink(item: bundle.zip) {
+          HStack(spacing: 8) {
+            Image(icon: .share).font(Typography.icon(15))
+            Text("Export & share")
+          }
+          .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(app.account.isSignedIn ? .secondary(.large, fill: true) : .primary(.large, fill: true))
+        .disabled(sending)
+
+        Button("Back") {
+          bundle.discard()
+          self.bundle = nil
+          packed = []
+        }
+        .buttonStyle(.ghost(.large, fill: true))
+        .disabled(sending)
       }
-      .disabled(sending)
-      Button("Back") {
-        bundle.discard()
-        self.bundle = nil
-        packed = []
+      .padding(.vertical, 2)
+      .formBareRow()
+    } footer: {
+      if !app.account.isSignedIn {
+        FormFootnoteMark {
+          Text("Sign in under You to send directly to Kettu, or export and share the diagnostic archive yourself.")
+        }
       }
-      .frame(maxWidth: .infinity)
-      .disabled(sending)
     }
   }
 
@@ -281,49 +389,69 @@ struct PhoneReportPage: View {
 
   // MARK: Actions
 
-  /// Asks a computer for a draft from what it saw; the user's own words always win, and a computer
-  /// that cannot draft leaves the field empty.
-  private func drafting() async {
-    guard text.isEmpty, draft == nil else { return }
+  private func rangeLabel(_ range: ReportRange) -> String {
+    switch range {
+    case .hour: String(localized: "Last hour")
+    case .today: String(localized: "Today")
+    case .twoDays: String(localized: "2 days")
+    case .span: String(localized: "Custom")
+    }
+  }
+
+  /// Asks a computer for a draft from what it saw; when `force` is false the user's own words win,
+  /// and when `force` is true (Draft again) it requests a fresh draft from the preferred online computer.
+  private func drafting(force: Bool) async {
+    if !force {
+      guard text.isEmpty, draft == nil else { return }
+    }
     let chosen = app.hostFilter.flatMap { app.host($0) }.flatMap { $0.state.isConnected ? $0 : nil }
-    guard let host = chosen ?? online.first(where: { !asked.contains($0.id) }), !asked.contains(host.id) else { return }
+    let host: HostModel? =
+      if force {
+        chosen ?? online.first
+      } else {
+        chosen ?? online.first(where: { !asked.contains($0.id) })
+      }
+    guard let host else { return }
+    if !force && asked.contains(host.id) { return }
     asked.insert(host.id)
+    if force { redrafting = true }
+    defer { if force { redrafting = false } }
     guard
       let answer = try? await host.client.draftReport(
         origin: crash ? .crash : nil, sessionId: nil, agentId: nil, error: nil,
         language: app.language.localization),
-      let written = answer.draft?.trimmingCharacters(in: .whitespacesAndNewlines), !written.isEmpty,
-      text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      let written = answer.draft?.trimmingCharacters(in: .whitespacesAndNewlines), !written.isEmpty
     else { return }
+    if !force && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
     text = written
     draft = (written, answer.agent, host.displayName)
   }
 
-  private func loadScreenshot() async {
-    guard let picked else { return }
-    do {
-      let kind = picked.supportedContentTypes.first?.preferredFilenameExtension ?? "png"
-      if let data = try await picked.loadTransferable(type: Data.self) {
-        screenshot = (data, kind)
-        // 在后台将大图下采样为 66×66 缩略图，彻底消除主线程重复解原图。
-        screenshotThumb = await Task.detached(priority: .userInitiated) {
-          guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-            let cg = CGImageSourceCreateThumbnailAtIndex(
-              source, 0,
-              [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 88,
-              ] as CFDictionary)
-          else { return UIImage(data: data) }
-          return UIImage(cgImage: cg)
-        }.value
-      } else {
-        screenshot = nil
-        screenshotThumb = nil
+  private func loadScreenshots(_ items: [PhotosPickerItem]) async {
+    defer { pickedItems = [] }
+    let remaining = max(0, Self.maxScreenshots - screenshots.count)
+    guard remaining > 0 else { return }
+    for item in items.prefix(remaining) {
+      do {
+        let kind = item.supportedContentTypes.first?.preferredFilenameExtension ?? "png"
+        if let data = try await item.loadTransferable(type: Data.self) {
+          let thumb = await Task.detached(priority: .userInitiated) {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(
+                source, 0,
+                [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 180,
+                ] as CFDictionary)
+            else { return UIImage(data: data) }
+            return UIImage(cgImage: cg)
+          }.value
+          screenshots.append(ScreenshotItem(data: data, kind: kind, thumb: thumb))
+        }
+      } catch {
+        failure = error.localizedDescription
       }
-    } catch {
-      failure = error.localizedDescription
     }
   }
 
@@ -334,15 +462,15 @@ struct PhoneReportPage: View {
     let includeLog = withLog
     let crashFiles = withCrash ? crashes : []
     let metricFiles = withMetrics ? metrics : []
-    let shot = screenshot
+    let shotList = screenshots.map { (data: $0.data, kind: $0.kind) }
+    let chosenRange = computerRange
     Task {
       defer { packing = false }
       let made: PhoneBundle
       do {
-        // 将 OSLogStore 读取、文件拷贝与 NSFileCoordinator ZIP 压缩完全移出主线程。
         made = try await Task.detached(priority: .userInitiated) {
           try PhoneBundle.make(
-            device: facts, log: includeLog, crashes: crashFiles, metrics: metricFiles, screenshot: shot)
+            device: facts, log: includeLog, crashes: crashFiles, metrics: metricFiles, screenshots: shotList)
         }.value
       } catch {
         failure = error.localizedDescription
@@ -351,7 +479,8 @@ struct PhoneReportPage: View {
       var found: [(HostModel, DeviceReport)] = []
       for host in online where computers.contains(host.id) {
         do {
-          found.append((host, try await host.client.buildReport(description: description, range: .today, extras: [])))
+          found.append(
+            (host, try await host.client.buildReport(description: description, range: chosenRange, extras: [])))
         } catch {
           made.discard()
           failure = ReportWords.failure(error, host: host.displayName)
@@ -415,8 +544,7 @@ struct PhoneReportPage: View {
 }
 
 /// This iPhone's part of a report, zipped by the system as for an upload: its app, system and
-/// model, this run's log, the crash and performance reports and a screenshot when chosen; with the
-/// files it holds.
+/// model, this run's log, the crash and performance reports and up to 4 screenshots when chosen.
 struct PhoneBundle {
   let zip: URL
   let files: [(name: String, size: Int64)]
@@ -424,7 +552,8 @@ struct PhoneBundle {
   var size: Int64 { files.reduce(0) { $0 + $1.size } }
 
   nonisolated static func make(
-    device: [String: String], log: Bool, crashes: [URL], metrics: [URL] = [], screenshot: (data: Data, kind: String)?
+    device: [String: String], log: Bool, crashes: [URL], metrics: [URL] = [],
+    screenshots: [(data: Data, kind: String)] = []
   ) throws -> PhoneBundle {
     let manager = FileManager.default
     let folder = manager.temporaryDirectory.appending(
@@ -444,7 +573,10 @@ struct PhoneBundle {
     }
     for crash in crashes { try manager.copyItem(at: crash, to: folder.appending(path: crash.lastPathComponent)) }
     for report in metrics { try manager.copyItem(at: report, to: folder.appending(path: report.lastPathComponent)) }
-    if let screenshot { try screenshot.data.write(to: folder.appending(path: "screenshot.\(screenshot.kind)")) }
+    for (index, shot) in screenshots.enumerated() {
+      let fileName = screenshots.count == 1 ? "screenshot.\(shot.kind)" : "screenshot-\(index + 1).\(shot.kind)"
+      try shot.data.write(to: folder.appending(path: fileName))
+    }
     let names = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
       .sorted { $0.lastPathComponent < $1.lastPathComponent }
     let files = names.map { url in

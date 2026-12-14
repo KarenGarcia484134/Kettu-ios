@@ -132,11 +132,8 @@ struct McpLibraryRow: View {
         } else if !agents.isEmpty {
           McpAgentMarks(ids: agents)
         }
-        if check == .needsSignIn, server.spec.oauthFlow == "browser" {
-          Text("Sign in on \(model.host.displayName)")
-        }
       } actions: {
-        if check == .needsSignIn, server.spec.oauthFlow != "browser", server.spec.isRemote {
+        if check == .needsSignIn, server.spec.isRemote {
           Button("Sign in") { Task { await signIn() } }
             .buttonStyle(.secondary(.small)).disabled(signingIn)
         }

@@ -87,6 +87,7 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   /// The harness's own id for it, which its CLI resumes; nil until known.
   public var acpSessionId: String?
   public var model: String?
+  public var provider: SessionProviderView? = nil
   public var pinnedAt: Double?
   public var archivedAt: Double?
   /// Set while it is a prepared session: New session's own, off the lists until its first message.
@@ -105,6 +106,8 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var lastTurn: LastTurn?
   /// Main thread's prompt cache snapshot as its last turn or request left it; nil on older hosts.
   public var cache: PromptCache? = nil
+  /// Lightweight Swarm summary for Coordinator sessions; nil on non-Swarm sessions and older hosts.
+  public var swarm: SwarmBadgeSummary? = nil
   /// Background work currently running for this session; nil when idle or on older hosts.
   public var stillRunning: StillRunning? = nil
 
@@ -128,10 +131,20 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   /// True for a Bot dispatched work session (`bot_work`).
   public var isBotWork: Bool { origin == .botWork || bot?.role == .work }
 
-  /// True when this session belongs exclusively to a Bot and must stay hidden from normal
-  /// active project session lists (D9).
+  /// True when this non-archived session should appear under a registered project:
+  /// ordinary user sessions plus Bot work sessions (`bot_work`) immediately upon creation,
+  /// unless the owning Bot explicitly hides its work sessions (`showWorkInProjects == false`).
+  public func isProjectListed(hiddenBotIds: Set<String> = []) -> Bool {
+    if origin == .user { return true }
+    guard origin == .botWork, !scratch else { return false }
+    if let botId = bot?.botId, hiddenBotIds.contains(botId) { return false }
+    return true
+  }
+
+  /// True when this session belongs exclusively to a Bot conversation (`bot_main`)
+  /// and must stay hidden from normal project session lists.
   public var isHiddenFromNormalProjectList: Bool {
-    origin == .botMain || (origin == .botWork && archivedAt == nil)
+    origin == .botMain
   }
 
   /// True when this archived session should remain visible in archived lists (archived `bot_work`
@@ -258,7 +271,15 @@ public struct SessionActivity: Codable, Hashable, Sendable {
 /// What only a prepared session carries: its options as its agent reports them.
 public struct PreparedInfo: Codable, Hashable, Sendable {
   public var config: [ConfigOption]
+  /// The slash commands its agent reported; nil on older hosts.
+  public var commands: [SlashCommand]?
   public var openedAt: Double
+
+  public init(config: [ConfigOption], commands: [SlashCommand]? = nil, openedAt: Double) {
+    self.config = config
+    self.commands = commands
+    self.openedAt = openedAt
+  }
 }
 
 /// The title a session goes by: the list's, which carries the user's rename over the agent's own,
@@ -320,6 +341,10 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
   /// The project folder, the repositories in it and the added folders; nil on older hosts and
   /// until the host has looked.
   public var repositories: [ProjectRepository]?
+  /// Relative paths of discovered child repositories excluded by the user; nil when none.
+  public var ignoreRepositories: [String]?
+  /// Subset of `folders` whose directories do not currently exist on disk; nil when none.
+  public var missingFolders: [String]?
 
   public var id: String { path }
 
@@ -340,7 +365,9 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     movable: Bool = false,
     sessionSort: SessionSort? = nil,
     sessionOrder: [String]? = nil,
-    repositories: [ProjectRepository]? = nil
+    repositories: [ProjectRepository]? = nil,
+    ignoreRepositories: [String]? = nil,
+    missingFolders: [String]? = nil
   ) {
     self.path = path
     self.name = name
@@ -356,11 +383,13 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     self.sessionSort = sessionSort
     self.sessionOrder = sessionOrder
     self.repositories = repositories
+    self.ignoreRepositories = ignoreRepositories
+    self.missingFolders = missingFolders
   }
 
   private enum CodingKeys: String, CodingKey {
     case path, name, customName, icon, folders, missing, lastOpenedAt, pinnedAt, archivedAt, order, sessionSort
-    case sessionOrder, repositories
+    case sessionOrder, repositories, ignoreRepositories, missingFolders
   }
 
   public init(from decoder: any Decoder) throws {
@@ -384,6 +413,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     sessionSort = try? container.decodeIfPresent(SessionSort.self, forKey: .sessionSort)
     sessionOrder = try? container.decodeIfPresent([String].self, forKey: .sessionOrder)
     repositories = try? container.decodeIfPresent([ProjectRepository].self, forKey: .repositories)
+    ignoreRepositories = try? container.decodeIfPresent([String].self, forKey: .ignoreRepositories)
+    missingFolders = try? container.decodeIfPresent([String].self, forKey: .missingFolders)
   }
 
   public func encode(to encoder: any Encoder) throws {
@@ -405,6 +436,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     try container.encodeIfPresent(sessionSort, forKey: .sessionSort)
     try container.encodeIfPresent(sessionOrder, forKey: .sessionOrder)
     try container.encodeIfPresent(repositories, forKey: .repositories)
+    try container.encodeIfPresent(ignoreRepositories, forKey: .ignoreRepositories)
+    try container.encodeIfPresent(missingFolders, forKey: .missingFolders)
   }
 }
 
@@ -913,6 +946,12 @@ public enum HostEvent: Sendable {
   case botTargetsChanged
   /// A target computer reconnected with pending Bot dispatches.
   case botHostOnline(hostId: String, hostName: String, pendingCount: Int, botIds: [String])
+  /// Non-blocking Agent Inbox state changed (`agentInbox.changed`).
+  case agentInboxChanged(AgentInboxChangedEvent)
+  /// Model provider definitions changed (`providers.changed`).
+  case providersChanged
+  /// One agent's model provider bindings or default selection changed (`agentProviders.changed`).
+  case agentProvidersChanged(agentId: String)
   /// An event the app's other parts read themselves, such as `artifacts.changed`.
   case other(type: String, json: JSONValue)
 
@@ -950,6 +989,15 @@ public enum HostEvent: Sendable {
         hostName: json["hostName"]?.stringValue ?? "",
         pendingCount: json["pendingCount"]?.intValue ?? 0,
         botIds: botIds)
+    case "agentInbox.changed":
+      let item = json["item"].flatMap { $0 == .null ? nil : try? $0.decode(as: AgentInboxItem.self) }
+      let removedId = json["removedId"]?.stringValue
+      let allRead = json["allRead"]?.boolValue
+      self = .agentInboxChanged(AgentInboxChangedEvent(item: item, removedId: removedId, allRead: allRead))
+    case "providers.changed":
+      self = .providersChanged
+    case "agentProviders.changed":
+      self = .agentProvidersChanged(agentId: json["agentId"]?.stringValue ?? "")
     default: self = .other(type: type, json: json)
     }
   }

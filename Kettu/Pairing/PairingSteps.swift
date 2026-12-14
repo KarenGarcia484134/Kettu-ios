@@ -71,21 +71,29 @@ struct ConfirmOnComputerView: View {
     }
   }
 
-  /// How the code reaches its computer: its addresses on this network, the relay, or either.
+  /// How the code reaches its computer: its addresses on the local network, the relay, or either.
   private func reach(_ code: PairingCode) -> Text {
-    guard let relay = code.relay else { return Text("This network") }
+    guard let relay = code.relay else { return Text("Local network") }
     let main = model.app.account.services.relay
     let officialOrigins = model.app.account.regionStatus.snapshot.officialOrigins
     if relay.isOwn(main: main, officialOrigins: officialOrigins),
       let own = relay.ownEndpoint(main: main, officialOrigins: officialOrigins)
     {
       let name = OwnRelay.name(own.url)
-      return code.addresses.isEmpty ? Text("Its own relay, \(name)") : Text("This network or \(name)")
+      return code.addresses.isEmpty ? Text("Own relay · \(name)") : Text("Local network or \(name)")
     }
+    let officialLabel: String = {
+      if let origin = relay.urls.first(where: { officialOrigins.contains($0) || $0 == main }),
+        let region = model.app.account.regionStatus.regionLabel(origin, main: main)
+      {
+        return String(localized: "Official relay · \(region)")
+      }
+      return String(localized: "Official relay")
+    }()
     if let own = relay.ownEndpoint(main: main, officialOrigins: officialOrigins), code.addresses.isEmpty {
-      return Text("Kettu relay and \(OwnRelay.name(own.url))")
+      return Text("\(officialLabel) and \(OwnRelay.name(own.url))")
     }
-    return code.addresses.isEmpty ? Text("Kettu relay") : Text("This network or Kettu relay")
+    return code.addresses.isEmpty ? Text(verbatim: officialLabel) : Text("Local network or \(officialLabel)")
   }
 }
 
@@ -203,10 +211,11 @@ struct PairingFailureView: View {
       } else {
         Text("Sign in with that account to use it.")
       }
-    case .closing: Text("Open Add a device on your computer for a new code, then scan it.")
-    case .dropped: Text("It ended before your computer answered. Try again while Add a device is still open.")
+    case .closing: Text("Open Add device on your computer for a new code, then scan it.")
+    case .dropped: Text("It ended before your computer answered. Try again while Add device is still open.")
     case .signedOut:
-      Text("This code reaches your computer only through the Kettu relay. Sign in with the account your computer uses.")
+      Text(
+        "This code reaches your computer only through the Official relay. Sign in with the account your computer uses.")
     case .wrongAccount:
       Text("The relay connects this \(device) only while it is signed in to the same Kettu account as the computer.")
     case .deviceLimit(let devices, let maxDevices):

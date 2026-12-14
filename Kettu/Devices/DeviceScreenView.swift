@@ -22,6 +22,11 @@ struct DeviceScreenView: UIViewRepresentable {
   let chromeRead: Bool
   /// The keyboard types into the device.
   @Binding var keyboard: Bool
+  /// True while an agent actively operates the device: shows an outer orange halo and intercepts
+  /// touches to pop the tap-guard bubble instead of silently taking over.
+  var agentUsing: Bool = false
+  /// Called with the tap point in this view's coordinates when the user taps while `agentUsing` is true.
+  var onAgentTap: ((CGPoint) -> Void)?
 
   func makeUIView(context: Context) -> DeviceScreenUIView { DeviceScreenUIView(stream: stream) }
 
@@ -29,9 +34,10 @@ struct DeviceScreenView: UIViewRepresentable {
     view.keyboardChanged = { shown in
       if keyboard != shown { keyboard = shown }
     }
+    view.onAgentTap = onAgentTap
     view.update(
       device: device, pictureSize: pictureSize, seed: seed, orientation: orientation, chrome: chrome,
-      chromeRead: chromeRead, keyboard: keyboard)
+      chromeRead: chromeRead, keyboard: keyboard, agentUsing: agentUsing)
   }
 
   static func dismantleUIView(_ view: DeviceScreenUIView, coordinator: ()) {
@@ -68,7 +74,9 @@ final class DeviceScreenUIView: UIView {
   private var pictureSize = CGSize(width: 1179, height: 2556)
   private var orientation = "portrait"
   private var chrome: MobileDeviceChrome?
+  private var agentUsing = false
   var keyboardChanged: ((Bool) -> Void)?
+  var onAgentTap: ((CGPoint) -> Void)?
 
   init(stream: DeviceStream) {
     self.stream = stream
@@ -78,15 +86,22 @@ final class DeviceScreenUIView: UIView {
     shell.addSubview(body)
     picture.backgroundColor = .black
     picture.clipsToBounds = true
-    stream.decoder.layer.videoGravity = .resize
+    stream.decoder.layer.videoGravity = .resizeAspect
     picture.layer.addSublayer(stream.decoder.layer)
-    seedView.contentMode = .scaleToFill
+    seedView.contentMode = .scaleAspectFit
     picture.addSubview(seedView)
     shell.addSubview(picture)
     addSubview(shell)
     addSubview(field)
-    picture.onTouch = { [weak stream] phase, x, y, finger in
+    picture.onTouch = { [weak self, weak stream] phase, x, y, finger in
+      guard let self else { return }
+      if self.agentUsing { return }
       stream?.send(.touch(phase, x: x, y: y, finger: finger))
+    }
+    picture.onBlockedTap = { [weak self] point in
+      guard let self else { return }
+      let local = self.picture.convert(point, to: self)
+      self.onAgentTap?(local)
     }
     field.onText = { [weak stream] in stream?.type($0) }
     field.onKey = { [weak stream] phase, code in stream?.send(.key(phase, code: code)) }
@@ -101,7 +116,7 @@ final class DeviceScreenUIView: UIView {
 
   func update(
     device: MobileDevice, pictureSize: CGSize?, seed: UIImage?, orientation: String, chrome: MobileDeviceChrome?,
-    chromeRead: Bool, keyboard: Bool
+    chromeRead: Bool, keyboard: Bool, agentUsing: Bool = false
   ) {
     let fallback = device.platform == .ios ? CGSize(width: 1179, height: 2556) : CGSize(width: 1080, height: 2400)
     let size = pictureSize.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } ?? fallback
@@ -117,14 +132,34 @@ final class DeviceScreenUIView: UIView {
       for view in chromeViews { shell.insertSubview(view, belowSubview: picture) }
       setNeedsLayout()
     }
+    self.agentUsing = agentUsing
+    picture.blocksForAgent = agentUsing
+    applyAgentHalo()
     shell.isHidden = device.platform == .ios && device.kind == .simulator && !chromeRead
     seedView.image = seed
     seedView.isHidden = seed == nil
     picture.takesTwoFingers = device.takesTwoFingers
-    picture.isUserInteractionEnabled = device.input
+    picture.isUserInteractionEnabled = device.input || agentUsing
     picture.accessibilityLabel = String(localized: "Screen of \(device.name)")
     field.accessibilityLabel = String(localized: "Keyboard for \(device.name)")
-    update(keyboard: keyboard && device.input)
+    update(keyboard: keyboard && device.input && !agentUsing)
+  }
+
+  private func applyAgentHalo() {
+    if agentUsing {
+      let orange = UIColor(Palette.paneAgent)
+      shell.layer.shadowColor = orange.cgColor
+      shell.layer.shadowOpacity = 0.55
+      shell.layer.shadowRadius = 16
+      shell.layer.shadowOffset = .zero
+      body.layer.borderColor = orange.withAlphaComponent(0.9).cgColor
+      body.layer.borderWidth = 2
+    } else {
+      shell.layer.shadowOpacity = 0
+      shell.layer.shadowRadius = 0
+      body.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+      body.layer.borderWidth = 1 / max(traitCollection.displayScale, 1)
+    }
   }
 
   func update(keyboard: Bool) {
@@ -154,7 +189,7 @@ final class DeviceScreenUIView: UIView {
     body.isHidden = layout.body == nil
     body.frame = shell.bounds
     body.layer.cornerRadius = (layout.body ?? 0) * scale
-    body.layer.borderWidth = 1 / max(traitCollection.displayScale, 1)
+    applyAgentHalo()
     for (view, chromePicture) in zip(chromeViews, chrome?.pictures ?? []) {
       let rect = chromePicture.rect
       view.frame = scaled(CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height))
@@ -239,7 +274,9 @@ final class DeviceScreenUIView: UIView {
 /// where the device takes two.
 final class DevicePictureView: UIView {
   var takesTwoFingers = false
+  var blocksForAgent = false
   var onTouch: ((MobileDeviceInput.TouchPhase, Double, Double, Int) -> Void)?
+  var onBlockedTap: ((CGPoint) -> Void)?
   private var fingers: [ObjectIdentifier: Int] = [:]
 
   override init(frame: CGRect) {
@@ -251,6 +288,12 @@ final class DevicePictureView: UIView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if blocksForAgent {
+      if let touch = touches.first {
+        onBlockedTap?(touch.location(in: self))
+      }
+      return
+    }
     for touch in touches {
       let used = Set(fingers.values)
       guard let finger = [0, 1].first(where: { !used.contains($0) && ($0 == 0 || takesTwoFingers) }) else { continue }

@@ -72,9 +72,21 @@ extension HostClient {
       "marketplace.setKeys", ["patch": ["serverId": .string(serverId), "values": .object(values)]])
   }
 
-  /// Signs in to a kept server that uses OAuth; `market.connectionChanged` tells how it ended.
-  public func connectServer(_ serverId: String) async throws -> ConnectStart {
-    try await call("market.connect", ["serverId": .string(serverId)])
+  /// 向宿主发起 OAuth 登录；`openOnHost: true` 时宿主会尝试直接在宿主机浏览器中打开授权页。
+  public func marketConnect(serverId: String, openOnHost: Bool = false) async throws -> ConnectStart {
+    var params: JSONObject = ["serverId": .string(serverId)]
+    if openOnHost { params["openOnHost"] = .bool(true) }
+    return try await call("market.connect", .object(params))
+  }
+
+  /// 在宿主机浏览器中重新打开进行中的 OAuth 授权链接；旧版宿主抛 `unknown_method`，登录已结束抛 `not_found`。
+  public func marketOpenConnect(loginId: String) async throws -> MarketOpenConnectResult {
+    try await call("market.openConnect", ["loginId": .string(loginId)])
+  }
+
+  /// 兼容旧签名调用，转发至 `marketConnect(serverId:openOnHost:)`。
+  public func connectServer(_ serverId: String, openOnHost: Bool = false) async throws -> ConnectStart {
+    try await marketConnect(serverId: serverId, openOnHost: openOnHost)
   }
 
   public func cancelConnect(_ loginId: String) async throws {

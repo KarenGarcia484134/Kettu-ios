@@ -13,18 +13,35 @@
   enum HomeGallery {
     private static let modes: Set<String> = [
       "home", "home-one", "home-ready", "overview", "inbox", "inbox-batch", "inbox-sheet", "inbox-destructive",
+      "inbox-done", "inbox-running", "inbox-pick", "inbox-handoff",
     ]
     static var isOn: Bool { page.map { modes.contains($0) } ?? false }
     private static var page: String? { UserDefaults.standard.string(forKey: "KettuGallery") }
     private static var overviewOnly: Bool { page == "overview" }
     /// Only the command waits, for the bar with one request.
     private static var oneOnly: Bool { page == "home-one" }
-    /// Zero waiting requests with ready sessions remaining, for the gray Overview badge fallback.
+    /// Zero waiting requests with ready sessions remaining.
     private static var readyOnly: Bool { page == "home-ready" }
     /// Pre-enter Inbox selection with safe permissions checked.
     static var startInBatch: Bool { page == "inbox-batch" }
+    /// Pre-select the Done tab on Inbox.
+    static var startInDone: Bool { page == "inbox-done" }
+    /// Pre-open the Running now sheet on Inbox.
+    static var startInRunningSheet: Bool { page == "inbox-running" }
+    /// Optional primary host display name override for screenshot verification (e.g. `m5-max.local`).
+    private static var hostNameOverride: String? { UserDefaults.standard.string(forKey: "KettuHomeHostName") }
+    /// Optional host filter id to apply on launch (e.g. `gallery-macbook`).
+    private static var hostFilterOverride: String? { UserDefaults.standard.string(forKey: "KettuHomeHostFilter") }
+    /// Optional detail page to open on launch (e.g. `host` opens the filtered/primary host dashboard).
+    private static var detailOverride: String? { UserDefaults.standard.string(forKey: "KettuHomeDetail") }
 
     @MainActor static func stage(_ app: AppModel) {
+      if let filter = hostFilterOverride, app.hosts.contains(where: { $0.id == filter }) {
+        app.hostFilter = filter
+      }
+      if detailOverride == "host", let hostId = app.hostFilter ?? app.hosts.first?.id {
+        app.open(.host(hostId))
+      }
       let target: String? =
         switch page {
         case "inbox-sheet": "gallery-macbook/g-command/t-command"
@@ -32,16 +49,38 @@
         default: nil
         }
       switch page {
-      case "inbox", "inbox-batch", "inbox-sheet", "inbox-destructive":
+      case "inbox", "inbox-batch", "inbox-done", "inbox-running":
         app.open(.overview)
+        seedDoneRecords(in: app)
+      case "inbox-sheet", "inbox-destructive":
+        app.open(.overview)
+        seedDoneRecords(in: app)
         if let target {
           Task { @MainActor in
             for _ in 0..<120 {
               if app.requests.items(in: app).contains(where: { $0.id == target }) { break }
               try? await Task.sleep(for: .milliseconds(100))
             }
-            app.requests.openSheet(on: target)
+            app.open(.inboxDetail(.blocking(id: target)))
           }
+        }
+      case "inbox-pick":
+        app.open(.overview)
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.agentInbox.item(hostId: "gallery-macbook", itemId: "msg-pick") != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.inboxDetail(.message(hostId: "gallery-macbook", itemId: "msg-pick")))
+        }
+      case "inbox-handoff":
+        app.open(.overview)
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if app.agentInbox.item(hostId: "gallery-macbook", itemId: "msg-handoff") != nil { break }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          app.open(.inboxDetail(.message(hostId: "gallery-macbook", itemId: "msg-handoff")))
         }
       default:
         break
@@ -87,6 +126,10 @@
       mac["tasks.get#\(taskId)"] = taskView(now)
       mac["git.pullRequest"] = readyPullRequest(now)
       mac["artifacts.list"] = [readyArtifact(now)]
+      mac["agentInbox.list"] = galleryAgentInbox(now, host: "mac")
+      box["agentInbox.list"] = galleryAgentInbox(now, host: "box")
+      mac["agentInbox.markAllRead"] = ["count": 3]
+      box["agentInbox.markAllRead"] = ["count": 1]
       for session in macList {
         mac["sessions.requests#\(session.id)"] = session.requests(now)
         mac["sessions.outputs#\(session.id)"] = session.outputs(now)
@@ -96,7 +139,9 @@
         box["sessions.outputs#\(session.id)"] = session.outputs(now)
       }
       let macbook = HostModel(
-        info: HostInfo(id: "gallery-macbook", name: "MacBook Pro", kind: .laptop, system: "macOS", version: "0.2.4"),
+        info: HostInfo(
+          id: "gallery-macbook", name: hostNameOverride ?? "MacBook Pro", kind: .laptop, system: "macOS",
+          version: "0.2.4"),
         channel: FixtureChannel(answers: mac, offline: false))
       if overviewOnly { return [macbook] }
       return [
@@ -675,6 +720,202 @@
       view["arrows"] = []
       view["needs"] = [["kind": "review", "stepId": "design", "roundId": "r-design"]]
       return .object(view)
+    }
+
+    private static func galleryAgentInbox(_ now: Double, host: String) -> JSONValue {
+      if host == "box" {
+        return [
+          "items": [
+            [
+              "id": "msg-failed",
+              "sessionId": "g-box-failed",
+              "projectPath": "/srv/notes-api",
+              "agentId": "codex",
+              "agentName": "Codex",
+              "kind": "failed",
+              "renderKind": "decision",
+              "title": "Port 8787 is already in use",
+              "context": "Could not start the preview server because another worker is bound to 8787.",
+              "taskTitle": "Preview the notes API",
+              "createdAt": .double(now - 18 * 60_000),
+              "updatedAt": .double(now - 18 * 60_000),
+              "unread": true,
+              "status": "open",
+              "options": [
+                ["id": "retry-alt", "title": "Start on port 8788", "summary": "Keeps the existing worker intact.", "recommended": true, "pros": ["No downtime for current preview"], "cons": ["Updates local preview URL"]],
+                ["id": "restart", "title": "Restart listener on 8787", "summary": "Stops the stale process first."],
+              ],
+            ],
+            [
+              "id": "msg-done-api",
+              "sessionId": "g-box-done",
+              "projectPath": "/srv/notes-api",
+              "agentId": "claude-code",
+              "agentName": "Claude Code",
+              "kind": "hand_off",
+              "renderKind": "question",
+              "title": "Rotate the staging API key",
+              "taskTitle": "notes-api deploy",
+              "createdAt": .double(now - 26 * 3_600_000),
+              "updatedAt": .double(now - 25 * 3_600_000),
+              "unread": false,
+              "status": "done",
+              "done": [
+                "answer": ["text": "Did it myself"],
+                "at": .double(now - 25 * 3_600_000),
+                "label": "Did it myself",
+              ],
+            ],
+          ]
+        ]
+      }
+      return [
+        "items": [
+          [
+            "id": "msg-report",
+            "sessionId": "g-ready",
+            "projectPath": "/Users/dev/habit-tracker",
+            "agentId": "claude-code",
+            "agentName": "Claude Code",
+            "kind": "report",
+            "renderKind": "approval",
+            "title": "Merge pull request #208?",
+            "context": "All checks passed on the JSON flag branch. Ready to merge when you give the word.",
+            "taskTitle": "JSON flag for habits report",
+            "createdAt": .double(now - 3 * 60_000),
+            "updatedAt": .double(now - 3 * 60_000),
+            "unread": false,
+            "status": "open",
+          ],
+          [
+            "id": "msg-handoff",
+            "sessionId": "g-ready",
+            "projectPath": "/Users/dev/kettu-ios",
+            "agentId": "claude-code",
+            "agentName": "Claude Code",
+            "kind": "hand_off",
+            "renderKind": "question",
+            "title": "Submit build 30 for review",
+            "context": "Build 30 with the scroll fix is on TestFlight and passed the smoke test. Submitting it for review needs you in App Store Connect; I can’t sign in there.",
+            "taskTitle": "Fix the composer scroll jump",
+            "createdAt": .double(now - 9 * 60_000),
+            "updatedAt": .double(now - 9 * 60_000),
+            "unread": true,
+            "status": "open",
+            "link": [
+              "label": "Open App Store Connect",
+              "url": "https://appstoreconnect.apple.com",
+              "subtitle": "kettu-ios · Version 0.0.10 (30)",
+            ],
+            "suggestions": ["Done, it’s submitted", "Remind me tonight", "Hold this release"],
+          ],
+          [
+            "id": "msg-pick",
+            "sessionId": "g-ready",
+            "projectPath": "/Users/dev/kettu-ios",
+            "agentId": "codex",
+            "agentName": "Codex",
+            "kind": "default_chosen",
+            "renderKind": "pick",
+            "title": "Folder icons for the project list",
+            "context": "I went with B so the list could keep moving. Pick another one and I will switch it in the next commit.",
+            "taskTitle": "Refresh the project icons",
+            "createdAt": .double(now - 12 * 60_000),
+            "updatedAt": .double(now - 12 * 60_000),
+            "unread": true,
+            "status": "open",
+            "options": [
+              ["id": "a", "title": "A", "summary": "Outline"],
+              ["id": "b", "title": "B", "summary": "Filled tab", "recommended": true],
+              ["id": "c", "title": "C", "summary": "Two-tone"],
+            ],
+          ],
+          [
+            "id": "msg-done-merge",
+            "sessionId": "g-ready",
+            "projectPath": "/Users/dev/habit-tracker",
+            "agentId": "claude-code",
+            "agentName": "Claude Code",
+            "kind": "report",
+            "renderKind": "approval",
+            "title": "Merge pull request #205?",
+            "taskTitle": "Streak badge colors",
+            "createdAt": .double(now - 2 * 3_600_000),
+            "updatedAt": .double(now - 90 * 60_000),
+            "unread": false,
+            "status": "done",
+            "done": [
+              "answer": "approve",
+              "at": .double(now - 90 * 60_000),
+              "label": "Merged",
+            ],
+          ],
+          [
+            "id": "msg-done-default",
+            "sessionId": "g-ready",
+            "projectPath": "/Users/dev/habit-tracker",
+            "agentId": "codex",
+            "agentName": "Codex",
+            "kind": "default_chosen",
+            "renderKind": "pick",
+            "title": "Chart colors for the weekly view",
+            "taskTitle": "Weekly habit grid view",
+            "createdAt": .double(now - 22 * 3_600_000),
+            "updatedAt": .double(now - 20 * 3_600_000),
+            "unread": false,
+            "status": "done",
+            "done": [
+              "answer": ["option": "b"],
+              "at": .double(now - 20 * 3_600_000),
+              "label": "Kept the default",
+            ],
+          ],
+        ]
+      ]
+    }
+
+    @MainActor private static func seedDoneRecords(in app: AppModel) {
+      let now = Date.now.timeIntervalSince1970 * 1000
+      app.agentInbox.seedDoneBlockingForGallery([
+        DoneBlockingRecord(
+          id: "done-1",
+          hostId: "gallery-macbook",
+          sessionId: "g-ready",
+          taskId: nil,
+          botId: nil,
+          agentId: "claude-code",
+          agentName: "Claude Code",
+          title: "Push the grid fixes",
+          taskTitle: "Weekly habit grid view",
+          projectName: "habit-tracker",
+          branch: "feat/grid-view",
+          context: nil,
+          tagLabel: "Permission",
+          tagTone: .wait,
+          outcomeLabel: "Allowed once",
+          outcomeTone: .ok,
+          answeredAt: now - 45 * 60_000
+        ),
+        DoneBlockingRecord(
+          id: "done-2",
+          hostId: "gallery-macbook",
+          sessionId: "g-ready",
+          taskId: nil,
+          botId: nil,
+          agentId: "codex",
+          agentName: "Codex",
+          title: "Delete the old exports folder",
+          taskTitle: "Clean up the CSV exports",
+          projectName: "habit-tracker",
+          branch: nil,
+          context: nil,
+          tagLabel: "Permission · Destructive",
+          tagTone: .danger,
+          outcomeLabel: "Denied",
+          outcomeTone: .danger,
+          answeredAt: now - 75 * 60_000
+        ),
+      ])
     }
   }
 #endif

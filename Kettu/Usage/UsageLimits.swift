@@ -241,7 +241,7 @@ struct PlanLimitsSection: View {
     PlanLimitsHeader(
       title: Text("Plan limits"),
       count: cards.isEmpty ? nil : cards.count,
-      subtitle: read.map { Text("Read \(UsageFormat.reset($0))") },
+      subtitle: read.map { Text("Read \(UsageFormat.readAt($0))") },
       showSwitch: !cards.isEmpty)
     if cards.isEmpty {
       Text("No agent has reported plan limits yet. Accounts signed in with a Claude or ChatGPT subscription show here.")
@@ -427,7 +427,7 @@ struct PlanCardView: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
     } else {
-      HStack(spacing: 6) {
+      HStack(spacing: 4) {
         AgentMark(card.agentId, size: 15)
         headingText
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -443,7 +443,7 @@ struct PlanCardView: View {
       .foregroundStyle(Palette.ink)
       .lineLimit(1)
       .truncationMode(heading == card.email ? .middle : .tail)
-      .minimumScaleFactor(0.9)
+      .minimumScaleFactor(0.84)
   }
 
   @ViewBuilder private var headerStatus: some View {
@@ -629,6 +629,7 @@ struct PlanCardView: View {
         Image(icon: .wallet).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
         ForEach(balances, id: \.self) { balance in
           Text(UsageFormat.balance(balance.amount, balance.currency))
+            .fixedSize(horizontal: true, vertical: false)
         }
       }
       if let credits {
@@ -637,21 +638,26 @@ struct PlanCardView: View {
         Group {
           if words { Text("\(credits.count) resets") } else { Text(credits.count, format: .number) }
         }
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
         .accessibilityLabel(Text("\(credits.count) rate-limit resets"))
       }
       Spacer(minLength: 4)
       if let credits, credits.spendable {
         Button(action: spend) {
-          Text("Use one…")
-            .fontWeight(.semibold)
+          Text("Use a reset")
+            .font(Typography.scaled(12, .semibold, relativeTo: .caption))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(Palette.primaryInk)
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(Palette.primaryBg, in: Capsule())
             .contentShape(Rectangle().inset(by: -6))
         }
         .buttonStyle(.plain)
-        .fixedSize()
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(1)
       }
     }
   }
@@ -815,7 +821,8 @@ private struct WindowLine: View {
     let percent = window.shownPercent(in: displayMode)
     let resetsAt = window.limit.resetsAt.flatMap { window.limit.isStale(now: now) ? nil : $0 }
     return Text(
-      verbatim: displayMode.accessibilityLabel(windowName: window.limit.windowName, percent: percent, resetsAt: resetsAt))
+      verbatim: displayMode.accessibilityLabel(
+        windowName: window.limit.windowName, percent: percent, resetsAt: resetsAt))
   }
 }
 

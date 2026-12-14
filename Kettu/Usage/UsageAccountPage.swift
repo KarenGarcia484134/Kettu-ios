@@ -113,9 +113,9 @@ struct UsageAccountPage: View {
     let windows = card.limits.cardWindows(now: now)
     let readSubtitle: Text? = card.readAt.map { read in
       if app.hosts.count > 1, let on = card.readOn.flatMap(app.host) {
-        return Text("Read \(UsageFormat.reset(read)) on \(on.displayName)")
+        return Text("Read \(UsageFormat.readAt(read)) on \(on.displayName)")
       }
-      return Text("Read \(UsageFormat.reset(read))")
+      return Text("Read \(UsageFormat.readAt(read))")
     }
     let footnote: LocalizedStringKey =
       if failed || card.state == .failed {
@@ -150,12 +150,12 @@ struct UsageAccountPage: View {
         resetsSection(card, resets: resets, now: now)
       }
       Text(footnote)
-      .font(Typography.scaled(13, relativeTo: .footnote))
-      .foregroundStyle(Palette.ink3)
-      .lineSpacing(2)
-      .fixedSize(horizontal: false, vertical: true)
-      .padding(.horizontal, 20)
-      .padding(.top, 10)
+        .font(Typography.scaled(13, relativeTo: .footnote))
+        .foregroundStyle(Palette.ink3)
+        .lineSpacing(2)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 20)
+        .padding(.top, 10)
       places(card)
       usageRow(card)
     }
@@ -215,7 +215,7 @@ struct UsageAccountPage: View {
       }
       Spacer(minLength: 8)
       if resets.spendable {
-        Button("Use one…") { spending = ResetRequest(card: card, title: title(card)) }
+        Button("Use a reset") { spending = ResetRequest(card: card, title: title(card)) }
           .buttonStyle(.secondary(.small))
       }
     }

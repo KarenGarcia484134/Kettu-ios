@@ -366,6 +366,33 @@ private let session: JSONObject = [
     "description": nil, "missing": false, "branch": nil, "pr": nil, "pinnedAt": nil, "archivedAt": nil,
   ]
 
+  @Test func sessionSummaryExecutionTimeAndBackgroundWork() throws {
+    var json = summary
+    json["updatedAt"] = 100
+    json["lastTurn"] = ["reason": "cancelled", "endedAt": 350]
+    let cancelled: SessionSummary = try JSONValue.object(json).decode()
+    #expect(cancelled.lastExecutedAt == 350)
+    #expect(!cancelled.hasBackgroundWork)
+
+    json["status"] = "running"
+    json["turnStartedAt"] = 500
+    let running: SessionSummary = try JSONValue.object(json).decode()
+    #expect(running.lastExecutedAt == 500)
+    #expect(!running.hasBackgroundWork)
+
+    json["phase"] = "waiting_background"
+    #expect(try JSONValue.object(json).decode(as: SessionSummary.self).hasBackgroundWork)
+
+    var background = summary
+    background["updatedAt"] = 150
+    background["projectOwner"] = "/owner"
+    background["stillRunning"] = ["commands": 1, "subagents": 0, "reportsBack": false]
+    let ready: SessionSummary = try JSONValue.object(background).decode()
+    #expect(ready.lastExecutedAt == 150)
+    #expect(ready.projectOwner == "/owner")
+    #expect(ready.hasBackgroundWork)
+  }
+
   @Test func readsALimitStop() throws {
     var json = summary
     json["lastTurn"] = [

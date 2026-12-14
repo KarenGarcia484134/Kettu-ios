@@ -471,14 +471,10 @@ enum LiveActivityPicker {
           removed += r
           hasDiff = true
         }
-      case .diff(_, let oldText, let newText):
-        let oldLines = oldText?.split(separator: "\n", omittingEmptySubsequences: false).count ?? 0
-        let newLines = newText.split(separator: "\n", omittingEmptySubsequences: false).count
-        if newLines >= oldLines {
-          added += newLines - oldLines
-        } else {
-          removed += oldLines - newLines
-        }
+      case .diff(let diff):
+        let counts = diff.lineCounts
+        added += counts.added
+        removed += counts.removed
         hasDiff = true
       default:
         break

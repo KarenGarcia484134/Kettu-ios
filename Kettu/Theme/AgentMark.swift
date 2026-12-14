@@ -31,11 +31,13 @@ struct AgentMark: View {
   var body: some View {
     Group {
       let harness = Self.harness(agentId)
-      if MarkArt.of(harness) != nil {
-        if mono {
-          // 单色标志均为纯矢量填充路径，无模糊或遮罩层；直接矢量绘制可避免 WidgetKit 锁屏
-          // 与着色模式下序列化 `Image(uiImage:)` 时模板态丢失或光栅化空图缓存导致图标空白。
-          AgentMarkVector(harness: harness, size: size, mono: true)
+      if let drawn = MarkArt.drawn(harness, mono: mono) {
+        if mono || !drawn.needsRasterization {
+          // Pure-vector marks (including mono marks and single/multi-layer solid or gradient marks
+          // with no blur, clip, or elliptical transform) draw directly as SwiftUI vector shapes.
+          // This avoids WidgetKit serialization issues with dynamic `UIImageAsset` bitmaps and
+          // prevents offscreen `ImageRenderer` mask failures from caching blank icons (e.g. Codex).
+          AgentMarkVector(harness: harness, size: size, mono: mono)
         } else {
           let bucket = (size * 2).rounded() / 2
           if let image = AgentImageCache.image(harness, size: bucket) {
@@ -143,6 +145,19 @@ struct MarkGradient {
 struct DrawnMark {
   let viewBox: CGRect
   let layers: [DrawnLayer]
+  /// True only when at least one layer needs offscreen blur, clip masking, or elliptical gradient
+  /// compositing; simple vector marks render directly without `ImageRenderer` rasterization.
+  let needsRasterization: Bool
+
+  init(viewBox: CGRect, layers: [DrawnLayer]) {
+    self.viewBox = viewBox
+    self.layers = layers
+    self.needsRasterization = layers.contains { layer in
+      if layer.blur > 0 || layer.clip != nil { return true }
+      if case .ellipse = layer.fill { return true }
+      return false
+    }
+  }
 }
 
 struct DrawnLayer {
@@ -261,7 +276,7 @@ private struct MarkLayerView: View {
       if let clip = layer.clip {
         painted(shape, style)
           .blur(radius: layer.blur * scale)
-          .mask(VectorShape(path: clip, viewBox: box))
+          .mask(VectorShape(path: clip, viewBox: box).fill(.black))
       } else if layer.blur > 0 {
         painted(shape, style).blur(radius: layer.blur * scale)
       } else {
@@ -279,16 +294,14 @@ private struct MarkLayerView: View {
     case .color(let color):
       shape.fill(color, style: style)
     case .linear(let gradient, let from, let to):
-      Rectangle()
-        .fill(LinearGradient(gradient: gradient, startPoint: unit(from), endPoint: unit(to)))
-        .mask(shape.fill(style: style))
+      shape.fill(LinearGradient(gradient: gradient, startPoint: unit(from), endPoint: unit(to)), style: style)
     case .radial(let gradient, let center, let radius):
-      Rectangle()
-        .fill(RadialGradient(gradient: gradient, center: unit(center), startRadius: 0, endRadius: radius * scale))
-        .mask(shape.fill(style: style))
+      shape.fill(
+        RadialGradient(gradient: gradient, center: unit(center), startRadius: 0, endRadius: radius * scale),
+        style: style)
     case .ellipse(let gradient, let transform, let center, let radius):
       ellipse(gradient, transform: transform, center: center, radius: radius)
-        .mask(shape.fill(style: style))
+        .mask(shape.fill(.black, style: style))
     }
   }
 
@@ -347,7 +360,9 @@ private enum AgentImageCache {
         content: AgentMarkVector(harness: harness, size: size, mono: false).environment(\.colorScheme, scheme)
       )
       renderer.scale = scale
-      guard let image = renderer.uiImage, image.size.width > 0, image.size.height > 0 else { continue }
+      guard let image = renderer.uiImage, image.size.width > 0, image.size.height > 0,
+        hasVisiblePixels(image)
+      else { continue }
       asset.register(image.withRenderingMode(.alwaysOriginal), with: UITraitCollection(userInterfaceStyle: style))
       registered = true
     }
@@ -355,5 +370,27 @@ private enum AgentImageCache {
     let image = asset.image(with: UITraitCollection.current)
     images[key] = image
     return image
+  }
+
+  /// Ensures a rasterized icon bitmap contains at least one non-transparent pixel before caching,
+  /// preventing blank offscreen renders from poisoning the cache.
+  private static func hasVisiblePixels(_ image: UIImage) -> Bool {
+    guard let cgImage = image.cgImage, cgImage.width > 0, cgImage.height > 0 else { return false }
+    let width = cgImage.width
+    let height = cgImage.height
+    var bytes = [UInt8](repeating: 0, count: width * height)
+    guard
+      let context = CGContext(
+        data: &bytes,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: width,
+        space: CGColorSpaceCreateDeviceGray(),
+        bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+      )
+    else { return true }
+    context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+    return bytes.contains { $0 > 0 }
   }
 }

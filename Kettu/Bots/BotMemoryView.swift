@@ -2,11 +2,11 @@ import KettuKit
 import SwiftUI
 import UIKit
 
-/// Bot panel · Memory detail view:
-/// - Unified Kettu `deskForm` styling matching `HostMemoryPage` (gray desk ground + 18pt hairline cards);
-/// - Pending outside proposals awaiting owner approval at the top;
-/// - Bot's shared memory (`MemoryScope.bot(bot.id)`) with raised search bar (hidden when empty),
-///   swipe edit/delete, context menu, and clean empty stage.
+/// Bot panel · Memory detail view (Desktop 12-08 hi-fi):
+/// - Search prompt `"Search <Bot>’s memory"`;
+/// - `"Waiting for your OK N"` proposals with `Remember` / `Don’t`;
+/// - `"Remembered N"` entries pushing `BotMemoryEntryView`;
+/// - Footer `"Shared by every chat · Project › <Bot> › Global"`.
 struct BotMemoryView: View {
   let host: HostModel
   let bot: BotView
@@ -58,8 +58,8 @@ struct BotMemoryView: View {
           BotDetailEmptyStage(
             icon: .brain,
             title: Text("No memories yet"),
-            description: Text("Notes you save here are shared with \(bot.name) across every chat."),
-            footnote: Text("Priority: Project › \(bot.name) › Global")
+            description: Text("Notes you save here are shared by every chat with \(bot.name)."),
+            footnote: Text("Shared by every chat · Project › \(bot.name) › Global")
           ) {
             Button {
               addingMemory = true
@@ -72,15 +72,14 @@ struct BotMemoryView: View {
           .formBareRow()
         }
       } else {
-        // Raised search field matching HostMemoryPage when entries or proposals exist.
         if !(rawEntries ?? []).isEmpty || !trimmedQuery.isEmpty {
           Section {
-            SearchField(prompt: Text("Search memory"), text: $query, raised: true)
+            SearchField(prompt: Text("Search \(bot.name)’s memory"), text: $query, raised: true)
               .formBareRow()
           }
         }
 
-        // Pending memory proposals from external chats awaiting user approval.
+        // Pending memory proposals from external chats awaiting user OK.
         if !proposals.isEmpty {
           Section {
             ForEach(proposals) { proposal in
@@ -100,7 +99,7 @@ struct BotMemoryView: View {
                   .buttonStyle(.primary(.regular, fill: true))
                   .disabled(!online || busyProposalId == proposal.id)
 
-                  Button("Skip") {
+                  Button("Don’t") {
                     answer(proposal, remember: false)
                   }
                   .buttonStyle(.quiet(.regular, fill: true))
@@ -113,7 +112,7 @@ struct BotMemoryView: View {
           } header: {
             HStack(spacing: 6) {
               Circle().fill(Palette.attDot).frame(width: 6.5, height: 6.5)
-              CountedHeader(title: Text("Waiting for you"), count: proposals.count)
+              CountedHeader(title: Text("Waiting for your OK"), count: proposals.count)
                 .foregroundStyle(Palette.att)
             }
           } footer: {
@@ -123,7 +122,7 @@ struct BotMemoryView: View {
           }
         }
 
-        // Bot's shared memory entries.
+        // Bot's remembered entries.
         Section {
           if rawEntries == nil {
             MemoryStatusRow(host: host, error: memory.layerError(scope)) {
@@ -137,7 +136,7 @@ struct BotMemoryView: View {
             }
             if entries.isEmpty {
               VStack(spacing: 8) {
-                Text(trimmedQuery.isEmpty ? "No shared memories yet" : "No matching memories")
+                Text(trimmedQuery.isEmpty ? "No memories yet" : "No matching memories")
                   .font(Typography.scaled(14.5, .medium, relativeTo: .callout))
                   .foregroundStyle(Palette.ink2)
                 if !trimmedQuery.isEmpty {
@@ -152,7 +151,7 @@ struct BotMemoryView: View {
             } else {
               ForEach(entries) { entry in
                 NavigationLink {
-                  MemoryEntryPage(host: host, scope: scope, id: entry.id)
+                  BotMemoryEntryView(host: host, bot: bot, entryId: entry.id)
                 } label: {
                   VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: entry.title)
@@ -216,25 +215,21 @@ struct BotMemoryView: View {
           }
         } header: {
           if !entries.isEmpty {
-            CountedHeader(title: Text("Shared memory"), count: entries.count)
+            CountedHeader(title: Text("Remembered"), count: entries.count)
           } else {
-            Text("Shared memory")
+            Text("Remembered")
           }
+        } footer: {
+          Text("Shared by every chat · Project › \(bot.name) › Global")
         }
 
-        // Layer precedence explanation and direct link to host memory settings.
+        // Direct link to host memory settings.
         Section {
           NavigationLink {
             HostMemoryPage(host: host)
           } label: {
             Label("Manage all in Settings › Memory", image: .layers)
           }
-        } header: {
-          Text("Memory layers")
-        } footer: {
-          Text(
-            "Priority: Project › \(bot.name) › Global. Higher-priority memory wins when layers disagree."
-          )
         }
       }
     }
@@ -299,6 +294,182 @@ struct BotMemoryView: View {
     Task {
       do {
         try await memory.remove(scope, id: entry.id)
+      } catch {
+        failure = MemoryText.failure(error)
+      }
+    }
+  }
+}
+
+// MARK: - Bot Memory Entry Page (Top-right Edit only; Copy Markdown / Move to global / Delete in bottom group)
+
+struct BotMemoryEntryView: View {
+  let host: HostModel
+  let bot: BotView
+  let entryId: String
+
+  @Environment(AppModel.self) private var app: AppModel?
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var editing = false
+  @State private var moving = false
+  @State private var confirmDelete = false
+  @State private var failure: String?
+
+  private var memory: HostMemory { HostMemory.of(host) }
+  private var scope: MemoryScope { .bot(bot.id) }
+  private var online: Bool { host.state.isConnected }
+
+  private var entry: MemoryEntry? {
+    memory.entries(scope)?.first { $0.id == entryId }
+  }
+
+  var body: some View {
+    Group {
+      if let entry {
+        Form {
+          Section {
+            VStack(alignment: .leading, spacing: 8) {
+              KindTag(Text(verbatim: bot.name), icon: .bot)
+              Text(verbatim: entry.title)
+                .font(Typography.scaled(20, .semibold, relativeTo: .title3))
+                .foregroundStyle(Palette.ink)
+                .textSelection(.enabled)
+              if !entry.description.isEmpty {
+                Text(verbatim: entry.description)
+                  .font(Typography.scaled(14.5, relativeTo: .callout))
+                  .foregroundStyle(Palette.ink2)
+                  .textSelection(.enabled)
+              }
+              byline(entry)
+                .padding(.top, 2)
+            }
+            .padding(.vertical, 4)
+
+            if !entry.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+              MarkdownText(markdown: entry.body)
+                .padding(.vertical, 6)
+            }
+          }
+
+          Section {
+            Button {
+              copyMarkdown(entry)
+            } label: {
+              Label("Copy Markdown", image: .copy)
+                .foregroundStyle(Palette.ink)
+            }
+
+            Button {
+              moveToGlobal(entry)
+            } label: {
+              HStack {
+                Label("Move to global", image: .globe)
+                  .foregroundStyle(Palette.ink)
+                Spacer()
+                if moving {
+                  DotMatrix(phase: .chase, size: 13, tint: Palette.primaryInk)
+                }
+              }
+            }
+            .disabled(!online || moving)
+
+            Button(role: .destructive) {
+              confirmDelete = true
+            } label: {
+              Label("Delete\u{2026}", image: .trash)
+            }
+            .disabled(!online || moving)
+          }
+        }
+        .deskForm()
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .topBarTrailing) {
+            Button("Edit") {
+              editing = true
+            }
+            .disabled(!online)
+          }
+        }
+        .navigationDestination(isPresented: $editing) {
+          MemoryEntryPage(host: host, scope: scope, id: entry.id, startEditing: true)
+        }
+        .alert("Delete \u{201C}\(entry.title)\u{201D}?", isPresented: $confirmDelete) {
+          Button("Delete", role: .destructive) { remove(entry) }
+          Button("Cancel", role: .cancel) {}
+        } message: {
+          Text("It is removed from \(bot.name)\u{2019}s memory, and won\u{2019}t be used in future chats.")
+        }
+      } else {
+        ContentUnavailableView("This memory entry is no longer here.", image: .brain)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(Palette.desk.ignoresSafeArea())
+      }
+    }
+    .task {
+      await memory.follow()
+    }
+    .task(id: "\(host.id)/\(bot.id)/\(online)") {
+      guard online else { return }
+      await memory.want(scope)
+    }
+    .failureAlert($failure)
+  }
+
+  private func byline(_ entry: MemoryEntry) -> some View {
+    let when = Date(timeIntervalSince1970: entry.updatedAt / 1000).formatted(.relative(presentation: .named))
+    return HStack(spacing: 5) {
+      if let agentId = entry.source.agentId {
+        AgentMark(agentId, size: 12)
+      } else {
+        Image(icon: .user).font(Typography.icon(13))
+      }
+      Text(verbatim: MemoryText.writer(entry, on: host))
+        .fontWeight(.medium)
+        .foregroundStyle(Palette.ink2)
+      Text(verbatim: "·")
+      entry.changedSinceWritten ? Text("Changed \(when)") : Text("Written \(when)")
+    }
+    .font(Typography.scaled(12, relativeTo: .caption))
+    .foregroundStyle(Palette.ink3)
+  }
+
+  private func copyMarkdown(_ entry: MemoryEntry) {
+    UIPasteboard.general.string = MemoryText.markdown(for: entry)
+    UINotificationFeedbackGenerator().notificationOccurred(.success)
+    app?.toast = Toast(
+      message: String(localized: "Copied memory"),
+      action: String(localized: "OK"),
+      seconds: 2.5
+    ) {}
+  }
+
+  private func moveToGlobal(_ entry: MemoryEntry) {
+    moving = true
+    Task {
+      defer { moving = false }
+      do {
+        let draft = MemoryDraft(title: entry.title, description: entry.description, body: entry.body)
+        _ = try await memory.save(.global, id: nil, draft: draft)
+        try await memory.remove(scope, id: entry.id)
+        app?.toast = Toast(
+          message: String(localized: "Moved to Global memory"),
+          action: String(localized: "OK"),
+          seconds: 2.5
+        ) {}
+        dismiss()
+      } catch {
+        failure = MemoryText.failure(error)
+      }
+    }
+  }
+
+  private func remove(_ entry: MemoryEntry) {
+    Task {
+      do {
+        try await memory.remove(scope, id: entry.id)
+        dismiss()
       } catch {
         failure = MemoryText.failure(error)
       }

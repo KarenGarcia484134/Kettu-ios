@@ -33,9 +33,11 @@ public struct WorkflowSuggestion: Decodable, Hashable, Sendable, Identifiable {
       case "library": self = .library(workflowId: try c.decode(String.self, forKey: .workflowId))
       case "marketplace":
         self = .marketplace(
-          listingId: try c.decode(String.self, forKey: .listingId), version: try c.decode(String.self, forKey: .version),
+          listingId: try c.decode(String.self, forKey: .listingId),
+          version: try c.decode(String.self, forKey: .version),
           handle: try c.decode(String.self, forKey: .handle), slug: try c.decode(String.self, forKey: .slug),
-          official: try c.decode(Bool.self, forKey: .official), installs: try c.decodeIfPresent(Int.self, forKey: .installs))
+          official: try c.decode(Bool.self, forKey: .official),
+          installs: try c.decodeIfPresent(Int.self, forKey: .installs))
       case "draft": self = .draft(draftId: try c.decode(String.self, forKey: .draftId))
       default: self = .unknown
       }
@@ -96,9 +98,11 @@ public struct WorkflowSuggestion: Decodable, Hashable, Sendable, Identifiable {
         let c = try decoder.container(keyedBy: Keys.self)
         switch try c.decode(String.self, forKey: .kind) {
         case "connected":
-          self = .connected(ref: try c.decode(String.self, forKey: .ref), title: try c.decode(String.self, forKey: .title))
+          self = .connected(
+            ref: try c.decode(String.self, forKey: .ref), title: try c.decode(String.self, forKey: .title))
         case "add":
-          self = .add(name: try c.decode(String.self, forKey: .name), version: try c.decode(String.self, forKey: .version))
+          self = .add(
+            name: try c.decode(String.self, forKey: .name), version: try c.decode(String.self, forKey: .version))
         case "install":
           self = .install(
             ref: try c.decode(String.self, forKey: .ref), tool: try c.decode(String.self, forKey: .tool),
@@ -194,7 +198,13 @@ public struct WorkflowSuggestion: Decodable, Hashable, Sendable, Identifiable {
 /// It waits for no answer. `written` names the agent that wrote the task's workflow, which offers
 /// Save and Publish once the task is done.
 public struct TaskDeliveryEntry: Decodable, Hashable, Sendable {
-  public enum Status: String, Codable, Hashable, Sendable { case done, dropped, cancelled }
+  public enum Status: String, Codable, Hashable, Sendable {
+    case done, dropped, cancelled
+
+    public init(from decoder: any Decoder) throws {
+      try self.init(lenient: decoder, or: .done)
+    }
+  }
 
   public enum Deliverable: Hashable, Sendable, Decodable {
     case pullRequest(url: String)

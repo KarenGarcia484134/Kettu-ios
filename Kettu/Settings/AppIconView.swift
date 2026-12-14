@@ -106,7 +106,8 @@ struct AppIconView: View {
         Text("Origami")
       } footer: {
         FormFootnoteMark {
-          Text("Kettu follows the Home Screen's dark and tinted icon styles. The plain and origami ones stay as they are.")
+          Text(
+            "Kettu follows the Home Screen's dark and tinted icon styles. The plain and origami ones stay as they are.")
           Text(
             "It changes on the Home Screen, in the App Switcher and on notifications at once. iOS shows a short notice."
           )

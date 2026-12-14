@@ -76,8 +76,15 @@ struct HomeGreeting: View {
       if let host {
         if counts { dot }
         ComputerDot(host: host, size: 9).frame(width: 14)
-        Text(verbatim: host.pickerConnection())
-          .foregroundStyle(host.needsKettuUpdate ? Palette.warning : Palette.ink2)
+        if host.signal == .reconnecting {
+          TimelineView(.periodic(from: .now, by: 30)) { context in
+            Text(verbatim: host.pickerConnection(at: context.date))
+              .foregroundStyle(Palette.ink2)
+          }
+        } else {
+          Text(verbatim: host.pickerConnection())
+            .foregroundStyle(host.needsKettuUpdate ? Palette.warning : Palette.ink2)
+        }
       }
     }
   }

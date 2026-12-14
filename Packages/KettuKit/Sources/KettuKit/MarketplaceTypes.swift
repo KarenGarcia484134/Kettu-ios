@@ -199,21 +199,27 @@ public enum MarketConnection: Hashable, Sendable, Codable {
   }
 }
 
-/// What Connect starts: a page to open in a browser on the host, or a code to enter at the service.
+/// 发起 OAuth 连接后的启动结果：宿主机浏览器授权页、设备验证码或免登录直连。
 public enum ConnectStart: Hashable, Sendable, Decodable {
-  case browser(loginId: String, url: String)
-  /// `expiresAt` in Unix milliseconds.
+  case browser(loginId: String, url: String, openedOnHost: Bool? = nil)
+  /// `expiresAt` 为 Unix 毫秒时间戳。
   case device(loginId: String, userCode: String, verificationUri: String, expiresAt: Double)
-  /// The server answered without a sign-in: it is connected already.
+  /// 服务器无需登录，已直接连通。
   case open(loginId: String)
 
-  private enum Keys: String, CodingKey { case loginId, kind, url, userCode, verificationUri, expiresAt }
+  private enum Keys: String, CodingKey {
+    case loginId, kind, url, openedOnHost, userCode, verificationUri, expiresAt
+  }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
     let loginId = try c.decode(String.self, forKey: .loginId)
     switch try c.decode(String.self, forKey: .kind) {
-    case "browser": self = .browser(loginId: loginId, url: try c.decode(String.self, forKey: .url))
+    case "browser":
+      self = .browser(
+        loginId: loginId,
+        url: try c.decode(String.self, forKey: .url),
+        openedOnHost: try c.decodeIfPresent(Bool.self, forKey: .openedOnHost))
     case "device":
       self = .device(
         loginId: loginId, userCode: try c.decode(String.self, forKey: .userCode),
@@ -225,8 +231,39 @@ public enum ConnectStart: Hashable, Sendable, Decodable {
 
   public var loginId: String {
     switch self {
-    case .browser(let id, _), .device(let id, _, _, _), .open(let id): id
+    case .browser(let id, _, _), .device(let id, _, _, _), .open(let id): id
     }
+  }
+}
+
+/// 调用 `market.openConnect` 在宿主机重新打开浏览器授权页的返回结果。
+public struct MarketOpenConnectResult: Hashable, Sendable, Codable {
+  public var opened: Bool
+
+  public init(opened: Bool) {
+    self.opened = opened
+  }
+}
+
+/// 远程浏览器 OAuth 等待页的域名提取与降级判断辅助逻辑。
+public enum MarketOAuthBrowserState {
+  /// 从 OAuth 授权地址中提取用于展示的简洁域名（去掉常见 `www.` 前缀），无法解析时返回 `nil`。
+  public static func displayDomain(for urlString: String) -> String? {
+    guard let url = URL(string: urlString), let rawHost = url.host(), !rawHost.isEmpty else { return nil }
+    let lowered = rawHost.lowercased()
+    if lowered.hasPrefix("www."), lowered.count > 4 {
+      return String(lowered.dropFirst(4))
+    }
+    return lowered
+  }
+
+  /// 判断调用 `market.openConnect` 后是否应降级为复制登录链接。
+  public static func shouldFallbackToCopyLink(opened: Bool?, error: (any Error)?) -> Bool {
+    if opened == false { return true }
+    if let requestError = error as? HostRequestError {
+      return requestError.unknownMethod
+    }
+    return error != nil
   }
 }
 
@@ -243,13 +280,14 @@ public struct MarketServer: Hashable, Sendable, Codable, Identifiable {
   public var spec: McpSpec
   public var agents: MarketAgents
   public var on: Bool
-  /// The fields this version does not model (how it runs, its tools turned off, its projects,
-  /// where it was imported from), kept as the host sent them so a server written back keeps them.
+  /// 单个服务器是否同步到已接管的终端/外部应用配置；缺省或 `true` 跟随全局接管状态，`false` 仅排除此服务器。
+  public var terminal: Bool?
+  /// 当前版本未显式建模的字段（运行设置、关闭的工具、项目范围、导入来源及未来扩展键），原样保留确保往返无损。
   public var rest: JSONObject
 
   public init(
     id: String, name: String, title: String, source: String, version: String?, spec: McpSpec, agents: MarketAgents,
-    on: Bool, rest: JSONObject = [:]
+    on: Bool, terminal: Bool? = nil, rest: JSONObject = [:]
   ) {
     self.id = id
     self.name = name
@@ -259,10 +297,13 @@ public struct MarketServer: Hashable, Sendable, Codable, Identifiable {
     self.spec = spec
     self.agents = agents
     self.on = on
+    self.terminal = terminal
     self.rest = rest
   }
 
-  private static let modeled: Set<String> = ["id", "name", "title", "source", "version", "spec", "agents", "on"]
+  private static let modeled: Set<String> = [
+    "id", "name", "title", "source", "version", "spec", "agents", "on", "terminal",
+  ]
 
   public init(from decoder: any Decoder) throws {
     let all = try JSONValue(from: decoder)
@@ -278,10 +319,11 @@ public struct MarketServer: Hashable, Sendable, Codable, Identifiable {
     spec = try field("spec")
     agents = try field("agents")
     on = try field("on")
+    terminal = try field("terminal")
     rest = object.filter { !Self.modeled.contains($0.key) }
   }
 
-  // The host's shape has `version: null`, which the synthesized encoder would leave out.
+  // 宿主协议要求保留 `version: null`，而 `terminal` 为 `nil` 时必须省略该键以免触发严格布尔校验失败。
   public func encode(to encoder: any Encoder) throws {
     var object = rest
     object["id"] = .string(id)
@@ -292,6 +334,9 @@ public struct MarketServer: Hashable, Sendable, Codable, Identifiable {
     object["spec"] = spec.json
     object["agents"] = try JSONValue(encoding: agents)
     object["on"] = .bool(on)
+    if let terminal {
+      object["terminal"] = .bool(terminal)
+    }
     try JSONValue.object(object).encode(to: encoder)
   }
 

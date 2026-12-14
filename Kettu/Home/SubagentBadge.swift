@@ -18,7 +18,7 @@ struct SubagentBadge: View {
         listing = true
       } label: {
         HStack(spacing: 3) {
-          Image(icon: .bot).font(Typography.icon(13)).foregroundStyle(.tertiary)
+          Image(icon: .subagent).font(Typography.icon(13)).foregroundStyle(.tertiary)
           Text(verbatim: "\(running > 0 ? running : listed.count)").monospacedDigit()
           if running > 0 {
             // In an overlay: the spinner's first baseline is its top, which would drop the badge
@@ -72,10 +72,15 @@ struct SubagentList: View {
     let listed = Self.listed(subagents, showFinished: showFinished)
     let running = listed.count(where: \.working)
     VStack(alignment: .leading, spacing: 0) {
-      HStack {
+      HStack(spacing: 6) {
         Text("Sub-agents of this session").fontWeight(.medium)
         Spacer(minLength: 8)
-        if running > 0 { Text("\(running) running").monospacedDigit() }
+        if running > 0 {
+          HStack(spacing: 5) {
+            DotMatrix(phase: .chase, size: 11, tint: Palette.fox, live: host.state.isConnected)
+            Text("\(running) running").monospacedDigit()
+          }
+        }
       }
       .font(.subheadline)
       .foregroundStyle(.secondary)

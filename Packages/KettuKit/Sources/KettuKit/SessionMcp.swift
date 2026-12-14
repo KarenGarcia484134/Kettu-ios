@@ -109,7 +109,13 @@ public struct McpChangeEntry: Decodable, Hashable, Sendable {
 
   /// An environment variable or header of the server, by its name; a value is never sent.
   public struct Value: Decodable, Hashable, Sendable {
-    public enum State: String, Decodable, Hashable, Sendable { case reference, unset, fixed }
+    public enum State: String, Decodable, Hashable, Sendable {
+      case reference, unset, fixed
+
+      public init(from decoder: any Decoder) throws {
+        try self.init(lenient: decoder, or: .fixed)
+      }
+    }
     public var name: String
     public var state: State
     /// The reference to the environment, such as `${GITHUB_TOKEN}`.

@@ -1,6 +1,8 @@
+import KettuKit
 import SwiftUI
 
-/// Appearance: the color mode as three small phones, the text size Kettu follows with a sample
+/// Appearance: chosen theme entry linking to Marketplace > Installed > Themes, color mode as three
+/// small phones (with single-mode pinning when active), the text size Kettu follows with a sample
 /// reply in it, then motion, the app icon and the language.
 struct AppearanceView: View {
   @Environment(AppModel.self) private var app
@@ -8,83 +10,204 @@ struct AppearanceView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @AppStorage("appearance") private var appearance = Appearance.system
   @State private var icon = AppIconChoice.current
+  @State private var themes = ThemeStore.shared
+
+  private var targetHost: HostModel? { themes.targetHost(in: app) }
+  private var themesHost: HostModel? { targetHost ?? app.hosts.first }
+
+  private var activeLightColors: ThemePreviewColors {
+    if themes.pinnedMode == .dark { return .kettu(dark: false) }
+    return ThemePreviewColors.from(installed: themes.activeInstalledTheme, dark: false)
+  }
+
+  private var activeDarkColors: ThemePreviewColors {
+    if themes.pinnedMode == .light { return .kettu(dark: true) }
+    return ThemePreviewColors.from(installed: themes.activeInstalledTheme, dark: true)
+  }
 
   var body: some View {
     Form {
-      Section {
-        HStack(spacing: 12) {
-          ForEach(Appearance.allCases) { mode($0) }
-        }
-        .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 12, trailing: 14))
-      } header: {
-        Text("Color mode")
+      if let broken = themes.brokenActiveTheme {
+        brokenThemeSection(broken)
       }
-
-      Section {
-        VStack(spacing: 12) {
-          TextSizeSample()
-          TextSizeSlider(textSize: $textSize)
-        }
-        .formRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
-      } header: {
-        Text("Text size")
-        Spacer(minLength: 8)
-        if textSize == TextSizeChoice.followsIOS {
-          Text("\(Text(TextSizeChoice.iosSize.name)), as in iOS").fontWeight(.regular)
-        } else {
-          Button("Use iOS size") { textSize = TextSizeChoice.followsIOS }
-            .fontWeight(.regular)
-            .foregroundStyle(Palette.control)
-        }
-      } footer: {
-        FormFootnoteMark {
-          Text("Follows the text size in iOS Settings until you move it. Replies, lists and menus scale together.")
-        }
-      }
-
-      Section {
-        LabeledContent {
-          Text(reduceMotion ? "On · follows iOS" : "Follows iOS")
-        } label: {
-          Label("Reduce motion", image: .activity)
-        }
-        NavigationLink(value: AppRoute.you(.appIcon)) {
-          LabeledContent {
-            AppIconValue(choice: icon)
-          } label: {
-            Label("App icon", image: .apps)
-          }
-        }
-        NavigationLink(value: AppRoute.language) {
-          LabeledContent {
-            app.language.shownName
-          } label: {
-            Label("Language", image: .language)
-          }
-        }
-      }
+      themeSection
+      colorModeSection
+      textSizeSection
+      otherSection
     }
     .formPage(Text("Appearance"))
     .onAppear { icon = AppIconChoice.current }
+    .task(id: targetHost?.id) {
+      await themes.refresh(from: targetHost)
+    }
   }
 
+  // MARK: Sections
+
+  private func brokenThemeSection(_ broken: BrokenThemeNotice) -> some View {
+    Section {
+      VStack(alignment: .leading, spacing: 10) {
+        Banner(tone: .warn, icon: .alertCircle) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Couldn't load \"\(broken.name)\"").fontWeight(.medium)
+            Text("Using the built-in Kettu theme instead. \(broken.reason)")
+          }
+        }
+        Button("Use Kettu") {
+          themes.select(id: KettuThemeConstants.builtinId, crossFade: true)
+        }
+        .buttonStyle(.secondary(.small))
+      }
+      .padding(.vertical, 2)
+    }
+    .kettuProtectedSurface()
+  }
+
+  private var themeSection: some View {
+    Section {
+      if let host = themesHost {
+        NavigationLink(value: AppRoute.marketplace(hostId: host.id, tab: .installedThemes)) {
+          themeRowContent
+        }
+      } else {
+        NavigationLink {
+          StandaloneInstalledThemesPage()
+        } label: {
+          themeRowContent
+        }
+      }
+    } footer: {
+      FormFootnoteMark {
+        if let pinned = themes.pinnedMode {
+          let modeLabel = pinned == .dark ? String(localized: "Dark") : String(localized: "Light")
+          Text(
+            "\(themes.activeThemeName) is a \(modeLabel) theme. Browse, switch, or remove themes in Marketplace.")
+        } else {
+          Text("Browse, switch, or install theme packages in Marketplace. Your choice applies only to this device.")
+        }
+      }
+    }
+  }
+
+  private var themeRowContent: some View {
+    LabeledContent {
+      HStack(spacing: 8) {
+        if themes.brokenActiveTheme != nil {
+          Pill("Needs attention", tone: .warn)
+        } else {
+          ThemeRowSwatch(
+            light: activeLightColors,
+            dark: activeDarkColors,
+            pinnedMode: themes.pinnedMode)
+        }
+        Text(verbatim: themes.activeThemeName)
+          .lineLimit(1)
+      }
+    } label: {
+      Label("Theme", image: .appearance)
+    }
+  }
+
+  private var colorModeSection: some View {
+    Section {
+      HStack(spacing: 12) {
+        ForEach(Appearance.allCases) { mode($0) }
+      }
+      .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 12, trailing: 14))
+    } header: {
+      HStack {
+        Text("Color mode")
+        if let pinned = themes.pinnedMode {
+          Spacer(minLength: 8)
+          Text(verbatim: ThemePresentation.modeBadge(for: pinned)).fontWeight(.regular)
+        }
+      }
+    } footer: {
+      if let pinned = themes.pinnedMode {
+        let pinnedLabel = pinned == .dark ? String(localized: "Dark") : String(localized: "Light")
+        FormFootnoteMark {
+          Text(
+            "Pinned to \(pinnedLabel) by \(themes.activeThemeName). Your \(appearance.name) choice returns when you switch to a theme with both modes."
+          )
+        }
+      }
+    }
+  }
+
+  private var textSizeSection: some View {
+    Section {
+      VStack(spacing: 12) {
+        TextSizeSample()
+        TextSizeSlider(textSize: $textSize)
+      }
+      .formRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
+    } header: {
+      Text("Text size")
+      Spacer(minLength: 8)
+      if textSize == TextSizeChoice.followsIOS {
+        Text("\(Text(TextSizeChoice.iosSize.name)), as in iOS").fontWeight(.regular)
+      } else {
+        Button("Use iOS size") { textSize = TextSizeChoice.followsIOS }
+          .fontWeight(.regular)
+          .foregroundStyle(Palette.control)
+      }
+    } footer: {
+      FormFootnoteMark {
+        Text("Follows the text size in iOS Settings until you move it. Replies, lists and menus scale together.")
+      }
+    }
+  }
+
+  private var otherSection: some View {
+    Section {
+      LabeledContent {
+        Text(reduceMotion ? "On · follows iOS" : "Follows iOS")
+      } label: {
+        Label("Reduce motion", image: .activity)
+      }
+      NavigationLink(value: AppRoute.you(.appIcon)) {
+        LabeledContent {
+          AppIconValue(choice: icon)
+        } label: {
+          Label("App icon", image: .apps)
+        }
+      }
+      NavigationLink(value: AppRoute.language) {
+        LabeledContent {
+          app.language.shownName
+        } label: {
+          Label("Language", image: .language)
+        }
+      }
+    }
+  }
+
+  // MARK: Color Mode Tile
+
   /// One color mode (`.mode`): a small phone in it, System half light and half dark, ringed when
-  /// chosen, its name under it.
+  /// chosen, its name under it. Single-mode themes pin the active mode and disable the others while
+  /// preserving the user's saved choice underneath.
   private func mode(_ choice: Appearance) -> some View {
-    let chosen = choice == appearance
+    let pinned = themes.pinnedMode
+    let isPinnedMatch: Bool = {
+      guard let pinned else { return false }
+      return (pinned == .light && choice == .light) || (pinned == .dark && choice == .dark)
+    }()
+    let chosen = pinned != nil ? isPinnedMatch : (choice == appearance)
+    let isDisabled = pinned != nil && !isPinnedMatch
     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
     return Button {
-      guard !chosen else { return }
+      guard pinned == nil, !chosen else { return }
       WindowCrossFade.run { appearance = choice }
     } label: {
       VStack(spacing: 9) {
         ZStack {
           switch choice {
           case .system:
-            PhonePreview(dark: false)
-            PhonePreview(dark: true).clipShape(LowerRightHalf())
-          case .light: PhonePreview(dark: false)
-          case .dark: PhonePreview(dark: true)
+            PhonePreview(colors: activeLightColors)
+            PhonePreview(colors: activeDarkColors).clipShape(LowerRightHalf())
+          case .light: PhonePreview(colors: activeLightColors)
+          case .dark: PhonePreview(colors: activeDarkColors)
           }
         }
         .frame(height: 138)
@@ -107,17 +230,60 @@ struct AppearanceView: View {
         .frame(height: 20)
       }
       .frame(maxWidth: .infinity)
+      .opacity(isDisabled ? 0.42 : 1)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .disabled(pinned != nil)
     .accessibilityLabel(choice.name)
     .accessibilityAddTraits(chosen ? .isSelected : [])
   }
 }
 
+/// Compact 22x22 theme swatch shown beside the chosen theme name in Settings > Appearance.
+private struct ThemeRowSwatch: View {
+  let light: ThemePreviewColors
+  let dark: ThemePreviewColors
+  let pinnedMode: KettuThemeMode?
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+    Group {
+      if pinnedMode == .light {
+        single(light)
+      } else if pinnedMode == .dark {
+        single(dark)
+      } else {
+        ZStack {
+          ZStack(alignment: .topLeading) {
+            light.bg
+            Circle().fill(light.accent).frame(width: 6, height: 6).padding(3.5)
+          }
+          ZStack(alignment: .bottomTrailing) {
+            dark.bg
+            Circle().fill(dark.accent).frame(width: 6, height: 6).padding(3.5)
+          }
+          .clipShape(LowerRightHalf())
+        }
+      }
+    }
+    .frame(width: 22, height: 22)
+    .clipShape(shape)
+    .overlay(shape.strokeBorder(Palette.lineStrong, lineWidth: 0.5))
+    .accessibilityHidden(true)
+  }
+
+  private func single(_ colors: ThemePreviewColors) -> some View {
+    ZStack {
+      colors.bg
+      Circle().fill(colors.accent).frame(width: 7, height: 7)
+    }
+  }
+}
+
 /// The triangle under the diagonal from the top right to the bottom left, where System's phone is
 /// dark.
-nonisolated private struct LowerRightHalf: Shape {
+nonisolated struct LowerRightHalf: Shape {
   func path(in rect: CGRect) -> Path {
     Path { path in
       path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
@@ -128,37 +294,32 @@ nonisolated private struct LowerRightHalf: Shape {
   }
 }
 
-/// A sketch of Home in one mode (`.pvp`): the top bar, the greeting, three rows, the tab bar and
-/// the new session button.
-private struct PhonePreview: View {
-  let dark: Bool
+/// A sketch of Home in one mode and theme palette: the top bar, the greeting, three rows, the tab
+/// bar and the new session button.
+struct PhonePreview: View {
+  let colors: ThemePreviewColors
 
   var body: some View {
-    let ink = dark ? Color.white.opacity(0.86) : Color.black.opacity(0.78)
-    let line = dark ? Color.white.opacity(0.17) : Color.black.opacity(0.13)
-    let sub = dark ? Color(hex: 0x2A2A2D) : Color(hex: 0xEEEEF0)
-    let bar = dark ? Color(red: 52 / 255, green: 52 / 255, blue: 56 / 255).opacity(0.9) : Color.white.opacity(0.8)
-    let edge = dark ? Color.white.opacity(0.14) : Color.black.opacity(0.1)
     ZStack(alignment: .bottom) {
-      (dark ? Color(hex: 0x141416) : .white)
+      colors.bg
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 4) {
-          Circle().fill(ink.opacity(0.8)).frame(width: 11, height: 11)
-          Capsule().fill(sub).frame(width: 34, height: 11)
+          Circle().fill(colors.ink.opacity(0.8)).frame(width: 11, height: 11)
+          Capsule().fill(colors.subtle).frame(width: 34, height: 11)
         }
         GeometryReader { geo in
-          RoundedRectangle(cornerRadius: 3).fill(ink).frame(width: geo.size.width * 0.62, height: 6)
+          RoundedRectangle(cornerRadius: 3).fill(colors.ink).frame(width: geo.size.width * 0.62, height: 6)
         }
         .frame(height: 6)
         .padding(.top, 10)
         .padding(.bottom, 1)
         ForEach(0..<3, id: \.self) { index in
           HStack(spacing: 5) {
-            Circle().fill(index == 0 ? Palette.fox : sub).frame(width: 10, height: 10)
+            Circle().fill(index == 0 ? colors.accent : colors.subtle).frame(width: 10, height: 10)
             GeometryReader { geo in
               VStack(alignment: .leading, spacing: 4) {
-                Capsule().fill(line).frame(height: 4)
-                Capsule().fill(sub).frame(height: 3)
+                Capsule().fill(colors.line).frame(height: 4)
+                Capsule().fill(colors.subtle).frame(height: 3)
               }
               .frame(width: index == 2 ? geo.size.width * 0.6 : geo.size.width, alignment: .leading)
             }
@@ -171,8 +332,9 @@ private struct PhonePreview: View {
       .padding(.vertical, 11)
       .padding(.horizontal, 10)
       HStack(spacing: 9) {
-        Capsule().fill(bar).overlay(Capsule().strokeBorder(edge, lineWidth: 0.5)).frame(height: 15)
-        Circle().fill(bar).overlay(Circle().strokeBorder(edge, lineWidth: 0.5)).frame(width: 15, height: 15)
+        Capsule().fill(colors.bar).overlay(Capsule().strokeBorder(colors.edge, lineWidth: 0.5)).frame(height: 15)
+        Circle().fill(colors.bar).overlay(Circle().strokeBorder(colors.edge, lineWidth: 0.5)).frame(
+          width: 15, height: 15)
       }
       .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
       .padding(.horizontal, 10)

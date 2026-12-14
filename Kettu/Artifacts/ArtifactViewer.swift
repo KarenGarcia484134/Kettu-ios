@@ -19,9 +19,10 @@ final class ArtifactViewerModel {
       case canvas(CanvasLayout)
       /// A canvas document, shown one of its canvases at a time; `files` are the version's.
       case board(CanvasDocument, files: Set<String>)
-      /// A type's content: a document's Markdown, a deck.
+      /// A type's content: a document's Markdown, a deck, or a spreadsheet workbook.
       case document(String)
       case slides(SlideDeck)
+      case sheet(Workbook)
       /// Made from a type, or a format of one, this app has no viewer for.
       case unknownType
       /// Its content does not read as its format says.
@@ -263,6 +264,7 @@ final class ArtifactViewerModel {
       switch name {
       case .document: return .document(String(decoding: data, as: UTF8.self))
       case .slides: return (try? SlideDeck.parse(data)).map(Shown.Kind.slides) ?? .unreadable
+      case .sheet: return (try? Workbook.parse(data)).map(Shown.Kind.sheet) ?? .unreadable
       }
     }
     if content.isCanvasDocument {
@@ -394,6 +396,7 @@ struct ArtifactViewer: View {
   @State private var controls = CanvasControls()
   @State private var sheet: ViewerSheet?
   @State private var renaming = false
+  @State private var showDocumentSource = false
   @State private var openSession: SessionRef?
   /// More's menu, open under its button.
   @State private var menuOpen = false
@@ -410,6 +413,15 @@ struct ArtifactViewer: View {
   /// 当前查看器窗口是否处于横屏比例。
   @State private var isLandscape = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+  @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+  /// True on portrait-locked phones where a manual rotation override button is helpful
+  /// (hidden on iPad and unfolded iPhone Duo where all orientations rotate freely).
+  private var needsManualRotation: Bool {
+    UIDevice.current.userInterfaceIdiom == .phone
+      && !(horizontalSizeClass == .regular && verticalSizeClass == .regular)
+  }
 
   /// A sheet to open once the artifact shows, such as its versions from a card's menu.
   private let opening: ViewerSheet?
@@ -426,9 +438,9 @@ struct ArtifactViewer: View {
     controls.focused != nil && controls.chromeHidden && sheet == nil && !menuOpen
   }
 
-  /// iPhone 上在画布与幻灯片查看器提供手动横竖屏切换按钮（无视系统竖排锁定）。
+  /// Shows the manual landscape/portrait toggle button on portrait-locked phones.
   private var supportsRotationButton: Bool {
-    UIDevice.current.userInterfaceIdiom == .phone && showsPage && (model.canvas != nil || slides)
+    needsManualRotation && showsPage && (model.canvas != nil || slides || isWorkbookSheet)
   }
 
   var body: some View {
@@ -477,7 +489,7 @@ struct ArtifactViewer: View {
         .accessibilityElement(children: chromeHidden ? .ignore : .contain)
         .accessibilityHidden(chromeHidden)
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.25), value: chromeHidden)
-      } else if showsPage, model.publishes, model.summary != nil, !model.inTrash, !slides, !offline {
+      } else if showsPage, model.publishes, model.summary != nil, !model.inTrash, !slides, !isWorkbookSheet, !offline {
         publishedPill
           .offset(y: capsuleHidden ? 90 : 0)
           .opacity(capsuleHidden ? 0 : 1)
@@ -601,6 +613,10 @@ struct ArtifactViewer: View {
     if case .slides = model.shown?.kind { true } else { false }
   }
 
+  private var isWorkbookSheet: Bool {
+    if case .sheet = model.shown?.kind { true } else { false }
+  }
+
   /// The page asked the computer while it was away.
   private var offline: Bool {
     showsPage && model.waitingForHost && !host.state.isConnected
@@ -632,7 +648,7 @@ struct ArtifactViewer: View {
   private var ground: Color {
     switch model.shown?.kind {
     case .page: Palette.paper
-    case .document, .slides: Palette.desk
+    case .document, .slides, .sheet: Palette.desk
     default: Palette.artifactView
     }
   }
@@ -727,11 +743,13 @@ struct ArtifactViewer: View {
       case .document(let markdown):
         DocumentViewer(
           markdown: markdown, version: shown.version, files: model.handler, byline: byline(shown),
-          onScroll: scrolled
+          showSource: showDocumentSource, onScroll: scrolled
         )
         .contentMargins(.top, topRoom, for: .scrollContent)
       case .slides(let deck):
         SlidesViewer(deck: deck, version: shown.version, files: model.handler, top: topRoom)
+      case .sheet(let workbook):
+        SheetArtifactView(workbook: workbook, top: topRoom)
       case .unknownType:
         ContentUnavailableView {
           Label("This Kettu can't show it yet", image: .alert)
@@ -782,6 +800,8 @@ struct ArtifactViewer: View {
                 Text("v\(earlier) of \(head) · \(placeName)")
               } else if case .slides(let deck) = shown.kind {
                 Text("\(deck.slides.count) slides · \(placeName)")
+              } else if case .sheet(let workbook) = shown.kind {
+                Text("^[\(workbook.sheets.count) sheet](inflect: true) · \(placeName)")
               } else {
                 Text(verbatim: "v\(shown.version) · \(placeName)")
               }
@@ -876,6 +896,18 @@ struct ArtifactViewer: View {
           }
           .accessibilityAddTraits(model.desktopView ? .isSelected : [])
         }
+        if case .document = model.shown?.kind {
+          MenuButton(title: Text("Show source")) {
+            showDocumentSource.toggle()
+          } lead: {
+            MenuIcon(.code)
+          } trail: {
+            if showDocumentSource {
+              Image(icon: .check).font(Typography.icon(16, .semibold)).foregroundStyle(Palette.control)
+            }
+          }
+          .accessibilityAddTraits(showDocumentSource ? .isSelected : [])
+        }
         if supportsRotationButton {
           MenuButton(title: isLandscape ? Text("Portrait view") : Text("Landscape view")) {
             closeMenu()
@@ -891,8 +923,56 @@ struct ArtifactViewer: View {
           } lead: {
             MenuIcon(.safari)
           }
+          MenuButton(title: Text("Copy link")) {
+            closeMenu()
+            UIPasteboard.general.string = published.url
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            app.toast = Toast(message: String(localized: "Copied link"), action: String(localized: "OK"), seconds: 2.0)
+            {}
+          } lead: {
+            MenuIcon(.link)
+          }
+        }
+        if model.publishes {
+          MenuButton(title: Text("Share…")) {
+            closeMenu()
+            sheet = .share
+          } lead: {
+            MenuIcon(.share)
+          }
+        }
+        MenuButton(title: Text("Version history")) {
+          closeMenu()
+          sheet = .versions
+        } lead: {
+          MenuIcon(.history)
         }
         exports(summary)
+        MenuRule()
+        MenuButton(title: Text("Rename…")) {
+          closeMenu()
+          renaming = true
+        } lead: {
+          MenuIcon(.edit)
+        }
+        if host.summaries[summary.sessionId] != nil {
+          MenuButton(title: Text("Open its session")) {
+            closeMenu()
+            openSession = SessionRef(hostId: host.id, sessionId: summary.sessionId)
+          } lead: {
+            MenuIcon(.chat)
+          }
+        }
+        MenuButton(title: Text("Reload")) {
+          closeMenu()
+          if model.shown?.kind == .page || model.canvas != nil {
+            model.reload()
+          } else {
+            Task { await model.retry() }
+          }
+        } lead: {
+          MenuIcon(.refresh)
+        }
         MenuRule()
         MenuButton(title: Text("Move to Recently deleted"), tint: Palette.dangerStrong) {
           closeMenu()
@@ -922,6 +1002,16 @@ struct ArtifactViewer: View {
       exportRow(
         ArtifactConversion(client: host.client, id: model.id, version: version, format: .powerPoint), summary,
         Text("Export as PowerPoint…"), .slides)
+    case .sheet:
+      exportRow(
+        ArtifactConversion(client: host.client, id: model.id, version: version, format: .excel), summary,
+        Text("Export as Excel…"), .table)
+      exportRow(
+        ArtifactConversion(client: host.client, id: model.id, version: version, format: .csv), summary,
+        Text("Export as CSV…"), .file)
+      exportRow(
+        ArtifactConversion(client: host.client, id: model.id, version: version, format: .pdf), summary,
+        Text("Export as PDF…"), .pdf)
     case .web, .canvas:
       if let png = selectedPNG(summary) {
         exportRow(png, summary, Text("Save as PNG…"), .image)
@@ -955,7 +1045,7 @@ struct ArtifactViewer: View {
     Task {
       guard await model.delete() else { return }
       dismiss()
-      app.toast = Toast(message: String(localized: "Moved \u{201C}\(summary.title)\u{201D} to Recently Deleted")) {
+      app.toast = Toast(message: String(localized: "Moved \u{201C}\(summary.title)\u{201D} to Recently deleted")) {
         Task { try? await host.client.undeleteArtifact(id) }
       }
     }
@@ -1315,7 +1405,7 @@ struct ArtifactViewer: View {
       }
       .accessibilityLabel("Fit page")
       .accessibilityValue(Text(verbatim: "\(percent)%"))
-      if UIDevice.current.userInterfaceIdiom == .phone {
+      if needsManualRotation {
         Rectangle().fill(Palette.lineStrong).frame(width: 0.5, height: 16)
         Button {
           OrientationLock.toggleOrientation()

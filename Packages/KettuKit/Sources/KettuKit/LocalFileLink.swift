@@ -153,7 +153,7 @@ public enum LocalFileLink {
         return .media(path: mediaPath, kind: kind)
       case .audio:
         return .audio(path: mediaPath)
-      case .other:
+      case .document, .other:
         break
       }
     }

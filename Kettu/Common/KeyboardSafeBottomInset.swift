@@ -437,9 +437,10 @@ final class KeyboardInsetObserver {
     }
   }
 
-  /// 仅在 iPad 上允许浮动/分离键盘判定；iPhone 始终为贴底键盘，避免第三方输入法偏差触发误归零。
-  private static var allowsFloatingKeyboard: Bool {
-    UIDevice.current.userInterfaceIdiom == .pad
+  /// Allow floating/split keyboard detection on iPad and unfolded large-format displays (iPhone Duo),
+  /// while keeping compact phones strictly docked so third-party IME frame quirks never zero out the inset.
+  private static func allowsFloatingKeyboard(in window: UIWindow) -> Bool {
+    OrientationLock.supportsFreeRotation(in: window)
   }
 
   private func additionalInset(
@@ -458,7 +459,7 @@ final class KeyboardInsetObserver {
       containerFrame: KeyboardRect(containerInWindow),
       windowHeight: Double(window.bounds.height),
       windowBottomSafeArea: Double(window.safeAreaInsets.bottom),
-      allowsFloatingKeyboard: Self.allowsFloatingKeyboard
+      allowsFloatingKeyboard: Self.allowsFloatingKeyboard(in: window)
     )
   }
 
@@ -473,7 +474,7 @@ final class KeyboardInsetObserver {
       containerFrame: KeyboardRect(containerInWindow),
       windowHeight: Double(window.bounds.height),
       windowBottomSafeArea: Double(window.safeAreaInsets.bottom),
-      allowsFloatingKeyboard: Self.allowsFloatingKeyboard
+      allowsFloatingKeyboard: Self.allowsFloatingKeyboard(in: window)
     )
   }
 

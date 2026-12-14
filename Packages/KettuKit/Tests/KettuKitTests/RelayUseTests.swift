@@ -329,7 +329,8 @@ import Testing
       isSignedIn: true,
       kettuRelayOn: true,
       hosts: [
-        RelayHostSnapshot(state: .unreachable, reach: .missed(relay: .unreachable), ownRelay: ownA, usesKettuRelay: true)
+        RelayHostSnapshot(
+          state: .unreachable, reach: .missed(relay: .unreachable), ownRelay: ownA, usesKettuRelay: true)
       ],
       main: main)
     #expect(bothUnreachable.ownUnreachable)

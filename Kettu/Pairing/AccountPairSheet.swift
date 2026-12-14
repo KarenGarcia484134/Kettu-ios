@@ -28,7 +28,7 @@ struct AccountPairSheet: View {
           .foregroundStyle(Palette.ink3)
           .padding(.top, 3)
       } else {
-        Text("\(Text(verbatim: host.info.system ?? host.platform)) · through the Kettu relay")
+        Text("\(Text(verbatim: host.info.system ?? host.platform)) · Official relay")
           .font(Typography.scaled(14, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink3)
           .padding(.top, 3)
@@ -99,16 +99,17 @@ struct AccountPairSheet: View {
             .padding(.top, 18)
         }
         Spacer(minLength: 16)
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
           Button("Cancel", action: cancel)
             .buttonStyle(.secondary(.large, fill: true))
+            .frame(minWidth: 100)
           Button {
             Task { await pairing?.match(true) }
           } label: {
             Label("Codes match", image: .check)
+              .minimumScaleFactor(0.85)
           }
           .buttonStyle(.primary(.large, fill: true))
-          .layoutPriority(1.6)
           .disabled(!comparing)
         }
         .padding(.horizontal, 16)
@@ -116,6 +117,7 @@ struct AccountPairSheet: View {
       }
     }
     .frame(maxWidth: .infinity)
+    .kettuProtectedSurface()
     .animation(.easeInOut(duration: 0.25), value: step)
     .interactiveDismissDisabled(comparing)
     .task { await run() }
@@ -217,7 +219,7 @@ struct AccountPairingAlert {
           "Couldn't reach \(name) through \(OwnRelay.name(origin)). Check that it is on and connected to your relay, then try again."
         )
       } else {
-        Text("Couldn't reach \(name) through the Kettu relay. Check that it is on and signed in, then try again.")
+        Text("Couldn't reach \(name) through the Official relay. Check that it is on and signed in, then try again.")
       }
     }
   }

@@ -14,6 +14,8 @@ struct RoutinePage: View {
   @State private var prompt = ""
   @FocusState private var promptFocused: Bool
   @State private var runs: [RoutineRun] = []
+  @State private var olderRuns: Double?
+  @State private var loadingEarlierRuns = false
   @State private var asks = PendingAsks()
   @State private var views = TaskViews()
   @State private var openNeed: String?
@@ -347,6 +349,26 @@ struct RoutinePage: View {
           row
         }
       }
+      if olderRuns != nil {
+        Button {
+          Task { await loadEarlierRuns() }
+        } label: {
+          HStack(spacing: 8) {
+            Spacer()
+            if loadingEarlierRuns {
+              ProgressView().controlSize(.small)
+            }
+            Text(loadingEarlierRuns ? "Loading earlier runs…" : "Load earlier runs")
+              .font(Typography.scaled(14.5, .medium, relativeTo: .subheadline))
+              .foregroundStyle(Palette.primaryInk)
+            Spacer()
+          }
+          .padding(.vertical, 4)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(readOnly || loadingEarlierRuns)
+      }
     } header: {
       Text("Runs")
     }
@@ -367,7 +389,33 @@ struct RoutinePage: View {
   }
 
   private func loadRuns() async {
-    if let page = try? await host.client.runs(routineId) { runs = page.runs }
+    guard let page = try? await host.client.runs(routineId) else { return }
+    if runs.isEmpty {
+      runs = page.runs
+      olderRuns = page.older
+    } else {
+      let freshIds = Set(page.runs.map(\.id))
+      let tail = runs.filter { !freshIds.contains($0.id) }
+      runs = page.runs + tail
+      if tail.isEmpty {
+        olderRuns = page.older
+      }
+    }
+  }
+
+  private func loadEarlierRuns() async {
+    guard let cursor = olderRuns, !loadingEarlierRuns else { return }
+    loadingEarlierRuns = true
+    defer { loadingEarlierRuns = false }
+    do {
+      let page = try await host.client.runs(routineId, before: cursor)
+      let seen = Set(runs.map(\.id))
+      let more = page.runs.filter { !seen.contains($0.id) }
+      runs.append(contentsOf: more)
+      olderRuns = more.isEmpty ? nil : page.older
+    } catch {
+      store.actionError = host.words(for: error)
+    }
   }
 
   /// Showing the page counts its ended runs as seen.
@@ -628,11 +676,14 @@ private struct RunRow: View {
         String(localized: "Running · \(RoutineFormat.spent(now.timeIntervalSince1970 * 1000 - $0))")
       } ?? String(localized: "Running")
     case .skipped:
-      let why =
-        run.reason == "plan_limit"
-        ? String(localized: "\(agentName) near the plan limit") : String(localized: "The last run was still working")
+      if run.reason == "plan_limit" {
+        return run.count > 1
+          ? String(localized: "Skipped \(run.count) times · Paused near plan limit")
+          : String(localized: "Paused near plan limit")
+      }
       return run.count > 1
-        ? String(localized: "Skipped \(run.count) times: \(why)") : String(localized: "Skipped: \(why)")
+        ? String(localized: "Skipped \(run.count) times · The last run was still working")
+        : String(localized: "Skipped · The last run was still working")
     case .cancelled: return String(localized: "Cancelled")
     case .interrupted: return String(localized: "Interrupted")
     default:

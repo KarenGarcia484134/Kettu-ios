@@ -95,6 +95,8 @@ public struct PatchGap: Error, Equatable {
 public struct ThreadState: Sendable {
   public private(set) var sessionJSON: JSONObject
   public private(set) var session: SessionView
+  /// Full Swarm snapshot decoded from `sessionJSON["swarm"]`, updated automatically on `session.update`.
+  public private(set) var swarm: SwarmSnapshot?
   public private(set) var order: [String] = []
   public private(set) var raw: [String: JSONObject] = [:]
   public private(set) var byId: [String: ThreadEntry] = [:]
@@ -112,6 +114,7 @@ public struct ThreadState: Sendable {
   public init(snapshot: SessionSnapshot) throws {
     sessionJSON = snapshot.session
     session = try JSONValue.object(snapshot.session).decode()
+    swarm = Self.decodeSwarm(from: snapshot.session)
     for entry in snapshot.entries {
       guard let id = entry["id"]?.stringValue else { continue }
       if raw[id] == nil { order.append(id) }
@@ -131,6 +134,7 @@ public struct ThreadState: Sendable {
       "createdAt": .double(summary.createdAt), "updatedAt": .double(summary.updatedAt),
       "parentId": summary.parentId.map(JSONValue.string) ?? nil, "origin": .string(summary.origin.rawValue),
       "subagent": nil, "queue": [], "queuePaused": false,
+      "provider": try summary.provider.map { try JSONValue(encoding: $0) } ?? .null,
     ]
     let first: JSONObject = [
       "kind": "user", "id": "started:prompt", "content": try JSONValue(encoding: prompt), "at": now,
@@ -172,6 +176,7 @@ public struct ThreadState: Sendable {
       order.removeSubrange(undo.count...)
       sessionJSON = undo.sessionJSON
       session = undo.session
+      swarm = Self.decodeSwarm(from: undo.sessionJSON)
       throw error
     }
   }
@@ -235,6 +240,7 @@ public struct ThreadState: Sendable {
         let merged = sessionJSON.merging(changes: changes)
         session = try JSONValue.object(merged).decode()
         sessionJSON = merged
+        swarm = Self.decodeSwarm(from: merged)
       case .threadReset:
         order = []
         raw = [:]
@@ -313,6 +319,11 @@ public struct ThreadState: Sendable {
   }
 
   private static func nextVersion() -> Int { lastVersion.add(1, ordering: .relaxed).newValue }
+
+  private static func decodeSwarm(from sessionJSON: JSONObject) -> SwarmSnapshot? {
+    guard let raw = sessionJSON["swarm"], raw != .null else { return nil }
+    return try? raw.decode(as: SwarmSnapshot.self)
+  }
 
   private static func appendText(_ entry: JSONObject, _ text: String) throws -> JSONObject {
     let field: String

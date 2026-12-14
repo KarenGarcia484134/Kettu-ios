@@ -14,6 +14,7 @@ struct NewSubSessionPage: View {
   @State private var prompt = ""
   @State private var agentId: String?
   @State private var values: [String: ConfigValue] = [:]
+  @State private var draftProvider: SessionProviderArg? = nil
   @State private var starting = false
   @State private var failure: String?
   @State private var focused = false
@@ -217,14 +218,35 @@ struct NewSubSessionPage: View {
       }
       Spacer(minLength: 0)
       if let agent {
+        let activeProv = draftProvider?.view ?? host.defaultProviderView(for: agent)
+        let provName = activeProv.map { host.provider(id: $0.providerId)?.name ?? $0.providerId }
+        let provModel = activeProv.map { view in
+          AgentProviderRouting.displayModelName(
+            modelId: view.model,
+            modelName: host.provider(id: view.providerId)?.models.first { $0.id == view.model }?.name
+          )
+        }
         Button {
           toggle(.model)
         } label: {
-          ModelChipLabel(agentId: agent, options: options, fallback: host.agentName(agent), online: connected)
+          ModelChipLabel(
+            agentId: agent,
+            options: options,
+            fallback: host.agentName(agent),
+            online: connected,
+            providerName: provName,
+            modelOverride: provModel
+          )
         }
         .buttonStyle(ComposerChipStyle(open: card == .model))
         .layoutPriority(2)
-        .accessibilityLabel(ComposerOptions.modelLabel(options, fallback: host.agentName(agent)))
+        .accessibilityLabel(
+          ComposerOptions.modelLabel(
+            options,
+            fallback: host.agentName(agent),
+            providerName: provName,
+            modelOverride: provModel
+          ))
       }
       Button(action: start) {
         if starting {
@@ -275,12 +297,37 @@ struct NewSubSessionPage: View {
           .accessibilityHidden(true)
       }
       if card == .model, let agent {
+        let activeProv = draftProvider?.view ?? host.defaultProviderView(for: agent)
         ModelMenu(
-          agentId: agent, host: host, options: options, running: false, set: { values[$0] = $1 },
+          agentId: agent,
+          host: host,
+          options: options,
+          running: false,
+          set: { values[$0] = $1 },
+          activeProvider: activeProv,
+          baseProvider: activeProv,
+          hasTurns: false,
+          onPickProvider: { selection in
+            if let provider = selection.provider {
+              draftProvider = .provider(
+                SessionProviderView(
+                  providerId: provider.id, model: selection.modelId, protocol: selection.protocol))
+            } else {
+              draftProvider = .official
+              if let modelOpt = options.first(where: { $0.category == .model }) {
+                values[modelOpt.id] = .string(selection.modelId)
+              }
+            }
+          },
           switchTo: { picked in
             agentId = picked
+            draftProvider = nil
             closeCard()
-          }, agentTitle: "Agent", agentNote: nil, close: closeCard, maxHeight: room
+          },
+          agentTitle: "Agent",
+          agentNote: nil,
+          close: closeCard,
+          maxHeight: room
         )
         .frame(maxWidth: ModelMenuScrim.cardWidth)
         .padding(.horizontal, 12)
@@ -325,8 +372,10 @@ struct NewSubSessionPage: View {
     Task {
       defer { starting = false }
       do {
+        let providerArg = draftProvider ?? host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
         let summary = try await host.client.createSession(
-          agentId: agent, projectPath: parent.projectPath, options: start, prompt: content, parentId: parent.id)
+          agentId: agent, projectPath: parent.projectPath, options: start, prompt: content, parentId: parent.id,
+          provider: providerArg)
         attachments?.sent()
         // The message shows at once, while the session's thread is read.
         host.session(summary.id).started(summary, config: config, prompt: content)

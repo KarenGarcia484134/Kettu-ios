@@ -8,6 +8,11 @@ import SwiftUI
 struct RequestAnswerer {
   let host: HostModel
   let sessionId: String
+  /// Optional fallback target used when an older host rejects direct `bot_work` approval with `restricted`.
+  var fallbackHost: HostModel? = nil
+  var fallbackSessionId: String? = nil
+  /// Invoked when direct submission fails with `restricted` and either no fallback exists or fallback fails.
+  var onRestricted: (@MainActor () -> Void)? = nil
   /// Says what went wrong, in `FailureWords`, where the answer was given: on Home's card or the
   /// session's page; nil for a failure that needs no word.
   var failed: @MainActor (String?) -> Void
@@ -15,11 +20,16 @@ struct RequestAnswerer {
   var sent: @MainActor () -> Void = {}
 
   init(
-    host: HostModel, sessionId: String, failed: (@MainActor (String?) -> Void)? = nil,
-    sent: @escaping @MainActor () -> Void = {}
+    host: HostModel, sessionId: String, fallbackHost: HostModel? = nil, fallbackSessionId: String? = nil,
+    failed: (@MainActor (String?) -> Void)? = nil,
+    sent: @escaping @MainActor () -> Void = {},
+    onRestricted: (@MainActor () -> Void)? = nil
   ) {
     self.host = host
     self.sessionId = sessionId
+    self.fallbackHost = fallbackHost
+    self.fallbackSessionId = fallbackSessionId
+    self.onRestricted = onRestricted
     self.failed = failed ?? { [host] in host.actionError = $0 }
     self.sent = sent
   }
@@ -31,6 +41,27 @@ struct RequestAnswerer {
       do {
         try await call(host.client, sessionId)
       } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
+      } catch let error as HostRequestError where BotWorkApprovalRouting.shouldFallback(from: error) {
+        if let fallbackHost, let fallbackSessionId {
+          do {
+            try await call(fallbackHost.client, fallbackSessionId)
+            return
+          } catch let fbError as HostRequestError where fbError.answeredAlready || fbError.code == "not_found" {
+            return
+          } catch {
+            if let onRestricted {
+              onRestricted()
+            } else {
+              failed(fallbackHost.words(for: error))
+            }
+            return
+          }
+        }
+        if let onRestricted {
+          onRestricted()
+        } else {
+          failed(host.words(for: error))
+        }
       } catch {
         failed(host.words(for: error))
       }
@@ -45,6 +76,10 @@ struct RequestAnswerer {
 
   func questions(_ requestId: String, _ answers: [QuestionAnswer]) {
     send(allows: false) { try await $0.respondToQuestions($1, requestId: requestId, answers: answers) }
+  }
+
+  func form(_ requestId: String, values: [String: FormValue]) {
+    send(allows: true) { try await $0.respondWithValues($1, requestId: requestId, values: values) }
   }
 
   func settings(_ entryId: String, _ decision: SettingsChangeEntry.Decision) {
@@ -77,12 +112,14 @@ struct RequestAnswerer {
 
   func botTargetAccess(
     _ entryId: String, decision: BotTargetAccessDecision,
-    projectMode: BotHostProjectMode? = nil, projectPaths: [String]? = nil, level: BotGrantLevel? = nil
+    projectMode: BotHostProjectMode? = nil, projectPaths: [String]? = nil, level: BotGrantLevel? = nil,
+    registerProject: Bool? = nil
   ) {
     send(allows: decision != .decline) {
       try await $0.answerBotTargetAccess(
         $1, entryId: entryId, decision: decision,
-        projectMode: projectMode, projectPaths: projectPaths, level: level)
+        projectMode: projectMode, projectPaths: projectPaths, level: level,
+        registerProject: registerProject)
     }
   }
 
@@ -147,6 +184,28 @@ struct RequestAnswerer {
 
   func declineSetup(_ entryId: String) {
     send(allows: false) { try await $0.declineComputerSetup($1, entryId: entryId) }
+  }
+
+  func declineFileAccess(_ entryId: String) {
+    send(allows: false) { try await $0.declineFileAccess($1, entryId: entryId) }
+  }
+
+  func dismissFileAccessFallback(_ entryId: String) {
+    send(allows: false) { try await $0.dismissFileAccessFallback($1, entryId: entryId) }
+  }
+
+  /// Submits a visual decision choice (`decisions.answer`); enforces Face ID when picking an option.
+  func decision(_ entryId: String, kind: DecisionAnswerKind, optionId: String?, note: String?) {
+    send(allows: kind == .pick) {
+      _ = try await $0.answerDecision($1, entryId: entryId, kind: kind, optionId: optionId, note: note)
+    }
+  }
+
+  /// Undoes the latest decision answer (`decisions.undo`).
+  func undoDecision(_ entryId: String) {
+    send(allows: false) {
+      _ = try await $0.undoDecision($1, entryId: entryId)
+    }
   }
 }
 
@@ -232,6 +291,28 @@ final class RequestDrafts {
   var sshExecCanaryEnabled: [String: Bool] = [:]
   /// 普通会话 SSH 命令审批共享的试跑服务器别名。
   var sshExecCanaryAlias: [String: String] = [:]
+  /// Selected option id per visual decision entry, synced across thread card, dock, and compare sheet.
+  var decisionSelection: [String: String] = [:]
+  /// Optional note per visual decision entry.
+  var decisionNotes: [String: String] = [:]
+  /// Selected grant level per Bot target access request when downgraded in the dock.
+  var botTargetLevels: [String: BotGrantLevel] = [:]
+
+  /// Resolves the currently selected option id for a visual decision entry.
+  func decisionOption(for entry: DecisionEntry) -> String {
+    if let picked = decisionSelection[entry.id], entry.options.contains(where: { $0.id == picked }) {
+      return picked
+    }
+    return entry.defaultOptionId ?? ""
+  }
+
+  /// Resolves the chosen Bot grant level (never exceeding the requested level).
+  func botTargetLevel(for entry: BotTargetAccessEntry) -> BotGrantLevel {
+    if let picked = botTargetLevels[entry.id], BotGrantLevel.upTo(entry.requestedLevel).contains(picked) {
+      return picked
+    }
+    return entry.requestedLevel
+  }
 
   /// 读取某条 SSH 访问申请当前选中的授权时长，未修改过时回落到条目默认值。
   func sshAccessDuration(for entry: SshAccessEntry) -> Int {

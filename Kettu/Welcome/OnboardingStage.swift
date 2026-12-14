@@ -38,7 +38,8 @@ struct OnboardingStage<Picture: View>: View {
       ZStack(alignment: .top) {
         LinearGradient(
           stops: [
-            .init(color: OnboardingInk.sky, location: 0), .init(color: OnboardingInk.sky.mix(with: OnboardingInk.page, by: 0.3), location: 0.7),
+            .init(color: OnboardingInk.sky, location: 0),
+            .init(color: OnboardingInk.sky.mix(with: OnboardingInk.page, by: 0.3), location: 0.7),
             .init(color: OnboardingInk.page, location: 1),
           ], startPoint: .top, endPoint: .bottom)
         OnboardingSnow()
@@ -48,9 +49,11 @@ struct OnboardingStage<Picture: View>: View {
           .scaleEffect(scale, anchor: .top)
           .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         if !nearHill {
-          LinearGradient(colors: [OnboardingInk.page.opacity(0), OnboardingInk.page], startPoint: .top, endPoint: .bottom)
-            .frame(height: 46)
-            .frame(maxHeight: .infinity, alignment: .bottom)
+          LinearGradient(
+            colors: [OnboardingInk.page.opacity(0), OnboardingInk.page], startPoint: .top, endPoint: .bottom
+          )
+          .frame(height: 46)
+          .frame(maxHeight: .infinity, alignment: .bottom)
         }
       }
       .clipped()
@@ -507,7 +510,12 @@ struct LockScreenPicture: View {
   var body: some View {
     ZStack(alignment: .topLeading) {
       UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24, style: .continuous)
-        .fill(LinearGradient(stops: [.init(color: Color(hex: 0xC9D7EE), location: 0), .init(color: Color(hex: 0xE9EEF8), location: 0.7)], startPoint: .top, endPoint: .bottom))
+        .fill(
+          LinearGradient(
+            stops: [
+              .init(color: Color(hex: 0xC9D7EE), location: 0), .init(color: Color(hex: 0xE9EEF8), location: 0.7),
+            ], startPoint: .top, endPoint: .bottom)
+        )
         .overlay(alignment: .top) {
           ZStack(alignment: .top) {
             Capsule().fill(.black).frame(width: 62, height: 18).padding(.top, 9)
@@ -521,10 +529,10 @@ struct LockScreenPicture: View {
             .fill(Color(hex: 0x16181D))
             .shadow(color: Color(red: 20 / 255, green: 30 / 255, blue: 60 / 255).opacity(0.3), radius: 20, y: 20)
         )
-        .frame(width: 210, height: 200)
-        .offset(x: 96, y: 72)
+        .frame(width: 210, height: 170)
+        .offset(x: 96, y: 52)
     }
-    .frame(width: 402, height: 256, alignment: .topLeading)
+    .frame(width: 402, height: 200, alignment: .topLeading)
   }
 
   private var notification: some View {

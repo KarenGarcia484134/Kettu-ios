@@ -50,14 +50,17 @@ final class CrashReports: NSObject, MXMetricManagerSubscriber {
         try crash.json.write(to: file, options: .atomic)
       }
     } catch {
-      Logger(subsystem: "sh.kettu.ios", category: "crash").error("Could not keep a crash report: \(error.localizedDescription)")
+      Logger(subsystem: "sh.kettu.ios", category: "crash").error(
+        "Could not keep a crash report: \(error.localizedDescription)")
     }
     load()
   }
 
   private func load() {
     let manager = FileManager.default
-    let found = (try? manager.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+    let found =
+      (try? manager.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.contentModificationDateKey]))
+      ?? []
     let now = Date.now
     var kept: [(URL, Date)] = []
     for url in found where url.pathExtension == "json" {

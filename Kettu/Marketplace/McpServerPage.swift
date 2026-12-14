@@ -44,6 +44,7 @@ struct McpServerPage: View {
   @State private var sheet: MarketSheet?
   @State private var removing = false
   @State private var openSession: SessionRef?
+  @State private var openTerminalPage = false
   @Environment(\.dismiss) private var dismiss
   @Environment(AppModel.self) private var app
 
@@ -73,6 +74,9 @@ struct McpServerPage: View {
     .sheet(item: $sheet) { MarketSheetView(model: model, sheet: $0) }
     .navigationDestination(item: $openSession) { ref in
       if let host = app.host(ref.hostId) { SessionScreen(model: host.session(ref.sessionId)) }
+    }
+    .navigationDestination(isPresented: $openTerminalPage) {
+      McpTerminalPage(model: model)
     }
     .overlay(alignment: .bottom) {
       if let toast = model.toast, sheet == nil {
@@ -225,22 +229,41 @@ struct McpServerPage: View {
         }
       }
 
-      NavigationLink {
-        McpTerminalPage(model: model)
-      } label: {
-        VStack(alignment: .leading, spacing: 2) {
-          Text("Also in the terminal")
-            .foregroundStyle(Palette.ink)
-          Text(verbatim: terminalStatusLine)
-            .font(Typography.scaled(12.5, relativeTo: .caption))
-            .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
-        }
-        .padding(.vertical, 2)
-      }
+      alsoInTerminalRow(server)
     } header: {
       Text("Who can use it")
     }
+  }
+
+  /// 单服务器“同时在终端中使用”开关行（D5）：有终端接管时仅切换该服务器，否则引导进入终端接管管理页。
+  private func alsoInTerminalRow(_ server: MarketServer) -> some View {
+    HStack(alignment: .center, spacing: 12) {
+      VStack(alignment: .leading, spacing: 3) {
+        Text("Also in the terminal")
+          .foregroundStyle(Palette.ink)
+        Text(verbatim: terminalSubtitle)
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(Palette.ink3)
+          .fixedSize(horizontal: false, vertical: true)
+        Button {
+          openTerminalPage = true
+        } label: {
+          Text("Manage terminals")
+            .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+            .foregroundStyle(Palette.control)
+        }
+        .buttonStyle(.borderless)
+        .padding(.top, 1)
+      }
+      Spacer(minLength: 0)
+      SoftSwitch(
+        on: Binding(
+          get: { McpServerTerminalToggle.isOn(server: server, hasTakeover: hasTerminalTakeover) },
+          set: { next in handleTerminalToggle(server: server, next: next) })
+      )
+      .accessibilityLabel(Text("Also in the terminal"))
+    }
+    .padding(.vertical, 2)
   }
 
   private var allAgentsNote: String {
@@ -257,13 +280,37 @@ struct McpServerPage: View {
     }
   }
 
-  private var terminalStatusLine: String {
-    let rows = library.terminal ?? []
-    let active = rows.filter(\.on).map { McpWords.target($0.target, host: host) }
-    if active.isEmpty {
-      return String(localized: "Off · Manage per agent on \(host.displayName)")
+  /// 当前已开启终端接管的 CLI 智能体与桌面应用名称列表（去重保序）。
+  private var activeTerminalNames: [String] {
+    var seen: Set<String> = []
+    return (library.terminal ?? [])
+      .filter(\.on)
+      .map { McpWords.target($0.target, host: host) }
+      .filter { seen.insert($0).inserted }
+  }
+
+  private var hasTerminalTakeover: Bool { !activeTerminalNames.isEmpty }
+
+  private var terminalSubtitle: String {
+    if hasTerminalTakeover {
+      let names = activeTerminalNames.formatted(.list(type: .and))
+      return String(localized: "\(names) use Kettu's copy when you run them yourself")
     }
-    return String(localized: "On in \(active.prefix(2).formatted(.list(type: .and)))")
+    return String(localized: "Turn on to choose which terminal apps use Kettu's copy")
+  }
+
+  private func handleTerminalToggle(server: MarketServer, next: Bool) {
+    switch McpServerTerminalToggle.action(for: server, hasTakeover: hasTerminalTakeover, next: next) {
+    case .updateServer(let terminal):
+      Task { _ = await model.setServerTerminal(server.id, on: terminal) }
+    case .openTerminalManagement(let clearExclusion):
+      if clearExclusion {
+        Task { _ = await model.setServerTerminal(server.id, on: true) }
+      }
+      openTerminalPage = true
+    case .none:
+      break
+    }
   }
 
   // MARK: Tools (first 5 inline + Show N more)
@@ -503,6 +550,11 @@ struct McpServerPage: View {
         sheet = .serverAgents(server)
       } label: {
         Label("Choose agents…", image: .users)
+      }
+      Button {
+        openTerminalPage = true
+      } label: {
+        Label("Manage terminals", image: .terminal)
       }
       if server.spec.oauthFlow != nil {
         Button {
@@ -771,8 +823,7 @@ extension MarketplaceModel {
       let spec = kept.spec
       await changeServer(kept.id) { $0.spec = spec }
     }
-    if kept.spec.oauthFlow == "device" { return .connect(nil, kept) }
-    show(String(localized: "Sign in on \(host.displayName)"), waiting: true)
+    if kept.spec.oauthFlow != nil { return .connect(nil, kept) }
     return nil
   }
 }
@@ -810,7 +861,7 @@ struct McpOverviewTab: View {
           .font(Typography.scaled(16, .medium, relativeTo: .body))
           .foregroundStyle(Palette.ink)
           .frame(maxWidth: .infinity, alignment: .leading)
-        if check == .needsSignIn, server.spec.oauthFlow != "browser" {
+        if check == .needsSignIn {
           Button("Sign in") {
             Task {
               signingIn = true
@@ -831,9 +882,6 @@ struct McpOverviewTab: View {
         }
         .buttonStyle(.secondary(.small))
         .disabled(check == .checking)
-      }
-      if check == .needsSignIn, server.spec.oauthFlow == "browser" {
-        Text("Sign in on \(host.displayName)").font(Typography.facts).foregroundStyle(Palette.ink3)
       }
       if case .connected(let tools, let start, let initialize, let list)? = check {
         step(Text("Start or connect"), Text(McpWords.seconds(start)))

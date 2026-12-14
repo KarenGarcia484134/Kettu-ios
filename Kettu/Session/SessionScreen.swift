@@ -17,10 +17,14 @@ struct SessionScreen: View {
   var botHeader: BotChatHeaderContext? = nil
   /// Optional thumb-zone approval dock for waiting `bot_work` requests of this Bot.
   var botApprovalDock: AnyView? = nil
+  /// Optional integration callback for opening the Swarm panel directly.
+  var onOpenSwarmPanel: (() -> Void)? = nil
+  /// Optional integration callback for opening Workstream 3's Computer panel directly.
+  var onOpenComputerPanel: (() -> Void)? = nil
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @Environment(\.inSplitLayout) private var inSplitLayout
-  @Environment(\.splitSidebarVisible) private var splitSidebarVisible
+  @Environment(\.tabletWorkbench) private var tabletWorkbench
   @Namespace private var mediaZoom
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// The bar's menu that is open over the page: the session's, under the title, or the panel's.
@@ -42,6 +46,7 @@ struct SessionScreen: View {
   /// The host's mobile devices, once the screen has asked what the host can run.
   @State private var devices: MobileDevicesModel?
   @State private var renaming = false
+  @State private var renameAlertOpen = false
   @State private var deleting = false
   @State private var newTitle = ""
   @FocusState private var titleFocused: Bool
@@ -68,6 +73,9 @@ struct SessionScreen: View {
   @State private var entered = false
   /// Safe content width and surrounding horizontal safe-area insets for responsive outer-display layout.
   @State private var viewportMeasurement = SessionViewportMeasurement.unmeasured
+  /// Measured height of the session viewport so compact-height displays (folded/unfolded iPhone Duo)
+  /// keep the composer comfortably bounded alongside the software keyboard.
+  @State private var viewportHeight: CGFloat = 0
   /// System vertical bar edge reported by iOS 27.1+ inside this navigation hierarchy.
   @State private var systemVerticalBarEdge: SessionVerticalBarEdge?
   /// This screen's own claim on the session, apart from any other screen showing it.
@@ -98,6 +106,14 @@ struct SessionScreen: View {
   @State private var outlineAnchor: CGFloat = 0
   /// Active outline/find jump task, cancelled whenever a newer selection arrives.
   @State private var revealTask: Task<Void, Never>?
+  @State private var outlineSheetOpen = false
+  @State private var branchesSheetOpen = false
+  @State private var exportSheetOpen = false
+  @State private var delegateSheetOpen = false
+  @State private var workbenchSheetOpen = false
+  @State private var isActiveScreen = false
+  @State private var forkChoice: ForkChoiceTarget?
+  @State private var nativeBranchCount: Int?
   @Environment(\.taskBelow) private var taskBelow
 
   private var summary: SessionSummary? { model.summary }
@@ -218,6 +234,126 @@ struct SessionScreen: View {
     return list
   }
 
+  /// First waiting blocking visual decision request in this thread, rendered in `DecisionDock`.
+  private var waitingDecision: DecisionEntry? {
+    for entry in model.entries {
+      if case .decision(let decision) = entry, decision.isBlockingWaiting {
+        return decision
+      }
+    }
+    return nil
+  }
+
+  private var hasOtherOnlineHost: Bool {
+    app.hosts.contains { $0.id != model.host.id && $0.state.isConnected }
+  }
+
+  private var showsBotWorkPill: Bool {
+    !model.finding && (summary?.isBotWork == true || model.session?.origin == .botWork)
+  }
+
+  /// Shown below the title when another client has the session open and no Plan/Task/Bot pill occupies that space.
+  private var showsAlsoOpenPill: Bool {
+    !model.finding && plan == nil && !hasTaskCrumb && !showsBotWorkPill && (viewers?.isEmpty == false)
+  }
+
+  private var supportsNativeBranches: Bool {
+    if let nativeBranchCount, nativeBranchCount > 0 { return true }
+    let agentId = (model.session?.agentId ?? summary?.agentId ?? "").lowercased()
+    return agentId == "pi" || agentId.hasPrefix("pi-") || agentId.hasPrefix("pi_")
+  }
+
+  private var swarm: SwarmSessionModel { SwarmSessionModel.of(model) }
+
+  private var shouldFollowSwarm: Bool {
+    model.thread?.swarm != nil
+      || summary?.swarm != nil
+      || model.session?.origin == .subagent
+      || summary?.origin == .subagent
+      || swarm.hasSwarm
+  }
+
+  private var isSwarmPanelOpen: Bool {
+    tabletWorkbench?.isOpen == true && tabletWorkbench?.selectedPanel == .swarm
+  }
+
+  private var isCompactHeaderWidth: Bool {
+    viewportMeasurement.width == 0 ? !inSplitLayout : viewportMeasurement.width < 640
+  }
+
+  private var showsSwarmHeaderPill: Bool {
+    !model.finding && botHeader == nil && isCompactHeaderWidth && swarm.hasSwarm
+  }
+
+  private func openSwarmPanel() {
+    if let onOpenSwarmPanel {
+      onOpenSwarmPanel()
+    } else {
+      openWorkbench(.swarm)
+    }
+  }
+
+  private func toggleSwarmPanel() {
+    if let onOpenSwarmPanel {
+      onOpenSwarmPanel()
+    } else if let tabletWorkbench, isSwarmPanelOpen {
+      tabletWorkbench.close()
+    } else {
+      openWorkbench(.swarm)
+    }
+  }
+
+  private func openComputerPanel() {
+    if let onOpenComputerPanel {
+      onOpenComputerPanel()
+    } else {
+      openWorkbench(.computer)
+    }
+  }
+
+  private var botWorkHeaderPillView: AnyView? {
+    guard showsBotWorkPill else { return nil }
+    let botRef = summary?.bot
+    let homeHost = botRef?.homeHostId.flatMap { app.host($0) } ?? model.host
+    let bot = botRef.flatMap { homeHost.bot($0.botId) }
+    let botName = bot?.name ?? botRef?.botName ?? String(localized: "Bot")
+    let openChat: (() -> Void)? = botRef.map { ref in
+      let target = BotRef(hostId: homeHost.id, botId: ref.botId)
+      return {
+        if !inSplitLayout, app.isDirectlyBelowCurrent(.bot(target)) {
+          dismiss()
+        } else {
+          app.open(target)
+        }
+      }
+    }
+    return AnyView(
+      BotWorkHeaderPill(bot: bot, botName: botName, homeHost: homeHost, openBotChat: openChat)
+        .transition(.opacity)
+    )
+  }
+
+  private var alsoOpenPillView: AnyView? {
+    guard showsAlsoOpenPill, let viewers else { return nil }
+    return AnyView(
+      AlsoOpenOnCapsule(host: model.host, viewers: viewers) { toggle(.viewers) }
+        .transition(.opacity)
+    )
+  }
+
+  private var swarmHeaderPillView: AnyView? {
+    guard showsSwarmHeaderPill else { return nil }
+    return AnyView(
+      SwarmHeaderChip(
+        counts: swarm.activityCounts,
+        isOpen: isSwarmPanelOpen,
+        glass: true,
+        action: toggleSwarmPanel
+      )
+      .transition(.opacity)
+    )
+  }
+
   private var phase: PlanPhase {
     guard let session = model.session else { return .ended }
     if session.status == .awaitingPermission { return .waiting }
@@ -246,9 +382,11 @@ struct SessionScreen: View {
     .modifier(
       SessionViewportChromeModifier(
         viewportMeasurement: $viewportMeasurement,
+        viewportHeight: $viewportHeight,
         systemVerticalBarEdge: $systemVerticalBarEdge,
         keyboard: keyboard,
         showsBadgedBackButton: showsBadgedBackButton,
+        showsVerticalBottomBar: showsVerticalRail,
         allowInteractivePop: menu == nil && !planOpen
       )
     )
@@ -260,8 +398,8 @@ struct SessionScreen: View {
           SessionBackButton(count: waitingElsewhere, action: goBack)
         }
         .kettuSharedBackgroundHidden()
-      } else if !hasBackButton && !splitSidebarVisible {
-        // Show the settings avatar in the detail bar only when the split sidebar is collapsed.
+      } else if !hasBackButton {
+        // Show the native sidebar toggle (or standalone settings avatar) in split detail root.
         AccountToolbarItem()
       }
       ToolbarItem(placement: .principal) {
@@ -272,12 +410,25 @@ struct SessionScreen: View {
           titleItem
         }
       }
+      if botHeader == nil, !isCompactHeaderWidth, swarm.hasSwarm {
+        ToolbarItem(placement: .topBarTrailing) {
+          SwarmHeaderChip(
+            counts: swarm.activityCounts,
+            isOpen: isSwarmPanelOpen,
+            glass: false,
+            action: toggleSwarmPanel
+          )
+        }
+      }
       ToolbarItem(placement: .topBarTrailing) {
         if let botHeader {
           BotNavTrailingActions(context: botHeader)
-        } else {
+        } else if !(tabletWorkbench?.isOpen == true && tabletWorkbench?.isDocked == true) {
           panelButton
         }
+      }
+      if showsVerticalRail {
+        verticalRailToolbarContent
       }
     }
     .navigationBarTitleDisplayMode(.inline)
@@ -323,6 +474,7 @@ struct SessionScreen: View {
           track.reset()
           outlineOpen = false
           outlineHeld = false
+          nativeBranchCount = nil
           keyboard.reconcileNow()
         },
         onMenuClosed: { menuPullRequests = false }
@@ -348,6 +500,38 @@ struct SessionScreen: View {
       )
     )
     .modifier(
+      SessionExtendedSheetsModifier(
+        model: model,
+        app: app,
+        outline: outline,
+        track: track,
+        drawnLive: drawnLive,
+        supportsNativeBranches: supportsNativeBranches,
+        panelSummary: panelSummary,
+        outlineSheetOpen: $outlineSheetOpen,
+        branchesSheetOpen: $branchesSheetOpen,
+        exportSheetOpen: $exportSheetOpen,
+        delegateSheetOpen: $delegateSheetOpen,
+        workbenchSheetOpen: $workbenchSheetOpen,
+        forkChoice: $forkChoice,
+        nativeBranchCount: $nativeBranchCount,
+        toast: $toast,
+        messageTime: messageTime,
+        reveal: reveal,
+        openWorkbench: openWorkbench
+      )
+    )
+    .modifier(
+      SessionKeyboardShortcutsModifier(
+        model: model,
+        isActiveScreen: isActiveScreen,
+        hasTabletWorkbench: tabletWorkbench != nil,
+        outlineSheetOpen: $outlineSheetOpen,
+        closeFind: closeFind,
+        openWorkbench: openWorkbench
+      )
+    )
+    .modifier(
       SessionTasksModifier(
         model: model,
         app: app,
@@ -356,6 +540,8 @@ struct SessionScreen: View {
         projectPath: projectPath,
         suggestions: suggestions,
         panelSummary: panelSummary,
+        swarm: swarm,
+        shouldFollowSwarm: shouldFollowSwarm,
         planIsNil: plan == nil,
         reduceMotion: reduceMotion,
         drawnLive: $drawnLive,
@@ -375,7 +561,11 @@ struct SessionScreen: View {
         summary: summary,
         mediaZoom: mediaZoom,
         deleting: $deleting,
+        renameAlertOpen: $renameAlertOpen,
+        newTitle: $newTitle,
+        onCommitRename: commitRename,
         onWindowPresence: { inWindow in
+          isActiveScreen = inWindow
           if inWindow {
             app.sessionFocused(screen, ref: ref)
             keyboard.scheduleReconcile()
@@ -407,6 +597,7 @@ struct SessionScreen: View {
           offline: offline,
           farFromEnd: farFromEnd,
           docksSession: docks(thread.session),
+          suppressFloatingJumpButton: showsVerticalRail,
           jumpState: jumpState(thread),
           outline: outline,
           finder: finder,
@@ -418,6 +609,10 @@ struct SessionScreen: View {
           isStep: isStep,
           hasTaskCrumb: hasTaskCrumb,
           taskCrumbView: hasTaskCrumb ? AnyView(taskCrumb) : nil,
+          botWorkPillView: botWorkHeaderPillView,
+          alsoOpenPillView: alsoOpenPillView,
+          swarmPillView: swarmHeaderPillView,
+          hasWaitingDecision: waitingDecision != nil,
           plan: plan,
           phase: phase,
           planPopoverWidth: planPopoverWidth,
@@ -455,12 +650,21 @@ struct SessionScreen: View {
     let showsFloatingFind = model.finding
     let showsFloatingTaskCrumb = !model.finding && !showsConnectionCapsule && hasTaskCrumb
     let showsFloatingPlan = !model.finding && plan != nil
-    // 为顶部悬浮胶囊（重连、页内查找、工作流面包屑、计划条）预留滚动内容起始边距，避免遮挡首条消息或搜索命中项。
+    let swarmApprovals: [SwarmPendingApproval] =
+      if thread.session.origin != .subagent, swarm.hasSwarm, !isSwarmPanelOpen {
+        swarm.pendingApprovals.filter { $0.sessionId != model.id }
+      } else {
+        []
+      }
+    // 为顶部悬浮胶囊（重连、页内查找、工作流面包屑、Bot/多端/Swarm 胶囊、计划条）预留滚动内容起始边距，避免遮挡首条消息或搜索命中项。
     let topMargin: CGFloat =
       8
       + (showsConnectionCapsule ? 40 : 0)
       + (showsFloatingFind ? 48 : 0)
       + (showsFloatingTaskCrumb ? 42 : 0)
+      + (showsBotWorkPill ? 38 : 0)
+      + (showsAlsoOpenPill ? 38 : 0)
+      + (showsSwarmHeaderPill ? 38 : 0)
       + (showsFloatingPlan ? 42 : 0)
     // A List, whose cells size themselves: a LazyVStack in a ScrollView livelocked its layout at
     // full CPU when scrolled, its estimates for rows taller than the screen never settling.
@@ -481,7 +685,7 @@ struct SessionScreen: View {
             .onAppear { askEarlier() }
         }
         if let step, hasStepSentBack {
-          StepSentBackNote(step: step).listRowInsets(Self.rowInsets)
+          StepSentBackNote(step: step).listRowInsets(rowInsets)
         }
         ForEach(Array(items.enumerated().dropFirst(start)), id: \.element.id) { index, item in
           ConversationItemView(
@@ -493,7 +697,7 @@ struct SessionScreen: View {
           .opacity(waiting && item.isUser ? 0.5 : 1)
           .modifier(EntranceRise(entered: shown, delay: 0.02 * Double(max(0, index - firstRising))))
           .modifier(ReadingMark(item: item, track: track))
-          .listRowInsets(Self.insets(item))
+          .listRowInsets(insets(item))
         }
         Group {
           if waiting, items.last?.isUser == true { WorktreeWaitNote() }
@@ -504,21 +708,56 @@ struct SessionScreen: View {
             SignedOutLine(model: model, agentId: thread.session.agentId)
           }
         }
-        .listRowInsets(Self.rowInsets)
+        .listRowInsets(rowInsets)
         Group {
           if thread.session.isActivelyRunning {
             RunStatusLine(session: thread.session, run: model.runActivity, host: model.host)
-            // The phone has no live view of the computer, so it says where there is one.
             if thread.session.computer?.app != nil {
-              QuietLine(icon: .computer, text: Text("Watch live and take over in Kettu on \(model.host.displayName)"))
-                .padding(.top, -4)
+              Button {
+                openComputerPanel()
+              } label: {
+                HStack(spacing: 7) {
+                  Image(icon: .computer)
+                    .font(Typography.icon(15))
+                    .foregroundStyle(Palette.primaryInk)
+                    .accessibilityHidden(true)
+                  Text("Watch it live and take over")
+                    .threadFont(13.5, .medium, relativeTo: .footnote)
+                    .foregroundStyle(Palette.threadText)
+                    .lineLimit(1)
+                  Spacer(minLength: 4)
+                  HStack(spacing: 3) {
+                    Text("Open")
+                    Image(icon: .chevronRight).font(Typography.icon(11.5, .semibold))
+                  }
+                  .threadFont(13, .semibold, relativeTo: .footnote)
+                  .foregroundStyle(Palette.primaryInk)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Palette.primaryBg.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                  RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Palette.primaryInk.opacity(0.2), lineWidth: 0.5)
+                )
+              }
+              .buttonStyle(.plain)
+              .padding(.top, -2)
             }
-          } else if let limit = LimitReachedNotice.limit(model, thread.session) {
-            LimitReachedNotice(model: model, session: thread.session, limit: limit)
+          }
+          if !swarmApprovals.isEmpty {
+            SwarmThreadApprovalRows(approvals: swarmApprovals) { approval in
+              SwarmUiState.shared.requestApprovalOpen(
+                swarmKey: swarm.swarmKey,
+                sessionId: approval.sessionId,
+                entryId: approval.entryId
+              )
+              openSwarmPanel()
+            }
           }
         }
         .modifier(EntranceRise(entered: shown, delay: 0.02 * Double(max(0, items.count - firstRising))))
-        .listRowInsets(Self.rowInsets)
+        .listRowInsets(rowInsets)
         // Keep a 1 pt non-zero sentinel row height (6 pt total bottom margin) so the probe always mounts.
         Color.clear.frame(height: 1)
           .background {
@@ -527,7 +766,7 @@ struct SessionScreen: View {
               .allowsHitTesting(false)
               .accessibilityHidden(true)
           }
-          .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 5, trailing: 16))
+          .listRowInsets(EdgeInsets(top: 0, leading: threadHorizontalInset, bottom: 5, trailing: threadHorizontalInset))
       }
       .listRowSeparator(.hidden)
       .listRowBackground(Color.clear)
@@ -543,6 +782,13 @@ struct SessionScreen: View {
         listScroller: listScroller
       )
     )
+    .environment(
+      \.requestAnswerer,
+      thread.session.origin == .botWork ? BotWorkApprovalContext.resolve(model: model, app: app).answerer : nil
+    )
+    .environment(\.forkFromReply) { replyId in
+      forkChoice = ForkChoiceTarget(entryId: replyId)
+    }
     .modifier(
       SessionListScrollModifier(
         scrollState: scrollState,
@@ -628,27 +874,53 @@ struct SessionScreen: View {
         } else if thread.session.status == .authRequired {
           SignInNeededCard(model: model, agentId: thread.session.agentId)
         } else if !model.host.state.isConnected && model.host.signal == .offline {
-          AwayBar(host: model.host, since: model.host.cachedAt ?? model.cachedAt)
+          AwayBar(
+            host: model.host,
+            since: model.host.cachedAt ?? model.cachedAt,
+            continueOnAnother: hasOtherOnlineHost ? { delegateSheetOpen = true } : nil
+          )
         } else if thread.session.heldOutside == true {
           HeldOutsideBar()
         } else if thread.session.origin == .botWork {
-          // Bot 工作会话严格只读，禁止弹出 RequestDock 对 workSessionId 直接审批。
-          BotWorkReadOnlyBar(model: model, session: thread.session)
+          let approval = BotWorkApprovalContext.resolve(model: model, app: app)
+          if case .direct = approval.route, let request = botWorkDockRequest {
+            dock(request, answerer: approval.answerer, allowReplyInstead: false)
+              .environment(\.requestAnswerer, approval.answerer)
+              .transition(.move(edge: .bottom).combined(with: .opacity))
+          } else {
+            BotWorkReadOnlyBar(model: model, session: thread.session)
+          }
         } else if let request = model.dockRequest, !model.replyingInstead {
           dock(request)
             .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if let decision = waitingDecision, !model.replyingInstead {
+          DecisionDock(entry: decision, model: model) {
+            withAnimation(.easeOut(duration: 0.22)) { model.replyingInstead = true }
+          }
+          .id(decision.id)
+          .padding(.bottom, 4)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
         } else if let botApprovalDock, !model.replyingInstead {
           botApprovalDock
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } else {
-          ComposerArea(model: model, session: thread.session, botContext: botHeader, keyboard: keyboard)
+          ComposerArea(
+            model: model, session: thread.session, botContext: botHeader, keyboard: keyboard,
+            isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720)
         }
       }
+      .frame(maxWidth: viewportMeasurement.width > 760 ? 760 : .infinity)
+      .frame(maxWidth: .infinity)
       .animation(.easeOut(duration: 0.22), value: model.dockRequest?.id)
+      .animation(.easeOut(duration: 0.22), value: waitingDecision?.id)
+      .animation(.easeOut(duration: 0.22), value: model.botWorkDirectRestricted)
       .animation(.easeOut(duration: 0.22), value: model.replyingInstead)
       .onChange(of: model.dockRequests.map(\.id)) { old, new in
         // A new request brings the dock back over a reply being written.
         if new.contains(where: { !old.contains($0) }) { model.replyingInstead = false }
+      }
+      .onChange(of: waitingDecision?.id) { old, new in
+        if new != nil, new != old { model.replyingInstead = false }
       }
       .onGeometryChange(for: CGFloat.self) {
         GeometrySafety.nonNegativeFinite($0.size.height)
@@ -659,40 +931,64 @@ struct SessionScreen: View {
     .frame(maxWidth: .infinity)
   }
 
-  /// Whether the session's requests are answered in the dock: not for a sub-agent, whose requests
-  /// are answered on their cards, nor for a read-only Bot work session, nor where the bottom holds no composer.
-  private func docks(_ session: SessionView) -> Bool {
-    session.origin != .subagent && session.origin != .botWork && !model.host.isArchived(model.id)
-      && summary?.worktree?.state != "gone" && session.status != .authRequired
+  /// Pending approval request eligible for direct in-place approval in a `bot_work` session.
+  private var botWorkDockRequest: OpenRequest? {
+    guard let request = model.dockRequest else { return nil }
+    switch request {
+    case .permission, .questions, .plan, .mcpAsk: return request
+    default: return nil
+    }
   }
 
-  private func dock(_ request: OpenRequest) -> some View {
+  /// Whether the session's requests are answered in the dock: not for a sub-agent, whose requests
+  /// are answered on their cards, nor where the bottom holds no composer. In `bot_work`, docks only
+  /// when an escalated approval is actively being answered directly in place.
+  private func docks(_ session: SessionView) -> Bool {
+    guard session.origin != .subagent, !model.host.isArchived(model.id),
+      summary?.worktree?.state != "gone", session.status != .authRequired
+    else { return false }
+    if session.origin == .botWork {
+      guard botWorkDockRequest != nil else { return false }
+      if case .direct = BotWorkApprovalContext.resolve(model: model, app: app).route {
+        return true
+      }
+      return false
+    }
+    return true
+  }
+
+  private func dock(
+    _ request: OpenRequest, answerer: RequestAnswerer? = nil, allowReplyInstead: Bool = true
+  ) -> some View {
     let open = model.dockRequests
     let index = open.firstIndex { $0.id == request.id } ?? 0
     return RequestDock(
-      request: request, answerer: model.answerer, agentName: model.agentName,
+      request: request, answerer: answerer ?? model.answerer, agentName: model.agentName,
       computer: model.host.displayName, folder: model.folder, drafts: model.requestDrafts,
       page: (index, open.count),
       turnPage: { by in withAnimation(.easeOut(duration: 0.2)) { model.turnDock(by) } },
-      replyInstead: replyAnswers(request)
+      replyInstead: (allowReplyInstead && replyAnswers(request))
         ? { withAnimation(.easeOut(duration: 0.22)) { model.replyingInstead = true } } : nil,
-      connected: model.host.state.isConnected,
-      own: { ownDock($0) }
+      connected: (answerer ?? model.answerer).host.state.isConnected,
+      own: { ownDock($0, answerer: answerer) }
     )
     .id(request.id)
     .padding(.bottom, 4)
   }
 
   /// The docks of the requests whose cards hold fields of their own.
-  private func ownDock(_ request: OpenRequest) -> AnyView? {
+  private func ownDock(_ request: OpenRequest, answerer: RequestAnswerer? = nil) -> AnyView? {
     switch request {
     case .mcpAsk(let tool):
       switch tool.permission?.elicitation {
       case .form(let server, let message, let fields):
         AnyView(
-          ElicitationFormCard(tool: tool, server: server, message: message, fields: fields, model: model, dock: true))
+          ElicitationFormCard(tool: tool, server: server, message: message, fields: fields, model: model, dock: true)
+            .environment(\.requestAnswerer, answerer))
       case .url(let server, let message, let url):
-        AnyView(ElicitationLinkCard(tool: tool, server: server, message: message, url: url, model: model, dock: true))
+        AnyView(
+          ElicitationLinkCard(tool: tool, server: server, message: message, url: url, model: model, dock: true)
+            .environment(\.requestAnswerer, answerer))
       default: nil
       }
     case .publish(let entry): AnyView(PublishCard(entry: entry, model: model, dock: true))
@@ -730,13 +1026,23 @@ struct SessionScreen: View {
   /// to do; the other kinds can still be put aside to write a message.
   private func replyAnswers(_ request: OpenRequest) -> Bool {
     switch request {
-    case .questions, .plan, .mcpAsk, .publish, .report, .suggestion, .genui: false
+    case .questions, .plan, .mcpAsk, .publish, .report, .suggestion, .genui, .decision: false
     default: true
     }
   }
 
-  /// 12 pt between entries and 16 pt at the sides.
-  private static let rowInsets = EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
+  /// Side margins center the reading column at 740 pt on wide viewports (such as unfolded iPhone Duo
+  /// or an iPad with its sidebar collapsed) while preserving 16 pt margins on compact widths.
+  private var threadHorizontalInset: CGFloat {
+    viewportMeasurement.width > 760
+      ? max(16, ((viewportMeasurement.width - 740) / 2).rounded())
+      : 16
+  }
+
+  /// 12 pt between entries and centered side margins.
+  private var rowInsets: EdgeInsets {
+    EdgeInsets(top: 6, leading: threadHorizontalInset, bottom: 6, trailing: threadHorizontalInset)
+  }
 
   /// What an item's text marks: the find's words while finding, and the passages commented on
   /// in the agent's replies.
@@ -752,14 +1058,15 @@ struct SessionScreen: View {
       words: words, current: finder.current == item.entryId, comments: reply ? model.comments.map(\.passage) : [])
   }
 
-  private static func insets(_ item: ConversationItem) -> EdgeInsets {
+  private func insets(_ item: ConversationItem) -> EdgeInsets {
+    let side = threadHorizontalInset
     switch item {
-    case .work: return EdgeInsets(top: 3, leading: 16, bottom: 3, trailing: 16)
+    case .work: return EdgeInsets(top: 3, leading: side, bottom: 3, trailing: side)
     // The parts of a reply read as one: the space between them is the text's own.
     case .replyPart(let part):
       return EdgeInsets(
-        top: part.isFirst ? rowInsets.top : 0, leading: 16, bottom: part.reply != nil ? rowInsets.bottom : 0,
-        trailing: 16)
+        top: part.isFirst ? rowInsets.top : 0, leading: side, bottom: part.reply != nil ? rowInsets.bottom : 0,
+        trailing: side)
     default: return rowInsets
     }
   }
@@ -1022,17 +1329,27 @@ struct SessionScreen: View {
     withAnimation(.easeOut(duration: 0.15)) { menu = nil }
   }
 
-  /// The panel button; a long press opens the part last used.
+  /// The panel button; on iPad toggles Column 3 Workbench, on iPhone opens `SessionWorkbenchSheet`.
+  /// A long press opens the part last used.
   private var panelButton: some View {
     Button {
-      toggle(.panel)
+      if let tabletWorkbench {
+        planOpen = false
+        menu = nil
+        tabletWorkbench.toggle()
+      } else {
+        planOpen = false
+        menu = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        workbenchSheetOpen = true
+      }
     } label: {
-      PanelButtonLabel(dot: panelSummary.hasNew)
+      PanelButtonLabel(dot: panelSummary.hasNew, sidebar: tabletWorkbench != nil)
     }
     .simultaneousGesture(
       LongPressGesture(minimumDuration: 0.5).onEnded { _ in openLastPart() }
     )
-    .accessibilityLabel("Side panel")
+    .accessibilityLabel("Workbench")
     .accessibilityAction(named: Text("Open the last part used")) { openLastPart() }
   }
 
@@ -1082,9 +1399,17 @@ struct SessionScreen: View {
   }
 
   private func open(_ item: SessionPanel) {
-    item.remember(on: model.host.id)
-    panelSummary.opened(item)
-    app.open(.sessionPanel(ref, item))
+    openWorkbench(item.workbenchPanel)
+  }
+
+  private func openWorkbench(_ panel: WorkbenchPanel) {
+    panelSummary.opened(panel)
+    if let legacy = panel.legacyPanel { legacy.remember(on: model.host.id) }
+    if let tabletWorkbench {
+      tabletWorkbench.open(panel)
+    } else {
+      app.open(.workbenchPanel(ref, panel))
+    }
   }
 
   private var panels: [SessionPanel] {
@@ -1163,6 +1488,68 @@ struct SessionScreen: View {
       trailingSafeArea: viewportMeasurement.trailingSafeArea,
       inSplitLayout: inSplitLayout
     )
+  }
+
+  /// True when the compact outer-display side vertical bar is active on a regular session screen.
+  private var showsVerticalRail: Bool {
+    verticalBarEdge != nil && botHeader == nil
+  }
+
+  /// True when the session menu can be presented (excludes sub-agent threads without session actions).
+  private var canShowSessionMenu: Bool {
+    summary != nil && model.session?.origin != .subagent
+  }
+
+  /// Opens a Workbench panel directly from the vertical rail, clearing open menus and keyboard focus.
+  private func openVerticalBarPanel(_ panel: WorkbenchPanel) {
+    planOpen = false
+    menu = nil
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    openWorkbench(panel)
+  }
+
+  /// Vertical-bar-only toolbar controls filling the outer-display side rail with individual circular
+  /// buttons: a session menu trigger (replacing the hidden `.principal` title), direct Changes and
+  /// Artifacts shortcuts, and a thumb-reach jump-to-latest control at the bottom.
+  @ToolbarContentBuilder
+  private var verticalRailToolbarContent: some ToolbarContent {
+    if canShowSessionMenu {
+      KettuToolbarSpacer(placement: .topBarTrailing)
+      ToolbarItem(placement: .topBarTrailing) {
+        Button {
+          toggle(.session)
+        } label: {
+          Image(icon: .info)
+        }
+        .accessibilityLabel("Session menu")
+      }
+    }
+    ToolbarItem(placement: .bottomBar) {
+      Button {
+        openVerticalBarPanel(.changes)
+      } label: {
+        VerticalBarPanelIcon(icon: .gitCompare, dot: panelSummary.hasNewChanges)
+      }
+      .accessibilityLabel("Changes")
+    }
+    KettuToolbarSpacer(placement: .bottomBar)
+    ToolbarItem(placement: .bottomBar) {
+      Button {
+        openVerticalBarPanel(.artifacts)
+      } label: {
+        VerticalBarPanelIcon(icon: .artifacts, dot: panelSummary.hasNewArtifacts)
+      }
+      .accessibilityLabel("Artifacts")
+    }
+    if let thread = model.thread {
+      KettuToolbarSpacer(placement: .bottomBar)
+      ToolbarItem(placement: .bottomBar) {
+        Button(action: jump) {
+          VerticalBarJumpIcon(state: jumpState(thread), highlighted: farFromEnd || newBelow)
+        }
+        .accessibilityLabel("Jump to the latest")
+      }
+    }
   }
 
   /// Extra trailing clearance keeping the outline scrubber clear of a right-edge vertical bar.
@@ -1270,7 +1657,9 @@ struct SessionScreen: View {
           hostName: hostName, hostInfo: model.host.info,
           subSessionOf: parent?.shownTitle,
           connecting: model.host.signal.isBusy || backOnline ? model.host : nil, back: backOnline,
-          openOn: (viewers?.count ?? 0) + 1, showViewers: { toggle(.viewers) }
+          openOn: (viewers?.count ?? 0) + 1,
+          hideViewersInSubtitle: showsAlsoOpenPill,
+          showViewers: { toggle(.viewers) }
         )
         .frame(maxWidth: titleWidth)
         .contentShape(Rectangle())
@@ -1282,7 +1671,12 @@ struct SessionScreen: View {
 
   private func startRename() {
     newTitle = summary?.title ?? model.session?.title ?? ""
-    renaming = true
+    if verticalBarEdge != nil {
+      // The `.principal` title field is hidden in vertical-bar mode, so rename through a modal alert.
+      renameAlertOpen = true
+    } else {
+      renaming = true
+    }
   }
 
   /// Saves the title typed in the bar; an empty one goes back to the agent's own.
@@ -1290,6 +1684,11 @@ struct SessionScreen: View {
     guard renaming else { return }
     renaming = false
     titleFocused = false
+    commitRename()
+  }
+
+  /// Applies `newTitle` to the session when it changed; an empty string restores the agent's own title.
+  private func commitRename() {
     let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed != (summary?.title ?? "") { model.rename(trimmed) }
   }
@@ -1381,6 +1780,28 @@ struct SessionScreen: View {
         MenuRule()
       }
       row(Text("Find in session"), .search) { model.finding = true }
+      MenuButton(title: Text("Outline")) {
+        menu = nil
+        outlineSheetOpen = true
+      } lead: {
+        Image(icon: .outline).font(Typography.icon(18)).foregroundStyle(.secondary)
+      } trail: {
+        if !outline.rows.isEmpty {
+          Text(outline.rows.count, format: .number)
+        }
+      }
+      if supportsNativeBranches {
+        MenuButton(title: Text("Branches")) {
+          menu = nil
+          branchesSheetOpen = true
+        } lead: {
+          Image(icon: .branch).font(Typography.icon(18)).foregroundStyle(.secondary)
+        } trail: {
+          if let nativeBranchCount, nativeBranchCount > 0 {
+            Text(nativeBranchCount, format: .number)
+          }
+        }
+      }
       if model.session?.sideChat != nil {
         row(Text("Side chat"), .sideChat) { model.sideChatOpen = true }
       }
@@ -1395,12 +1816,16 @@ struct SessionScreen: View {
       }
       if canFork(summary) {
         row(Text("Fork"), .gitFork) {
-          Task {
-            if let id = await model.host.fork(summary.id) { model.forked = id }
-          }
+          forkChoice = ForkChoiceTarget(entryId: nil)
         }
       }
       row(Text("New sub-session"), .subsession) { app.open(.newSubSession(ref)) }
+      row(Text("Continue on another computer…"), .swap) {
+        delegateSheetOpen = true
+      }
+      row(Text("Export conversation…"), .share) {
+        exportSheetOpen = true
+      }
       row(summary.attention == .unread ? Text("Mark as read") : Text("Mark as unread"), .circle) {
         model.host.markUnread(summary.id, summary.attention != .unread)
       }
@@ -1710,14 +2135,19 @@ private struct OutlineListLayer: View {
 /// Viewport measurements, system bar visibility, and edge-pop support for `SessionScreen`.
 private struct SessionViewportChromeModifier: ViewModifier {
   @Binding var viewportMeasurement: SessionViewportMeasurement
+  @Binding var viewportHeight: CGFloat
   @Binding var systemVerticalBarEdge: SessionVerticalBarEdge?
   let keyboard: KeyboardInsetObserver
   let showsBadgedBackButton: Bool
+  let showsVerticalBottomBar: Bool
   let allowInteractivePop: Bool
 
   func body(content: Content) -> some View {
     content
-      .background(Palette.app)
+      .background {
+        Palette.app
+        ThemeBackgroundLayer(region: .thread, fallbackRegion: .window)
+      }
       .onGeometryChange(for: SessionViewportMeasurement.self) { proxy in
         SessionViewportMeasurement(
           width: Double(proxy.size.width),
@@ -1730,6 +2160,13 @@ private struct SessionViewportChromeModifier: ViewModifier {
           keyboard.scheduleReconcile(delayMilliseconds: 60)
         }
       }
+      .onGeometryChange(for: CGFloat.self) { proxy in
+        GeometrySafety.nonNegativeFinite(proxy.size.height)
+      } action: { height in
+        if GeometrySafety.valueChangedMeaningfully(from: viewportHeight, to: height) {
+          viewportHeight = height
+        }
+      }
       .kettuOnVerticalBarEdgeChange { edge in
         if systemVerticalBarEdge != edge {
           systemVerticalBarEdge = edge
@@ -1738,6 +2175,7 @@ private struct SessionViewportChromeModifier: ViewModifier {
       }
       .toolbarVisibility(.hidden, for: .tabBar)
       .toolbarVisibility(.visible, for: .navigationBar)
+      .toolbarVisibility(showsVerticalBottomBar ? .visible : .hidden, for: .bottomBar)
       .navigationBarBackButtonHidden(showsBadgedBackButton)
       .background {
         InteractivePopEnabler(enabled: showsBadgedBackButton, allowPop: allowInteractivePop)
@@ -1847,12 +2285,18 @@ private struct SessionMenusOverlayModifier: ViewModifier {
               worktree: summary.flatMap { s in
                 s.worktree.flatMap { _ in s.branch }.map { ($0, panelSummary.changedFiles) }
               },
+              pr: summary?.pr,
               maxHeight: maxHeight,
-              width: viewersWidth
-            ) {
-              menu = nil
-              openChanges()
-            }
+              width: viewersWidth,
+              openChanges: {
+                menu = nil
+                openChanges()
+              },
+              openPR: { pr in
+                menu = nil
+                pullRequest = PullRequestTarget(url: pr.url)
+              }
+            )
             .padding(.top, 2)
             .frame(maxWidth: .infinity, alignment: .top)
           }
@@ -2026,6 +2470,148 @@ private struct SessionSecondarySheetsModifier: ViewModifier {
   }
 }
 
+/// Extended session sheets (Workbench, Outline, Native Branches, Export, Delegate, Fork Choice).
+private struct SessionExtendedSheetsModifier: ViewModifier {
+  let model: SessionModel
+  let app: AppModel
+  let outline: SessionOutline
+  let track: OutlineTrack
+  let drawnLive: String?
+  let supportsNativeBranches: Bool
+  let panelSummary: PanelSummary
+  @Binding var outlineSheetOpen: Bool
+  @Binding var branchesSheetOpen: Bool
+  @Binding var exportSheetOpen: Bool
+  @Binding var delegateSheetOpen: Bool
+  @Binding var workbenchSheetOpen: Bool
+  @Binding var forkChoice: ForkChoiceTarget?
+  @Binding var nativeBranchCount: Int?
+  @Binding var toast: MarketToast?
+  let messageTime: (String) -> Double?
+  let reveal: (String, Int?) -> Void
+  let openWorkbench: (WorkbenchPanel) -> Void
+
+  func body(content: Content) -> some View {
+    content
+      .sheet(isPresented: $workbenchSheetOpen) {
+        SessionWorkbenchSheet(
+          session: model,
+          summary: panelSummary,
+          onOpenPanel: { panel in
+            openWorkbench(panel)
+          },
+          onSideChat: {
+            model.sideChatOpen = true
+          },
+          onOutline: {
+            outlineSheetOpen = true
+          },
+          onFind: {
+            withAnimation(.easeOut(duration: 0.18)) { model.finding = true }
+          },
+          onInfo: {
+            model.infoOpen = true
+          },
+          onOpenMarketplace: {
+            app.open(.marketplace(hostId: model.host.id, tab: .plugins))
+          },
+          onOpenMemberSession: { memberSessionId in
+            app.open(.session(SessionRef(hostId: model.host.id, sessionId: memberSessionId)))
+          }
+        )
+      }
+      .sheet(isPresented: $outlineSheetOpen) {
+        SessionOutlineSheet(
+          rows: outline.rows,
+          currentEntryId: track.position()?.entryId ?? outline.rows.last?.entryId,
+          messageTime: messageTime,
+          jump: { row in
+            reveal(row.entryId, outline.pos(of: row.entryId))
+          },
+          copiedPrompt: {
+            toast = MarketToast(text: String(localized: "Copied prompt"), ok: true)
+          }
+        )
+      }
+      .sheet(isPresented: $branchesSheetOpen) {
+        SessionBranchesSheet(model: model) { result in
+          nativeBranchCount = result.nodes.count
+          toast = MarketToast(text: String(localized: "Switched branch"), ok: true)
+          Task { await model.load() }
+        }
+      }
+      .sheet(isPresented: $exportSheetOpen) {
+        SessionExportSheet(model: model)
+      }
+      .sheet(isPresented: $delegateSheetOpen) {
+        SessionDelegateSheet(model: model) { targetRef in
+          app.open(.session(targetRef))
+        }
+      }
+      .sheet(item: $forkChoice) { target in
+        ForkChoiceSheet(model: model, target: target) { forkedId in
+          model.forked = forkedId
+        }
+      }
+      .task(id: "\(drawnLive ?? ""):\(supportsNativeBranches)") {
+        guard drawnLive == model.id, supportsNativeBranches, model.host.state.isConnected else { return }
+        if let result = try? await model.host.client.branches(model.id), !result.nodes.isEmpty {
+          nativeBranchCount = result.nodes.count
+        }
+      }
+  }
+}
+
+/// Wires iPadOS/iOS hardware keyboard shortcut notifications to the active `SessionScreen`.
+private struct SessionKeyboardShortcutsModifier: ViewModifier {
+  let model: SessionModel
+  let isActiveScreen: Bool
+  let hasTabletWorkbench: Bool
+  @Binding var outlineSheetOpen: Bool
+  let closeFind: () -> Void
+  let openWorkbench: (WorkbenchPanel) -> Void
+
+  func body(content: Content) -> some View {
+    content
+      .onReceive(NotificationCenter.default.publisher(for: .kettuFocusComposer)) { _ in
+        guard isActiveScreen else { return }
+        model.focusComposer = true
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuToggleFind)) { _ in
+        guard isActiveScreen else { return }
+        if model.finding {
+          closeFind()
+        } else {
+          withAnimation(.easeOut(duration: 0.18)) { model.finding = true }
+        }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuStopSession)) { _ in
+        guard isActiveScreen, model.session?.status.isRunning == true else { return }
+        model.stop()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuToggleSideChat)) { _ in
+        guard isActiveScreen, model.session?.sideChat != nil else { return }
+        model.sideChatOpen.toggle()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuToggleTerminal)) { _ in
+        guard isActiveScreen, !hasTabletWorkbench else { return }
+        openWorkbench(.terminal)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuNewTerminal)) { _ in
+        guard isActiveScreen, !hasTabletWorkbench else { return }
+        openWorkbench(.terminal)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuJumpToMessage)) { _ in
+        guard isActiveScreen else { return }
+        outlineSheetOpen.toggle()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuShowSessionInfo)) { _ in
+        guard isActiveScreen else { return }
+        model.infoOpen = true
+      }
+  }
+}
+
 /// Async session subscriptions (devices, reply runs, step info, workflow suggestions, panel summary).
 private struct SessionTasksModifier: ViewModifier {
   let model: SessionModel
@@ -2035,6 +2621,8 @@ private struct SessionTasksModifier: ViewModifier {
   let projectPath: String?
   let suggestions: SuggestionCards
   let panelSummary: PanelSummary
+  let swarm: SwarmSessionModel
+  let shouldFollowSwarm: Bool
   let planIsNil: Bool
   let reduceMotion: Bool
   @Binding var drawnLive: String?
@@ -2086,6 +2674,14 @@ private struct SessionTasksModifier: ViewModifier {
         guard drawnLive == model.id, let folder = model.folder, let projectPath else { return }
         await panelSummary.follow(model.host, folder: folder, projectPath: projectPath, sessionId: model.id)
       }
+      .task(id: shouldFollowSwarm ? "\(model.host.id)/\(model.id)" : nil) {
+        guard shouldFollowSwarm else { return }
+        await swarm.follow()
+      }
+      .task(id: shouldFollowSwarm ? swarm.waitingRequestsKey : nil) {
+        guard shouldFollowSwarm else { return }
+        await swarm.refreshPendingApprovals()
+      }
       .task(id: model.thread == nil) {
         guard model.thread != nil, !entered else { return }
         // One frame for the thread to settle at its end before the blocks rise.
@@ -2110,6 +2706,9 @@ private struct SessionPresentationAndPresenceModifier: ViewModifier {
   let summary: SessionSummary?
   let mediaZoom: Namespace.ID
   @Binding var deleting: Bool
+  @Binding var renameAlertOpen: Bool
+  @Binding var newTitle: String
+  let onCommitRename: () -> Void
   let onWindowPresence: (Bool) -> Void
   let onDeleted: () -> Void
 
@@ -2134,6 +2733,11 @@ private struct SessionPresentationAndPresenceModifier: ViewModifier {
         app.sessionRefChanged(screen, ref: next)
       }
       .modifier(DeleteFromTitle(isPresented: $deleting, host: model.host, summary: summary, deleted: onDeleted))
+      .alert("Rename session", isPresented: $renameAlertOpen) {
+        TextField("Title", text: $newTitle)
+        Button("Save", action: onCommitRename)
+        Button("Cancel", role: .cancel) {}
+      }
   }
 }
 
@@ -2144,6 +2748,7 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
   let offline: Bool
   let farFromEnd: Bool
   let docksSession: Bool
+  let suppressFloatingJumpButton: Bool
   let jumpState: JumpState
   let outline: SessionOutline
   let finder: SessionFinder
@@ -2155,6 +2760,10 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
   let isStep: Bool
   let hasTaskCrumb: Bool
   let taskCrumbView: AnyView?
+  let botWorkPillView: AnyView?
+  let alsoOpenPillView: AnyView?
+  let swarmPillView: AnyView?
+  let hasWaitingDecision: Bool
   let plan: PlanEntry?
   let phase: PlanPhase
   let planPopoverWidth: CGFloat
@@ -2189,9 +2798,9 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
         Group {
           if farFromEnd {
             Group {
-              if docksSession, model.dockRequest != nil, !model.replyingInstead {
+              if docksSession, (model.dockRequest != nil || hasWaitingDecision), !model.replyingInstead {
                 WaitingBelowChip(agentName: model.agentName) { jump() }
-              } else {
+              } else if !suppressFloatingJumpButton {
                 JumpButton(state: jumpState) { jump() }
               }
             }
@@ -2263,7 +2872,9 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
   /// 统一悬浮在对话列表安全区顶部的胶囊栈（重连、页内查找、工作流面包屑、计划条与历史加载），
   /// 规避 iOS 26/27 原生 safeAreaBar 与液态玻璃导航栏融合叠压及扩展滚动遮罩的问题。
   private var topFloatingStack: some View {
-    let hasTopCapsule = showsConnectionCapsule || model.finding || showsFloatingTaskCrumb || showsFloatingPlan
+    let hasTopCapsule =
+      showsConnectionCapsule || model.finding || showsFloatingTaskCrumb || botWorkPillView != nil
+      || alsoOpenPillView != nil || swarmPillView != nil || showsFloatingPlan
     return VStack(spacing: 6) {
       if !model.host.state.isConnected,
         model.host.signal == .failed || (isStep && model.host.signal != .offline)
@@ -2278,6 +2889,15 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
       } else {
         if showsFloatingTaskCrumb, let taskCrumbView {
           taskCrumbView
+        }
+        if let botWorkPillView {
+          botWorkPillView
+        }
+        if let alsoOpenPillView {
+          alsoOpenPillView
+        }
+        if let swarmPillView {
+          swarmPillView
         }
         if let plan {
           PlanStrip(plan: plan, phase: phase, popoverWidth: planPopoverWidth, open: $planOpen)
@@ -2295,6 +2915,9 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
     .animation(.easeOut(duration: 0.2), value: plan == nil)
     .animation(.easeOut(duration: 0.2), value: model.finding)
     .animation(.easeOut(duration: 0.2), value: hasTaskCrumb)
+    .animation(.easeOut(duration: 0.2), value: botWorkPillView != nil)
+    .animation(.easeOut(duration: 0.2), value: alsoOpenPillView != nil)
+    .animation(.easeOut(duration: 0.2), value: swarmPillView != nil)
     .animation(.easeOut(duration: 0.2), value: offline)
     .animation(.easeOut(duration: 0.2), value: model.host.signal)
     .animation(.easeOut(duration: 0.2), value: backOnline)

@@ -4,10 +4,17 @@ import SwiftUI
 // The onboarding's steps under the stage, and the parts they share.
 
 /// The stage's height for a step drawn `design` tall on a 6.3-inch iPhone, 874 pt high: the same
-/// share of any screen.
+/// share on tall portrait screens, capped on compact-height and landscape viewports (such as
+/// folded and unfolded iPhone Duo) so the title, copy, and primary CTA always stay visible.
 func onboardingStageHeight(_ design: CGFloat, in proxy: GeometryProxy) -> CGFloat {
   let screen = proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
-  return (screen * design / 874).rounded()
+  let width = proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing
+  let proportional = (screen * design / 874).rounded()
+  guard screen < 760 || width > screen else { return proportional }
+  let isLandscape = width > screen
+  let maxShare = (screen * (isLandscape ? 0.44 : 0.50)).rounded()
+  let roomCap = max(120, screen - 300)
+  return min(proportional, maxShare, roomCap)
 }
 
 // MARK: Frame

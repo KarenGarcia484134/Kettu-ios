@@ -177,12 +177,16 @@ public struct CommunityItem: Hashable, Sendable, Codable, Identifiable {
   public var tags: [String]?
   /// 多语言支持信息或双语标题简介；旧宿主省略时为 nil。
   public var locales: MarketLocales?
-  /// 插件运行安全档位（Tier 1/2/3）；旧宿主省略时为 nil。
+  /// Optional runtime tier reported by the service.
   public var runtimeTier: String?
+  /// Theme summary for `theme` listings so cards render without downloading packages.
+  public var theme: MarketThemeSummary?
+  /// Host-verified theme preview image as a data URL.
+  public var themeImage: String?
 
   enum CodingKeys: String, CodingKey {
     case id, handle, slug, name, kind, harness, description, visibility, version, installs, updatedAt, official, steps,
-      waits, adds, icon, category, tags, locales, runtimeTier
+      waits, adds, icon, category, tags, locales, runtimeTier, theme, themeImage
   }
 
   public init(
@@ -190,7 +194,7 @@ public struct CommunityItem: Hashable, Sendable, Codable, Identifiable {
     visibility: ListingVisibility, version: String? = nil, installs: Int? = nil, updatedAt: String,
     official: Bool? = nil, steps: [String]? = nil, waits: [String]? = nil, adds: [MarketPublishEntry.Adds]? = nil,
     icon: String? = nil, category: String? = nil, tags: [String]? = nil, locales: MarketLocales? = nil,
-    runtimeTier: String? = nil
+    runtimeTier: String? = nil, theme: MarketThemeSummary? = nil, themeImage: String? = nil
   ) {
     self.id = id
     self.handle = handle
@@ -212,6 +216,8 @@ public struct CommunityItem: Hashable, Sendable, Codable, Identifiable {
     self.tags = tags
     self.locales = locales
     self.runtimeTier = runtimeTier
+    self.theme = theme
+    self.themeImage = themeImage
   }
 
   public init(from decoder: any Decoder) throws {
@@ -236,6 +242,8 @@ public struct CommunityItem: Hashable, Sendable, Codable, Identifiable {
     tags = try c.decodeIfPresent([String].self, forKey: .tags)
     locales = try? c.decodeIfPresent(MarketLocales.self, forKey: .locales)
     runtimeTier = MarketIconDecoder.decodeRuntimeTier(from: c, forKey: .runtimeTier)
+    theme = try? c.decodeIfPresent(MarketThemeSummary.self, forKey: .theme)
+    themeImage = MarketIconDecoder.decodeString(from: c, forKey: .themeImage)
   }
 
   /// 按当前界面语言返回展示标题，缺省回退原始名称。
@@ -291,15 +299,21 @@ public struct MarketListing: Hashable, Sendable, Codable, Identifiable {
   public var tags: [String]?
   /// 多语言信息或双语标题简介。
   public var locales: MarketLocales?
-  /// 插件运行安全档位。
+  /// Optional runtime tier reported by the service.
   public var runtimeTier: String?
+  /// Theme summary for `theme` listings.
+  public var theme: MarketThemeSummary?
+  /// Host-verified preview image data URL merged from top-level `CommunityListing.themeImage`.
+  public var themeImageDataURL: String?
 
-  /// 优先返回宿主预检缓存的 data URL，否则返回云端图标 URL。
+  /// Prefers host-verified icon data URL over raw icon metadata URL.
   public var resolvedIcon: String? { iconDataURL ?? icon?.url }
+  /// Prefers host-verified theme preview image data URL over summary image URL.
+  public var resolvedThemeImage: String? { themeImageDataURL ?? theme?.image?.url }
 
   enum CodingKeys: String, CodingKey {
     case id, handle, slug, name, kind, harness, description, about, visibility, version, versions, adds, installs,
-      updatedAt, mine, official, icon, category, tags, locales, runtimeTier
+      updatedAt, mine, official, icon, category, tags, locales, runtimeTier, theme
   }
 
   public init(from decoder: any Decoder) throws {
@@ -326,6 +340,8 @@ public struct MarketListing: Hashable, Sendable, Codable, Identifiable {
     tags = try c.decodeIfPresent([String].self, forKey: .tags)
     locales = try? c.decodeIfPresent(MarketLocales.self, forKey: .locales)
     runtimeTier = MarketIconDecoder.decodeRuntimeTier(from: c, forKey: .runtimeTier)
+    theme = try? c.decodeIfPresent(MarketThemeSummary.self, forKey: .theme)
+    themeImageDataURL = nil
   }
 
   /// 按当前界面语言返回展示标题。
@@ -372,16 +388,19 @@ public enum CommunityListing: Hashable, Sendable, Decodable {
   /// Deleted, never there, or another account's Only me listing.
   case gone
 
-  private enum Keys: String, CodingKey { case state, listing, server, bundle, icon }
+  private enum Keys: String, CodingKey { case state, listing, server, bundle, icon, themeImage }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
     switch try c.decode(String.self, forKey: .state) {
     case "listed":
       var listing = try c.decode(MarketListing.self, forKey: .listing)
-      // 合并宿主顶层预检缓存的 data URL 图标，保持调用侧三元组模式匹配向后兼容。
+      // Merge host-verified data URLs from top-level fields while preserving tuple compatibility.
       if let topIcon = MarketIconDecoder.decodeString(from: c, forKey: .icon) {
         listing.iconDataURL = topIcon
+      }
+      if let topThemeImage = MarketIconDecoder.decodeString(from: c, forKey: .themeImage) {
+        listing.themeImageDataURL = topThemeImage
       }
       self = .listed(
         listing,

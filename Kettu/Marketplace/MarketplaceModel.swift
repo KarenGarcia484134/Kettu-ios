@@ -58,7 +58,7 @@ enum MarketSpace: Hashable, CaseIterable {
 
 /// Type filter pills on Discover.
 enum DiscoverFilter: Hashable, CaseIterable {
-  case all, plugins, skills, mcp, workflows
+  case all, plugins, skills, mcp, workflows, themes
 
   var name: String {
     switch self {
@@ -67,6 +67,7 @@ enum DiscoverFilter: Hashable, CaseIterable {
     case .skills: String(localized: "Skills")
     case .mcp: String(localized: "MCP servers")
     case .workflows: String(localized: "Workflows")
+    case .themes: String(localized: "Themes")
     }
   }
 
@@ -77,6 +78,7 @@ enum DiscoverFilter: Hashable, CaseIterable {
     case .skills: "skill"
     case .mcp: "mcp-server"
     case .workflows: "workflow"
+    case .themes: "theme"
     case .all: nil
     }
   }
@@ -84,7 +86,7 @@ enum DiscoverFilter: Hashable, CaseIterable {
 
 /// Type filter pills on Installed.
 enum InstalledFilter: Hashable, CaseIterable {
-  case overview, plugins, skills, mcp, workflows
+  case overview, plugins, skills, mcp, workflows, themes
 
   var name: String {
     switch self {
@@ -93,6 +95,7 @@ enum InstalledFilter: Hashable, CaseIterable {
     case .skills: String(localized: "Skills")
     case .mcp: String(localized: "MCP servers")
     case .workflows: String(localized: "Workflows")
+    case .themes: String(localized: "Themes")
     }
   }
 }
@@ -107,7 +110,7 @@ struct InstalledAttention: Identifiable, Hashable {
 
 /// Deep-link entry target for Marketplace routes across the app.
 enum MarketTab: Hashable, CaseIterable {
-  case all, plugins, skills, mcp, workflows, installed, published
+  case all, plugins, skills, mcp, workflows, themes, installed, installedThemes, published
 
   var name: String {
     switch self {
@@ -116,7 +119,9 @@ enum MarketTab: Hashable, CaseIterable {
     case .skills: String(localized: "Skills")
     case .mcp: String(localized: "MCP servers")
     case .workflows: String(localized: "Workflows")
+    case .themes: String(localized: "Themes")
     case .installed: String(localized: "Installed")
+    case .installedThemes: String(localized: "Themes")
     case .published: String(localized: "Your page")
     }
   }
@@ -124,8 +129,8 @@ enum MarketTab: Hashable, CaseIterable {
   /// Top-level segment for a route; `.mcp` routes from session/agent settings land on Installed.
   var defaultSpace: MarketSpace {
     switch self {
-    case .installed, .mcp: .installed
-    case .all, .plugins, .skills, .workflows, .published: .discover
+    case .installed, .installedThemes, .mcp: .installed
+    case .all, .plugins, .skills, .workflows, .themes, .published: .discover
     }
   }
 
@@ -136,6 +141,7 @@ enum MarketTab: Hashable, CaseIterable {
     case .skills: .skills
     case .workflows: .workflows
     case .mcp: .mcp
+    case .themes: .themes
     default: .all
     }
   }
@@ -147,6 +153,7 @@ enum MarketTab: Hashable, CaseIterable {
     case .plugins: .plugins
     case .skills: .skills
     case .workflows: .workflows
+    case .themes, .installedThemes: .themes
     default: .overview
     }
   }
@@ -158,9 +165,20 @@ enum MarketTab: Hashable, CaseIterable {
     case .skills: "skill"
     case .mcp: "mcp-server"
     case .workflows: "workflow"
+    case .themes, .installedThemes: "theme"
     default: nil
     }
   }
+}
+
+/// 在宿主机重新打开浏览器 OAuth 授权页的尝试结果。
+enum ReopenConnectOutcome: Equatable {
+  /// 宿主机已成功再次唤起浏览器。
+  case opened
+  /// 宿主机不支持 `market.openConnect` 或无法打开浏览器（如无头 daemon），需降级为复制链接。
+  case fallbackToCopy
+  /// 登录会话已结束或失效（`not_found`），需要重新发起登录。
+  case ended
 }
 
 /// A Connect under way, completed or failed, as its sheet shows it.
@@ -219,7 +237,12 @@ final class MarketplaceModel {
   var tab: MarketTab {
     get {
       switch space {
-      case .installed: installedFilter == .mcp ? .mcp : .installed
+      case .installed:
+        switch installedFilter {
+        case .mcp: .mcp
+        case .themes: .installedThemes
+        default: .installed
+        }
       case .discover:
         switch discoverFilter {
         case .all: .all
@@ -227,6 +250,7 @@ final class MarketplaceModel {
         case .skills: .skills
         case .mcp: .mcp
         case .workflows: .workflows
+        case .themes: .themes
         }
       }
     }
@@ -280,7 +304,8 @@ final class MarketplaceModel {
     async let g: Void = loadStatus()
     async let h: Void = loadCommunityInstalled()
     async let i: Void = loadAccount()
-    _ = await (a, b, c, d, e, f, g, h, i, j)
+    async let k: Void = ThemeStore.shared.refresh(from: host)
+    _ = await (a, b, c, d, e, f, g, h, i, j, k)
     Task { await checkSkillUpdates() }
     for await event in host.events() {
       if let change = MarketConnectionChange(event: event) {
@@ -308,7 +333,8 @@ final class MarketplaceModel {
     async let e: Void = loadConnections()
     async let f: Void = refreshCommunity()
     async let g: Void = loadAccount()
-    _ = await (a, b, c, d, e, f, g)
+    async let h: Void = ThemeStore.shared.refresh(from: host)
+    _ = await (a, b, c, d, e, f, g, h)
   }
 
   func loadCatalog(refresh: Bool = false) async {
@@ -499,6 +525,13 @@ final class MarketplaceModel {
           label: String(localized: "^[\(pendingWorkflows) Workflow](inflect: true) need approval"),
           count: pendingWorkflows))
     }
+    if ThemeStore.shared.brokenActiveTheme != nil {
+      items.append(
+        InstalledAttention(
+          id: "theme-broken", filter: .themes,
+          label: String(localized: "Active theme couldn't load"),
+          count: 1))
+    }
     return items
   }
 
@@ -580,6 +613,13 @@ final class MarketplaceModel {
         names.append(entry.shownName)
       }
     }
+    for theme in ThemeStore.shared.installed {
+      if let market = theme.marketplace,
+        communityInstalled?.standings[market.listingId]?.update(from: market.version) != nil
+      {
+        names.append(theme.theme.name)
+      }
+    }
     return names
   }
 
@@ -613,6 +653,19 @@ final class MarketplaceModel {
         communityInstalled?.standings[listingId]?.update(from: version) != nil
       {
         if await addCommunityWorkflow(listingId, name: entry.shownName, update: true, approve: true) != nil {
+          updatedCount += 1
+        }
+      }
+    }
+    for theme in ThemeStore.shared.installed {
+      if let market = theme.marketplace,
+        communityInstalled?.standings[market.listingId]?.update(from: market.version) != nil
+      {
+        let wasActive = ThemeStore.shared.selectedId == theme.id
+        if let response = try? await ThemeStore.shared.installMarketplace(
+          listingId: market.listingId, on: host, update: true, use: wasActive),
+          response.status == "installed"
+        {
           updatedCount += 1
         }
       }
@@ -784,6 +837,25 @@ final class MarketplaceModel {
     }
   }
 
+  /// 仅更新单个 MCP 服务器的 `terminal` 开关字段并无损保留其余字段；若旧版宿主（< v0.1.57）拒绝该字段，提示升级且不破坏配置。
+  @discardableResult
+  func setServerTerminal(_ id: String, on: Bool) async -> Bool {
+    guard var servers = kept?.mcp, let index = servers.firstIndex(where: { $0.id == id }) else { return false }
+    servers[index].terminal = on
+    do {
+      kept = try await host.client.editMarketServers(put: [servers[index]], kept: servers)
+      return true
+    } catch let error as HostRequestError where error.rejectsMarketServerTerminal {
+      show(
+        String(localized: "Update Kettu on \(host.displayName) to control terminal sync per server."),
+        ok: false)
+      return false
+    } catch {
+      show(String(localized: "Couldn't change \(servers[index].title): \(error.localizedDescription)"), ok: false)
+      return false
+    }
+  }
+
   func uninstallServer(_ server: MarketServer) async {
     do {
       kept = try await host.client.editMarketServers(
@@ -826,9 +898,10 @@ final class MarketplaceModel {
       // Cancelled while it was saved.
       guard connecting?.serverId == id else { return await dropFresh(id) }
     }
+    let openOnHost = (server?.spec.oauthFlow ?? keptOne?.spec.oauthFlow) != "device"
     let start: ConnectStart
     do {
-      start = try await host.client.connectServer(id)
+      start = try await host.client.marketConnect(serverId: id, openOnHost: openOnHost)
     } catch {
       return await fail(id, error.localizedDescription)
     }
@@ -876,6 +949,24 @@ final class MarketplaceModel {
 
   private func dropFresh(_ id: String) async {
     try? await saveServers((kept?.mcp ?? []).filter { $0.id != id })
+  }
+
+  /// 通知宿主机重新在本地浏览器中打开进行中的 OAuth 授权页；无头宿主或旧版宿主优雅降级为复制链接。
+  func openConnectOnHost(loginId: String) async -> ReopenConnectOutcome {
+    do {
+      let result = try await host.client.marketOpenConnect(loginId: loginId)
+      return result.opened ? .opened : .fallbackToCopy
+    } catch let error as HostRequestError {
+      if error.code == "not_found" { return .ended }
+      return .fallbackToCopy
+    } catch {
+      return .fallbackToCopy
+    }
+  }
+
+  /// 将等待中的登录流标记为已失效，便于提示用户重新发起授权。
+  func expireConnect(serverId: String) async {
+    await fail(serverId, String(localized: "This sign-in expired. Try again."))
   }
 
   /// Stops a Connect under way; a server it added goes again.

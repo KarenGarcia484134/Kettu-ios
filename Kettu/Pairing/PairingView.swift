@@ -43,6 +43,7 @@ struct PairingView: View {
         AddedHostView(host: host, onboarding: onboarding, done: close)
       }
     }
+    .kettuProtectedSurface()
     .onDisappear { model.cancel() }
     .task {
       #if DEBUG

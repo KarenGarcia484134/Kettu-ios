@@ -15,7 +15,7 @@ public struct FileList: Codable, Hashable, Sendable {
 }
 
 public enum MediaKind: String, Codable, Sendable {
-  case image, audio, video, other
+  case image, audio, video, document, other
 
   public init(from decoder: any Decoder) throws {
     self = MediaKind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
@@ -195,6 +195,12 @@ public enum FilePath {
   /// Whether the name nominates the file as sound or video.
   public static func isPlayable(_ path: String) -> Bool {
     ["mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "weba", "mp4", "m4v", "webm", "mov", "mkv"]
+      .contains(extensionOf(path))
+  }
+
+  /// Whether the name nominates a document previewable natively via QuickLook (PDF / Office / iWork).
+  public static func isDocument(_ path: String) -> Bool {
+    ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "rtf", "csv"]
       .contains(extensionOf(path))
   }
 

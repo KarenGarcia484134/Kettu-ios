@@ -164,9 +164,17 @@ struct MarketYouPage: View {
     listingsSection(published)
   }
 
+  private var avatarURL: URL? {
+    guard let localProfile = app.account.account?.profile,
+      let hostEmail = model.account?.email,
+      localProfile.email.caseInsensitiveCompare(hostEmail) == .orderedSame
+    else { return nil }
+    return localProfile.avatarURL
+  }
+
   private func profileHeader(mine: MarketMine) -> some View {
     VStack(spacing: 10) {
-      AccountAvatar(name: displayName, size: 76)
+      AccountAvatar(name: displayName, url: avatarURL, size: 76)
       VStack(spacing: 3) {
         Text(verbatim: displayName)
           .font(Typography.scaled(22, .bold, relativeTo: .title2))

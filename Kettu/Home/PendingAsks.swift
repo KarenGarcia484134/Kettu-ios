@@ -11,7 +11,9 @@ enum PendingAsk {
   case settings(SettingsChangeEntry)
   case routineChange(RoutineChangeEntry)
   case surface(SurfaceAccessEntry)
+  case fileAccess(FileAccessEntry)
   case genui(GenUiEntry)
+  case decision(DecisionEntry)
 
   /// The request in a thread's entries that waits, the latest first.
   static func latest(in entries: [ThreadEntry]) -> PendingAsk? {
@@ -23,7 +25,9 @@ enum PendingAsk {
       case .settingsChange(let change) where change.asked && change.outcome == nil: return .settings(change)
       case .routineChange(let change) where change.outcome == nil: return .routineChange(change)
       case .surfaceAccess(let access) where access.decision == nil: return .surface(access)
+      case .fileAccess(let access) where access.isWaitingTool: return .fileAccess(access)
       case .genui(let card) where card.status == .waiting: return .genui(card)
+      case .decision(let entry) where entry.isBlockingWaiting: return .decision(entry)
       default: continue
       }
     }

@@ -1156,6 +1156,7 @@ struct MineListingPage: View {
           .accessibilityLabel(Text("More for \(listing.name)"))
       }
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .alert(Text("Unlist \(listing.name)?"), isPresented: $unlisting) {
       Button("Cancel", role: .cancel) {}
       Button("Unlist", role: .destructive) {

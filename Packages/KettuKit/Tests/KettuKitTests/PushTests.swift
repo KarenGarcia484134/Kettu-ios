@@ -301,6 +301,57 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(shown.notice.questionOptionId(for: "question.0") == "0")
     #expect(shown.notice.questionOptionId(for: "question.1") == "1")
     #expect(shown.notice.questionOptionId(for: "question.2") == nil)
+    #expect(shown.notice.allowsTextReply == true)
+    #expect(PushNotice(userInfo: shown.notice.userInfo) == shown.notice)
+  }
+
+  @Test func supportsInlineTextReplyForQuestionsAndOmitsAllowForDestructive() throws {
+    let base = try #require(PushVectors.file.flatMap { $0.opener.open($0.sealed[0].envelope) })
+
+    // Single free-text question (no quick options) gets the question.reply category.
+    var freeText = base
+    freeText.kind = .permission(sessionId: "s-q1", requestId: "req-q1", actions: nil)
+    freeText.title = "Weekly habit grid view"
+    freeText.body = "Asks: Should a week start on Monday or Sunday?"
+    freeText.facts.actionKind = "question"
+    let freeShown = try #require(PushPresentation(freeText))
+    #expect(freeShown.category == PushNotice.questionReplyCategory)
+    #expect(freeShown.notice.allowsTextReply == true)
+    #expect(PushNotice(userInfo: freeShown.notice.userInfo) == freeShown.notice)
+
+    // Redacted questions never expose inline reply or quick choices.
+    var redactedQuestion = freeText
+    redactedQuestion.title = nil
+    redactedQuestion.body = nil
+    let redactedShown = try #require(PushPresentation(redactedQuestion))
+    #expect(redactedShown.category == "")
+    #expect(redactedShown.notice.allowsTextReply == nil)
+    #expect(redactedShown.notice.quickOptionIds == nil)
+
+    // Multi-question or multi-select asks route into the app instead of inline text reply.
+    var multiQuestion = freeText
+    multiQuestion.facts.quickOptions = LiveQuickOptions(
+      target: .question, total: 2, questionCount: 2, multiSelect: false, items: [])
+    #expect(try #require(PushPresentation(multiQuestion)).category == "")
+
+    var multiSelect = freeText
+    multiSelect.facts.quickOptions = LiveQuickOptions(
+      target: .question, total: 2, questionCount: 1, multiSelect: true, items: [])
+    #expect(try #require(PushPresentation(multiSelect)).category == "")
+
+    // Destructive commands strip Allow once and keep Open + Deny only.
+    var destructive = base
+    destructive.facts.risk = .destructive
+    let destructiveShown = try #require(PushPresentation(destructive))
+    #expect(destructiveShown.category == PushNotice.denyOnlyCategory)
+    #expect(destructiveShown.notice.allow == nil)
+    #expect(destructiveShown.notice.deny == "reject")
+
+    // Custom ("Something else") question text payload trims whitespace and rejects blanks.
+    #expect(
+      PushNotice.questionTextAnswer(from: "  Monday, with a setting to change it \n")
+        == QuestionAnswer(question: 0, choices: [], text: "Monday, with a setting to change it"))
+    #expect(PushNotice.questionTextAnswer(from: "   \n\t ") == nil)
   }
 
   @Test func filtersSessionsSnapshotAndBuildsInlineNotice() {

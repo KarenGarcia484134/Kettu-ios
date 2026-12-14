@@ -528,7 +528,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Kettu uses the camera to scan the pairing code your computer shows and to take photos you attach to a message.";
-				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Kettu saves to your photos the pages you save as pictures, and the screenshots and recordings you take of a mobile device.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Kettu saves images from conversations and files, pages you export as pictures, and device screenshots and recordings to your photos.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Kettu uses Face ID to make sure it is you before it opens a terminal or allows an agent request.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Kettu connects straight to your computers on this network or your VPN.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -566,7 +566,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Kettu uses the camera to scan the pairing code your computer shows and to take photos you attach to a message.";
-				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Kettu saves to your photos the pages you save as pictures, and the screenshots and recordings you take of a mobile device.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Kettu saves images from conversations and files, pages you export as pictures, and device screenshots and recordings to your photos.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Kettu uses Face ID to make sure it is you before it opens a terminal or allows an agent request.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Kettu connects straight to your computers on this network or your VPN.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
