@@ -25,7 +25,7 @@ permissions:
 
 concurrency:
   group: build-unsigned-ipa
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build-ipa:
@@ -33,7 +33,7 @@ jobs:
     # Match upstream testflight.yml: use GitHub's Xcode 27 (macOS 27, arm64) runner so we link
     # iOS 27+ SDK and avoid Xcode 26.3 Swift 6.2.4 concurrency/inliner compiler bugs.
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
