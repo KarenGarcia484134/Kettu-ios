@@ -800,18 +800,23 @@ struct NoticeCard: View {
     return !model.entries[(at + 1)...].contains { if case .user = $0 { true } else { false } }
   }
 
-  /// 预编译链接检测器，避免在 NoticeCard.body 中重复实例化高开销的 NSDataDetector。
-  private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-
   /// The description with its web links as links, which ask before they open.
+  /// Uses a single-pass O(N) URL scanner instead of `NSDataDetector` so large error notices never
+  /// stall `NoticeCard.body` on the main thread.
   private func linked(_ text: String) -> AttributedString {
     var out = AttributedString(text)
-    guard let detector = Self.linkDetector else { return out }
-    for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-      guard let url = match.url, url.scheme == "http" || url.scheme == "https",
-        let range = Range(match.range, in: text), let start = AttributedString.Index(range.lowerBound, within: out),
-        let end = AttributedString.Index(range.upperBound, within: out)
-      else { continue }
+    let ranges = SentChipScanner.webURLRanges(in: text)
+    guard !ranges.isEmpty else { return out }
+    var textCursor = text.startIndex
+    var attrCursor = out.startIndex
+    for range in ranges {
+      let skip = text.distance(from: textCursor, to: range.lowerBound)
+      let length = text.distance(from: range.lowerBound, to: range.upperBound)
+      let start = out.characters.index(attrCursor, offsetBy: skip)
+      let end = out.characters.index(start, offsetBy: length)
+      textCursor = range.upperBound
+      attrCursor = end
+      guard let url = URL(string: String(text[range])), url.scheme == "http" || url.scheme == "https" else { continue }
       out[start..<end].link = url
       out[start..<end].foregroundColor = Palette.control
       out[start..<end].underlineStyle = .single

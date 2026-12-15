@@ -287,7 +287,7 @@ struct KettuPluginPage: View {
         }
       }
     } message: {
-      Text("It leaves with everything it brought: its skills, MCP servers, commands, roles and Workflows.")
+      MarketplaceModel.uninstallMessage(for: plugin)
     }
     .task { await model.kettuPlugins.follow() }
   }

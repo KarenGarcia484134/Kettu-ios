@@ -19,6 +19,33 @@ struct MemoryImportSheet: View {
   private var memory: HostMemory { HostMemory.of(host) }
   private var chosen: [MemoryImportSource] { (memory.scan?.sources ?? []).filter { !left.contains($0.id) } }
 
+  private var projectStatus: MemoryLayerBackendStatus { memory.layerStatus(.project) }
+  private var globalStatus: MemoryLayerBackendStatus { memory.layerStatus(.global) }
+
+  private var projectBlockReason: String? { blockReason(for: projectStatus) }
+  private var globalBlockReason: String? { blockReason(for: globalStatus) }
+
+  private var hasAnyChosenEntry: Bool { !chosen.allSatisfy(\.entries.isEmpty) }
+
+  private var chosenGlobalKeys: [String] {
+    guard globalBlockReason == nil else { return [] }
+    return chosen.flatMap { $0.entries.filter(\.aboutUser).map(\.key) }.filter(global.contains)
+  }
+
+  private var chosenProjectEntryCount: Int {
+    let globalKeySet = Set(chosenGlobalKeys)
+    return chosen.reduce(0) { sum, source in
+      sum + source.entries.count { !globalKeySet.contains($0.key) }
+    }
+  }
+
+  private var canImport: Bool {
+    guard host.state.isConnected, hasAnyChosenEntry else { return false }
+    if chosenProjectEntryCount > 0 && projectBlockReason != nil { return false }
+    if !chosenGlobalKeys.isEmpty && globalBlockReason != nil { return false }
+    return chosenProjectEntryCount > 0 || !chosenGlobalKeys.isEmpty
+  }
+
   var body: some View {
     NavigationStack {
       Form { content }
@@ -34,7 +61,7 @@ struct MemoryImportSheet: View {
               DotMatrix(phase: .chase, size: 14, tint: Palette.ink2)
             } else {
               Button("Import", image: .check, action: run)
-                .disabled(chosen.allSatisfy(\.entries.isEmpty) || !host.state.isConnected)
+                .disabled(!canImport)
             }
           }
         }
@@ -50,6 +77,8 @@ struct MemoryImportSheet: View {
           Text("Nothing is left to import.").foregroundStyle(.secondary)
         }
       } else {
+        targetProvidersSection(hasAboutYou: scan.sources.contains { $0.entries.contains(where: \.aboutUser) })
+
         let agents = scan.sources.reduce(into: [String]()) { if !$0.contains($1.agentId) { $0.append($1.agentId) } }
         ForEach(agents, id: \.self) { agentId in
           let sources = scan.sources.filter { $0.agentId == agentId }
@@ -75,9 +104,14 @@ struct MemoryImportSheet: View {
             Text("About you")
           } footer: {
             FormFootnoteMark {
-              Text(
-                "Tick the ones to put in global memory, which every session uses. The rest go into their project\u{2019}s memory."
-              )
+              if let globalBlockReason {
+                Text(verbatim: globalBlockReason)
+                  .foregroundStyle(Palette.warning)
+              } else {
+                Text(
+                  "Tick the ones to put in global memory, which every session uses. The rest go into their project\u{2019}s memory."
+                )
+              }
             }
           }
         }
@@ -100,13 +134,56 @@ struct MemoryImportSheet: View {
     }
   }
 
+  @ViewBuilder private func targetProvidersSection(hasAboutYou: Bool) -> some View {
+    Section("Target providers") {
+      targetProviderRow(layer: .project, status: projectStatus, blockReason: projectBlockReason)
+      if hasAboutYou {
+        targetProviderRow(layer: .global, status: globalStatus, blockReason: globalBlockReason)
+      }
+    }
+  }
+
+  private func targetProviderRow(
+    layer: MemoryLayer, status: MemoryLayerBackendStatus, blockReason: String?
+  ) -> some View {
+    let providerName = memory.backendDisplayName(status.backendId)
+    return VStack(alignment: .leading, spacing: 3) {
+      LabeledContent {
+        Text(verbatim: providerName)
+          .foregroundStyle(blockReason == nil ? Palette.ink2 : Palette.warning)
+      } label: {
+        Text(verbatim: MemoryText.layerShortName(layer))
+      }
+      if let blockReason {
+        Text(verbatim: blockReason)
+          .font(Typography.facts)
+          .foregroundStyle(Palette.warning)
+      }
+    }
+    .padding(.vertical, 1)
+  }
+
+  private func blockReason(for status: MemoryLayerBackendStatus) -> String? {
+    let provider = memory.backendDisplayName(status.backendId)
+    if status.isDegraded {
+      let state = MemoryText.stateLabel(status.state) ?? status.state
+      return String(
+        localized: "\(provider) is unavailable (\(state)). Finish configuring it or switch back to built-in.")
+    }
+    if !status.resolvedCapabilities.write {
+      return String(localized: "\(provider) is read-only and cannot accept imported entries.")
+    }
+    return nil
+  }
+
   private func sourceRow(_ source: MemoryImportSource) -> some View {
     let on = !left.contains(source.id)
+    let blocked = projectBlockReason != nil && globalBlockReason != nil
     return Button {
       if on { left.insert(source.id) } else { left.remove(source.id) }
     } label: {
       HStack(spacing: 12) {
-        Tick(on: on)
+        Tick(on: on && !blocked)
         Label {
           Text(verbatim: source.projectName)
         } icon: {
@@ -118,12 +195,14 @@ struct MemoryImportSheet: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .disabled(busy)
+    .disabled(busy || blocked)
+    .opacity(blocked ? 0.5 : 1)
     .accessibilityAddTraits(on ? .isSelected : [])
   }
 
   private func aboutRow(_ entry: MemoryImportEntry) -> some View {
-    let on = global.contains(entry.key)
+    let disabledGlobal = globalBlockReason != nil
+    let on = !disabledGlobal && global.contains(entry.key)
     return Button {
       if on { global.remove(entry.key) } else { global.insert(entry.key) }
     } label: {
@@ -144,14 +223,15 @@ struct MemoryImportSheet: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .disabled(busy)
+    .disabled(busy || disabledGlobal)
+    .opacity(disabledGlobal ? 0.5 : 1)
     .accessibilityHint(Text("Put in global"))
     .accessibilityAddTraits(on ? .isSelected : [])
   }
 
   private func run() {
     let sources = chosen
-    let keys = sources.flatMap { $0.entries.filter(\.aboutUser).map(\.key) }.filter(global.contains)
+    let keys = chosenGlobalKeys
     busy = true
     Task {
       do {

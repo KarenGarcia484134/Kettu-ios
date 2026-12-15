@@ -77,8 +77,9 @@ public enum AgentProviderRouting {
   private static let codexDefaultEffortLevels = ["low", "medium", "high", "xhigh"]
   private static let claudeEffortLevels = ["low", "medium", "high", "xhigh", "max"]
   private static let claudeDefaultEffortLevels = ["low", "medium", "high", "max"]
-  private static let piEffortLevels = ["off", "minimal", "low", "medium", "high", "xhigh"]
-  private static let piDefaultEffortLevels = ["off", "low", "medium", "high", "xhigh"]
+  private static let piEffortLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+  private static let piDefaultEffortLevels = ["off", "minimal", "low", "medium", "high"]
+  private static let nonTunableEffortValues: Set<String> = ["", "none", "off", "default"]
   private static let effortOrder = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 
   /// Extracts the underlying harness identifier from an agent ID (e.g. `claude-code~work` -> `claude-code`).
@@ -354,10 +355,10 @@ public enum AgentProviderRouting {
       return claudeDefaultEffortLevels
     case "pi":
       if let raw = model?.reasoningLevels, !raw.isEmpty {
-        let levels = normalize(raw, piEffortLevels, ["none": "off", "max": "xhigh"])
+        let levels = normalize(raw, piEffortLevels, ["none": "off"])
         if !levels.isEmpty { return levels }
       }
-      return model?.reasoning == true ? piDefaultEffortLevels : []
+      return piDefaultEffortLevels
     default:
       return []
     }
@@ -381,6 +382,19 @@ public enum AgentProviderRouting {
     return bestLower?.level ?? bestHigher?.level
   }
 
+  /// Whether a cached or reported `thought_level` option exposes at least one tunable effort choice
+  /// beyond placeholder/disabled values (`""`, `"none"`, `"off"`, `"default"`).
+  public static func hasUsableEffortChoices(_ option: ConfigOption?) -> Bool {
+    guard let option, option.type == "select", let choices = option.choices, !choices.isEmpty else {
+      return false
+    }
+    return choices.contains { choice in
+      !nonTunableEffortValues.contains(
+        choice.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      )
+    }
+  }
+
   /// Resolves the dynamic `thought_level` ConfigOption for an active custom provider model.
   public static func resolveEffortOption(
     agentId: String,
@@ -394,9 +408,11 @@ public enum AgentProviderRouting {
     let modelMeta = providerRecord?.models.first { $0.id == providerView.model }
     if modelMeta?.reasoning == false { return nil }
 
-    let currentVal = pickedValue ?? fallbackOption?.stringValue
+    let fallbackValue = hasUsableEffortChoices(fallbackOption) ? fallbackOption?.stringValue : nil
+    let currentVal = pickedValue ?? fallbackValue
     if modelMeta?.reasoningLevels?.isEmpty != false,
       var known = knownLevels?[providerView.model],
+      hasUsableEffortChoices(known),
       let choices = known.choices, !choices.isEmpty
     {
       let values = choices.map(\.value)

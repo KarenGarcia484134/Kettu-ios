@@ -930,7 +930,7 @@ struct BotTaskDetailView: View {
 
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @State private var busyAction = false
   @State private var moveOpen = false
   @State private var failure: String?
@@ -1061,7 +1061,7 @@ struct BotTaskDetailView: View {
 
         if let sid = req.sessionId, let targetHost {
           Button {
-            app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: sizeClass == .regular)
+            app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
           } label: {
             Label("Open session", image: .external)
               .frame(maxWidth: .infinity)
@@ -1162,7 +1162,7 @@ struct BotTaskDetailView: View {
         let copied = try await targetHost.copyBotWorkAsMySession(sessionId)
         app.open(
           SessionRef(hostId: copied.hostId ?? targetHost.id, sessionId: copied.session.id),
-          regular: sizeClass == .regular)
+          regular: splitCanDockColumns)
       } catch {
         failure = targetHost.words(for: error)
       }

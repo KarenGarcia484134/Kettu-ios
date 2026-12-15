@@ -12,7 +12,7 @@ struct InboxDetailPage: View {
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @Environment(\.openURL) private var openURL
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   @State private var current: InboxDetailRoute
   @State private var replyText = ""
@@ -194,7 +194,9 @@ struct InboxDetailPage: View {
         await app.overview.loadTaskView(host: item.host, taskId: taskId)
       }
     case .message(let hostId, let itemId):
-      guard let host = app.host(hostId), let scoped = app.agentInbox.item(hostId: hostId, itemId: itemId) else { return }
+      guard let host = app.host(hostId), let scoped = app.agentInbox.item(hostId: hostId, itemId: itemId) else {
+        return
+      }
       let updatedAt = host.summary(scoped.item.sessionId)?.updatedAt ?? scoped.item.updatedAt
       await app.overview.loadSessionOutputs(host: host, sessionId: scoped.item.sessionId, updatedAt: updatedAt)
       if let taskId = scoped.item.taskId {
@@ -269,7 +271,11 @@ struct InboxDetailPage: View {
         }
 
         blockingDock(item: item, ask: ask, agentName: agentName, routes: routes, index: index)
-          .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = max(84, $0) }
+          .onGeometryChange(for: CGFloat.self) {
+            $0.size.height
+          } action: {
+            dockHeight = max(84, $0)
+          }
       }
     } else {
       missingState
@@ -322,7 +328,8 @@ struct InboxDetailPage: View {
       }
       .padding(.horizontal, 16)
     } else {
-      let rows = permissionFacts(tool: tool, folder: item.folder, destructive: destructive, proseUsedDescription: lastMsg == nil)
+      let rows = permissionFacts(
+        tool: tool, folder: item.folder, destructive: destructive, proseUsedDescription: lastMsg == nil)
       InboxFactsCard(rows: rows)
         .padding(.horizontal, 16)
     }
@@ -520,7 +527,9 @@ struct InboxDetailPage: View {
               Spacer(minLength: 0)
             }
             .padding(12)
-            .background(isOn ? Palette.controlTint : Palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(
+              isOn ? Palette.controlTint : Palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
             .overlay(
               RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(isOn ? Palette.control : Palette.line, lineWidth: isOn ? 1.5 : 0.5)
@@ -559,7 +568,7 @@ struct InboxDetailPage: View {
       full: true,
       lastAgentMessage: item.sessionId.flatMap { asks.lastAgentMessage(item.host, $0) }
     ) {
-      item.open(in: app, regular: sizeClass == .regular)
+      item.open(in: app, regular: splitCanDockColumns)
     }
     .padding(.horizontal, 16)
     .padding(.top, 14)
@@ -644,7 +653,7 @@ struct InboxDetailPage: View {
       ringStates: steps,
       ended: false
     ) {
-      item.open(in: app, regular: sizeClass == .regular)
+      item.open(in: app, regular: splitCanDockColumns)
     }
   }
 
@@ -656,9 +665,11 @@ struct InboxDetailPage: View {
     switch ask {
     case .permission(let tool):
       let destructive = tool.effectivePermissionRisk == .destructive
-      let allowOption = tool.permission?.options.first { $0.kind == .allowOnce }
+      let allowOption =
+        tool.permission?.options.first { $0.kind == .allowOnce }
         ?? tool.permission?.options.first { $0.kind.allows }
-      let denyOption = tool.permission?.options.first { $0.kind == .rejectOnce }
+      let denyOption =
+        tool.permission?.options.first { $0.kind == .rejectOnce }
         ?? tool.permission?.options.first { !$0.kind.allows }
       let alwaysOption = destructive ? nil : tool.permission?.options.first { $0.kind == .allowAlways }
       let trimmedNote = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -798,7 +809,7 @@ struct InboxDetailPage: View {
         .frame(maxWidth: 96)
 
         Button {
-          item.open(in: app, regular: sizeClass == .regular)
+          item.open(in: app, regular: splitCanDockColumns)
         } label: {
           HStack(spacing: 6) {
             Text(item.node?.isTask == true ? "Open task" : "Open session")
@@ -947,7 +958,8 @@ struct InboxDetailPage: View {
       let agentId = item.agentId ?? item.harness ?? summary?.agentId
       let agentName = bot?.name ?? item.agentName ?? host?.agentName(agentId ?? "") ?? String(localized: "Agent")
       let projectPath = item.projectPath ?? task?.projectPath ?? summary?.projectPath
-      let projectName = projectPath.map { host?.projectName($0) ?? URL(fileURLWithPath: $0).lastPathComponent }
+      let projectName =
+        projectPath.map { host?.projectName($0) ?? URL(fileURLWithPath: $0).lastPathComponent }
         ?? String(localized: "No project")
       let projectIcon = projectPath.flatMap { host?.projectIcon($0) }
       let branch = summary?.branch
@@ -1068,10 +1080,18 @@ struct InboxDetailPage: View {
 
         if item.status == .open {
           messageOpenDock(item: item, host: host, agentName: agentName, routes: routes, index: index)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = max(84, $0) }
+            .onGeometryChange(for: CGFloat.self) {
+              $0.size.height
+            } action: {
+              dockHeight = max(84, $0)
+            }
         } else {
           messageDoneDock(item: item, host: host, routes: routes, index: index)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = max(72, $0) }
+            .onGeometryChange(for: CGFloat.self) {
+              $0.size.height
+            } action: {
+              dockHeight = max(72, $0)
+            }
         }
       }
     } else {
@@ -1147,7 +1167,8 @@ struct InboxDetailPage: View {
       if case .reply(let opt, _)? = item.done?.answer { return opt }
       return nil
     }()
-    let activeId = isDone ? (doneOptionId ?? item.recommendedOption?.id) : (selectedOptionId ?? item.recommendedOption?.id)
+    let activeId =
+      isDone ? (doneOptionId ?? item.recommendedOption?.id) : (selectedOptionId ?? item.recommendedOption?.id)
     let useThreeColumnGrid =
       (item.renderKind == .pick || item.kind == .defaultChosen || item.hasVisualPreviews)
       && options.count <= 3
@@ -1429,7 +1450,8 @@ struct InboxDetailPage: View {
       if let pr = summary?.pr {
         parts.append(String(localized: "PR #\(pr.number)"))
       } else {
-        let count = item.artifacts?.count
+        let count =
+          item.artifacts?.count
           ?? (host.flatMap { app.overview.outputs(hostId: $0.id, sessionId: item.sessionId)?.artifacts.count } ?? 0)
         if count == 1 {
           parts.append(String(localized: "1 artifact"))
@@ -1456,7 +1478,7 @@ struct InboxDetailPage: View {
       } else if let botId = item.botId {
         app.open(BotRef(hostId: host.id, botId: botId))
       } else {
-        app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: sizeClass == .regular)
+        app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
       }
     }
   }
@@ -1666,7 +1688,7 @@ struct InboxDetailPage: View {
           if let taskId = item.taskId {
             app.open(TaskRef(hostId: host.id, taskId: taskId))
           } else {
-            app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: sizeClass == .regular)
+            app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
           }
         } label: {
           Text(item.taskId != nil ? "Open task" : "Open session")
@@ -1787,7 +1809,7 @@ struct InboxDetailPage: View {
                 if let taskId = record.taskId {
                   app.open(TaskRef(hostId: host.id, taskId: taskId))
                 } else if let sessionId = record.sessionId {
-                  app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: sizeClass == .regular)
+                  app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: splitCanDockColumns)
                 }
               }
               .padding(.horizontal, 16)
@@ -1803,7 +1825,7 @@ struct InboxDetailPage: View {
             if let taskId = record.taskId {
               app.open(TaskRef(hostId: host.id, taskId: taskId))
             } else if let sessionId = record.sessionId {
-              app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: sizeClass == .regular)
+              app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: splitCanDockColumns)
             }
           } label: {
             Text(record.taskId != nil ? "Open task" : "Open session")

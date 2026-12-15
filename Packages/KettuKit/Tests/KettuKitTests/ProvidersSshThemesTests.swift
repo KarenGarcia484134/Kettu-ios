@@ -512,6 +512,178 @@ private final class StubChannel: HostChannel {
       ) == nil
     )
   }
+
+  @Test func resolvesPiCustomProviderEffortLevels() throws {
+    let defaultPiLevels = ["off", "minimal", "low", "medium", "high"]
+
+    let unspecifiedModel = ProviderModel(id: "relay-unspecified", reasoning: nil, enabled: true, source: .synced)
+    let reasoningTrueModel = ProviderModel(id: "relay-thinking", reasoning: true, enabled: true, source: .synced)
+    let reasoningFalseModel = ProviderModel(id: "relay-fast", reasoning: false, enabled: true, source: .synced)
+    let maxOnlyModel = ProviderModel(
+      id: "relay-max", reasoningLevels: ["low", "high", "max"], enabled: true, source: .custom)
+    let fullMaxModel = ProviderModel(
+      id: "relay-full-max", reasoningLevels: ["none", "low", "xhigh", "max"], enabled: true, source: .custom)
+
+    // effortLevels for Pi across reasoning states and explicit reasoningLevels.
+    #expect(AgentProviderRouting.effortLevels(for: "pi", model: nil) == defaultPiLevels)
+    #expect(AgentProviderRouting.effortLevels(for: "pi", model: unspecifiedModel) == defaultPiLevels)
+    #expect(AgentProviderRouting.effortLevels(for: "pi~work", model: reasoningTrueModel) == defaultPiLevels)
+    #expect(AgentProviderRouting.effortLevels(for: "pi", model: reasoningFalseModel) == [])
+    #expect(AgentProviderRouting.effortLevels(for: "pi", model: maxOnlyModel) == ["low", "high", "max"])
+    #expect(AgentProviderRouting.effortLevels(for: "pi", model: fullMaxModel) == ["off", "low", "xhigh", "max"])
+
+    let provider = HostModelProvider(
+      id: "prov_relay",
+      name: "Relay",
+      endpoints: ProviderEndpoints(anthropic: "https://relay.example.com/anthropic"),
+      models: [unspecifiedModel, reasoningTrueModel, reasoningFalseModel, maxOnlyModel, fullMaxModel]
+    )
+
+    let unspecifiedOption = try #require(
+      AgentProviderRouting.resolveEffortOption(
+        agentId: "pi",
+        providerView: SessionProviderView(providerId: "prov_relay", model: "relay-unspecified", protocol: .anthropic),
+        providerRecord: provider
+      )
+    )
+    #expect(unspecifiedOption.id == "thought_level")
+    #expect(unspecifiedOption.name == "Thinking")
+    #expect(unspecifiedOption.choices?.map(\.value) == defaultPiLevels)
+    #expect(unspecifiedOption.stringValue == "medium")
+
+    let reasoningTrueOption = try #require(
+      AgentProviderRouting.resolveEffortOption(
+        agentId: "pi",
+        providerView: SessionProviderView(providerId: "prov_relay", model: "relay-thinking", protocol: .anthropic),
+        providerRecord: provider
+      )
+    )
+    #expect(reasoningTrueOption.choices?.map(\.value) == defaultPiLevels)
+    #expect(reasoningTrueOption.stringValue == "medium")
+
+    let reasoningFalseOption = AgentProviderRouting.resolveEffortOption(
+      agentId: "pi",
+      providerView: SessionProviderView(providerId: "prov_relay", model: "relay-fast", protocol: .anthropic),
+      providerRecord: provider
+    )
+    #expect(reasoningFalseOption == nil)
+
+    let maxOption = try #require(
+      AgentProviderRouting.resolveEffortOption(
+        agentId: "pi",
+        providerView: SessionProviderView(providerId: "prov_relay", model: "relay-full-max", protocol: .anthropic),
+        providerRecord: provider,
+        pickedValue: "max"
+      )
+    )
+    #expect(maxOption.choices?.map(\.value) == ["off", "low", "xhigh", "max"])
+    #expect(maxOption.stringValue == "max")
+  }
+
+  @Test func resolveEffortOptionGuardsDegenerateKnownLevelsAndFallback() throws {
+    let defaultPiLevels = ["off", "minimal", "low", "medium", "high"]
+
+    func selectOption(_ values: [String], current: String, type: String = "select") -> ConfigOption {
+      ConfigOption(
+        id: "thought_level",
+        name: "Thinking",
+        description: nil,
+        category: .thoughtLevel,
+        type: type,
+        value: .string(current),
+        choices: values.map { ConfigOption.Choice(value: $0, name: "Thinking: \($0)") },
+        idleOnly: nil
+      )
+    }
+
+    let degenerateOff = selectOption(["off"], current: "off")
+    let degenerateNone = selectOption(["none"], current: "none")
+    let degenerateMixed = selectOption(["", "  OFF  ", "None", "default"], current: "default")
+    let nonSelect = selectOption(["low", "high"], current: "low", type: "boolean")
+    let usableKnown = selectOption(["off", "low", "high"], current: "low")
+
+    #expect(AgentProviderRouting.hasUsableEffortChoices(nil) == false)
+    #expect(AgentProviderRouting.hasUsableEffortChoices(selectOption([], current: "")) == false)
+    #expect(AgentProviderRouting.hasUsableEffortChoices(degenerateOff) == false)
+    #expect(AgentProviderRouting.hasUsableEffortChoices(degenerateNone) == false)
+    #expect(AgentProviderRouting.hasUsableEffortChoices(degenerateMixed) == false)
+    #expect(AgentProviderRouting.hasUsableEffortChoices(nonSelect) == false)
+    #expect(AgentProviderRouting.hasUsableEffortChoices(usableKnown) == true)
+
+    let provider = HostModelProvider(
+      id: "prov_relay",
+      name: "Relay",
+      endpoints: ProviderEndpoints(anthropic: "https://relay.example.com/anthropic"),
+      models: [
+        ProviderModel(id: "relay-model", reasoning: nil, enabled: true, source: .synced)
+      ]
+    )
+    let view = SessionProviderView(providerId: "prov_relay", model: "relay-model", protocol: .anthropic)
+
+    // Degenerate cached knownLevels (["off"], ["none"], placeholder-only) fall through to synthesized Pi levels.
+    for degenerate in [degenerateOff, degenerateNone, degenerateMixed] {
+      let resolved = try #require(
+        AgentProviderRouting.resolveEffortOption(
+          agentId: "pi",
+          providerView: view,
+          providerRecord: provider,
+          knownLevels: ["relay-model": degenerate]
+        )
+      )
+      #expect(resolved.choices?.map(\.value) == defaultPiLevels)
+      #expect(resolved.stringValue == "medium")
+    }
+
+    // Usable cached knownLevels are preserved and carry pickedValue.
+    let fromKnown = try #require(
+      AgentProviderRouting.resolveEffortOption(
+        agentId: "pi",
+        providerView: view,
+        providerRecord: provider,
+        knownLevels: ["relay-model": usableKnown],
+        pickedValue: "high"
+      )
+    )
+    #expect(fromKnown.choices?.map(\.value) == ["off", "low", "high"])
+    #expect(fromKnown.stringValue == "high")
+
+    // Degenerate fallbackOption does not override default synthesized value when pickedValue is nil.
+    let withDegenerateFallback = try #require(
+      AgentProviderRouting.resolveEffortOption(
+        agentId: "pi",
+        providerView: view,
+        providerRecord: provider,
+        fallbackOption: degenerateOff
+      )
+    )
+    #expect(withDegenerateFallback.choices?.map(\.value) == defaultPiLevels)
+    #expect(withDegenerateFallback.stringValue == "medium")
+
+    // Usable fallbackOption value carries over when pickedValue is nil.
+    let usableFallback = selectOption(["off", "low", "medium", "high"], current: "high")
+    let withUsableFallback = try #require(
+      AgentProviderRouting.resolveEffortOption(
+        agentId: "pi",
+        providerView: view,
+        providerRecord: provider,
+        fallbackOption: usableFallback
+      )
+    )
+    #expect(withUsableFallback.choices?.map(\.value) == defaultPiLevels)
+    #expect(withUsableFallback.stringValue == "high")
+
+    // Explicit pickedValue takes precedence even when fallbackOption is degenerate.
+    let withPickedAndDegenerateFallback = try #require(
+      AgentProviderRouting.resolveEffortOption(
+        agentId: "pi",
+        providerView: view,
+        providerRecord: provider,
+        fallbackOption: degenerateOff,
+        pickedValue: "high"
+      )
+    )
+    #expect(withPickedAndDegenerateFallback.stringValue == "high")
+  }
 }
 
 @Suite struct SshVaultProtocolTests {

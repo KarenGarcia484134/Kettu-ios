@@ -760,17 +760,49 @@ struct BotAVSegmentPreview: View {
       }
     }
 
-    previewGroupHeader(title: Text("Remembered"), count: totalCount) {
-      Button(action: onAddMemory) {
-        Label("Add", image: .plus)
-          .font(Typography.scaled(12, .semibold, relativeTo: .caption))
-          .foregroundStyle(Palette.primaryInk)
+    let botStatus = memory.layerStatus(.bot)
+    let canWrite = memory.canWrite(.bot)
+
+    previewGroupHeader(title: Text("Remembered"), count: botStatus.isDegraded ? 0 : totalCount) {
+      if canWrite {
+        Button(action: onAddMemory) {
+          Label("Add", image: .plus)
+            .font(Typography.scaled(12, .semibold, relativeTo: .caption))
+            .foregroundStyle(Palette.primaryInk)
+        }
+        .buttonStyle(.plain)
+        .disabled(!online)
       }
-      .buttonStyle(.plain)
-      .disabled(!online)
     }
 
-    if entries.isEmpty {
+    if botStatus.isDegraded {
+      let providerName = memory.backendDisplayName(botStatus.backendId)
+      previewCard(tint: Palette.subtle, border: Palette.lineSubtle) {
+        Button {
+          onOpenPanel(.memory)
+        } label: {
+          HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+              Text(verbatim: MemoryText.degradedTitle(provider: providerName, state: botStatus.state))
+                .font(Typography.scaled(14, .medium, relativeTo: .callout))
+                .foregroundStyle(Palette.ink)
+              Text(verbatim: MemoryText.degradedBody(state: botStatus.state))
+                .font(Typography.scaled(12.5, relativeTo: .caption))
+                .foregroundStyle(Palette.ink3)
+                .lineLimit(2)
+            }
+            Spacer(minLength: 6)
+            Image(icon: .chevronRight)
+              .font(Typography.icon(11))
+              .foregroundStyle(.tertiary)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 14)
+          .padding(.vertical, 12)
+        }
+        .buttonStyle(.plain)
+      }
+    } else if entries.isEmpty {
       previewCard(tint: Palette.subtle, border: Palette.lineSubtle) {
         VStack(alignment: .leading, spacing: 3) {
           Text(totalCount > 0 ? "Loading \(bot.name)’s memory…" : "No memories yet")

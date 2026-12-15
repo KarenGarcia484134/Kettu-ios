@@ -380,7 +380,7 @@ struct CommunityItemPage: View {
         if let plugin = model.kettuPlugins.plugin(ofListing: listingId) { Task { await model.uninstallPlugin(plugin) } }
       }
     } message: {
-      Text("It leaves with everything it brought: its skills, MCP servers, commands, roles and Workflows.")
+      MarketplaceModel.uninstallMessage(for: model.kettuPlugins.plugin(ofListing: listingId))
     }
     .alert(
       String(localized: "Replace existing theme?"),

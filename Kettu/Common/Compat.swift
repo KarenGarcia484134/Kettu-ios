@@ -99,6 +99,17 @@ extension View {
     }
   }
 
+  /// Hides the top scroll-edge blur effect on iOS 26+ when no top navigation bar is displayed
+  /// (such as vertical-bar mode), leaving older iOS releases unchanged.
+  @ViewBuilder
+  func kettuScrollEdgeTopHidden(_ hidden: Bool) -> some View {
+    if #available(iOS 26.0, *) {
+      scrollEdgeEffectHidden(hidden, for: .top)
+    } else {
+      self
+    }
+  }
+
   /// 兼容 iOS 26 `safeAreaBar`：顶部在 iOS 26+ 使用原生 `safeAreaBar`、iOS 18 回退为无间距
   /// `safeAreaInset`；底部统一走 `kettuAnchoredBottomBar`，绕开 iOS 26/27 原生
   /// `.safeAreaBar(edge: .bottom)` 在带键盘页面退场或弹窗关闭后残留键盘偏移而悬停中屏的缺陷。

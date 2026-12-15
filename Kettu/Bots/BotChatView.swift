@@ -32,7 +32,7 @@ struct BotChatView: View {
 
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @Environment(\.tabletWorkbench) private var tabletWorkbench
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
@@ -659,7 +659,7 @@ struct BotChatView: View {
         app.open(.botChat(BotChatRoute(hostId: item.homeHost.id, botId: item.botId, chatId: item.approvalChatId)))
       },
       onOpenSession: { targetHost, sessionId in
-        app.open(SessionRef(hostId: targetHost.id, sessionId: sessionId), regular: sizeClass == .regular)
+        app.open(SessionRef(hostId: targetHost.id, sessionId: sessionId), regular: splitCanDockColumns)
       },
       onReplyInstead: {
         withAnimation(.easeOut(duration: 0.2)) { messageInstead = true }
@@ -1200,7 +1200,7 @@ struct BotChatView: View {
     if let req = activeWorkRequest, let sid = req.sessionId {
       let targetHost = req.targetHostId.flatMap { app.host($0) } ?? (req.targetHostId == nil ? host : nil)
       if let targetHost {
-        app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: sizeClass == .regular)
+        app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
         return
       }
     }

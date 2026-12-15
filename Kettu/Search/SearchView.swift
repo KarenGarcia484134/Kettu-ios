@@ -26,7 +26,7 @@ enum SearchScope: CaseIterable, Hashable {
 struct SearchView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @State private var query = ""
   @State private var scope = SearchScope.all
   @FocusState private var focused: Bool
@@ -429,7 +429,7 @@ struct SearchView: View {
   private func open(_ item: RecentItem) {
     switch item {
     case .session(let host, let summary):
-      app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: sizeClass == .regular)
+      app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: splitCanDockColumns)
     case .artifact(let host, let artifact):
       ArtifactOpens.opened(host.id, artifact.id)
       app.open(.artifact(hostId: host.id, id: artifact.id, sheet: nil))
@@ -616,12 +616,12 @@ private struct SessionHitRow: View {
   let words: [String]
   let opened: () -> Void
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   var body: some View {
     Button {
       opened()
-      app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: sizeClass == .regular)
+      app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: splitCanDockColumns)
     } label: {
       Row(title: Text(marked(summary.shownTitle, words)), time: Text(verbatim: RelativeTime.clock(summary.updatedAt))) {
         Bubble { summary.mark }
@@ -642,13 +642,13 @@ private struct ConversationHitRow: View {
   let words: [String]
   let opened: () -> Void
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   var body: some View {
     Button {
       opened()
       if let target = hit.target { hit.host.session(hit.summary.id).revealOnOpen = target }
-      app.open(SessionRef(hostId: hit.host.id, sessionId: hit.summary.id), regular: sizeClass == .regular)
+      app.open(SessionRef(hostId: hit.host.id, sessionId: hit.summary.id), regular: splitCanDockColumns)
     } label: {
       Row(title: Text(verbatim: hit.summary.shownTitle), time: time) {
         Bubble { hit.summary.mark }

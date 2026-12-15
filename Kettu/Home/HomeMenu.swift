@@ -13,7 +13,7 @@ struct HomeSessionMenu: View {
   let archive: () -> Void
   let delete: () -> Void
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @Environment(\.openURL) private var openURL
 
   var body: some View {
@@ -78,7 +78,7 @@ struct HomeSessionMenu: View {
       Button {
         Task {
           if let id = await host.fork(summary.id) {
-            app.open(SessionRef(hostId: host.id, sessionId: id), regular: sizeClass == .regular)
+            app.open(SessionRef(hostId: host.id, sessionId: id), regular: splitCanDockColumns)
           }
         }
       } label: {

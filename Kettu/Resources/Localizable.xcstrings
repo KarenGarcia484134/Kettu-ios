@@ -277,6 +277,56 @@
         }
       }
     },
+    "%@ is disabled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已停用"
+          }
+        }
+      }
+    },
+    "%@ is not installed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 尚未安装"
+          }
+        }
+      }
+    },
+    "%@ is read-only and cannot accept imported entries.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 为只读提供方，无法写入导入的记忆。"
+          }
+        }
+      }
+    },
+    "%@ is unavailable": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 暂时不可用"
+          }
+        }
+      }
+    },
+    "%@ is unavailable (%@). Finish configuring it or switch back to built-in.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 当前不可用（%2$@），请先完成配置或切回内置存储。"
+          }
+        }
+      }
+    },
     "%@ MB": {
       "localizations": {
         "zh-Hans": {
@@ -287,12 +337,32 @@
         }
       }
     },
+    "%@ needs setup": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 需要先完成设置"
+          }
+        }
+      }
+    },
     "%@ needs your approval": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "%@ 需要你审批"
+          }
+        }
+      }
+    },
+    "%@ only supports %@ — applied as a per-layer override; other layers stay on %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 仅支持%2$@，已自动设为按层覆盖；其余层继续使用 %3$@。"
           }
         }
       }
@@ -8942,6 +9012,16 @@
         }
       }
     },
+    "^[%lld override](inflect: true)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已覆盖 %lld 层"
+          }
+        }
+      }
+    },
     "A DeepSeek API key, in place of a sign-in.": {
       "localizations": {
         "zh-Hans": {
@@ -16116,6 +16196,16 @@
         }
       }
     },
+    "Browse memory plugins": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览记忆插件"
+          }
+        }
+      }
+    },
     "Browse, preview, edit, zip and download files anywhere on %@.": {
       "localizations": {
         "zh-Hans": {
@@ -16396,6 +16486,16 @@
         }
       }
     },
+    "Check the plugin’s status and settings, or switch this layer back to Kettu built-in. Your local Markdown files are untouched.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查该插件的运行状态与配置，或将这一层切回 Kettu 内置存储。你的本地 Markdown 文件保持完好。"
+          }
+        }
+      }
+    },
     "CI %lld/%lld": {
       "localizations": {
         "zh-Hans": {
@@ -16432,6 +16532,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "CI 检查"
+          }
+        }
+      }
+    },
+    "Configure plugin": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配置插件"
           }
         }
       }
@@ -23416,6 +23526,16 @@
         }
       }
     },
+    "Currently providing %@ memory. Uninstalling will automatically switch those layers back to Kettu built-in (Markdown) without deleting your local files or remote data.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前正作为%@记忆的提供方。卸载后这些记忆层会自动切回 Kettu 内置（Markdown），不会删除你的本地文件或外部远端数据。"
+          }
+        }
+      }
+    },
     "Custom": {
       "localizations": {
         "zh-Hans": {
@@ -23502,6 +23622,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "自定义图标…"
+          }
+        }
+      }
+    },
+    "Default provider": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认提供方"
           }
         }
       }
@@ -28440,6 +28570,16 @@
         }
       }
     },
+    "Facts and preferences shared across every session.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨所有会话通用的个人偏好与约定。"
+          }
+        }
+      }
+    },
     "Failed": {
       "localizations": {
         "zh-Hans": {
@@ -29040,6 +29180,16 @@
         }
       }
     },
+    "Finish configuring this plugin before Kettu can read or write this memory layer. Your local Markdown files are untouched.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先完成该插件的必填配置，Kettu 才能读写这一层记忆。你的本地 Markdown 文件保持完好。"
+          }
+        }
+      }
+    },
     "Finish connecting on %@": {
       "localizations": {
         "zh-Hans": {
@@ -29476,6 +29626,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "跟随 %@"
+          }
+        }
+      }
+    },
+    "Follow default (%@)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随默认（%@）"
           }
         }
       }
@@ -30580,6 +30740,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "全局"
+          }
+        }
+      }
+    },
+    "Global memory": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全局记忆"
           }
         }
       }
@@ -33226,6 +33396,16 @@
         }
       }
     },
+    "Install this plugin to restore access to this layer, or switch back to Kettu built-in. Your local Markdown files are untouched.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装该插件即可恢复访问这一层记忆，或将其切回 Kettu 内置存储。你的本地 Markdown 文件保持完好。"
+          }
+        }
+      }
+    },
     "Install Xcode for iOS simulators, or the Android SDK for emulators, and connect a phone with a cable.": {
       "localizations": {
         "zh-Hans": {
@@ -35528,6 +35708,16 @@
         }
       }
     },
+    "Kettu built-in (Markdown)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kettu 内置（Markdown）"
+          }
+        }
+      }
+    },
     "Kettu Marketplace": {
       "localizations": {
         "zh-Hans": {
@@ -36740,6 +36930,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "最近 %@"
+          }
+        }
+      }
+    },
+    "Load more": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加载更多"
+          }
+        }
+      }
+    },
+    "Long-term memory scoped to each Bot across its chats.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单个 Bot 跨会话共享的长期记忆。"
           }
         }
       }
@@ -38374,6 +38584,26 @@
         }
       }
     },
+    "Managed by %@. This layer is excluded from Kettu E2EE Cloud Sync.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 %@ 托管。该记忆层不参与 Kettu 端到端加密云同步。"
+          }
+        }
+      }
+    },
+    "Managed by %@; excluded from Kettu E2EE Cloud Sync.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 %@ 托管，不参与 Kettu 端到端加密云同步。"
+          }
+        }
+      }
+    },
     "MCP": {
       "localizations": {
         "zh-Hans": {
@@ -39216,6 +39446,26 @@
         }
       }
     },
+    "Memory provider": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "记忆提供方"
+          }
+        }
+      }
+    },
+    "Memory provider: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "记忆提供方：%@"
+          }
+        }
+      }
+    },
     "Memory request": {
       "localizations": {
         "zh-Hans": {
@@ -39778,6 +40028,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "更多模型"
+          }
+        }
+      }
+    },
+    "More plugins": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多插件"
           }
         }
       }
@@ -46006,6 +46266,16 @@
         }
       }
     },
+    "Open externally": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在外部打开"
+          }
+        }
+      }
+    },
     "Open Kettu once an agent on your computer reports its limits.": {
       "localizations": {
         "zh-Hans": {
@@ -47726,6 +47996,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "全局不再混排自建中继选项。若某台电脑配置了自建中继，请点击进入该电脑详情页调整单机路线偏好。"
+          }
+        }
+      }
+    },
+    "Per-layer provider": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按层指定提供方"
           }
         }
       }
@@ -49996,6 +50276,16 @@
         }
       }
     },
+    "Project memory": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目记忆"
+          }
+        }
+      }
+    },
     "Project options": {
       "localizations": {
         "zh-Hans": {
@@ -51368,6 +51658,16 @@
         }
       }
     },
+    "Repository conventions, pitfalls, and architecture notes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个仓库专属的规范、踩坑与架构记录。"
+          }
+        }
+      }
+    },
     "ROLE.md": {
       "shouldTranslate": false
     },
@@ -51377,6 +51677,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "ROLE.md · %lld 行 · 轻点查看或编辑"
+          }
+        }
+      }
+    },
+    "Route global, project, and Bot memory independently.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分别为全局、项目和 Bot 记忆指定不同后端。"
           }
         }
       }
@@ -56208,6 +56518,46 @@
         }
       }
     },
+    "Search %@’s memory semantically…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语义搜索 %@ 的记忆…"
+          }
+        }
+      }
+    },
+    "Search memory semantically…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语义搜索记忆…"
+          }
+        }
+      }
+    },
+    "Semantic": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语义检索"
+          }
+        }
+      }
+    },
+    "Settings › Memory": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置 › 记忆"
+          }
+        }
+      }
+    },
     "SHA-256 matches · %@ · nothing runs yet": {
       "localizations": {
         "zh-Hans": {
@@ -56224,6 +56574,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "SHA-256 一致 · 还没有运行任何东西"
+          }
+        }
+      }
+    },
+    "Shared by every chat · Project › %@ › Global\nManaged by %@; excluded from Kettu E2EE Cloud Sync.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有对话共享 · 项目 › %1$@ › 全局\n由 %2$@ 托管，不参与 Kettu 端到端加密云同步。"
           }
         }
       }
@@ -56514,6 +56874,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "使用 /swarm 启动蜂群后，可在此查看成员泳道和共享消息板。"
+          }
+        }
+      }
+    },
+    "Supports %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持 %@"
+          }
+        }
+      }
+    },
+    "Supports %@ memory; choose it in Settings › Memory": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持%@记忆，可在「设置 › 记忆」中选用"
           }
         }
       }
@@ -63342,6 +63722,16 @@
         }
       }
     },
+    "Switch back to Kettu built-in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切回 Kettu 内置"
+          }
+        }
+      }
+    },
     "Switch Kettu account?": {
       "localizations": {
         "zh-Hans": {
@@ -63478,6 +63868,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "换成 Kettu 中继？"
+          }
+        }
+      }
+    },
+    "Switched %@ back to Kettu built-in": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将%@切回 Kettu 内置"
           }
         }
       }
@@ -64184,6 +64584,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "目标项目"
+          }
+        }
+      }
+    },
+    "Target providers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入目标"
           }
         }
       }
@@ -67174,6 +67584,16 @@
         }
       }
     },
+    "This memory layer or entry is read-only and cannot be modified.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前记忆层或条目为只读，无法修改。"
+          }
+        }
+      }
+    },
     "This PC": {
       "localizations": {
         "zh-Hans": {
@@ -69886,6 +70306,16 @@
         }
       }
     },
+    "Turn this plugin back on in Marketplace, or switch this layer back to Kettu built-in. Your local Markdown files are untouched.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在市场中重新启用该插件，或将这一层切回 Kettu 内置存储。你的本地 Markdown 文件保持完好。"
+          }
+        }
+      }
+    },
     "Turned away while paused": {
       "localizations": {
         "zh-Hans": {
@@ -72126,6 +72556,16 @@
         }
       }
     },
+    "Used across memory layers unless overridden below.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未单独覆盖时，所有记忆层默认使用该提供方。"
+          }
+        }
+      }
+    },
     "Used by": {
       "localizations": {
         "zh-Hans": {
@@ -72302,6 +72742,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅调用模型列表接口，不产生对话费用。"
+          }
+        }
+      }
+    },
+    "Using Kettu built-in (Markdown)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前使用 Kettu 内置（Markdown）"
           }
         }
       }

@@ -591,7 +591,7 @@ struct PluginWhereSection: View {
     let locale = WorkflowLocale.code
     let hasWhere =
       !contents.tools.isEmpty || !contents.views.isEmpty || !contents.mentions.isEmpty || !contents.links.isEmpty
-      || !contents.actions.isEmpty
+      || !contents.actions.isEmpty || contents.memoryBackend != nil
     Group {
       if hasWhere {
         Section {
@@ -640,6 +640,25 @@ struct PluginWhereSection: View {
               title: Text("Quick actions"),
               note: Text(verbatim: contents.actions.map { $0.shownTitle(locale: locale) }.joined(separator: ", ")),
               icon: .search)
+          }
+          if let backend = contents.memoryBackend {
+            let title = backend.shownTitle(locale: locale)
+            let layers = MemoryText.formattedLayers(backend.layers)
+            NavigationLink {
+              HostMemoryPage(host: model.host)
+            } label: {
+              LabeledContent {
+                Text("Settings › Memory")
+                  .foregroundStyle(Palette.ink3)
+                  .lineLimit(1)
+              } label: {
+                TwoLineLabel(
+                  title: Text("Memory provider"),
+                  note: Text("\(title) · \(layers)"),
+                  icon: .brain
+                )
+              }
+            }
           }
         } header: {
           Text("Where it shows up")

@@ -187,7 +187,7 @@ struct MainView: View {
         RemoteDesktopView(host: host) { app.remoteDesktop = nil }
       }
     }
-    .onOpenURL { app.handle($0, regular: sizeClass == .regular) }
+    .onOpenURL { app.handle($0, regular: app.usesSplitSelection) }
     .onChange(of: app.openedPairing?.id, initial: true) { showOpenedPairing() }
     .onChange(of: app.lock.locked) { showOpenedPairing() }
     .onChange(of: sizeClass, initial: true) {
@@ -198,6 +198,7 @@ struct MainView: View {
       } else {
         hasSyncedSizeClass = true
         if app.regular != isRegular { app.regular = isRegular }
+        if !isRegular { app.adaptSplitSelection(enabled: false) }
       }
     }
     .onChange(of: sharedKey, initial: true) { openShared() }
@@ -237,7 +238,7 @@ extension MainView {
     app.shared = nil
     switch shared {
     case .session(let ref):
-      app.openExternalSession(hostId: ref.hostId, sessionId: ref.sessionId, regular: sizeClass == .regular)
+      app.openExternalSession(hostId: ref.hostId, sessionId: ref.sessionId, regular: app.usesSplitSelection)
     case .newSession(let share):
       app.startNewSession(
         NewSessionTarget(
@@ -665,6 +666,27 @@ private struct SplitMain: View {
     return (app.host(ref.hostId)?.summary(ref.sessionId)?.permissionCount ?? 0) > 0
   }
 
+  private var canEdgeSwipeOpenSidebar: Bool {
+    !showsDockedSidebar
+      && !showsDrawerSidebar
+      && !isArtifactFullScreen
+      && (app.paths[.sessions]?.isEmpty ?? true)
+  }
+
+  private func openSidebarFromEdgeSwipe() {
+    withAnimation(.snappy(duration: 0.24)) {
+      if canDockTwoColumns {
+        if !canDockThreeColumns && showsDockedColumn3 {
+          workbench.isOpen = false
+          workbench.overviewDetail = nil
+        }
+        sidebarOpenWide = true
+      } else {
+        sidebarOpenCompact = true
+      }
+    }
+  }
+
   private func toggleSidebar() {
     withAnimation(.snappy(duration: 0.24)) {
       if canDockTwoColumns {
@@ -687,23 +709,25 @@ private struct SplitMain: View {
         if showsDockedSidebar {
           sidebarView
             .frame(width: sidebarWidth)
-            .clipped()
+            .background(Palette.app.ignoresSafeArea())
             .environment(\.horizontalSizeClass, .compact)
+            .zIndex(2)
             .transition(.move(edge: .leading))
-          Rectangle().fill(Palette.line).frame(width: 0.5).ignoresSafeArea()
+          Rectangle().fill(Palette.line).frame(width: 0.5).ignoresSafeArea().zIndex(3)
         }
 
         detailPane
           .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .clipped()
           .environment(\.horizontalSizeClass, detailSizeClass)
+          .zIndex(1)
 
         if showsDockedColumn3 {
-          Rectangle().fill(Palette.line).frame(width: 0.5).ignoresSafeArea()
+          Rectangle().fill(Palette.line).frame(width: 0.5).ignoresSafeArea().zIndex(3)
           TabletWorkbenchColumn(context: column3Context, state: workbench, floating: false)
             .frame(width: workbenchWidth)
-            .clipped()
+            .background(Palette.desk.ignoresSafeArea())
             .environment(\.horizontalSizeClass, .compact)
+            .zIndex(2)
             .transition(.move(edge: .trailing))
         }
       }
@@ -715,13 +739,14 @@ private struct SplitMain: View {
           .onTapGesture {
             withAnimation(.snappy(duration: 0.22)) { sidebarOpenCompact = false }
           }
+          .zIndex(10)
           .transition(.opacity)
         sidebarView
           .frame(width: min(sidebarWidth, max(280, splitFrame.width - 64)))
-          .clipped()
+          .background(Palette.app.ignoresSafeArea())
           .environment(\.horizontalSizeClass, .compact)
-          .background(Palette.app)
           .shadow(color: .black.opacity(0.22), radius: 24, x: 6, y: 0)
+          .zIndex(11)
           .transition(.move(edge: .leading))
       }
 
@@ -737,8 +762,15 @@ private struct SplitMain: View {
             .padding(.trailing, 12)
             .transition(.move(edge: .trailing).combined(with: .opacity))
         }
+        .zIndex(12)
       }
     }
+    .background {
+      SplitEdgeSwipeBridge(enabled: canEdgeSwipeOpenSidebar, onOpen: openSidebarFromEdgeSwipe)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
+    }
+    .environment(\.splitCanDockColumns, canDockTwoColumns)
     .environment(\.splitSidebarVisible, sidebarVisible)
     .environment(\.splitSidebarDocked, showsDockedSidebar)
     .environment(\.splitSidebarToggle, isArtifactFullScreen ? nil : sidebarToggle)
@@ -777,11 +809,19 @@ private struct SplitMain: View {
         withAnimation(.snappy(duration: 0.22)) { sidebarOpenCompact = false }
       }
     }
+    .onChange(of: app.paths[.sessions]) { old, next in
+      if old != next && !canDockTwoColumns && sidebarOpenCompact {
+        withAnimation(.snappy(duration: 0.22)) { sidebarOpenCompact = false }
+      }
+    }
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .global)
     } action: { frame in
       if GeometrySafety.rectChangedMeaningfully(from: splitFrame, to: frame) {
         splitFrame = frame
+        if frame.width > 0 {
+          app.adaptSplitSelection(enabled: frame.width >= 820)
+        }
       }
     }
     .kettuKeyboardShortcuts(handlers: shortcutHandlers, showingHelp: $showingShortcuts)
@@ -802,11 +842,16 @@ private struct SplitMain: View {
         if !canDockTwoColumns { sidebarOpenCompact = false }
       },
       onSelectSession: { ref in
-        app.paths[.sessions] = []
         app.section = .sessions
         app.prefetch(ref)
-        app.selection = ref
-        if !canDockTwoColumns { sidebarOpenCompact = false }
+        if canDockTwoColumns {
+          app.paths[.sessions] = []
+          app.selection = ref
+        } else {
+          sidebarOpenCompact = false
+          app.selection = nil
+          app.paths[.sessions] = [.session(ref)]
+        }
       }
     )
   }
@@ -917,13 +962,194 @@ private struct SplitMain: View {
       .sorted { $0.updated > $1.updated }
       .map(\.ref)
     guard !all.isEmpty else { return }
-    let currentIndex = app.selection.flatMap { all.firstIndex(of: $0) } ?? -1
+    let currentRef: SessionRef? =
+      if let sel = app.selection {
+        sel
+      } else if case .session(let ref) = app.paths[.sessions]?.last {
+        ref
+      } else {
+        nil
+      }
+    let currentIndex = currentRef.flatMap { all.firstIndex(of: $0) } ?? -1
     let nextIndex = (currentIndex + delta + all.count) % all.count
     let next = all[nextIndex]
-    app.paths[.sessions] = []
     app.section = .sessions
     app.prefetch(next)
-    app.selection = next
+    if canDockTwoColumns {
+      app.paths[.sessions] = []
+      app.selection = next
+    } else {
+      app.selection = nil
+      app.paths[.sessions] = [.session(next)]
+    }
+  }
+}
+
+/// Installs a leading-edge horizontal pan recognizer on `SplitMain`'s host view so users can
+/// slide open the collapsible sidebar drawer from root screens without conflicting with
+/// `NavigationStack`'s interactive pop gesture when routes are pushed.
+private struct SplitEdgeSwipeBridge: UIViewControllerRepresentable {
+  let enabled: Bool
+  let onOpen: () -> Void
+
+  func makeCoordinator() -> Coordinator {
+    Coordinator(onOpen: onOpen)
+  }
+
+  func makeUIViewController(context: Context) -> HostController {
+    let controller = HostController()
+    controller.coordinator = context.coordinator
+    context.coordinator.update(enabled: enabled, onOpen: onOpen, host: controller)
+    return controller
+  }
+
+  func updateUIViewController(_ uiViewController: HostController, context: Context) {
+    uiViewController.coordinator = context.coordinator
+    context.coordinator.update(enabled: enabled, onOpen: onOpen, host: uiViewController)
+  }
+
+  static func dismantleUIViewController(_ uiViewController: HostController, coordinator: Coordinator) {
+    coordinator.detach()
+  }
+
+  final class HostController: UIViewController {
+    weak var coordinator: Coordinator?
+
+    override func viewDidLoad() {
+      super.viewDidLoad()
+      view.isUserInteractionEnabled = false
+      view.backgroundColor = .clear
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+      super.didMove(toParent: parent)
+      coordinator?.sync(host: self)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      coordinator?.sync(host: self)
+    }
+  }
+
+  final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    private static let edgeWidth: CGFloat = 24
+    private static let triggerDistance: CGFloat = 36
+    private static let triggerVelocity: CGFloat = 400
+
+    private var enabled = false
+    private var onOpen: () -> Void
+    private var triggered = false
+    private weak var attachedView: UIView?
+    private var recognizer: UIPanGestureRecognizer?
+
+    init(onOpen: @escaping () -> Void) {
+      self.onOpen = onOpen
+    }
+
+    func update(enabled: Bool, onOpen: @escaping () -> Void, host: UIViewController) {
+      self.enabled = enabled
+      self.onOpen = onOpen
+      sync(host: host)
+    }
+
+    func sync(host: UIViewController) {
+      guard let targetView = host.parent?.view else {
+        detach()
+        return
+      }
+      if attachedView !== targetView {
+        detach()
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.delegate = self
+        pan.cancelsTouchesInView = true
+        pan.maximumNumberOfTouches = 1
+        targetView.addGestureRecognizer(pan)
+        attachedView = targetView
+        recognizer = pan
+      }
+      recognizer?.isEnabled = enabled
+      if !enabled {
+        triggered = false
+      }
+    }
+
+    func detach() {
+      if let recognizer, let attachedView {
+        attachedView.removeGestureRecognizer(recognizer)
+      }
+      recognizer = nil
+      attachedView = nil
+      triggered = false
+    }
+
+    isolated deinit {
+      detach()
+    }
+
+    private func leadingDistance(of point: CGPoint, in view: UIView) -> CGFloat {
+      view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        ? view.bounds.width - point.x
+        : point.x
+    }
+
+    private func inwardDelta(_ deltaX: CGFloat, in view: UIView) -> CGFloat {
+      view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -deltaX : deltaX
+    }
+
+    @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+      guard enabled, let view = attachedView else {
+        triggered = false
+        return
+      }
+      switch pan.state {
+      case .began:
+        triggered = false
+      case .changed:
+        guard !triggered else { return }
+        let dx = inwardDelta(pan.translation(in: view).x, in: view)
+        if dx > Self.triggerDistance {
+          triggered = true
+          onOpen()
+        }
+      case .ended:
+        if !triggered {
+          let dx = inwardDelta(pan.translation(in: view).x, in: view)
+          let vx = inwardDelta(pan.velocity(in: view).x, in: view)
+          if dx > Self.triggerDistance || (dx > 18 && vx > Self.triggerVelocity) {
+            onOpen()
+          }
+        }
+        triggered = false
+      case .cancelled, .failed:
+        triggered = false
+      default:
+        break
+      }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+      guard enabled, let view = attachedView else { return false }
+      let point = touch.location(in: view)
+      return leadingDistance(of: point, in: view) <= Self.edgeWidth
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+      guard enabled, let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = attachedView else {
+        return false
+      }
+      let velocity = pan.velocity(in: view)
+      let vx = inwardDelta(velocity.x, in: view)
+      return vx > 0 && abs(vx) > abs(velocity.y)
+    }
+
+    func gestureRecognizer(
+      _ gestureRecognizer: UIGestureRecognizer,
+      shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+      guard enabled, !(otherGestureRecognizer is UIScreenEdgePanGestureRecognizer) else { return false }
+      return otherGestureRecognizer is UIPanGestureRecognizer
+    }
   }
 }
 
@@ -1031,6 +1257,10 @@ extension EnvironmentValues {
   /// `horizontalSizeClass` is overridden to `.compact` (such as the sidebar column or narrow
   /// split detail panes on iPhone Duo's inner screen).
   @Entry var inSplitLayout = false
+
+  /// True when `SplitMain` is wide enough (`>= 820pt`) to dock two columns side by side and
+  /// select sessions into `app.selection` rather than pushing them onto `app.paths[.sessions]`.
+  @Entry var splitCanDockColumns = false
 
   /// True while `SplitMain`'s sidebar column is visible alongside or over the detail column.
   /// Detail-column root views hide their `AccountToolbarItem` when this is true so two settings

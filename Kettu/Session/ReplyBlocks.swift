@@ -121,7 +121,8 @@ private struct DiagramFailureView: View {
 /// Detects dark-ink SVGs without an explicit opaque background so dark mode can offer a light paper backdrop.
 private enum SvgBackdrop {
   private static let viewBoxRegex = try? NSRegularExpression(
-    pattern: #"viewBox\s*=\s*["']\s*[-+\d.]+\s*[\s,]\s*[-+\d.]+\s*[\s,]\s*([\d.]+)\s*[\s,]\s*([\d.]+)\s*["']"#,
+    pattern:
+      #"viewBox\s*=\s*["']\s*[-+\d.]+(?:\s*,\s*|\s+)[-+\d.]+(?:\s*,\s*|\s+)([\d.]+)(?:\s*,\s*|\s+)([\d.]+)\s*["']"#,
     options: [.caseInsensitive]
   )
   private static let rectRegex = try? NSRegularExpression(

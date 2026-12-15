@@ -122,6 +122,9 @@ final class AppModel {
   var newSession: NewSessionTarget?
   /// The iPad's layout, where every page is pushed on the detail column.
   var regular = false
+  /// True when `SplitMain` is wide enough (`>= 820pt`) to dock two columns and present sessions
+  /// via `selection` beside the sidebar rather than pushing `.session` onto `paths[.sessions]`.
+  var usesSplitSelection = false
   /// The pairing page over the tabs, when it is open.
   var pairing: PairingStart?
   /// The full-screen Remote Desktop viewer over the tabs, when it is open.
@@ -858,9 +861,12 @@ final class AppModel {
   func openStarted(_ ref: SessionRef) {
     pendingExternalBackfill = nil
     prefetch(ref)
-    if regular {
+    if usesSplitSelection {
       newSession = nil
       open(ref, regular: true)
+    } else if newSession != nil {
+      newSession = nil
+      open(ref, regular: false)
     } else {
       var path = paths[stack] ?? []
       if !path.isEmpty { path.removeLast() }
@@ -869,10 +875,10 @@ final class AppModel {
     }
   }
 
-  /// Opens a session: beside the list on iPad, pushed on the section in front on iPhone.
+  /// Opens a session: beside the list in dockable split layouts, or pushed on the stack otherwise.
   func open(_ ref: SessionRef, regular: Bool) {
     prefetch(ref)
-    if regular {
+    if regular && usesSplitSelection {
       pendingExternalBackfill = nil
       section = .sessions
       paths[.sessions] = []
@@ -888,9 +894,21 @@ final class AppModel {
   func adaptNavigation(toRegular nextRegular: Bool) {
     guard regular != nextRegular else { return }
     regular = nextRegular
-    if nextRegular {
-      // Compact -> Regular (unfolding): promote a single root-level pushed session into
-      // SplitMain's selection; pushed routes on non-Sessions tabs already live in `paths[.sessions]`.
+    if !nextRegular {
+      // Regular -> Compact (folding): move the selected session onto the shared compact
+      // NavigationStack so TabsMain opens on the exact same screen.
+      adaptSplitSelection(enabled: false)
+    }
+  }
+
+  /// Updates whether `SplitMain` can dock two columns (`>= 820pt`), promoting a single root-level
+  /// pushed session into `selection` when entering 2-column mode and demoting `selection` onto
+  /// `paths[.sessions]` when narrowing to single-column regular mode.
+  func adaptSplitSelection(enabled: Bool) {
+    let changed = usesSplitSelection != enabled
+    usesSplitSelection = enabled
+    if enabled {
+      guard changed else { return }
       if section == .sessions {
         if let stack = paths[.sessions], stack.count == 1, case .session(let ref) = stack[0] {
           selection = ref
@@ -899,15 +917,11 @@ final class AppModel {
       } else if !(paths[.sessions]?.isEmpty ?? true) {
         selection = nil
       }
-    } else {
-      // Regular -> Compact (folding): move the selected session onto the shared compact
-      // NavigationStack so TabsMain opens on the exact same screen.
-      if let ref = selection {
-        selection = nil
-        let existing = paths[.sessions] ?? []
-        paths[.sessions] = [.session(ref)] + existing
-        section = .sessions
-      }
+    } else if let ref = selection {
+      selection = nil
+      let existing = paths[.sessions] ?? []
+      paths[.sessions] = [.session(ref)] + existing
+      section = .sessions
     }
   }
 
@@ -978,7 +992,7 @@ final class AppModel {
     prefetch(ref)
     let context = externalSessionContext(host: host, sessionId: sessionId)
 
-    if regular {
+    if regular && usesSplitSelection {
       pendingExternalBackfill = nil
       if let context, context.origin == .botMain, let botId = context.botId, context.botKnown {
         let homeId = context.botHomeHostId ?? hostId
@@ -1018,7 +1032,7 @@ final class AppModel {
   /// 外部入口打开 Workflow 任务页：已知所属项目时将项目页合成在返回栈下方。
   func openExternalTask(hostId: String, taskId: String, regular: Bool) {
     guard let host = host(hostId) else { return }
-    if regular {
+    if regular && usesSplitSelection {
       pendingExternalBackfill = nil
       section = .sessions
       selection = nil
@@ -1044,7 +1058,7 @@ final class AppModel {
     let needsScopedPush = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .usage
-    if regular { selection = nil }
+    if selection != nil { selection = nil }
     paths[.sessions] = needsScopedPush ? [.usage(hostId: hostId)] : []
   }
 
@@ -1054,13 +1068,13 @@ final class AppModel {
     let needsScopedPush = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .routines
-    if regular { selection = nil }
+    if selection != nil { selection = nil }
     paths[.sessions] = needsScopedPush ? [.routines(hostId: hostId)] : []
   }
 
   /// 冷启动时因缺少本地缓存而先以单层打开的外部会话，在拉取到摘要或详情后静默补齐所属父级页。
   func backfillExternalSessionIfNeeded(hostId: String, sessionId: String, sessionView: SessionView? = nil) {
-    guard !regular,
+    guard !usesSplitSelection,
       let pending = pendingExternalBackfill,
       pending.hostId == hostId,
       pending.sessionId == sessionId

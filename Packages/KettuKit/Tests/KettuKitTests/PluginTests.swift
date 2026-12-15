@@ -300,6 +300,35 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(
       PluginPermission("kettu.connector").kind == .kettuConnector && PluginPermission("kettu.connector").risk == .high)
   }
+
+  @Test func readsMemoryBackendDeclarationAndActiveMemoryLayers() throws {
+    var withMemory = contents.objectValue ?? [:]
+    withMemory["memoryBackend"] = [
+      "id": "mem0",
+      "title": ["en": "Mem0 Cloud", "zh-CN": "Mem0 云记忆"],
+      "description": ["en": "Hosted semantic memory", "zh-CN": "托管语义记忆"],
+      "layers": ["global", "bot"],
+      "capabilities": [
+        "semanticSearch": true, "write": true, "update": true, "delete": true, "sessionContext": true,
+      ],
+    ]
+    let plugin: InstalledKettuPlugin = try installed(extra: [
+      "contents": .object(withMemory),
+      "activeMemoryLayers": ["global", "bot"],
+    ]).decode()
+    let backend = try #require(plugin.contents.memoryBackend)
+    #expect(backend.id == "mem0")
+    #expect(backend.shownTitle(locale: "zh-CN") == "Mem0 云记忆")
+    #expect(backend.shownTitle(locale: "en") == "Mem0 Cloud")
+    #expect(backend.shownDescription(locale: "zh-CN") == "托管语义记忆")
+    #expect(backend.layers == [.global, .bot])
+    #expect(backend.capabilities.semanticSearch && backend.capabilities.write)
+    #expect(plugin.activeMemoryLayers == [.global, .bot])
+
+    let legacy: InstalledKettuPlugin = try installed().decode()
+    #expect(legacy.contents.memoryBackend == nil)
+    #expect(legacy.activeMemoryLayers == nil)
+  }
 }
 
 @Suite struct PluginThreadShapes {

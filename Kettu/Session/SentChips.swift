@@ -30,14 +30,15 @@ struct ChipRenderer: TextRenderer {
 
 /// A sent message's plain text cut into its words and its chips.
 enum SentChips {
-  private static let pattern = /(https?:\/\/[^\s<>()\[\]]+[^\s<>()\[\].,;:!?'"])|(@[^\s]+[^\s.,;:!?'")])/
-
   /// The text with each mention and address drawn as a chip, nil when it has none.
+  /// Uses `SentChipScanner` (linear O(N)) instead of Swift `Regex` so large pasted messages never
+  /// stall or backtrack on the main thread.
   @MainActor static func texts(_ piece: AttributedString, context: ReferenceContext) -> [Text]? {
     let whole = String(piece.characters)
-    let matches = whole.matches(of: pattern)
+    let matches = SentChipScanner.tokens(in: whole)
     guard !matches.isEmpty else { return nil }
     var parts: [Text] = []
+    parts.reserveCapacity(matches.count * 2 + 1)
     var at = whole.startIndex
     for match in matches {
       if at < match.range.lowerBound { parts.append(plain(piece, whole, at..<match.range.lowerBound)) }
@@ -81,14 +82,15 @@ enum SentChips {
       inner.append(Text(verbatim: " " + number).fontWeight(.medium).foregroundStyle(Palette.threadInk))
       if let title = found.title { inner.append(Text(verbatim: " " + title).foregroundStyle(Palette.threadMuted)) }
     } else {
-      var shown = token.replacing(/^https?:\/\//, with: "")
+      var shown = SentChipScanner.stripHTTPPrefix(token)
       if shown.hasPrefix("www.") { shown.removeFirst(4) }
       inner = [
         Text(Image(icon: .globe)).font(Typography.icon(14)).foregroundStyle(Palette.ink3),
         Text(verbatim: unbroken(shown)).foregroundStyle(Palette.threadInk),
       ]
     }
-    return ([pad] + inner + [pad]).reduce(Text(verbatim: "")) { Text("\($0)\($1)") }.customAttribute(ChipRun())
+    let combined = BalancedReduce.reduce([pad] + inner + [pad]) { Text("\($0)\($1)") } ?? Text(verbatim: "")
+    return combined.customAttribute(ChipRun())
   }
 
   /// A chip's words kept on one line after its icon: its hyphens, spaces, slashes and colons no
@@ -102,9 +104,9 @@ enum SentChips {
   /// A message's leading slash command, such as `/review`, in blue.
   static func command(_ piece: AttributedString) -> (Text, AttributedString)? {
     let whole = String(piece.characters)
-    guard let match = whole.prefixMatch(of: /\/[A-Za-z0-9_:.-]+/) else { return nil }
+    guard let range = SentChipScanner.leadingSlashCommand(in: whole) else { return nil }
     var rest = piece
-    rest.characters.removeFirst(whole.distance(from: whole.startIndex, to: match.range.upperBound))
-    return (Text(verbatim: String(whole[match.range])).foregroundStyle(Palette.control), rest)
+    rest.characters.removeFirst(whole.distance(from: whole.startIndex, to: range.upperBound))
+    return (Text(verbatim: String(whole[range])).foregroundStyle(Palette.control), rest)
   }
 }

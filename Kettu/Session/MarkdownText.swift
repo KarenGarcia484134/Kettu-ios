@@ -769,8 +769,9 @@ struct MarkdownText: View {
         parts.append(Text(piece))
       }
     }
-    guard let head = parts.first else { return Text(verbatim: "") }
-    return parts.dropFirst().reduce(head) { Text("\($0)\($1)") }
+    // Balanced binary reduction keeps `Text.Storage` depth O(log N) instead of O(N), preventing
+    // main-thread `SIGSEGV` stack overflows on messages with thousands of inline runs or chips.
+    return BalancedReduce.reduce(parts) { Text("\($0)\($1)") } ?? Text(verbatim: "")
   }
 
   /// The space above a block. The reply's own text, `em` its size, keeps the desktop's rhythm: a

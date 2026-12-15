@@ -7,7 +7,7 @@ struct InboxRunningSheet: View {
   let items: [RunningNowItem]
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   private var needsYouItems: [RunningNowItem] {
     items.filter { $0.group == .needsYou }
@@ -98,7 +98,7 @@ struct InboxRunningSheet: View {
   private func row(_ item: RunningNowItem) -> some View {
     Button {
       dismiss()
-      item.open(in: app, regular: sizeClass == .regular)
+      item.open(in: app, regular: splitCanDockColumns)
     } label: {
       HStack(spacing: 12) {
         TaskRing(states: item.ringStates, size: 24, line: 2.6)

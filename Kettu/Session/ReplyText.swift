@@ -106,10 +106,43 @@ nonisolated final class CodeGroundFragment: NSTextLayoutFragment {
 /// A file reference's icon, in the thread's ink as the kit's references draw it.
 enum FileReference {
   static let color = Palette.threadInk
-  /// "report.js:42" as its name and its line, which reads quieter.
+  /// "report.js:42" as its name and its line, which reads quieter, in O(1) amortized backward scan.
   static func split(_ text: String) -> (String, String) {
-    guard let range = text.range(of: #":\d+(-\d+)?$"#, options: .regularExpression) else { return (text, "") }
-    return (String(text[..<range.lowerBound]), String(text[range]))
+    guard !text.isEmpty else { return (text, "") }
+    let cursor = text.endIndex
+    // Read trailing ASCII digits.
+    var digits2Start = cursor
+    while digits2Start > text.startIndex {
+      let prev = text.index(before: digits2Start)
+      if text[prev].isASCII && text[prev].isNumber {
+        digits2Start = prev
+      } else {
+        break
+      }
+    }
+    guard digits2Start < cursor, digits2Start > text.startIndex else { return (text, "") }
+    let sep = text.index(before: digits2Start)
+    if text[sep] == ":" {
+      return (String(text[..<sep]), String(text[sep...]))
+    }
+    if text[sep] == "-" {
+      var digits1Start = sep
+      while digits1Start > text.startIndex {
+        let prev = text.index(before: digits1Start)
+        if text[prev].isASCII && text[prev].isNumber {
+          digits1Start = prev
+        } else {
+          break
+        }
+      }
+      if digits1Start < sep, digits1Start > text.startIndex {
+        let colon = text.index(before: digits1Start)
+        if text[colon] == ":" {
+          return (String(text[..<colon]), String(text[colon...]))
+        }
+      }
+    }
+    return (text, "")
   }
 }
 

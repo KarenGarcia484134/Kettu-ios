@@ -6,22 +6,30 @@ struct MentionQuery: Equatable {
   let start: Int
   let query: String
 
-  // A full-width at sign is what some input methods type for `@`.
-  private static let signs: Set<Character> = ["@", "\u{FF20}"]
+  /// Maximum backward scan distance when checking for an active `@` mention so huge single-line
+  /// pastes without whitespace never scan tens of thousands of characters per keystroke.
+  private static let maxScanUnits = 512
 
   /// The mention at the caret, when its word starts with `@`.
   static func at(_ text: String, caret: Int) -> MentionQuery? {
     let string = text as NSString
-    guard caret <= string.length else { return nil }
+    guard caret > 0, caret <= string.length else { return nil }
+    let whitespace = CharacterSet.whitespacesAndNewlines
+    let floorIndex = max(0, caret - maxScanUnits)
     var start = caret
-    while start > 0 {
-      let previous = string.substring(with: NSRange(location: start - 1, length: 1))
-      if previous.rangeOfCharacter(from: .whitespacesAndNewlines) != nil { break }
+    while start > floorIndex {
+      let codeUnit = string.character(at: start - 1)
+      if let scalar = UnicodeScalar(codeUnit), whitespace.contains(scalar) { break }
       start -= 1
     }
-    guard start < caret, let first = string.substring(with: NSRange(location: start, length: 1)).first,
-      signs.contains(first)
-    else { return nil }
+    guard start < caret else { return nil }
+    let firstUnit = string.character(at: start)
+    guard firstUnit == 0x40 || firstUnit == 0xFF20 else { return nil }
+    // Ensure the `@` stands at start of text or after whitespace (not mid-token past `floorIndex`).
+    if start > 0 {
+      let prevUnit = string.character(at: start - 1)
+      guard let prevScalar = UnicodeScalar(prevUnit), whitespace.contains(prevScalar) else { return nil }
+    }
     return MentionQuery(
       start: start, query: string.substring(with: NSRange(location: start + 1, length: caret - start - 1)))
   }

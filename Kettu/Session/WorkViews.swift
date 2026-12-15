@@ -158,8 +158,7 @@ struct WorkLine: View {
     if !parts.done.isEmpty { add(parts.done, Palette.threadText) }
     if let running = parts.running { add(running, Palette.threadText) }
     if parts.failed > 0 { add(WorkSummary.failedText(parts.failed), Palette.dangerStrong) }
-    let joined = pieces.dropFirst().reduce(pieces.first ?? Text(verbatim: "")) { Text("\($0)\($1)") }
-    return joined
+    return BalancedReduce.reduce(pieces) { Text("\($0)\($1)") } ?? Text(verbatim: "")
   }
 
   /// How long the run took, once it is done and this device saw every step start and end.

@@ -71,13 +71,46 @@ public struct CodeFence: Equatable, Hashable, Sendable {
   }
 
   /// Matches bare path-like tokens in fence metadata (e.g. `src/usage/day-key.ts`, `app.py`),
-  /// mirroring the desktop's `PATHLIKE` rule.
-  private static let pathLike = try! NSRegularExpression(
-    pattern: #"^(?:[\w.~@-]+[\\/])*[\w.@-]*\.[\w-]+$|^(?:[\w.~@-]+[\\/])+[\w.@-]+$"#)
-
+  /// mirroring the desktop's `PATHLIKE` rule in strictly O(N) time without regex backtracking.
   private static func isPathLike(_ word: String) -> Bool {
-    let range = NSRange(word.startIndex..., in: word)
-    return pathLike.firstMatch(in: word, range: range) != nil
+    guard !word.isEmpty else { return false }
+    var hasSlash = false
+    var segmentLen = 0
+    var lastSlashIndex: String.Index?
+
+    for idx in word.indices {
+      let ch = word[idx]
+      if ch == "/" || ch == "\\" {
+        guard segmentLen > 0 else { return false }
+        hasSlash = true
+        lastSlashIndex = idx
+        segmentLen = 0
+      } else if isPathWordChar(ch, allowTilde: true) {
+        segmentLen += 1
+      } else {
+        return false
+      }
+    }
+    // Trailing slash is not allowed by either branch.
+    guard segmentLen > 0 else { return false }
+
+    let leafStart = lastSlashIndex.map { word.index(after: $0) } ?? word.startIndex
+    let leaf = word[leafStart...]
+    // Branch 2: `(?:[\w.~@-]+[\\/])+[\w.@-]+$` (has slash, leaf has no `~`).
+    if hasSlash && !leaf.contains("~") {
+      return true
+    }
+    // Branch 1: `(?:[\w.~@-]+[\\/])*[\w.@-]*\.[\w-]+$` (leaf has a dot, no `~`, valid ext).
+    guard let dot = leaf.lastIndex(of: ".") else { return false }
+    let beforeDot = leaf[..<dot]
+    let afterDot = leaf[leaf.index(after: dot)...]
+    guard !afterDot.isEmpty else { return false }
+    guard !beforeDot.contains("~") else { return false }
+    return afterDot.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+  }
+
+  private static func isPathWordChar(_ ch: Character, allowTilde: Bool) -> Bool {
+    ch.isLetter || ch.isNumber || ch == "_" || ch == "." || ch == "@" || ch == "-" || (allowTilde && ch == "~")
   }
 
   /// Extracts the title from the fence metadata after the language word.

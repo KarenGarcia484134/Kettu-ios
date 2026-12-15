@@ -2,9 +2,9 @@ import KettuKit
 import SwiftUI
 import UIKit
 
-/// A memory entry, read as a short document: its layer, title, summary, who wrote it and when, the
-/// session that wrote it while the host still has it, and its text as the thread renders a reply.
-/// Edit turns the page into its form; with no entry it is the form that adds one.
+/// A memory entry, read as a short document: its layer, provider source, title, summary, who wrote
+/// it and when, the session that wrote it while the host still has it, and its text rendered as
+/// Markdown. Edit turns the page into its form; with no entry it is the form that adds one.
 struct MemoryEntryPage: View {
   let host: HostModel
   /// The session the page was opened from, which its link goes back to instead of opening again.
@@ -15,6 +15,8 @@ struct MemoryEntryPage: View {
   @State private var id: String?
   @State private var editing: Bool
   @State private var removing = false
+  @State private var fetchingEntry = false
+  @State private var fetchError: String?
   @State private var failure: String?
   @State private var openSession: SessionRef?
   @Environment(AppModel.self) private var app: AppModel?
@@ -37,14 +39,33 @@ struct MemoryEntryPage: View {
 
   private var memory: HostMemory { HostMemory.of(host) }
   private var connected: Bool { host.state.isConnected }
+  private var layerStatus: MemoryLayerBackendStatus { memory.layerStatus(scope.layer) }
+
   private var entry: MemoryEntry? {
     guard let id else { return nil }
-    return memory.entries(scope)?.first { $0.id == id }
+    return memory.entry(scope, id: id)
+  }
+
+  private func canEdit(_ entry: MemoryEntry) -> Bool {
+    memory.canUpdate(scope.layer, entry: entry)
+  }
+
+  private func canDelete(_ entry: MemoryEntry) -> Bool {
+    memory.canDelete(scope.layer, entry: entry)
+  }
+
+  private func isReadOnly(_ entry: MemoryEntry) -> Bool {
+    let caps = layerStatus.resolvedCapabilities
+    return entry.isReadOnly || (!caps.update && !caps.delete)
+  }
+
+  private var loadKey: String {
+    "\(scope.layer.rawValue):\(scope.project ?? scope.botId ?? ""):\(id ?? ""):\(connected)"
   }
 
   var body: some View {
     Group {
-      if editing, id == nil || entry != nil {
+      if editing, id == nil || (entry.map(canEdit) == true) {
         MemoryEditor(host: host, scope: scope, id: id, entry: entry) { saved in
           id = saved.id
           editing = false
@@ -58,19 +79,54 @@ struct MemoryEntryPage: View {
       }
     }
     .task { await memory.follow() }
-    .task(id: scope) { await memory.want(scope) }
+    .task(id: loadKey) {
+      await loadEntry()
+    }
     .navigationDestination(item: $openSession) { ref in
       SessionScreen(model: host.session(ref.sessionId))
     }
     .failureAlert($failure)
   }
 
+  private func loadEntry() async {
+    await memory.want(scope)
+    guard let id, connected, !layerStatus.isDegraded else { return }
+    let needDirectFetch = entry == nil || layerStatus.isExternal
+    guard needDirectFetch else { return }
+    if entry == nil { fetchingEntry = true }
+    defer { fetchingEntry = false }
+    do {
+      _ = try await memory.fetchEntry(scope, id: id)
+      fetchError = nil
+    } catch {
+      if entry == nil { fetchError = MemoryText.failure(error) }
+    }
+  }
+
   // MARK: Reading
 
   private func document(_ entry: MemoryEntry) -> some View {
-    ScrollView {
+    let editable = canEdit(entry)
+    let deletable = canDelete(entry)
+    let movable = scope.project != nil && memory.canMoveToGlobal(from: .project, entry: entry)
+    let externalURL = entry.validExternalURL
+
+    return ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        layerTag
+        HStack(spacing: 6) {
+          layerTag
+          if layerStatus.isExternal {
+            MemoryProviderSourcePill(
+              host: host,
+              backendId: layerStatus.backendId,
+              name: memory.backendDisplayName(layerStatus.backendId),
+              state: layerStatus.state
+            )
+          }
+          if isReadOnly(entry) {
+            KindTag(Text("Read-only"), icon: .lock)
+          }
+        }
         Text(verbatim: entry.title)
           .font(Typography.scaled(22, .semibold, relativeTo: .title2))
           .textSelection(.enabled)
@@ -84,7 +140,18 @@ struct MemoryEntryPage: View {
         }
         byline(entry).padding(.top, 12)
         sessionLink(entry).padding(.top, 6)
-        text(entry).padding(.top, 20)
+        if let externalURL {
+          Link(destination: externalURL) {
+            HStack(spacing: 4) {
+              Image(icon: .external)
+              Text("Open externally")
+            }
+            .font(Typography.facts)
+          }
+          .foregroundStyle(Palette.primaryInk)
+          .padding(.top, 6)
+        }
+        text(entry, editable: editable).padding(.top, 20)
       }
       .padding(.horizontal, 20)
       .padding(.top, 8)
@@ -94,25 +161,34 @@ struct MemoryEntryPage: View {
     .background(Palette.desk.ignoresSafeArea())
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      ToolbarItem(placement: .topBarTrailing) {
-        Button("Edit") { editing = true }.disabled(!connected)
+      if editable {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("Edit") { editing = true }.disabled(!connected)
+        }
       }
       ToolbarItem(placement: .topBarTrailing) {
         Menu {
           Section {
             Button("Copy Markdown", image: .copy) { copyMarkdown(entry) }
+            if let externalURL {
+              Link(destination: externalURL) {
+                Label("Open externally", image: .external)
+              }
+            }
           }
           // Moving is the user's own consent, which a global write needs.
-          if let project = scope.project {
+          if let project = scope.project, movable {
             Section {
               Button("Move to global", image: .globe) { move(entry, from: project) }
                 .disabled(!connected)
             }
           }
-          Section {
-            Button("Delete\u{2026}", image: .trash, role: .destructive) { removing = true }
-              .destructiveMenuIcon()
-              .disabled(!connected)
+          if deletable {
+            Section {
+              Button("Delete\u{2026}", image: .trash, role: .destructive) { removing = true }
+                .destructiveMenuIcon()
+                .disabled(!connected)
+            }
           }
         } label: {
           Label("More", image: .more)
@@ -221,14 +297,14 @@ struct MemoryEntryPage: View {
     return String(localized: "New chat")
   }
 
-  private func text(_ entry: MemoryEntry) -> some View {
+  private func text(_ entry: MemoryEntry, editable: Bool) -> some View {
     Group {
       if entry.body.isEmpty {
         HStack(spacing: 12) {
           Text("Only the title and summary.")
             .foregroundStyle(.secondary)
           Spacer(minLength: 0)
-          if connected {
+          if connected && editable {
             Button("Add details") { editing = true }
               .buttonStyle(.quiet(.small))
           }
@@ -242,16 +318,26 @@ struct MemoryEntryPage: View {
     .hairlineCard()
   }
 
-  /// In place of an entry that is not there: still being read, unreadable, or gone, as after an
-  /// undone write or a delete.
+  /// In place of an entry that is not there: degraded provider, still being read, unreadable, or gone.
   @ViewBuilder private var missing: some View {
-    if let error = memory.layerError(scope) ?? (memory.entries(scope) == nil ? memory.error : nil) {
+    if layerStatus.isDegraded {
+      Form {
+        Section {
+          MemoryDegradedCard(host: host, layer: scope.layer, status: layerStatus)
+        }
+      }
+      .deskForm()
+    } else if fetchingEntry {
+      DotMatrix(phase: .chase, size: 16, tint: Palette.ink3)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Palette.desk.ignoresSafeArea())
+    } else if let error = fetchError ?? memory.layerError(scope) ?? (memory.entries(scope) == nil ? memory.error : nil) {
       ContentUnavailableView {
         Label("Something went wrong", image: .alert)
       } description: {
         Text("Memory could not be read: \(error)")
       } actions: {
-        Button("Try again") { Task { await memory.readLayer(scope) } }
+        Button("Try again") { Task { await loadEntry() } }
       }
     } else if memory.entries(scope) == nil {
       if connected {
@@ -384,7 +470,7 @@ private struct MemoryEditor: View {
     }
     .onChange(of: summary) { _, new in
       // The summary is one line in the index agents read, so a pasted break becomes a space.
-      var line = new.replacing(/\s*\n\s*/, with: " ")
+      var line = SafeTextParsers.collapseNewlines(new)
       if line.count > MemoryDraft.descriptionChars { line = String(line.prefix(MemoryDraft.descriptionChars)) }
       if line != new { summary = line }
     }

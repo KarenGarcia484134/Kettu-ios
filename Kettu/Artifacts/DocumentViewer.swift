@@ -459,8 +459,7 @@ struct DocumentTableView: View {
         parts.append(Text(piece))
       }
     }
-    guard let head = parts.first else { return Text(verbatim: "") }
-    return parts.dropFirst().reduce(head) { Text("\($0)\($1)") }
+    return BalancedReduce.reduce(parts) { Text("\($0)\($1)") } ?? Text(verbatim: "")
   }
 
   /// Extracts every inline LaTeX formula inside a cell for `BlockRenderer` keep-alive.

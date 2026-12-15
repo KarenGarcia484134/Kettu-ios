@@ -487,16 +487,13 @@ enum WorkStep: Hashable, Identifiable {
 }
 
 extension ThoughtEntry {
-  /// Built once: a regex literal is parsed again each time it is evaluated.
-  private static let boldLead = /^(?:\*\*|__)(.+?)(?:\*\*|__)/
-
   /// Its heading: the leading bold text, else the first sentence of its first line, as plain text.
   /// A full stop ends the sentence only before a space, so `tasks.md` stays whole.
   var title: String? {
     let text = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
     var first: Substring
-    if let bold = text.firstMatch(of: Self.boldLead) {
-      first = bold.output.1
+    if let bold = SafeTextParsers.leadingBoldText(in: text) {
+      first = bold
     } else {
       first = text.prefix { $0 != "\n" }
       let end = first.indices.first { at in

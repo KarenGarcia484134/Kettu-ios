@@ -226,7 +226,9 @@ private struct SetupFailedCard: View {
       Text(verbatim: (index > 0 ? "\n" : "") + line)
         .foregroundStyle(line.hasPrefix("$ ") ? Palette.threadInk : Palette.dangerStrong)
     }
-    return lines.reduce(Text(verbatim: "")) { Text("\($0)\($1)") }
+    let combined = BalancedReduce.reduce(lines) { Text("\($0)\($1)") } ?? Text(verbatim: "")
+    return
+      combined
       .font(.system(size: 12, design: .monospaced))
       .frame(maxWidth: .infinity, alignment: .leading)
       .textSelection(.enabled)

@@ -19,7 +19,7 @@ struct BotReceiptCard: View {
   let model: SessionModel
 
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -49,7 +49,7 @@ struct BotReceiptCard: View {
             if let sid = sessionId {
               let targetHost = targetHostId.flatMap { app.host($0) } ?? (targetHostId == nil ? model.host : nil)
               if let targetHost {
-                app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: sizeClass == .regular)
+                app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
               }
             } else {
               app.open(.botPanel(BotPanelRoute(hostId: model.host.id, botId: entry.botId, tab: .tasks)))
@@ -120,7 +120,7 @@ struct BotDeliveryCard: View {
   let model: SessionModel
 
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @State private var busy = false
   @State private var failure: String?
 
@@ -150,7 +150,7 @@ struct BotDeliveryCard: View {
             let targetHost =
               entry.targetHostId.flatMap { app.host($0) } ?? (entry.targetHostId == nil ? model.host : nil)
             if let targetHost {
-              app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: sizeClass == .regular)
+              app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
             }
           }
           .font(Typography.scaled(12, .semibold, relativeTo: .caption))
@@ -194,7 +194,7 @@ struct BotNoticeCard: View {
   let model: SessionModel
 
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   var body: some View {
     let live = model.host.botRequests.first { $0.id == entry.requestId }
@@ -230,7 +230,7 @@ struct BotNoticeCard: View {
             (live?.targetHostId ?? entry.job.targetHostId).flatMap { app.host($0) }
             ?? ((live?.targetHostId ?? entry.job.targetHostId) == nil ? model.host : nil)
           if let targetHost {
-            app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: sizeClass == .regular)
+            app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
           }
         }
       } label: {
@@ -782,7 +782,7 @@ struct BotWorkRequestCard: View {
   let model: SessionModel
 
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @Environment(\.answersInDock) private var answersInDock
   @State private var answered = 0
 
@@ -808,7 +808,7 @@ struct BotWorkRequestCard: View {
   private func openWorkSession() {
     app.open(
       SessionRef(hostId: targetHost.id, sessionId: entry.workSessionId),
-      regular: sizeClass == .regular
+      regular: splitCanDockColumns
     )
   }
 
@@ -1163,7 +1163,7 @@ struct BotWorkReadOnlyBar: View {
   let session: SessionView
 
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @State private var confirmCopy = false
   @State private var copying = false
   @State private var failure: String?
@@ -1324,7 +1324,7 @@ struct BotWorkReadOnlyBar: View {
       do {
         let result = try await model.host.copyBotWorkAsMySession(model.id)
         let destHostId = result.hostId ?? model.host.id
-        app.open(SessionRef(hostId: destHostId, sessionId: result.session.id), regular: sizeClass == .regular)
+        app.open(SessionRef(hostId: destHostId, sessionId: result.session.id), regular: splitCanDockColumns)
       } catch {
         failure = model.host.words(for: error)
       }

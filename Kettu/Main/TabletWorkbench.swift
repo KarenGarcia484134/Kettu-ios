@@ -141,7 +141,7 @@ struct TabletWorkbenchColumn: View {
   }
 
   var body: some View {
-    VStack(spacing: 0) {
+    let content = VStack(spacing: 0) {
       if !usesPanelNavigationBar {
         header
         Rectangle().fill(Palette.line).frame(height: 0.5)
@@ -150,14 +150,18 @@ struct TabletWorkbenchColumn: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     .background(Palette.desk)
-    .clipShape(RoundedRectangle(cornerRadius: floating ? 22 : 0, style: .continuous))
-    .overlay {
-      if floating {
-        RoundedRectangle(cornerRadius: 22, style: .continuous)
-          .strokeBorder(Palette.line, lineWidth: 0.5)
-      }
+
+    if floating {
+      content
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+          RoundedRectangle(cornerRadius: 22, style: .continuous)
+            .strokeBorder(Palette.line, lineWidth: 0.5)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 24, y: 10)
+    } else {
+      content
     }
-    .shadow(color: floating ? .black.opacity(0.18) : .clear, radius: floating ? 24 : 0, y: floating ? 10 : 0)
   }
 
   @ViewBuilder private var header: some View {
@@ -227,6 +231,7 @@ struct TabletWorkbenchColumn: View {
     }
     .padding(.horizontal, 14)
     .frame(height: 52)
+    .clipped()
     .background(Palette.card)
   }
 

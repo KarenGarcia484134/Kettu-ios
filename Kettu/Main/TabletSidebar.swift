@@ -192,6 +192,7 @@ struct TabletSidebar: View {
     .frame(maxWidth: .infinity)
     .frame(height: 52)
     .padding(.top, topLeadingCornerExposed ? 5 : 0)
+    .clipped()
     .background(Palette.app)
   }
 

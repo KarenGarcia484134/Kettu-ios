@@ -7,7 +7,7 @@ import SwiftUI
 struct BoardPage: View {
   let session: SessionModel
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @State private var details = SubSessionDetails()
   @State private var asks = PendingAsks()
   @State private var artifacts: [ArtifactSummary] = []
@@ -280,7 +280,7 @@ struct BoardPage: View {
   }
 
   private func open(_ agent: SessionSummary) {
-    app.open(SessionRef(hostId: host.id, sessionId: agent.id), regular: sizeClass == .regular)
+    app.open(SessionRef(hostId: host.id, sessionId: agent.id), regular: splitCanDockColumns)
   }
 
   /// The artifacts the session wrote, newest first, read again whenever the host says they changed.
@@ -571,7 +571,7 @@ extension KettuKit.BackgroundTask {
   /// The output without terminal escapes, and a line a progress bar redrew with `\r` as its last
   /// redraw.
   static func plain(_ output: String) -> String {
-    output.replacing(/\x{1B}\][^\x{07}\x{1B}]*(\x{07}|\x{1B}\\)|\x{1B}\[[0-9;?]*[ -\/]*[@-~]|\x{1B}[@-_]/, with: "")
+    SafeTextParsers.stripANSIEscapes(output)
       .replacingOccurrences(of: "\r\n", with: "\n")
       .split(separator: "\n", omittingEmptySubsequences: false)
       .map { line in line.split(separator: "\r", omittingEmptySubsequences: false).last { !$0.isEmpty } ?? "" }

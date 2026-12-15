@@ -801,6 +801,9 @@ struct NewSessionView: View {
             chips: attachments?.mentionTokens ?? [],
             caret: $caret,
             moveCaret: $moveCaret,
+            onPaste: { text in
+              kind == .session && (text as NSString).length > 10_000 && (attachments?.attachPastedText(text) ?? false)
+            },
             returnToSend: returnToSend,
             canSubmit: canStart,
             onSubmit: start

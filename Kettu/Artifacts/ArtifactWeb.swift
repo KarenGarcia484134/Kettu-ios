@@ -67,8 +67,7 @@ enum ArtifactWeb {
       .replacingOccurrences(of: "<", with: "\\u003c") ?? "{}"
     let script =
       "<script>(()=>{\(runtimeScript);__kettuRuntime.start(\(json));document.currentScript?.remove()})()</script>"
-    let at =
-      html.firstMatch(of: /^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/.ignoresCase())?.range.upperBound ?? html.startIndex
+    let at = SafeTextParsers.htmlDoctypeEndIndex(in: html)
     return String(html[..<at]) + script + String(html[at...])
   }
 

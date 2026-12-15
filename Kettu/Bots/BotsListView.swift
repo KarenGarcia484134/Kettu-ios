@@ -15,6 +15,7 @@ struct BotsListView: View {
 
   @Environment(AppModel.self) private var app
   @Environment(\.inSplitLayout) private var inSplitLayout
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   @AppStorage(BotPinStore.pinsKey) private var savedPins = ""
   @AppStorage(BotPinStore.sortKey) private var sortModeRaw = BotListSortMode.statusPriority.rawValue
@@ -200,7 +201,7 @@ struct BotsListView: View {
                   .botChat(BotChatRoute(hostId: item.homeHost.id, botId: item.botId, chatId: item.approvalChatId)))
               },
               onOpenSession: { targetHost, sessionId in
-                app.open(SessionRef(hostId: targetHost.id, sessionId: sessionId), regular: inSplitLayout)
+                app.open(SessionRef(hostId: targetHost.id, sessionId: sessionId), regular: splitCanDockColumns)
               }
             )
             .padding(.horizontal, 16)

@@ -130,7 +130,7 @@ struct PickUpList: View {
             ForEach(items) { item in
               Button {
                 onOpen?()
-                app.open(SessionRef(hostId: item.host.id, sessionId: item.summary.id), regular: app.regular)
+                app.open(SessionRef(hostId: item.host.id, sessionId: item.summary.id), regular: app.usesSplitSelection)
               } label: {
                 card(item)
               }

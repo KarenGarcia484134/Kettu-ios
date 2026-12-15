@@ -398,10 +398,15 @@ private struct PlainTextView: UIViewRepresentable {
       return size
     }
 
-    // For plain text well past the max height (e.g. deleting characters in a 15-line prompt),
-    // measure offscreen first so live TextKit 2 layout and `contentOffset` remain untouched.
+    // For plain text well past the max height (e.g. deleting characters in a 15-line prompt or
+    // pasting a multi-kilobyte block), measure at most a 4,000 UTF-16 prefix offscreen so live
+    // TextKit 2 layout stays untouched and huge pastes never lay out 50KB+ synchronously on main.
     if !hasChipLineSpacing && coordinator.currentChipCount == 0 {
-      let estimated = (textNow as NSString).boundingRect(
+      let nsText = textNow as NSString
+      let sampleLength = min(nsText.length, 4_000)
+      let sample: NSString =
+        sampleLength < nsText.length ? nsText.substring(to: sampleLength) as NSString : nsText
+      let estimated = sample.boundingRect(
         with: CGSize(width: width, height: .greatestFiniteMagnitude),
         options: [.usesLineFragmentOrigin, .usesFontLeading],
         attributes: [.font: font],
@@ -471,12 +476,11 @@ private struct PlainTextView: UIViewRepresentable {
     let textNow = storage.string
     let nsText = textNow as NSString
 
-    let links = textNow.contains("://") ? ComposerChip.links(in: textNow) : []
     let rawDesired = PlainTextStylePlanner.desiredSpans(
       in: textNow,
       references: references,
       chips: chips,
-      links: links,
+      includeLinks: true,
       chipTitles: chipTitles,
       tinted: tinted
     )
@@ -890,6 +894,8 @@ private struct PlainTextView: UIViewRepresentable {
           .composerChip, at: offset, longestEffectiveRange: &range,
           in: NSRange(location: 0, length: storage.length)) != nil
       else { return true }
+      // Never lock TextKit 2 into an unbroken line for an abnormally long token.
+      if range.length > 256 { return true }
       return offset == range.location
     }
 

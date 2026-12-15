@@ -404,6 +404,8 @@ public struct PluginContents: Hashable, Sendable, Codable {
   public var channels: [PluginChannelDecl]
   /// 双向 Bot 渠道声明；旧宿主省略时为空。
   public var botChannels: [PluginBotChannelDecl]
+  /// Pluggable memory storage backend declaration; nil when undeclared or on older hosts.
+  public var memoryBackend: PluginMemoryBackendDecl?
   /// 能力场景分类；旧宿主省略时为 nil。
   public var category: String?
   /// 目录检索关键词标签列表（对应 JSON 键 `tags`，与资产摘要计算属性 `tags: [PluginTag]` 区分）。
@@ -425,7 +427,7 @@ public struct PluginContents: Hashable, Sendable, Codable {
   private enum CodingKeys: String, CodingKey {
     case name, title, description, version, author, homepage, repository, license, titles, descriptions, kettu, icon
     case skills, servers, commands, roles, workflows, themes, templates, script, permissions, events, settings, tools
-    case views, actions, mentions, links, channels, botChannels, category
+    case views, actions, mentions, links, channels, botChannels, memoryBackend, category
     case marketTags = "tags"
     case locales, runtimeTier, hooks, warnings
   }
@@ -439,6 +441,7 @@ public struct PluginContents: Hashable, Sendable, Codable {
     permissions: [String] = [], events: [String] = [], settings: [PluginSetting] = [], tools: [PluginTool] = [],
     views: [PluginViewDecl] = [], actions: [PluginActionDecl] = [], mentions: [PluginMentionDecl] = [],
     links: [PluginLinkDecl] = [], channels: [PluginChannelDecl] = [], botChannels: [PluginBotChannelDecl] = [],
+    memoryBackend: PluginMemoryBackendDecl? = nil,
     category: String? = nil, marketTags: [String]? = nil, locales: MarketLocales? = nil, runtimeTier: String? = nil,
     hooks: Bool = false, warnings: [String] = []
   ) {
@@ -472,6 +475,7 @@ public struct PluginContents: Hashable, Sendable, Codable {
     self.links = links
     self.channels = channels
     self.botChannels = botChannels
+    self.memoryBackend = memoryBackend
     self.category = category
     self.marketTags = marketTags
     self.locales = locales
@@ -512,6 +516,7 @@ public struct PluginContents: Hashable, Sendable, Codable {
     links = try c.decodeIfPresent([PluginLinkDecl].self, forKey: .links) ?? []
     channels = try c.decodeIfPresent([PluginChannelDecl].self, forKey: .channels) ?? []
     botChannels = try c.decodeIfPresent([PluginBotChannelDecl].self, forKey: .botChannels) ?? []
+    memoryBackend = try c.decodeIfPresent(PluginMemoryBackendDecl.self, forKey: .memoryBackend)
     category = try c.decodeIfPresent(String.self, forKey: .category)
     marketTags = try c.decodeIfPresent([String].self, forKey: .marketTags)
     locales = try? c.decodeIfPresent(MarketLocales.self, forKey: .locales)
@@ -648,6 +653,8 @@ public struct InstalledKettuPlugin: Hashable, Sendable, Codable, Identifiable {
   public var runtimeTier: String?
   /// 顶层摘要 Bot 渠道列表（若宿主放在摘要层而非 `contents` 内时同样可读）。
   public var botChannels: [PluginBotChannelDecl]?
+  /// Memory layers currently routed to this plugin's `memoryBackend` (for uninstall impact notices).
+  public var activeMemoryLayers: [MemoryLayer]?
 
   /// Kettu 判定的插件运行状态，与桌面端 `pluginState` 规则完全一致。
   public enum State: String, Hashable, Sendable {

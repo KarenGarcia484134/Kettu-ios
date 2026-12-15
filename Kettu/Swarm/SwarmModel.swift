@@ -571,7 +571,7 @@ extension AppModel {
     member: SwarmSidebarMember
   ) {
     if let sid = member.sessionId, host.summary(sid) != nil {
-      open(.session(SessionRef(hostId: host.id, sessionId: sid)))
+      open(SessionRef(hostId: host.id, sessionId: sid), regular: usesSplitSelection)
       return
     }
     SwarmUiState.shared.setFocus(member.name, for: host.swarmKey(for: coordinator))

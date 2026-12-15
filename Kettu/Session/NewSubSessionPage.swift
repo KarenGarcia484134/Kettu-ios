@@ -151,6 +151,9 @@ struct NewSubSessionPage: View {
         }
         PlainTextEditor(
           placeholder: "What should it do?", text: $prompt, lines: 2...6, isFocused: $focused, style: .callout,
+          onPaste: { text in
+            (text as NSString).length > 10_000 && (drafts?.attachPastedText(text) ?? false)
+          },
           returnToSend: returnToSend, canSubmit: canStart, onSubmit: start
         )
         .padding(.horizontal, 8)
