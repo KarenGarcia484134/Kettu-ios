@@ -192,7 +192,7 @@ extension MarkArt {
                 Gradient.Stop(color: Color(hex: 0xFFE432).opacity(0.494), location: 0.72),
                 Gradient.Stop(color: Color(hex: 0xFFE432).opacity(0.078), location: 0.88),
                 Gradient.Stop(color: Color(hex: 0xFFE432).opacity(0), location: 1),
-              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true)), clip: p0),
         MarkLayer(
           p2, transform: CGAffineTransform(0.0256, 0.1102, -0.1102, 0.0256, 17.4606, -14.47188),
           paint: .gradient(
@@ -204,7 +204,7 @@ extension MarkArt {
                 Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0.064), location: 0.72),
                 Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0.016), location: 0.88),
                 Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0), location: 1),
-              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true)), clip: p0),
         MarkLayer(
           p3, transform: CGAffineTransform(0.03094, 0.10882, -0.10882, 0.03094, 6.14783, 1.60824),
           paint: .gradient(
@@ -216,7 +216,7 @@ extension MarkArt {
                 Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.187), location: 0.72),
                 Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.044), location: 0.88),
                 Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0), location: 1),
-              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true)), clip: p0),
         MarkLayer(
           p4, transform: CGAffineTransform(0.07914, 0.08084, -0.08084, 0.07914, 3.89221, -1.35533),
           paint: .gradient(
@@ -228,7 +228,7 @@ extension MarkArt {
                 Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.084), location: 0.72),
                 Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0.02), location: 0.88),
                 Gradient.Stop(color: Color(hex: 0x00B95C).opacity(0), location: 1),
-              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true)), clip: p0),
         MarkLayer(
           p5, transform: CGAffineTransform(0.0256, 0.1102, -0.1102, 0.0256, 26.88829, -0.99525),
           paint: .gradient(
@@ -240,7 +240,7 @@ extension MarkArt {
                 Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0.078), location: 0.72),
                 Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0.019), location: 0.88),
                 Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0), location: 1),
-              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true)), clip: p0),
         MarkLayer(
           p6, transform: CGAffineTransform(-0.04634, 0.10321, -0.10321, -0.04634, 11.99126, -11.34429),
           paint: .gradient(
@@ -252,7 +252,7 @@ extension MarkArt {
                 Gradient.Stop(color: Color(hex: 0xFBBC04).opacity(0.116), location: 0.72),
                 Gradient.Stop(color: Color(hex: 0xFBBC04).opacity(0.025), location: 0.88),
                 Gradient.Stop(color: Color(hex: 0xFBBC04).opacity(0), location: 1),
-              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true)), clip: p0),
         MarkLayer(
           p7, transform: CGAffineTransform(0.09267, 0.06489, -0.06489, 0.09267, 9.31256, -5.12363),
           paint: .gradient(
@@ -264,7 +264,7 @@ extension MarkArt {
                 Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0.24), location: 0.72),
                 Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0.042), location: 0.88),
                 Gradient.Stop(color: Color(hex: 0x3186FF).opacity(0), location: 1),
-              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true)), clip: p0),
         MarkLayer(
           p8, transform: CGAffineTransform(0.0859, 0.07362, -0.07362, 0.0859, 8.80416, -10.79283),
           paint: .gradient(
@@ -276,7 +276,7 @@ extension MarkArt {
                 Gradient.Stop(color: Color(hex: 0x749BFF).opacity(0.083), location: 0.72),
                 Gradient.Stop(color: Color(hex: 0x749BFF).opacity(0.02), location: 0.88),
                 Gradient.Stop(color: Color(hex: 0x749BFF).opacity(0), location: 1),
-              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true)), clip: p0),
         MarkLayer(
           p9, transform: CGAffineTransform(0.0937, 0.06339, -0.06339, 0.0937, 3.04874, -10.90928),
           paint: .gradient(
@@ -288,7 +288,7 @@ extension MarkArt {
                 Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0.23), location: 0.72),
                 Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0.041), location: 0.88),
                 Gradient.Stop(color: Color(hex: 0xFC413D).opacity(0), location: 1),
-              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true)), clip: p0),
         MarkLayer(
           p10, transform: CGAffineTransform(-0.04333, 0.1045, -0.1045, -0.04333, 8.55905, 1.06458),
           paint: .gradient(
@@ -300,7 +300,7 @@ extension MarkArt {
                 Gradient.Stop(color: Color(hex: 0xFFEE48).opacity(0.069), location: 0.72),
                 Gradient.Stop(color: Color(hex: 0xFFEE48).opacity(0.017), location: 0.88),
                 Gradient.Stop(color: Color(hex: 0xFFEE48).opacity(0), location: 1),
-              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true))),
+              ], radial: true, points: [0.5, 0.5, 0.5], objectBox: true)), clip: p0),
       ],
       mono: [
         MarkLayer(p0, paint: .ink)
