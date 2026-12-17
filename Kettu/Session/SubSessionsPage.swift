@@ -121,7 +121,7 @@ private struct SubSessionNeed: View {
   let asks: PendingAsks
   let answered: () -> Void
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   private var ask: OpenRequest? { asks.ask(host, summary.id) }
 
@@ -187,7 +187,7 @@ private struct SubSessionNeed: View {
   }
 
   private func open() {
-    app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: sizeClass == .regular)
+    app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: splitCanDockColumns)
   }
 }
 

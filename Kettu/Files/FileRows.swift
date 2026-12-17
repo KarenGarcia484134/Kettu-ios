@@ -57,11 +57,12 @@ extension ChangeStatus {
 /// A file's one-color mark in the panel's tree, by its kind.
 struct TreeMark: View {
   let name: String
+  var ignored = false
 
   var body: some View {
     Image(icon: Self.icon(name))
       .font(Typography.icon(18))
-      .foregroundStyle(Palette.iconInk)
+      .foregroundStyle(ignored ? Palette.faint : Palette.iconInk)
       .frame(width: Typography.iconSpace(20))
       .accessibilityHidden(true)
   }

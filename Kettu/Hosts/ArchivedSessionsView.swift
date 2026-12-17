@@ -12,7 +12,7 @@ struct ArchivedSessionsView: View {
   var noProject = false
 
   @Environment(AppModel.self) private var app
-  @Environment(\.inSplitLayout) private var inSplitLayout
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @State private var projectFilter: ArchivedProjectFilter
   @State private var agentFilter: String?
   @State private var query = ""
@@ -534,7 +534,7 @@ struct ArchivedSessionsView: View {
   // MARK: - 操作与辅助
 
   private func openReadOnly(_ summary: SessionSummary) {
-    app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: inSplitLayout || app.regular)
+    app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: splitCanDockColumns)
   }
 
   private func restoreOne(_ summary: SessionSummary) {

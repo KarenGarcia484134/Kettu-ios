@@ -37,11 +37,39 @@ final class ThemeSoundManager {
     stageNotificationSounds(themeId: KettuThemeConstants.builtinId, resolved: [:])
   }
 
+  /// Plays the active theme's sound for `notice` while the app is in the foreground.
+  /// Returns true when playback started cleanly; false instructs the caller to use default sound.
+  @discardableResult
+  func playForegroundSound(
+    for notice: PushNotice,
+    sessionOrigin: SessionOrigin? = nil,
+    hasParentSession: Bool = false
+  ) -> Bool {
+    guard
+      let scenario = Self.scenario(
+        for: notice,
+        sessionOrigin: sessionOrigin,
+        hasParentSession: hasParentSession)
+    else { return false }
+    return playForegroundSound(for: scenario)
+  }
+
   /// Plays the active theme's sound for `kind` while the app is in the foreground.
   /// Returns true when playback started cleanly; false instructs the caller to use default sound.
   @discardableResult
-  func playForegroundSound(for kind: PushNotice.Kind) -> Bool {
-    guard let scenario = Self.scenario(for: kind) else { return false }
+  func playForegroundSound(
+    for kind: PushNotice.Kind,
+    explicit: KettuNotificationSoundScenario? = nil,
+    sessionOrigin: SessionOrigin? = nil,
+    hasParentSession: Bool = false
+  ) -> Bool {
+    guard
+      let scenario = Self.scenario(
+        for: kind,
+        explicit: explicit,
+        sessionOrigin: sessionOrigin,
+        hasParentSession: hasParentSession)
+    else { return false }
     return playForegroundSound(for: scenario)
   }
 
@@ -63,13 +91,28 @@ final class ThemeSoundManager {
     }
   }
 
-  private static func scenario(for kind: PushNotice.Kind) -> KettuNotificationSoundScenario? {
-    switch kind {
-    case .permission: .approval
-    case .turnEnded, .routineEnded: .turnEnded
-    case .error, .routinePaused: .error
-    case .planLimit, .deviceRequest, .deviceJoined: nil
-    }
+  static func scenario(
+    for kind: PushNotice.Kind,
+    explicit: KettuNotificationSoundScenario? = nil,
+    sessionOrigin: SessionOrigin? = nil,
+    hasParentSession: Bool = false
+  ) -> KettuNotificationSoundScenario? {
+    KettuNotificationSoundScenario.scenario(
+      for: kind,
+      explicit: explicit,
+      sessionOrigin: sessionOrigin,
+      hasParentSession: hasParentSession)
+  }
+
+  static func scenario(
+    for notice: PushNotice,
+    sessionOrigin: SessionOrigin? = nil,
+    hasParentSession: Bool = false
+  ) -> KettuNotificationSoundScenario? {
+    KettuNotificationSoundScenario.scenario(
+      for: notice,
+      sessionOrigin: sessionOrigin,
+      hasParentSession: hasParentSession)
   }
 
   /// Stages `.wav` / `.aiff` / `.caf` theme audio cues into `AppGroup.container/Library/Sounds/`

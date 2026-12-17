@@ -201,7 +201,19 @@ struct RemoteAccessPage: View {
     permissionsSection(settings, status)
 
     // MARK: Relays
-    if admin.details?.dualRelay == true {
+    if admin.details?.multiRelay == true {
+      HostMultiRelaySections(
+        host: host,
+        settings: settings,
+        status: status,
+        isOwner: isOwner,
+        measuringRelays: measuringRelays,
+        activeOfficialOrigin: activeOfficialOrigin,
+        onChange: { action in change(action) },
+        onMeasure: { measureHostRelays() },
+        onOpenOwnRelayForm: { ownRelayForm = $0 },
+        onConfirm: { confirm = $0 })
+    } else if admin.details?.dualRelay == true {
       dualRelaySections(settings, status)
     } else if choosesRelay {
       relayChoices(settings, status)
@@ -249,7 +261,7 @@ struct RemoteAccessPage: View {
 
   @ViewBuilder private func permissionsSection(_ settings: HostSettings, _ status: RemoteAccessStatus) -> some View {
     let officialOn: Bool =
-      if admin.details?.dualRelay == true {
+      if admin.details?.multiRelay == true || admin.details?.dualRelay == true {
         settings.remote.kettuRelayEnabled
       } else if choosesRelay {
         settings.remote.choice == .kettu
@@ -257,7 +269,7 @@ struct RemoteAccessPage: View {
         settings.remote.relay
       }
     let ownOn: Bool =
-      if admin.details?.dualRelay == true {
+      if admin.details?.multiRelay == true || admin.details?.dualRelay == true {
         settings.remote.isOwnRelayEnabled
       } else if choosesRelay {
         settings.remote.choice == .own
@@ -1318,21 +1330,33 @@ private struct StatusLine {
       return
     default: break
     }
-    let ownConn = status.ownRelay?.connection
-    if let own = status.ownRelay {
-      let name = OwnRelay.name(own.url)
+    let activeOwns: [OwnRelayReport] = {
+      if let list = status.ownRelays, !list.isEmpty {
+        return list.filter(\.enabled)
+      }
+      if let single = status.ownRelay { return [single] }
+      return []
+    }()
+    if !activeOwns.isEmpty {
+      let primaryOwn = activeOwns[0]
+      let name = primaryOwn.name.flatMap { $0.isEmpty ? nil : $0 } ?? OwnRelay.name(primaryOwn.url)
       let officialOn: Bool = if case .on = status.relay { true } else { false }
-      let ownState = own.connection?.state ?? (!officialOn ? status.relay?.summary : nil)
+      let connectedOwns = activeOwns.filter {
+        let state = $0.connection?.state ?? (!officialOn ? status.relay?.summary : nil)
+        return state == "connected" || (state == nil && $0.rtt != nil)
+      }
       if !officialOn || status.relay == nil || status.relay == .off || status.relay == .signedOut {
-        switch ownState {
-        case "connected":
+        if !connectedOwns.isEmpty {
+          let labels = connectedOwns.map {
+            $0.name.flatMap { $0.isEmpty ? nil : $0 } ?? OwnRelay.name($0.url)
+          }
           self.init(
             title: String(localized: "On"),
-            detail: [devices, String(localized: "Own relay · \(name)")].joined(separator: " · "))
-        case "failed", "refused", "retrying", "conflict":
-          self.init(title: String(localized: "Can't reach \(name)"), detail: devices, retry: .relay)
-        default:
+            detail: ([devices] + labels.map { String(localized: "Own relay · \($0)") }).joined(separator: " · "))
+        } else if activeOwns.contains(where: { $0.connection?.state == "connecting" }) {
           self.init(title: String(localized: "Connecting to \(name)…"), detail: devices)
+        } else {
+          self.init(title: String(localized: "Can't reach \(name)"), detail: devices, retry: .relay)
         }
         return
       }
@@ -1340,7 +1364,9 @@ private struct StatusLine {
       if case .on(let relays) = status.relay {
         targets.append(contentsOf: relays.filter { $0.connection.state == "connected" }.map(regionName))
       }
-      if ownConn?.state == "connected" { targets.append(name) }
+      for own in connectedOwns {
+        targets.append(own.name.flatMap { $0.isEmpty ? nil : $0 } ?? OwnRelay.name(own.url))
+      }
       if !targets.isEmpty {
         self.init(
           title: String(localized: "Connected to the relay"),
@@ -1353,7 +1379,9 @@ private struct StatusLine {
           detail: String(localized: "Another copy of Kettu signs in as this computer."), retry: .relay)
         return
       }
-      if status.relay?.summary == "connecting" || ownConn?.state == "connecting" {
+      if status.relay?.summary == "connecting"
+        || activeOwns.contains(where: { $0.connection?.state == "connecting" })
+      {
         self.init(title: String(localized: "Connecting to the relay…"), detail: devices)
         return
       }

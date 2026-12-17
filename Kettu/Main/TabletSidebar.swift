@@ -89,7 +89,13 @@ struct TabletSidebar: View {
         homeList
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(Palette.app)
+      .background {
+        ZStack {
+          Palette.app
+          ThemeBackgroundLayer(region: .sidebar, fallbackRegion: .window)
+        }
+        .ignoresSafeArea()
+      }
       .onGeometryChange(for: Bool.self) { proxy in
         let frame = proxy.frame(in: .global)
         return GeometrySafety.isValidRect(frame)
@@ -192,7 +198,8 @@ struct TabletSidebar: View {
     .frame(maxWidth: .infinity)
     .frame(height: 52)
     .padding(.top, topLeadingCornerExposed ? 5 : 0)
-    .background(Palette.app)
+    .clipped()
+    .background(Color.clear)
   }
 
   private var homeList: some View {
@@ -313,7 +320,7 @@ struct TabletSidebar: View {
     }
     .listStyle(.plain)
     .scrollContentBackground(.hidden)
-    .background(Palette.app)
+    .background(Color.clear)
     .contentMargins(.bottom, 16, for: .scrollContent)
     .environment(\.defaultMinListRowHeight, 1)
   }

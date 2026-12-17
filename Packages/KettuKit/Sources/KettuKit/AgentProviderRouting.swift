@@ -66,18 +66,20 @@ public enum AgentProviderRouting {
     "gemini": [.gemini],
   ]
 
-  private static let conversionPreferenceByHarness: [String: (agent: ProviderProtocol, upstreams: [ProviderProtocol])] = [
-    "claude-code": (.anthropic, [.gemini, .chat, .responses]),
-    "codex": (.responses, [.gemini, .chat, .anthropic]),
-    "gemini": (.gemini, [.chat, .anthropic, .responses]),
-  ]
+  private static let conversionPreferenceByHarness: [String: (agent: ProviderProtocol, upstreams: [ProviderProtocol])] =
+    [
+      "claude-code": (.anthropic, [.gemini, .chat, .responses]),
+      "codex": (.responses, [.gemini, .chat, .anthropic]),
+      "gemini": (.gemini, [.chat, .anthropic, .responses]),
+    ]
 
   private static let codexEffortLevels = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
   private static let codexDefaultEffortLevels = ["low", "medium", "high", "xhigh"]
   private static let claudeEffortLevels = ["low", "medium", "high", "xhigh", "max"]
   private static let claudeDefaultEffortLevels = ["low", "medium", "high", "max"]
-  private static let piEffortLevels = ["off", "minimal", "low", "medium", "high", "xhigh"]
-  private static let piDefaultEffortLevels = ["off", "low", "medium", "high", "xhigh"]
+  private static let piEffortLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+  private static let piDefaultEffortLevels = ["off", "minimal", "low", "medium", "high"]
+  private static let nonTunableEffortValues: Set<String> = ["", "none", "off", "default"]
   private static let effortOrder = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 
   /// Extracts the underlying harness identifier from an agent ID (e.g. `claude-code~work` -> `claude-code`).
@@ -136,6 +138,77 @@ public enum AgentProviderRouting {
       }
     }
     return .unavailable(reason: .noCompatibleProtocol)
+  }
+
+  /// Returns whether `agentId` has at least one bound provider with a usable route.
+  public static func hasUsableBoundProvider(
+    agentId: String,
+    config: AgentProvidersConfig?,
+    providers: [HostModelProvider]
+  ) -> Bool {
+    guard supportsModelProviders(agentId), let config, !config.bindings.isEmpty else { return false }
+    let byId = Dictionary(providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    for binding in config.bindings {
+      guard let provider = byId[binding.providerId] else { continue }
+      if resolveRoute(agentId: agentId, provider: provider, binding: binding).upstreamProtocol != nil {
+        return true
+      }
+    }
+    return false
+  }
+
+  /// Resolves the default custom provider view for a new session on `agentId`.
+  /// Honors an explicit bound provider in `config.defaultSelection`; when `config.isOfficialDisabled`
+  /// is true and `defaultSelection` is empty, `.official`, or stale, falls back to the first usable
+  /// bound provider (preferring `mainModel` -> first enabled model -> first model) instead of official.
+  public static func resolveDefaultProvider(
+    agentId: String,
+    config: AgentProvidersConfig,
+    providers: [HostModelProvider]
+  ) -> SessionProviderView? {
+    guard supportsModelProviders(agentId) else { return nil }
+    let byId = Dictionary(providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var bound: [(provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String)] = []
+    for binding in config.bindings {
+      guard let provider = byId[binding.providerId] else { continue }
+      guard let proto = resolveRoute(agentId: agentId, provider: provider, binding: binding).upstreamProtocol else {
+        continue
+      }
+      bound.append((provider, proto, binding.mainModel))
+    }
+
+    func resolveModel(
+      for item: (provider: HostModelProvider, protocol: ProviderProtocol, mainModel: String),
+      preferred: String?
+    ) -> String? {
+      let available = item.provider.models.filter { $0.missingUpstream != true }
+      let model =
+        (preferred?.isEmpty == false ? preferred : nil)
+        ?? (!item.mainModel.isEmpty ? item.mainModel : nil)
+        ?? available.first(where: \.enabled)?.id
+        ?? item.provider.models.first(where: \.enabled)?.id
+        ?? available.first?.id
+        ?? item.provider.models.first?.id
+      guard let model, !model.isEmpty else { return nil }
+      return model
+    }
+
+    if let selection = config.defaultSelection,
+      selection.kind == .provider,
+      let providerId = selection.providerId,
+      let matched = bound.first(where: { $0.provider.id == providerId }),
+      let model = resolveModel(for: matched, preferred: selection.model)
+    {
+      return SessionProviderView(providerId: providerId, model: model, protocol: matched.protocol)
+    }
+
+    guard config.isOfficialDisabled else { return nil }
+    for candidate in bound {
+      if let model = resolveModel(for: candidate, preferred: nil) {
+        return SessionProviderView(providerId: candidate.provider.id, model: model, protocol: candidate.protocol)
+      }
+    }
+    return nil
   }
 
   public static func resolveProtocol(
@@ -282,10 +355,10 @@ public enum AgentProviderRouting {
       return claudeDefaultEffortLevels
     case "pi":
       if let raw = model?.reasoningLevels, !raw.isEmpty {
-        let levels = normalize(raw, piEffortLevels, ["none": "off", "max": "xhigh"])
+        let levels = normalize(raw, piEffortLevels, ["none": "off"])
         if !levels.isEmpty { return levels }
       }
-      return model?.reasoning == true ? piDefaultEffortLevels : []
+      return piDefaultEffortLevels
     default:
       return []
     }
@@ -309,6 +382,19 @@ public enum AgentProviderRouting {
     return bestLower?.level ?? bestHigher?.level
   }
 
+  /// Whether a cached or reported `thought_level` option exposes at least one tunable effort choice
+  /// beyond placeholder/disabled values (`""`, `"none"`, `"off"`, `"default"`).
+  public static func hasUsableEffortChoices(_ option: ConfigOption?) -> Bool {
+    guard let option, option.type == "select", let choices = option.choices, !choices.isEmpty else {
+      return false
+    }
+    return choices.contains { choice in
+      !nonTunableEffortValues.contains(
+        choice.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      )
+    }
+  }
+
   /// Resolves the dynamic `thought_level` ConfigOption for an active custom provider model.
   public static func resolveEffortOption(
     agentId: String,
@@ -322,9 +408,11 @@ public enum AgentProviderRouting {
     let modelMeta = providerRecord?.models.first { $0.id == providerView.model }
     if modelMeta?.reasoning == false { return nil }
 
-    let currentVal = pickedValue ?? fallbackOption?.stringValue
+    let fallbackValue = hasUsableEffortChoices(fallbackOption) ? fallbackOption?.stringValue : nil
+    let currentVal = pickedValue ?? fallbackValue
     if modelMeta?.reasoningLevels?.isEmpty != false,
       var known = knownLevels?[providerView.model],
+      hasUsableEffortChoices(known),
       let choices = known.choices, !choices.isEmpty
     {
       let values = choices.map(\.value)

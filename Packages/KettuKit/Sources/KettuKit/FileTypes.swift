@@ -5,12 +5,70 @@ import Foundation
 
 public struct FileList: Codable, Hashable, Sendable {
   public var paths: [String]
+  /// Empty folders on disk that no path in `paths` names.
+  public var folders: [String]
+  /// Files git ignores outside `ignoredFolders`.
+  public var ignored: [String]
+  /// Folders git ignores as a whole, whose children are read lazily with `files.listFolder`.
+  public var ignoredFolders: [String]
   /// The project holds more files than the host lists; the list stops there.
   public var truncated: Bool
 
-  public init(paths: [String], truncated: Bool) {
+  public init(
+    paths: [String],
+    folders: [String] = [],
+    ignored: [String] = [],
+    ignoredFolders: [String] = [],
+    truncated: Bool
+  ) {
     self.paths = paths
+    self.folders = folders
+    self.ignored = ignored
+    self.ignoredFolders = ignoredFolders
     self.truncated = truncated
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case paths, folders, ignored, ignoredFolders, truncated
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    paths = try c.decode([String].self, forKey: .paths)
+    folders = try c.decodeIfPresent([String].self, forKey: .folders) ?? []
+    ignored = try c.decodeIfPresent([String].self, forKey: .ignored) ?? []
+    ignoredFolders = try c.decodeIfPresent([String].self, forKey: .ignoredFolders) ?? []
+    truncated = try c.decode(Bool.self, forKey: .truncated)
+  }
+
+  /// Whether the host reported any git-ignored files or folders.
+  public var hasIgnoredEntries: Bool {
+    !ignored.isEmpty || !ignoredFolders.isEmpty
+  }
+}
+
+/// A folder's direct files and subfolders returned by `files.listFolder`.
+public struct FolderList: Codable, Hashable, Sendable {
+  public var files: [String]
+  public var folders: [String]
+  /// The folder holds more entries than the host returns; the list stops there.
+  public var truncated: Bool
+
+  public init(files: [String], folders: [String], truncated: Bool = false) {
+    self.files = files
+    self.folders = folders
+    self.truncated = truncated
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case files, folders, truncated
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    files = try c.decodeIfPresent([String].self, forKey: .files) ?? []
+    folders = try c.decodeIfPresent([String].self, forKey: .folders) ?? []
+    truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
   }
 }
 
@@ -187,6 +245,17 @@ public enum FilePath {
     return folders
   }
 
+  /// Whether any segment of the path starts with a dot (e.g. `.env`, `.github/workflows`).
+  public static func isHidden(_ path: String) -> Bool {
+    path.split(separator: "/").contains { $0.hasPrefix(".") }
+  }
+
+  /// Whether `path` equals `folder` or lies strictly inside `folder`.
+  public static func isWithin(_ path: String, folder: String) -> Bool {
+    guard !folder.isEmpty else { return true }
+    return path == folder || path.hasPrefix(folder + "/")
+  }
+
   /// Whether the name nominates the file as a picture; its first bytes decide.
   public static func isImage(_ path: String) -> Bool {
     ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg"].contains(extensionOf(path))
@@ -216,7 +285,16 @@ public struct FileTree: Sendable {
     public var path: String
     public var depth: Int
     public var isFolder: Bool
+    /// True for git-ignored files, git-ignored folders, and folders that only contain ignored entries.
+    public var isIgnored: Bool
     public var id: String { path }
+
+    public init(path: String, depth: Int, isFolder: Bool, isIgnored: Bool = false) {
+      self.path = path
+      self.depth = depth
+      self.isFolder = isFolder
+      self.isIgnored = isIgnored
+    }
   }
 
   private struct Folder: Sendable {
@@ -225,11 +303,79 @@ public struct FileTree: Sendable {
   }
 
   private var index: [String: Folder] = ["": Folder()]
+  private var ignoredPaths: Set<String> = []
+  private var ignoredRoots: Set<String> = []
 
-  public init(paths: [String]) {
-    for path in paths {
-      addFile(path)
+  public init(
+    paths: [String],
+    folders: [String] = [],
+    ignoredPaths: [String] = [],
+    ignoredFolders: [String] = [],
+    folderReads: [String: FolderList] = [:],
+    showHidden: Bool = true
+  ) {
+    let visible: (String) -> Bool = { path in
+      !path.isEmpty && (showHidden || !FilePath.isHidden(path))
     }
+
+    var seenFiles: Set<String> = []
+    var nonIgnoredFiles: Set<String> = []
+    var nonIgnoredFolders: Set<String> = []
+
+    func markAncestors(_ folder: String) {
+      var current = folder
+      while !current.isEmpty, nonIgnoredFolders.insert(current).inserted {
+        current = FilePath.folder(current)
+      }
+    }
+
+    for path in paths where visible(path) {
+      if seenFiles.insert(path).inserted {
+        addFile(path)
+        nonIgnoredFiles.insert(path)
+        markAncestors(FilePath.folder(path))
+      }
+    }
+
+    for folder in folders where visible(folder) {
+      addFolder(folder)
+      markAncestors(folder)
+    }
+
+    for path in ignoredPaths where visible(path) {
+      if seenFiles.insert(path).inserted {
+        addFile(path)
+      }
+    }
+
+    for folder in ignoredFolders where visible(folder) {
+      ignoredRoots.insert(folder)
+      addFolder(folder)
+    }
+
+    // Merge lazy `files.listFolder` results outermost first so nested subfolders attach cleanly.
+    if !ignoredRoots.isEmpty && !folderReads.isEmpty {
+      let orderedReads = folderReads.sorted { $0.key.count < $1.key.count }
+      for (folder, read) in orderedReads {
+        guard index[folder] != nil, isLazyIgnoredFolder(folder) else { continue }
+        for childFolder in read.folders where visible(childFolder) {
+          addFolder(childFolder)
+        }
+        for childFile in read.files where visible(childFile) {
+          if seenFiles.insert(childFile).inserted {
+            addFile(childFile)
+          }
+        }
+      }
+    }
+
+    for file in seenFiles where !nonIgnoredFiles.contains(file) {
+      self.ignoredPaths.insert(file)
+    }
+    for folder in index.keys where !folder.isEmpty && !nonIgnoredFolders.contains(folder) {
+      self.ignoredPaths.insert(folder)
+    }
+
     let byName = { (a: String, b: String) in FilePath.name(a).lowercased() < FilePath.name(b).lowercased() }
     for key in index.keys {
       index[key]?.folders.sort(by: byName)
@@ -251,17 +397,35 @@ public struct FileTree: Sendable {
     index[parent]?.folders.append(path)
   }
 
+  /// Whether `folder` is a git-ignored folder root or nested inside one, so its children are
+  /// fetched lazily via `files.listFolder` when expanded.
+  public func isLazyIgnoredFolder(_ folder: String) -> Bool {
+    guard !folder.isEmpty, !ignoredRoots.isEmpty else { return false }
+    if ignoredRoots.contains(folder) { return true }
+    var current = FilePath.folder(folder)
+    while !current.isEmpty {
+      if ignoredRoots.contains(current) { return true }
+      current = FilePath.folder(current)
+    }
+    return false
+  }
+
+  /// Whether `path` should render dimmed as git-ignored.
+  public func isIgnored(_ path: String) -> Bool {
+    ignoredPaths.contains(path)
+  }
+
   /// The rows on screen: the root's folders and files, and the insides of the open folders.
   public func rows(open: Set<String>) -> [Row] {
     var rows: [Row] = []
     func walk(_ path: String, _ depth: Int) {
       guard let folder = index[path] else { return }
       for child in folder.folders {
-        rows.append(Row(path: child, depth: depth, isFolder: true))
+        rows.append(Row(path: child, depth: depth, isFolder: true, isIgnored: ignoredPaths.contains(child)))
         if open.contains(child) { walk(child, depth + 1) }
       }
       for file in folder.files {
-        rows.append(Row(path: file, depth: depth, isFolder: false))
+        rows.append(Row(path: file, depth: depth, isFolder: false, isIgnored: ignoredPaths.contains(file)))
       }
     }
     walk("", 0)

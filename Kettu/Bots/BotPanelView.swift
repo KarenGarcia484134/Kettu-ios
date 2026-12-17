@@ -149,14 +149,16 @@ struct BotPanelView: View {
               .accessibilityLabel("Work record")
             }
           case .memory:
-            ToolbarItem(placement: .topBarTrailing) {
-              Button {
-                addingMemory = true
-              } label: {
-                Image(icon: .plus)
+            if HostMemory.of(host).canWrite(.bot) {
+              ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                  addingMemory = true
+                } label: {
+                  Image(icon: .plus)
+                }
+                .disabled(!online)
+                .accessibilityLabel("Add memory")
               }
-              .disabled(!online)
-              .accessibilityLabel("Add memory")
             }
           case .space:
             ToolbarItem(placement: .topBarTrailing) {

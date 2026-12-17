@@ -117,6 +117,11 @@ struct MarketItemPage: View {
       }
       if let kept = keptServer {
         Button {
+          Task { await model.checkSingleServerUpdate(kept) }
+        } label: {
+          Label("Check for updates", image: .refresh)
+        }
+        Button {
           openServerManage = true
         } label: {
           Label("Manage on \(host.displayName)", image: .sliders)
@@ -148,6 +153,11 @@ struct MarketItemPage: View {
           }
         }
       } else if let kept = keptSkill {
+        Button {
+          Task { await model.checkSingleSkillUpdate(kept) }
+        } label: {
+          Label("Check for updates", image: .refresh)
+        }
         Button {
           sheet = .skillAgents(kept)
         } label: {

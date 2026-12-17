@@ -37,6 +37,20 @@ struct PlanStrip: View {
   var popoverWidth: CGFloat = 326
   @Binding var open: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorScheme) private var colorScheme
+
+  /// Restrained frosted surface backing integrated with the glass capsule so scrolled thread prose
+  /// underneath never ghosts through the plan title in either Light or Dark appearance.
+  private var capsuleSurface: Color {
+    colorScheme == .dark
+      ? Color(red: 0x1E / 255, green: 0x1E / 255, blue: 0x22 / 255).opacity(0.80)
+      : Color.white.opacity(0.82)
+  }
+
+  /// Crisp 0.5pt hairline border separating the floating pill cleanly from underlying text.
+  private var capsuleBorder: Color {
+    colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.09)
+  }
 
   var body: some View {
     let current = plan.currentIndex.map { plan.items[$0] } ?? plan.items.last
@@ -70,6 +84,8 @@ struct PlanStrip: View {
       .padding(.leading, 10)
       .padding(.trailing, 11)
       .frame(height: 34)
+      .background(capsuleSurface, in: Capsule())
+      .overlay(Capsule().strokeBorder(capsuleBorder, lineWidth: 0.5))
       .contentShape(Capsule())
     }
     .buttonStyle(.plain)

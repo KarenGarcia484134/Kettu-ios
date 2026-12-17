@@ -170,7 +170,10 @@ jobs:
       - name: Prepare App Store Connect key and optional signing keychain
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
+          APPLE_DEV_CERT_P12_BASE64: ${{ secrets.APPLE_DEV_CERT_P12_BASE64 }}
+          APPLE_DEV_CERT_PASSWORD: ${{ secrets.APPLE_DEV_CERT_PASSWORD }}
           APPLE_DIST_CERT_P12_BASE64: ${{ secrets.APPLE_DIST_CERT_P12_BASE64 }}
           APPLE_DIST_CERT_PASSWORD: ${{ secrets.APPLE_DIST_CERT_PASSWORD }}
         run: |
@@ -188,21 +191,52 @@ jobs:
           chmod 600 "$key_path"
           echo "ASC_KEY_PATH=${key_path}" >> "$GITHUB_ENV"
 
-          # Optional P12 certificate import when not using Xcode cloud-managed distribution signing.
-          if [ -n "$APPLE_DIST_CERT_P12_BASE64" ]; then
+          # Import reusable signing P12 certificates into a temporary build keychain.
+          # Providing APPLE_DEV_CERT_P12_BASE64 lets `xcodebuild archive` reuse an existing
+          # Apple Development identity instead of minting a new API certificate on every run.
+          if [ -n "$APPLE_DEV_CERT_P12_BASE64" ] || [ -n "$APPLE_DIST_CERT_P12_BASE64" ]; then
             keychain_path="$RUNNER_TEMP/kettu-build.keychain-db"
             keychain_pass=$(openssl rand -hex 24)
-            p12_path="$RUNNER_TEMP/dist.p12"
-            printf '%s' "$APPLE_DIST_CERT_P12_BASE64" | base64 --decode > "$p12_path"
 
             security create-keychain -p "$keychain_pass" "$keychain_path"
             security set-keychain-settings -lut 3600 "$keychain_path"
             security unlock-keychain -p "$keychain_pass" "$keychain_path"
-            security import "$p12_path" -P "$APPLE_DIST_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path"
-            security set-key-partition-list -S apple-tool:,apple: -k "$keychain_pass" "$keychain_path"
+
+            if [ -n "$APPLE_DEV_CERT_P12_BASE64" ]; then
+              dev_p12_path="$RUNNER_TEMP/dev.p12"
+              printf '%s' "$APPLE_DEV_CERT_P12_BASE64" | tr -d '\r\n ' | base64 --decode > "$dev_p12_path"
+              security import "$dev_p12_path" -P "$APPLE_DEV_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path"
+              rm -f "$dev_p12_path"
+            fi
+
+            if [ -n "$APPLE_DIST_CERT_P12_BASE64" ]; then
+              dist_p12_path="$RUNNER_TEMP/dist.p12"
+              printf '%s' "$APPLE_DIST_CERT_P12_BASE64" | tr -d '\r\n ' | base64 --decode > "$dist_p12_path"
+              security import "$dist_p12_path" -P "$APPLE_DIST_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path"
+              rm -f "$dist_p12_path"
+            fi
+
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$keychain_pass" "$keychain_path"
+            security default-keychain -d user -s "$keychain_path"
             security list-keychains -d user -s "$keychain_path" login.keychain-db
-            rm -f "$p12_path"
             echo "BUILD_KEYCHAIN_PATH=${keychain_path}" >> "$GITHUB_ENV"
+
+            identities=$(security find-identity -v -p codesigning "$keychain_path")
+            echo "$identities"
+            if [ -n "$APPLE_DEV_CERT_P12_BASE64" ] && ! printf '%s\n' "$identities" | grep -q "Apple Development:"; then
+              echo "::warning::APPLE_DEV_CERT_P12_BASE64 imported no valid Apple Development identity (the certificate may be expired). Archive will fall back to API certificate creation and revoke it during cleanup."
+            fi
+          else
+            echo "::notice::APPLE_DEV_CERT_P12_BASE64 is not configured; any ephemeral API-created Apple Development certificate will be revoked during cleanup."
+          fi
+
+          # Snapshot existing development certificates so cleanup can revoke only an ephemeral
+          # API certificate created during this run if no valid reusable Dev P12 was available.
+          snapshot_path="$RUNNER_TEMP/dev-certs-before.json"
+          if ASC_KEY_PATH="$key_path" node tools/asc-dev-certs.mjs snapshot --out "$snapshot_path"; then
+            echo "DEV_CERTS_SNAPSHOT_PATH=${snapshot_path}" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Could not snapshot existing development certificates; post-run ephemeral certificate cleanup will be skipped."
           fi
 
       - name: Archive and upload to App Store Connect
@@ -311,8 +345,15 @@ jobs:
 
       - name: Clean up temporary credentials
         if: always()
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
-          rm -rf "$RUNNER_TEMP/asc" "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/ExportOptions.plist"
+          if [ -n "${DEV_CERTS_SNAPSHOT_PATH:-}" ] && [ -f "$DEV_CERTS_SNAPSHOT_PATH" ] && [ -n "${ASC_KEY_PATH:-}" ] && [ -f "$ASC_KEY_PATH" ]; then
+            node tools/asc-dev-certs.mjs cleanup --snapshot "$DEV_CERTS_SNAPSHOT_PATH" \
+              || echo "::warning::Failed to clean up ephemeral development certificates."
+          fi
+          rm -rf "$RUNNER_TEMP/asc" "$RUNNER_TEMP/dev.p12" "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/ExportOptions.plist" "$RUNNER_TEMP/dev-certs-before.json"
           if [ -n "${BUILD_KEYCHAIN_PATH:-}" ] && [ -f "$BUILD_KEYCHAIN_PATH" ]; then
             security delete-keychain "$BUILD_KEYCHAIN_PATH" || true
           fi

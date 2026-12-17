@@ -39,7 +39,7 @@ nonisolated final class NotificationService: UNNotificationServiceExtension {
       content.sound = nil
     } else if let container = AppGroup.container,
       let snapshot = AppGroupFile.themeNotificationSounds(in: container).read(),
-      let soundFile = snapshot.soundFilename(for: shown.notice.kind)
+      let soundFile = snapshot.soundFilename(for: shown.notice)
     {
       content.sound = UNNotificationSound(named: UNNotificationSoundName(soundFile))
     }

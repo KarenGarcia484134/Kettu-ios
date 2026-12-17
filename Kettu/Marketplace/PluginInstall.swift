@@ -94,8 +94,21 @@ struct PluginHolds: View {
         "templates", .layers, Text("^[\(contents.templates.count) template](inflect: true)"),
         names(contents.templates.map(\.name)))
     }
+    if let backend = contents.memoryBackend {
+      let title = backend.shownTitle(locale: WorkflowLocale.code)
+      let layers = MemoryText.formattedLayers(backend.layers)
+      lines.append(
+        AddLine(
+          id: "memoryBackend",
+          icon: .brain,
+          title: Text("Memory provider: \(title)"),
+          note: Text("Supports \(layers) memory; choose it in Settings › Memory")
+        ))
+    }
     if !contents.settings.isEmpty {
-      add("settings", .settings, Text("Settings of its own"), names(contents.settings.map(\.title)))
+      add(
+        "settings", .settings, Text("Settings of its own"),
+        names(contents.settings.map { $0.shownTitle(locale: WorkflowLocale.code) }))
     }
     return lines
   }

@@ -8,7 +8,7 @@ struct BotDispatchCard: View {
   let entry: BotDispatchEntry
   let model: SessionModel
   @Environment(AppModel.self) private var app
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @State private var busyAction: BusyAction?
   @State private var confirmingDetach = false
   @State private var detachedLocally = false
@@ -315,7 +315,7 @@ struct BotDispatchCard: View {
 
   private func openWorkSession() {
     guard let sessionId, let targetHost = resolvedTargetHost else { return }
-    app.open(SessionRef(hostId: targetHost.id, sessionId: sessionId), regular: sizeClass == .regular)
+    app.open(SessionRef(hostId: targetHost.id, sessionId: sessionId), regular: splitCanDockColumns)
   }
 
   private func detach(sessionId: String) {

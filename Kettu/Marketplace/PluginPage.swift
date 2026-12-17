@@ -259,6 +259,19 @@ struct KettuPluginPage: View {
     .contentMargins(.top, -16, for: .scrollContent)
     .navigationTitle(Text(verbatim: ""))
     .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if let plugin {
+        ToolbarItem(placement: .topBarTrailing) {
+          Menu {
+            PluginMenu(model: model, plugin: plugin, uninstalling: $uninstalling)
+          } label: {
+            Image(icon: .more)
+          }
+          .menuOrder(.fixed)
+          .accessibilityLabel(Text("More options"))
+        }
+      }
+    }
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if let plugin {
         PluginBar(model: model, plugin: plugin, sheet: $sheet, uninstalling: $uninstalling)
@@ -287,7 +300,7 @@ struct KettuPluginPage: View {
         }
       }
     } message: {
-      Text("It leaves with everything it brought: its skills, MCP servers, commands, roles and Workflows.")
+      MarketplaceModel.uninstallMessage(for: plugin)
     }
     .task { await model.kettuPlugins.follow() }
   }

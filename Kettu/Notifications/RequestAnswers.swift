@@ -259,7 +259,7 @@ extension NotificationsModel {
     app.openExternalSession(
       hostId: host.id,
       sessionId: sessionId,
-      regular: app.regular,
+      regular: app.usesSplitSelection,
       hintRoutine: notice.kind == .routineEnded)
   }
 }

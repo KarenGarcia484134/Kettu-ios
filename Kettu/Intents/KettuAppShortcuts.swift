@@ -164,9 +164,9 @@ struct OpenKettuFromSnippetIntent: AppIntent {
     let app = await NotificationsModel.shared.attachedApp()
     switch destination {
     case "session" where !hostId.isEmpty && !itemId.isEmpty:
-      app.openExternalSession(hostId: hostId, sessionId: itemId, regular: app.regular)
+      app.openExternalSession(hostId: hostId, sessionId: itemId, regular: app.usesSplitSelection)
     case "task" where !hostId.isEmpty && !itemId.isEmpty:
-      app.openExternalTask(hostId: hostId, taskId: itemId, regular: app.regular)
+      app.openExternalTask(hostId: hostId, taskId: itemId, regular: app.usesSplitSelection)
     case "usage":
       app.openExternalUsage(hostId: hostId.isEmpty ? nil : hostId)
     default:

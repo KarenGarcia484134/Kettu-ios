@@ -14,25 +14,40 @@ enum RemoteDesktopMacro: String, CaseIterable, Identifiable {
 }
 
 /// Manages one live Remote Desktop session for a paired desktop host:
-/// - Opens and closes `remoteDesktop.*` streams and tracks single-controller mode changes.
-/// - Decodes H.264 `avcC` + AVCC units via `DeviceDecoder` (`VideoToolbox` + `AVSampleBufferDisplayLayer`)
-///   with baseline JPEG fallback.
-/// - Measures client decode duration and sends coalesced `remoteDesktop.ack` messages so host
-///   backpressure stays responsive over both LAN and relay connections.
-/// - Pauses video delivery when the scene leaves `.active` and resumes with a fresh keyframe on return.
+/// - Connects primarily over the encrypted binary Data Lane (`rd/control` + `rd/video`) using
+///   direct LAN/VPN, self-hosted relay, or automatic WebRTC P2P (`kettu-data`), strictly blocking
+///   all official relays (fail-closed, zero fallback).
+/// - Falls back to legacy RPC ONLY on non-official routes (LAN direct / self-hosted relay) when
+///   talking to older hosts lacking `"data-lane"`.
+/// - Sends immediate monotonic receive-acks (`video.ack` with `recvAtUs` and full packet `bytes`),
+///   deferring only when decoder queue backlog exceeds 2 frames, plus async `decodeMs` updates.
+/// - Coalesces continuous pointer/scroll inputs per display frame (~16 ms) while forwarding button,
+///   key, and text edges fire-and-forget with zero drop.
+/// - Negotiates `localCursor` and tracks E2E RTT (`session.ping`/`pong`) and `session.stats` for
+///   the Diagnostics HUD.
 @Observable
 final class RemoteDesktopStream {
+  struct RestrictionInfo: Equatable {
+    let officialRelayRestricted: Bool
+    let p2pReason: P2pFailureReason?
+    let retryAfterMs: Int?
+    let rawMessage: String
+  }
+
   enum Phase: Equatable {
     case connecting
+    case connectingP2p
+    case reconnectingP2p
     case live
     case paused
+    case restricted(RestrictionInfo)
     case closed(RemoteDesktopCloseReason, String)
     case failed(String)
 
     var isEnded: Bool {
       switch self {
-      case .closed, .failed: true
-      case .connecting, .live, .paused: false
+      case .restricted, .closed, .failed: true
+      case .connecting, .connectingP2p, .reconnectingP2p, .live, .paused: false
       }
     }
   }
@@ -44,10 +59,18 @@ final class RemoteDesktopStream {
     let message: String
   }
 
+  private static let monotonicOrigin = ContinuousClock.now
+  private static let p2pAutoReconnectDelays: [Duration] = [
+    .milliseconds(1500),
+    .milliseconds(3000),
+    .milliseconds(6000),
+  ]
+
   let host: HostModel
   @ObservationIgnored let decoder = DeviceDecoder()
 
   private(set) var phase: Phase = .connecting
+  private(set) var routeKind: RemoteDesktopRouteKind?
   private(set) var viewerId: String?
   private(set) var mode: RemoteDesktopMode = .view
   private(set) var quality: RemoteDesktopQuality = .auto
@@ -55,14 +78,22 @@ final class RemoteDesktopStream {
   private(set) var displays: [RemoteDesktopDisplay] = []
   private(set) var activeDisplayIndex = 0
   private(set) var activeController: RemoteDesktopControllerInfo?
+  private(set) var agentOperator: RemoteDesktopAgentOperator?
   private(set) var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
   private(set) var cursorIncluded = true
+  private(set) var localCursorEnabled = true
   private(set) var hardwareEncoded = false
   private(set) var pictureSize: CGSize?
   private(set) var fallbackImage: UIImage?
   private(set) var usingJpegFallback = false
   private(set) var hasRenderedFrame = false
   private(set) var averageDecodeMs: Double?
+  private(set) var e2eRttMs: Double?
+  private(set) var sessionStats: RemoteDesktopSessionStats?
+  private(set) var localFps: Double?
+  private(set) var localBitrateBps: Double?
+  private(set) var localIdrPerMin: Int = 0
+  private(set) var localDroppedFrames: Int = 0
   private(set) var connectionState: ConnectionState
   private(set) var notice: Notice?
   private(set) var isTakingOver = false
@@ -73,24 +104,38 @@ final class RemoteDesktopStream {
   private(set) var touchLocked = false
 
   @ObservationIgnored private let client: RemoteDesktopClient
+  @ObservationIgnored private var binarySession: RemoteDesktopBinarySession?
+  @ObservationIgnored private var binaryTask: Task<Void, Never>?
+  @ObservationIgnored private var usingLegacyRpc = false
   @ObservationIgnored private var messagesTask: Task<Void, Never>?
   @ObservationIgnored private var openTask: Task<Void, Never>?
   @ObservationIgnored private var ackTask: Task<Void, Never>?
   @ObservationIgnored private var inputTask: Task<Void, Never>?
+  @ObservationIgnored private var binaryInputFlushTask: Task<Void, Never>?
+  @ObservationIgnored private var pingTask: Task<Void, Never>?
+  @ObservationIgnored private var p2pReconnectTask: Task<Void, Never>?
   @ObservationIgnored private var firstFrameWatchdogTask: Task<Void, Never>?
   @ObservationIgnored private var openBuffer = RemoteDesktopOpenEventBuffer()
   @ObservationIgnored private var gate = RemoteDesktopFrameGate()
   @ObservationIgnored private var acks = RemoteDesktopAcks()
+  @ObservationIgnored private var ackScheduler = RemoteDesktopReceiveAckScheduler()
   @ObservationIgnored private var inputs = RemoteDesktopInputQueue()
   @ObservationIgnored private var started = false
   @ObservationIgnored private var sceneActive = true
   @ObservationIgnored private var pausedByScene = false
   @ObservationIgnored private var resumingConnection = false
   @ObservationIgnored private var generation = 0
+  @ObservationIgnored private var p2pReconnectAttempt = 0
+  @ObservationIgnored private var nextPingId = 1
+  @ObservationIgnored private var pendingJpegDecodes = 0
+  @ObservationIgnored private var latestJpegSeq = 0
   @ObservationIgnored private var lastRecovery: ContinuousClock.Instant?
   @ObservationIgnored private var leftButtonHeld = false
   /// Timestamp of the last local trackpad move so stale cursor echoes don't visibly jump backwards.
   @ObservationIgnored private var lastLocalCursorMove: ContinuousClock.Instant?
+  @ObservationIgnored private var recentFrameTimes: [ContinuousClock.Instant] = []
+  @ObservationIgnored private var recentByteSamples: [(ContinuousClock.Instant, Int)] = []
+  @ObservationIgnored private var recentIdrTimes: [ContinuousClock.Instant] = []
 
   init(host: HostModel) {
     self.host = host
@@ -101,8 +146,13 @@ final class RemoteDesktopStream {
   isolated deinit {
     messagesTask?.cancel()
     openTask?.cancel()
+    binaryTask?.cancel()
+    binarySession?.close()
     ackTask?.cancel()
     inputTask?.cancel()
+    binaryInputFlushTask?.cancel()
+    pingTask?.cancel()
+    p2pReconnectTask?.cancel()
     firstFrameWatchdogTask?.cancel()
   }
 
@@ -139,6 +189,54 @@ final class RemoteDesktopStream {
     return DevicePlatform.hostOS(raw) == .macOS
   }
 
+  // MARK: - Merged Telemetry for Diagnostics HUD
+
+  var displayFps: Double? {
+    if let stats = sessionStats, stats.fps > 0 { return stats.fps }
+    return localFps
+  }
+
+  var displayRttMs: Double? {
+    if let e2eRttMs { return e2eRttMs }
+    if let stats = sessionStats, stats.rttMs > 0 { return stats.rttMs }
+    return nil
+  }
+
+  var displayDecodeMs: Double? {
+    if let averageDecodeMs { return averageDecodeMs }
+    if let stats = sessionStats, stats.decodeMs > 0 { return stats.decodeMs }
+    return nil
+  }
+
+  var displayEncodeMs: Double? {
+    guard let stats = sessionStats, stats.timing.encodeMs > 0 else { return nil }
+    return stats.timing.encodeMs
+  }
+
+  var displayBitrateBps: Double? {
+    if let stats = sessionStats, stats.bitrateBps > 0 { return stats.bitrateBps }
+    return localBitrateBps
+  }
+
+  var displayEstimatedBandwidthBps: Double? {
+    guard let stats = sessionStats, stats.estimatedBandwidthBps > 0 else { return nil }
+    return stats.estimatedBandwidthBps
+  }
+
+  var displayIdrPerMin: Int {
+    if let stats = sessionStats { return max(stats.keyframesLastMinute, localIdrPerMin) }
+    return localIdrPerMin
+  }
+
+  var displayDroppedFrames: Int {
+    if let stats = sessionStats { return stats.droppedFrames + localDroppedFrames }
+    return localDroppedFrames
+  }
+
+  var displayHardwareEncoded: Bool {
+    sessionStats?.hardware ?? hardwareEncoded
+  }
+
   // MARK: - Lifecycle
 
   /// Subscribes to `remoteDesktop.*` host events and opens the viewer stream.
@@ -154,53 +252,37 @@ final class RemoteDesktopStream {
       }
     }
     if host.state.isConnected {
-      openStream()
+      openStream(bypassBackoff: false)
     }
   }
 
   /// Tears down the viewer and closes the host session cleanly.
   func stop() {
-    guard started || viewerId != nil else { return }
+    guard started || viewerId != nil || binarySession != nil else { return }
     started = false
     generation += 1
     messagesTask?.cancel()
     messagesTask = nil
-    openTask?.cancel()
-    openTask = nil
-    ackTask?.cancel()
-    ackTask = nil
-    inputTask?.cancel()
-    inputTask = nil
-    firstFrameWatchdogTask?.cancel()
-    firstFrameWatchdogTask = nil
-    openBuffer.clear()
-    inputs.clear()
-    acks.reset()
-    gate.lost()
-    stickyModifiers.clear()
-    leftButtonHeld = false
-    decoder.reset()
-
-    if let closingId = viewerId {
-      viewerId = nil
-      let client = client
-      Task.detached(priority: .userInitiated) {
-        try? await client.close(viewerId: closingId)
+    teardownActiveSession(closeRemoteViewer: true)
+    if let remote = host.remote {
+      Task.detached(priority: .utility) {
+        await remote.closeP2pConnections()
       }
     }
   }
 
-  /// Retries opening a fresh viewer stream after a failure or host-side close.
-  func reconnect() {
+  /// Retries opening a fresh viewer stream after a failure, restriction, or host-side close.
+  func reconnect(bypassBackoff: Bool = true) {
+    p2pReconnectAttempt = 0
     guard started else {
       start()
       return
     }
-    openStream()
+    openStream(bypassBackoff: bypassBackoff)
   }
 
-  /// Automatically pauses video delivery when the app leaves `.active` and resumes with a fresh
-  /// keyframe upon returning to `.active`.
+  /// Pauses video and releases P2P / Data Lane sockets when the app leaves `.active`, then
+  /// reconnects automatically with a fresh keyframe upon returning to `.active`.
   func setSceneActive(_ active: Bool) {
     guard sceneActive != active else { return }
     sceneActive = active
@@ -211,18 +293,36 @@ final class RemoteDesktopStream {
       inputs.clear()
       stickyModifiers.clear()
       gate.lost()
-      guard let currentViewerId = viewerId, !pausedByScene else { return }
+      guard !pausedByScene else { return }
       pausedByScene = true
-      if phase == .live { phase = .paused }
-      let client = client
-      Task {
-        _ = try? await client.pause(viewerId: currentViewerId, paused: true)
+      if !phase.isEnded { phase = .paused }
+
+      if let session = binarySession {
+        session.send(.videoPause(paused: true))
+        generation += 1
+        teardownActiveSession(closeRemoteViewer: false)
+        if let remote = host.remote {
+          Task.detached(priority: .utility) {
+            await remote.closeP2pConnections()
+          }
+        }
+      } else if let currentViewerId = viewerId {
+        let client = client
+        Task {
+          _ = try? await client.pause(viewerId: currentViewerId, paused: true)
+        }
       }
     } else {
       guard pausedByScene else { return }
       pausedByScene = false
+      if !usingLegacyRpc {
+        if connectionState.isConnected, !phase.isEnded || phase == .paused {
+          openStream(bypassBackoff: true)
+        }
+        return
+      }
       guard let currentViewerId = viewerId else {
-        if connectionState.isConnected, !phase.isEnded { openStream() }
+        if connectionState.isConnected, !phase.isEnded { openStream(bypassBackoff: true) }
         return
       }
       gate.lost()
@@ -239,10 +339,10 @@ final class RemoteDesktopStream {
           }
         } catch {
           guard self.generation == gen else { return }
-          if (error as? HostRequestError)?.code == "restricted" {
-            self.failStream(with: error)
+          if let hostErr = error as? HostRequestError, hostErr.isOfficialRelayRestricted {
+            self.failStream(with: hostErr)
           } else {
-            self.openStream()
+            self.openStream(bypassBackoff: true)
           }
         }
       }
@@ -253,9 +353,19 @@ final class RemoteDesktopStream {
 
   /// Claims exclusive control of the host computer, demoting any other active controller to view-only.
   func takeOver() {
-    guard let currentViewerId = viewerId, !isTakingOver else { return }
-    isTakingOver = true
+    guard viewerId != nil, !isTakingOver else { return }
     touchLocked = false
+    if let session = binarySession {
+      isTakingOver = true
+      session.send(.sessionTakeOver)
+      Task { [weak self] in
+        try? await Task.sleep(for: .milliseconds(600))
+        self?.isTakingOver = false
+      }
+      return
+    }
+    guard let currentViewerId = viewerId else { return }
+    isTakingOver = true
     Task { [weak self] in
       guard let self else { return }
       defer { self.isTakingOver = false }
@@ -274,8 +384,7 @@ final class RemoteDesktopStream {
     }
   }
 
-  /// Toggles read-only touch lock. Locking demotes to `view` mode on the host; unlocking restores
-  /// `control` mode (or takes over if needed).
+  /// Toggles read-only touch lock. Locking demotes to `view` mode on the host; unlocking restores `control`.
   func setTouchLocked(_ locked: Bool) {
     guard touchLocked != locked else { return }
     touchLocked = locked
@@ -284,16 +393,16 @@ final class RemoteDesktopStream {
       inputs.clear()
       stickyModifiers.clear()
     }
+    let nextMode: RemoteDesktopMode = locked ? .view : .control
+    if let session = binarySession {
+      session.send(.sessionSetMode(nextMode))
+      return
+    }
     guard let currentViewerId = viewerId else { return }
     Task { [weak self] in
       guard let self else { return }
       do {
-        let result =
-          if locked {
-            try await self.client.setMode(viewerId: currentViewerId, mode: .view)
-          } else {
-            try await self.client.setMode(viewerId: currentViewerId, mode: .control)
-          }
+        let result = try await self.client.setMode(viewerId: currentViewerId, mode: nextMode)
         guard self.viewerId == currentViewerId else { return }
         self.mode = result.mode
         self.activeController = result.activeController
@@ -305,9 +414,19 @@ final class RemoteDesktopStream {
 
   /// Switches the active captured monitor when the host has multiple displays.
   func selectDisplay(_ index: Int) {
-    guard let currentViewerId = viewerId, index != activeDisplayIndex else { return }
+    guard viewerId != nil, index != activeDisplayIndex else { return }
     isSwitchingDisplay = true
     gate.lost()
+    if let session = binarySession {
+      activeDisplayIndex = index
+      session.send(.sessionSelectDisplay(displayIndex: index))
+      Task { [weak self] in
+        try? await Task.sleep(for: .milliseconds(600))
+        self?.isSwitchingDisplay = false
+      }
+      return
+    }
+    guard let currentViewerId = viewerId else { return }
     Task { [weak self] in
       guard let self else { return }
       defer { self.isSwitchingDisplay = false }
@@ -328,6 +447,10 @@ final class RemoteDesktopStream {
   func setQuality(_ next: RemoteDesktopQuality) {
     guard quality != next else { return }
     quality = next
+    if let session = binarySession {
+      session.send(.sessionSetQuality(next))
+      return
+    }
     guard let currentViewerId = viewerId else { return }
     Task { [weak self] in
       guard let self else { return }
@@ -337,6 +460,13 @@ final class RemoteDesktopStream {
         self.quality = confirmed
       }
     }
+  }
+
+  /// Negotiates local cursor overlay rendering (`cursorIncluded == false` on video frames).
+  func setLocalCursor(_ enabled: Bool) {
+    guard localCursorEnabled != enabled else { return }
+    localCursorEnabled = enabled
+    binarySession?.send(.sessionSetLocalCursor(localCursor: enabled))
   }
 
   func dismissNotice() {
@@ -435,8 +565,6 @@ final class RemoteDesktopStream {
   /// Sends atomic Unicode text (e.g. multi-character IME sentences or dictation) via `.text`.
   func sendText(_ text: String) {
     guard canControl, !text.isEmpty else { return }
-    // When sticky modifiers are armed for a single ASCII character (e.g. Cmd+C via soft keyboard),
-    // dispatch as a modified key event if representable; otherwise inject Unicode text atomically.
     if stickyModifiers.hasActiveModifiers, text.count == 1, let code = Self.keyCode(forSingleCharacter: text) {
       let mods = stickyModifiers.consumeForInput()
       enqueueInput(.key(code: code, action: .press, modifiers: mods))
@@ -473,47 +601,297 @@ final class RemoteDesktopStream {
   func releaseHeldButtonIfNeeded() {
     guard leftButtonHeld else { return }
     leftButtonHeld = false
-    guard mode == .control, let currentViewerId = viewerId else { return }
+    guard mode == .control else { return }
+    let releaseEvent = RemoteDesktopInputEvent.mouseButton(button: .left, action: .up)
+    if let session = binarySession {
+      session.send(.input(releaseEvent))
+      return
+    }
+    guard let currentViewerId = viewerId else { return }
     let client = client
     Task {
-      try? await client.input(
-        viewerId: currentViewerId,
-        event: .mouseButton(button: .left, action: .up)
-      )
+      try? await client.input(viewerId: currentViewerId, event: releaseEvent)
     }
   }
 
-  // MARK: - Internal Open & Event Handling
+  // MARK: - Internal Open & Binary Data Lane Session
 
-  private func openStream() {
+  /// Whether the active control lane runs over a relay tier blocked for Remote Desktop
+  /// (Community Sponsored Pool or primary fallback main relay). Paid Official Relay (Pro) and
+  /// self-hosted relays are permitted.
+  private var isControlLaneOnBlockedRdRelay: Bool {
+    host.isOnBlockedRdRelay
+  }
+
+  private func openStream(bypassBackoff: Bool, isAutoReconnect: Bool = false) {
     generation += 1
     let gen = generation
-    openTask?.cancel()
-    ackTask?.cancel()
-    ackTask = nil
-    inputTask?.cancel()
-    inputTask = nil
-    firstFrameWatchdogTask?.cancel()
-    firstFrameWatchdogTask = nil
-    openBuffer.reset()
-    inputs.clear()
-    acks.reset()
-    gate.lost()
-    decoder.reset()
-    lastRecovery = nil
-    leftButtonHeld = false
-    if let oldId = viewerId {
-      viewerId = nil
-      let client = client
-      Task.detached(priority: .utility) {
-        try? await client.close(viewerId: oldId)
-      }
-    }
-    phase = .connecting
+    teardownActiveSession(closeRemoteViewer: true)
+
+    phase = isAutoReconnect ? .reconnectingP2p : .connecting
     hasRenderedFrame = false
     usingJpegFallback = false
     fallbackImage = nil
     notice = nil
+    sessionStats = nil
+    e2eRttMs = nil
+    localFps = nil
+    localBitrateBps = nil
+    localIdrPerMin = 0
+    localDroppedFrames = 0
+    recentFrameTimes.removeAll()
+    recentByteSamples.removeAll()
+    recentIdrTimes.removeAll()
+    agentOperator = nil
+
+    let desiredMode: RemoteDesktopMode = touchLocked ? .view : .control
+    let desiredQuality = quality
+    let desiredDisplay: Int? = displays.isEmpty ? nil : activeDisplayIndex
+
+    // Prefer the binary Data Lane (`rd/control` + `rd/video`) with strict `.noCommunity` QoS policy.
+    if let remote = host.remote {
+      usingLegacyRpc = false
+      let params = RemoteDesktopBinaryOpenParams(
+        mode: desiredMode,
+        takeOver: false,
+        quality: desiredQuality,
+        codec: .h264,
+        displayIndex: desiredDisplay,
+        mapPrimaryModifier: true,
+        localCursor: localCursorEnabled,
+        bypassP2pBackoff: bypassBackoff
+      )
+      let session = RemoteDesktopBinarySession.open(via: remote, params: params)
+      binarySession = session
+      viewerId = session.viewerId
+
+      binaryTask = Task { [weak self] in
+        for await inbound in session.events {
+          guard let self, self.generation == gen else { return }
+          self.handleBinaryInbound(inbound, generation: gen)
+        }
+      }
+      return
+    }
+
+    // Without a `RemoteChannel` (e.g. mock/preview channel), never allow community/main relays.
+    if isControlLaneOnBlockedRdRelay {
+      phase = .restricted(
+        RestrictionInfo(
+          officialRelayRestricted: true,
+          p2pReason: .unsupported,
+          retryAfterMs: nil,
+          rawMessage: ""
+        ))
+      return
+    }
+    openLegacyRpcStream(routeKind: .direct, generation: gen)
+  }
+
+  private func handleBinaryInbound(_ inbound: RemoteDesktopBinaryInbound, generation gen: Int) {
+    guard self.generation == gen else { return }
+    switch inbound {
+    case .phase(let nextPhase, let route):
+      if let route { routeKind = route }
+      switch nextPhase {
+      case .connecting:
+        if !hasRenderedFrame && phase != .reconnectingP2p { phase = .connecting }
+      case .p2p:
+        if !hasRenderedFrame {
+          phase = p2pReconnectAttempt > 0 ? .reconnectingP2p : .connectingP2p
+        }
+      case .live:
+        p2pReconnectAttempt = 0
+        if !pausedByScene, !hasRenderedFrame {
+          phase = .connecting
+        }
+      }
+
+    case .control(let control):
+      applyBinaryControl(control, generation: gen)
+
+    case .video(let packet):
+      receiveBinaryVideo(packet, generation: gen)
+
+    case .fallbackRpc(let route):
+      // Strict defense-in-depth: NEVER fall back to legacy RPC over community or main relays.
+      guard !isControlLaneOnBlockedRdRelay, route != .relay else {
+        failStream(with: ClientDataLane.officialRelayRestrictedError(p2pReason: .unsupported))
+        return
+      }
+      binarySession?.close()
+      binarySession = nil
+      binaryTask?.cancel()
+      binaryTask = nil
+      openLegacyRpcStream(routeKind: route, generation: gen)
+
+    case .error(let error):
+      failStream(with: error)
+
+    case .closed(let reason, let transportDropped, let closedRoute):
+      let activeRoute = closedRoute ?? routeKind
+      if transportDropped, activeRoute == .p2p, started, sceneActive, !pausedByScene,
+        p2pReconnectAttempt < Self.p2pAutoReconnectDelays.count
+      {
+        scheduleP2pAutoReconnect(generation: gen)
+        return
+      }
+      let finalReason = reason ?? .hostDisconnected
+      teardownActiveSession(closeRemoteViewer: false)
+      phase = .closed(finalReason, finalReason.rawValue)
+    }
+  }
+
+  private func applyBinaryControl(_ control: RemoteDesktopHostToViewerControl, generation gen: Int) {
+    switch control {
+    case .sessionReady(
+      let readyViewerId,
+      let readyMode,
+      let readyDisplays,
+      let readyDisplayIndex,
+      let readyCodec,
+      let readyHardware,
+      let readyWidth,
+      let readyHeight,
+      let controller,
+      let operatorInfo
+    ):
+      viewerId = readyViewerId
+      if let readyMode { mode = readyMode }
+      displays = readyDisplays
+      activeDisplayIndex = readyDisplayIndex
+      codec = readyCodec
+      hardwareEncoded = readyHardware
+      activeController = controller
+      agentOperator = operatorInfo
+      if readyWidth > 0, readyHeight > 0 {
+        pictureSize = CGSize(width: readyWidth, height: readyHeight)
+      }
+      p2pReconnectAttempt = 0
+      startPingLoop(generation: gen)
+      if !sceneActive {
+        pausedByScene = true
+        phase = .paused
+        binarySession?.send(.videoPause(paused: true))
+      } else {
+        scheduleFirstFrameWatchdog(for: readyViewerId, generation: gen)
+      }
+
+    case .displaysChanged(let nextDisplays, let nextIndex):
+      displays = nextDisplays
+      activeDisplayIndex = nextIndex
+      isSwitchingDisplay = false
+      if let active = activeDisplay, active.width > 0, active.height > 0 {
+        pictureSize = CGSize(width: active.width, height: active.height)
+      }
+
+    case .cursorState(let nextCursor):
+      if let lastMove = lastLocalCursorMove, ContinuousClock.now - lastMove < .milliseconds(120) {
+        cursor.shape = nextCursor.shape
+        cursor.visible = nextCursor.visible
+      } else {
+        cursor = nextCursor
+      }
+
+    case .modeChanged(_, let nextMode, let controller):
+      if mode == .control && nextMode == .view {
+        leftButtonHeld = false
+        inputs.clear()
+        stickyModifiers.clear()
+      }
+      mode = nextMode
+      activeController = controller
+      isTakingOver = false
+      if nextMode == .control { touchLocked = false }
+
+    case .notice(let code, let rawCode, let message):
+      notice = Notice(code: code, rawCode: rawCode, message: message)
+
+    case .sessionStats(let stats):
+      sessionStats = stats
+      hardwareEncoded = stats.hardware
+
+    case .sessionClosed(_, let reason, let rawReason):
+      teardownActiveSession(closeRemoteViewer: false)
+      phase = .closed(reason, rawReason)
+
+    case .sessionPong(_, let sentAtMs, _):
+      let rtt = Double(max(0, Self.monotonicMillis() - sentAtMs))
+      if let current = e2eRttMs {
+        e2eRttMs = current * 0.7 + rtt * 0.3
+      } else {
+        e2eRttMs = rtt
+      }
+
+    case .unknown:
+      break
+    }
+  }
+
+  private func receiveBinaryVideo(_ packet: RemoteDesktopVideoPacket, generation gen: Int) {
+    let now = ContinuousClock.now
+    let recvAtUs = Self.monotonicMicros(at: now)
+    let wireBytes = packet.wireByteCount
+
+    // Record local rolling FPS, bitrate, and IDR/min telemetry.
+    recordPacketMetrics(kind: packet.kind, wireBytes: wireBytes, at: now)
+
+    // Immediate monotonic receive-ack; defer ONLY when decoder queue backlog > 2 frames.
+    let queueDepth = decoder.pendingDecodeCount + pendingJpegDecodes
+    let immediateAcks = ackScheduler.onPacketReceived(
+      seq: Int(packet.seq),
+      recvAtUs: recvAtUs,
+      bytes: wireBytes,
+      decoderQueueDepth: queueDepth
+    )
+    if let session = binarySession {
+      for ack in immediateAcks {
+        session.send(.videoAck(seq: ack.seq, recvAtUs: ack.recvAtUs, bytes: ack.bytes))
+      }
+    }
+
+    let frame = packet.asFrame(viewerId: viewerId ?? "")
+    receiveFrame(frame, generation: gen, binaryMode: true)
+  }
+
+  private func scheduleP2pAutoReconnect(generation gen: Int) {
+    let attemptIndex = p2pReconnectAttempt
+    p2pReconnectAttempt += 1
+    let delay = Self.p2pAutoReconnectDelays[min(attemptIndex, Self.p2pAutoReconnectDelays.count - 1)]
+    teardownActiveSession(closeRemoteViewer: false)
+    phase = .reconnectingP2p
+    let nextGen = generation
+    p2pReconnectTask = Task { [weak self] in
+      try? await Task.sleep(for: delay)
+      guard !Task.isCancelled, let self, self.generation == nextGen, self.started, self.sceneActive else { return }
+      self.openStream(bypassBackoff: true, isAutoReconnect: true)
+    }
+  }
+
+  private func startPingLoop(generation gen: Int) {
+    pingTask?.cancel()
+    pingTask = Task { [weak self] in
+      while !Task.isCancelled {
+        guard let self, self.generation == gen, let session = self.binarySession, !session.isClosed else { return }
+        let id = self.nextPingId
+        self.nextPingId += 1
+        session.send(.sessionPing(id: id, sentAtMs: Self.monotonicMillis()))
+        try? await Task.sleep(for: .seconds(2))
+      }
+    }
+  }
+
+  // MARK: - Legacy RPC Fallback (Non-Official Routes Only)
+
+  private func openLegacyRpcStream(routeKind: RemoteDesktopRouteKind, generation gen: Int) {
+    // Hard ban: NEVER call legacy `remoteDesktop.open` over community or main relays.
+    guard !isControlLaneOnBlockedRdRelay, routeKind != .relay else {
+      failStream(with: ClientDataLane.officialRelayRestrictedError(p2pReason: .unsupported))
+      return
+    }
+    usingLegacyRpc = true
+    self.routeKind = routeKind
+    openBuffer.reset()
 
     let desiredMode: RemoteDesktopMode = touchLocked ? .view : .control
     let desiredQuality = quality
@@ -528,10 +906,10 @@ final class RemoteDesktopStream {
           quality: desiredQuality,
           codec: .h264,
           displayIndex: desiredDisplay,
-          mapPrimaryModifier: true
+          mapPrimaryModifier: true,
+          localCursor: self.localCursorEnabled
         )
         guard self.generation == gen else {
-          // Superseded before open completed; close the orphaned viewer cleanly.
           let orphan = result.viewerId
           let client = self.client
           Task.detached(priority: .utility) { try? await client.close(viewerId: orphan) }
@@ -561,7 +939,7 @@ final class RemoteDesktopStream {
       } catch {
         guard self.generation == gen else { return }
         self.openBuffer.clear()
-        self.phase = .failed(self.host.words(for: error) ?? error.localizedDescription)
+        self.failStream(with: error)
       }
     }
   }
@@ -577,33 +955,51 @@ final class RemoteDesktopStream {
       }
       if resumingConnection {
         resumingConnection = false
-        if viewerId != nil, sceneActive, !pausedByScene {
+        if binarySession != nil, sceneActive, !pausedByScene {
           requestKeyframeRecovery()
+          return
         }
-        return
+        if usingLegacyRpc, viewerId != nil, sceneActive, !pausedByScene {
+          requestKeyframeRecovery()
+          return
+        }
       }
-      if started, viewerId == nil || phase.isEnded || !hasRenderedFrame {
-        openStream()
-      } else if started {
-        // Non-resumed reconnect dropped previous server-side viewer state; open a fresh viewer.
-        openStream()
+      if started, binarySession == nil, viewerId == nil || phase.isEnded || !hasRenderedFrame {
+        openStream(bypassBackoff: false)
+      } else if started, usingLegacyRpc {
+        openStream(bypassBackoff: false)
       }
 
     case .resumed:
       resumingConnection = true
 
+    case .reach(let reach):
+      // If a legacy RPC session's control lane moved onto an official relay, stop it immediately
+      // and pivot to binary Data Lane / P2P (fail-closed, zero official relay streaming).
+      if usingLegacyRpc, case .relay(_, _, _, false) = reach, started, !phase.isEnded {
+        openStream(bypassBackoff: false)
+      }
+
     case .event(let json):
-      // Decode frame JSON (including base64 payload when sent over JSON channel) off the main actor
-      // while awaiting serially to preserve strict arrival ordering.
+      // On binary sessions, video/control events arrive over `rd/control` & `rd/video`; ignore
+      // legacy `remoteDesktop.frame` events so frames are never double-decoded.
       let event = await Task.detached(priority: .userInitiated) {
         try? RemoteDesktopEvent(json: json)
       }.value
       guard let event else { return }
+      if !usingLegacyRpc {
+        if case .status(let status) = event {
+          if !status.displays.isEmpty, displays.isEmpty { displays = status.displays }
+          activeController = status.activeController
+          agentOperator = status.agentOperator
+        }
+        return
+      }
       openBuffer.push(event) { event in
         apply(event)
       }
 
-    case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .resync, .reach, .waiting:
+    case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .resync, .waiting:
       break
     }
   }
@@ -615,14 +1011,19 @@ final class RemoteDesktopStream {
         displays = status.displays
       }
       activeController = status.activeController
+      agentOperator = status.agentOperator
 
     case .frame(let frame):
       guard frame.viewerId == viewerId else { return }
-      receiveFrame(frame)
+      recordPacketMetrics(
+        kind: frame.kind,
+        wireBytes: RemoteDesktopBinaryConstants.videoHeaderBytes + frame.data.count,
+        at: .now
+      )
+      receiveFrame(frame, generation: generation, binaryMode: false)
 
     case .cursor(let eventViewerId, let nextCursor):
       guard eventViewerId == viewerId else { return }
-      // Avoid rubber-banding cursor position during active local trackpad drags; still update shape/visibility.
       if let lastMove = lastLocalCursorMove, ContinuousClock.now - lastMove < .milliseconds(120) {
         cursor.shape = nextCursor.shape
         cursor.visible = nextCursor.visible
@@ -653,17 +1054,14 @@ final class RemoteDesktopStream {
       guard eventViewerId == viewerId else { return }
       notice = Notice(code: code, rawCode: rawCode, message: message)
 
+    case .stats(let eventViewerId, let stats):
+      guard eventViewerId == viewerId else { return }
+      sessionStats = stats
+      hardwareEncoded = stats.hardware
+
     case .closed(let eventViewerId, let reason, let rawReason):
       guard eventViewerId == viewerId else { return }
-      viewerId = nil
-      firstFrameWatchdogTask?.cancel()
-      firstFrameWatchdogTask = nil
-      openBuffer.clear()
-      leftButtonHeld = false
-      inputs.clear()
-      acks.reset()
-      gate.lost()
-      decoder.reset()
+      teardownActiveSession(closeRemoteViewer: false)
       phase = .closed(reason, rawReason)
 
     case .other:
@@ -671,7 +1069,9 @@ final class RemoteDesktopStream {
     }
   }
 
-  private func receiveFrame(_ frame: RemoteDesktopFrame) {
+  // MARK: - Decode & Latest-Frame Rendering
+
+  private func receiveFrame(_ frame: RemoteDesktopFrame, generation gen: Int, binaryMode: Bool) {
     if frame.width > 0, frame.height > 0 {
       let announced = CGSize(width: frame.width, height: frame.height)
       if pictureSize == nil { pictureSize = announced }
@@ -679,7 +1079,6 @@ final class RemoteDesktopStream {
     if cursorIncluded != frame.cursorIncluded { cursorIncluded = frame.cursorIncluded }
     if hardwareEncoded != frame.hardwareEncoded { hardwareEncoded = frame.hardwareEncoded }
 
-    let gen = generation
     let seq = frame.seq
     switch gate.admit(frame.kind) {
     case .configure:
@@ -691,19 +1090,25 @@ final class RemoteDesktopStream {
           self.gate.lost()
           self.requestKeyframeRecovery()
         }
-        self.recordAck(seq: seq, decodeMs: nil)
+        if !binaryMode {
+          self.recordLegacyAck(seq: seq, decodeMs: nil)
+        }
       }
 
     case .jpeg:
       let data = frame.data
       let startedAt = ContinuousClock.now
+      pendingJpegDecodes += 1
+      latestJpegSeq = seq
       Task { [weak self] in
         let image = await Task.detached(priority: .userInitiated) {
           UIImage(data: data)?.preparingForDisplay()
         }.value
         guard let self, self.generation == gen else { return }
+        self.pendingJpegDecodes = max(0, self.pendingJpegDecodes - 1)
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
-        if let image {
+        // Render only the latest JPEG frame when bursts queue up.
+        if let image, seq == self.latestJpegSeq {
           self.fallbackImage = image
           self.usingJpegFallback = true
           self.codec = .jpeg
@@ -719,16 +1124,23 @@ final class RemoteDesktopStream {
             self.phase = .live
           }
         }
-        self.recordAck(seq: seq, decodeMs: decodeMs)
+        if binaryMode {
+          self.sendBinaryDecodeFollowUp(seq: seq, decodeMs: decodeMs)
+        } else {
+          self.recordLegacyAck(seq: seq, decodeMs: decodeMs)
+        }
       }
 
     case .skip:
-      recordAck(seq: seq, decodeMs: nil)
+      localDroppedFrames += 1
+      if !binaryMode {
+        recordLegacyAck(seq: seq, decodeMs: nil)
+      }
       requestKeyframeRecovery()
 
     case .decode:
       let startedAt = ContinuousClock.now
-      decoder.decode(frame.data) { [weak self] outcome in
+      decoder.decode(frame.data, dropStaleDisplay: true) { [weak self] outcome in
         guard let self, self.generation == gen else { return }
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         switch outcome {
@@ -751,12 +1163,50 @@ final class RemoteDesktopStream {
             self.phase = .live
           }
         case .failed:
+          self.localDroppedFrames += 1
           self.gate.lost()
           self.requestKeyframeRecovery()
         }
-        self.recordAck(seq: seq, decodeMs: decodeMs)
+        if binaryMode {
+          self.sendBinaryDecodeFollowUp(seq: seq, decodeMs: decodeMs)
+        } else {
+          self.recordLegacyAck(seq: seq, decodeMs: decodeMs)
+        }
       }
     }
+  }
+
+  private func sendBinaryDecodeFollowUp(seq: Int, decodeMs: Double) {
+    guard let session = binarySession else { return }
+    // Flush any deferred receive-acks now that decoder backlog decreased.
+    let queueDepth = decoder.pendingDecodeCount + pendingJpegDecodes
+    for ack in ackScheduler.onDecoderQueueDrained(decoderQueueDepth: queueDepth) {
+      session.send(.videoAck(seq: ack.seq, recvAtUs: ack.recvAtUs, bytes: ack.bytes))
+    }
+    if decodeMs.isFinite, decodeMs >= 0 {
+      session.send(.videoAck(seq: seq, decodeMs: decodeMs))
+    }
+  }
+
+  private func recordPacketMetrics(kind: RemoteDesktopFrame.Kind, wireBytes: Int, at now: ContinuousClock.Instant) {
+    if kind != .config {
+      recentFrameTimes.append(now)
+      let fpsCutoff = now - .seconds(1)
+      recentFrameTimes.removeAll { $0 < fpsCutoff }
+      localFps = Double(recentFrameTimes.count)
+    }
+    if kind == .key {
+      recentIdrTimes.append(now)
+    }
+    let idrCutoff = now - .seconds(60)
+    recentIdrTimes.removeAll { $0 < idrCutoff }
+    localIdrPerMin = recentIdrTimes.count
+
+    recentByteSamples.append((now, wireBytes))
+    let bpsCutoff = now - .seconds(1)
+    recentByteSamples.removeAll { $0.0 < bpsCutoff }
+    let totalBytes = recentByteSamples.reduce(0) { $0 + $1.1 }
+    localBitrateBps = Double(totalBytes) * 8.0
   }
 
   private func updateAverageDecodeMs(_ decodeMs: Double) {
@@ -768,9 +1218,8 @@ final class RemoteDesktopStream {
     }
   }
 
-  /// Sends coalesced per-frame ACKs: fires immediately when idle, and coalesces newer decoded
-  /// frames into a single follow-up ACK while one is in flight.
-  private func recordAck(seq: Int, decodeMs: Double?) {
+  /// Sends coalesced per-frame ACKs on legacy RPC fallback.
+  private func recordLegacyAck(seq: Int, decodeMs: Double?) {
     guard acks.done(seq: seq, decodeMs: decodeMs) else { return }
     guard ackTask == nil else { return }
     let gen = generation
@@ -779,13 +1228,17 @@ final class RemoteDesktopStream {
       while let self, self.generation == gen, let pending = self.acks.take() {
         guard let currentViewerId = self.viewerId else { break }
         do {
-          try await self.client.ack(viewerId: currentViewerId, seq: pending.seq, decodeMs: pending.decodeMs)
+          try await self.client.ack(
+            viewerId: currentViewerId,
+            seq: pending.seq,
+            recvAtUs: Self.monotonicMicros(),
+            decodeMs: pending.decodeMs
+          )
         } catch {
           guard self.generation == gen else { break }
-          let code = (error as? HostRequestError)?.code
-          if code == "restricted" {
-            self.failStream(with: error)
-          } else if code == "unavailable" {
+          if let hostErr = error as? HostRequestError, hostErr.isOfficialRelayRestricted {
+            self.failStream(with: hostErr)
+          } else if (error as? HostRequestError)?.code == "unavailable" {
             self.requestKeyframeRecovery()
           }
           break
@@ -809,32 +1262,81 @@ final class RemoteDesktopStream {
     }
   }
 
-  private func failStream(with error: any Error) {
-    generation += 1
+  private func teardownActiveSession(closeRemoteViewer: Bool) {
     openTask?.cancel()
     openTask = nil
+    binaryTask?.cancel()
+    binaryTask = nil
     ackTask?.cancel()
     ackTask = nil
     inputTask?.cancel()
     inputTask = nil
+    binaryInputFlushTask?.cancel()
+    binaryInputFlushTask = nil
+    pingTask?.cancel()
+    pingTask = nil
+    p2pReconnectTask?.cancel()
+    p2pReconnectTask = nil
     firstFrameWatchdogTask?.cancel()
     firstFrameWatchdogTask = nil
+
+    if let session = binarySession {
+      binarySession = nil
+      session.close()
+    }
+
     openBuffer.clear()
-    viewerId = nil
-    leftButtonHeld = false
     inputs.clear()
     acks.reset()
+    ackScheduler.reset()
     gate.lost()
+    stickyModifiers.clear()
+    leftButtonHeld = false
+    pendingJpegDecodes = 0
+    lastRecovery = nil
     decoder.reset()
+
+    if let closingId = viewerId {
+      viewerId = nil
+      if closeRemoteViewer, usingLegacyRpc {
+        let client = client
+        Task.detached(priority: .userInitiated) {
+          try? await client.close(viewerId: closingId)
+        }
+      }
+    }
+  }
+
+  private func failStream(with error: any Error) {
+    generation += 1
+    teardownActiveSession(closeRemoteViewer: false)
+    if let hostErr = error as? HostRequestError, hostErr.isOfficialRelayRestricted {
+      phase = .restricted(
+        RestrictionInfo(
+          officialRelayRestricted: true,
+          p2pReason: hostErr.p2pReason,
+          retryAfterMs: hostErr.retryAfterMs,
+          rawMessage: hostErr.message
+        ))
+      return
+    }
     phase = .failed(host.words(for: error) ?? error.localizedDescription)
   }
 
-  /// Rate-limited keyframe recovery using `remoteDesktop.requestKeyframe`, falling back to a
-  /// pause/resume cycle for older hosts so fresh `H264_CONFIG` + `H264_KEY` arrive without tearing
-  /// down the viewer session.
+  /// Rate-limited keyframe recovery: `>= 300ms` over binary `rd/control`, or pause/resume fallback
+  /// for older legacy RPC hosts.
   private func requestKeyframeRecovery() {
     guard started, sceneActive, !pausedByScene, let currentViewerId = viewerId else { return }
     let now = ContinuousClock.now
+    if let session = binarySession {
+      if let lastRecovery, now - lastRecovery < RemoteDesktopBinaryConstants.keyframeRecoveryMinGap {
+        return
+      }
+      lastRecovery = now
+      session.send(.videoRequestKeyframe)
+      return
+    }
+
     if let lastRecovery, now - lastRecovery < .milliseconds(1200) { return }
     lastRecovery = now
     let gen = generation
@@ -844,34 +1346,51 @@ final class RemoteDesktopStream {
         try await self.client.requestKeyframe(viewerId: currentViewerId)
       } catch {
         guard self.generation == gen, self.viewerId == currentViewerId else { return }
+        if let hostErr = error as? HostRequestError, hostErr.isOfficialRelayRestricted {
+          self.failStream(with: hostErr)
+          return
+        }
         let code = (error as? HostRequestError)?.code
-        if code == "restricted" {
-          self.failStream(with: error)
-          return
-        }
         if code == "unavailable" {
-          self.openStream()
+          self.openStream(bypassBackoff: false)
           return
         }
-        // Older hosts without `remoteDesktop.requestKeyframe` re-emit config + keyframe on resume.
         do {
           _ = try await self.client.pause(viewerId: currentViewerId, paused: true)
           guard self.generation == gen, self.viewerId == currentViewerId else { return }
           _ = try await self.client.pause(viewerId: currentViewerId, paused: false)
         } catch {
           guard self.generation == gen, self.viewerId == currentViewerId else { return }
-          let fallbackCode = (error as? HostRequestError)?.code
-          if fallbackCode == "restricted" {
-            self.failStream(with: error)
-          } else if fallbackCode == "unavailable" {
-            self.openStream()
+          if let hostErr = error as? HostRequestError, hostErr.isOfficialRelayRestricted {
+            self.failStream(with: hostErr)
+          } else if (error as? HostRequestError)?.code == "unavailable" {
+            self.openStream(bypassBackoff: false)
           }
         }
       }
     }
   }
 
+  /// Dispatches input events:
+  /// - On binary `rd/control`: fire-and-forget; continuous moves/wheels coalesce per display frame
+  ///   (~16 ms), while button/key/text edges flush immediately with zero drop.
+  /// - On legacy RPC fallback: serialized RPC queue.
   private func enqueueInput(_ event: RemoteDesktopInputEvent) {
+    if let session = binarySession {
+      switch event {
+      case .mouseButton, .key, .text:
+        // Flush any coalesced pointer move first so clicks land at the exact latest position.
+        while let pending = inputs.next() {
+          session.send(.input(pending))
+        }
+        session.send(.input(event))
+      case .mouseMove, .mouseMoveRel, .wheel:
+        inputs.add(event)
+        scheduleBinaryInputFlush()
+      }
+      return
+    }
+
     inputs.add(event)
     guard inputTask == nil else { return }
     let gen = generation
@@ -885,6 +1404,33 @@ final class RemoteDesktopStream {
         try? await self.client.input(viewerId: currentViewerId, event: next)
       }
     }
+  }
+
+  private func scheduleBinaryInputFlush() {
+    guard binaryInputFlushTask == nil else { return }
+    let gen = generation
+    binaryInputFlushTask = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(16))
+      guard let self else { return }
+      self.binaryInputFlushTask = nil
+      guard self.generation == gen, self.canControl, let session = self.binarySession else {
+        self.inputs.clear()
+        return
+      }
+      while let next = self.inputs.next() {
+        session.send(.input(next))
+      }
+    }
+  }
+
+  private static func monotonicMicros(at now: ContinuousClock.Instant = .now) -> Int64 {
+    let delta = now - monotonicOrigin
+    let micros = delta / .microseconds(1)
+    return micros.isFinite && micros >= 0 ? Int64(micros) : 0
+  }
+
+  private static func monotonicMillis(at now: ContinuousClock.Instant = .now) -> Int64 {
+    monotonicMicros(at: now) / 1000
   }
 
   private static func keyCode(forSingleCharacter text: String) -> String? {

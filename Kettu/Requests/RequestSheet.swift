@@ -135,7 +135,7 @@ struct RequestSheet: View {
 
   private func open(_ item: NeedItem) {
     app.requests.sheet = false
-    item.open(in: app, regular: app.regular)
+    item.open(in: app, regular: app.usesSplitSelection)
   }
 
   private func turn(_ delta: Int, in items: [NeedItem], from index: Int) {

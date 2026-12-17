@@ -29,7 +29,7 @@ struct BotWorkbenchSheet: View {
 
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   @State private var tab: Tab
   @State private var archivingDone = false
@@ -632,7 +632,7 @@ struct BotWorkbenchSheet: View {
       Button {
         guard let sid = req.sessionId, let targetHost else { return }
         dismiss()
-        app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: sizeClass == .regular)
+        app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
       } label: {
         HStack(spacing: 10) {
           if req.source.kind.isExternal {
@@ -745,7 +745,7 @@ struct BotWorkbenchSheet: View {
       if canOpen, let sid = req.sessionId, let targetHost {
         Button {
           dismiss()
-          app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: sizeClass == .regular)
+          app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
         } label: {
           Label("Open session", image: .external)
         }

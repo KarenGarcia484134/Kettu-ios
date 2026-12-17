@@ -15,6 +15,15 @@ public enum Relay {
   public static let maxMessage = 64 * 1024
   /// The most relays kept from one list.
   public static let maxRegions = 8
+  /// Maximum saved self-hosted own relays per host.
+  public static let maxSavedOwnRelays = 8
+  /// Maximum concurrently enabled self-hosted own relays per host.
+  public static let maxEnabledOwnRelays = 5
+  /// Stagger before trying the next priority tier on silence in priority mode.
+  public static let priorityTierStagger: Duration = .milliseconds(1800)
+  /// Prefix and payload size limit for signed `kr1.` relay tokens.
+  static let relayTokenPrefix = "kr1."
+  static let maxRelayTokenPayload = 1024
 
   /// The main relay answers `GET /v1/regions` with the signed region list.
   public static let regionsFeature = "regions"
@@ -167,6 +176,115 @@ public enum Relay {
     else { return nil }
     return object["type"] as? String
   }
+
+  /// Whether `text` is a valid self-hosted relay identifier (`^[a-z0-9][a-z0-9_-]{0,31}$`).
+  public static func isOwnRelayId(_ text: String) -> Bool {
+    text.wholeMatch(of: /[a-z0-9][a-z0-9_-]{0,31}/) != nil
+  }
+
+  /// Trims and validates an optional self-hosted relay display name (1...64 characters, no control chars).
+  public static func normalizedOwnRelayName(_ raw: String?) -> String? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+      (1...64).contains(trimmed.utf16.count),
+      !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || (0x7f...0x9f).contains($0.value) })
+    else { return nil }
+    return trimmed
+  }
+
+  /// Whether `text` is a valid host routing policy slot (`"official"`, `"community"`, or `"own:<origin>"`).
+  public static func isPolicySlot(_ text: String) -> Bool {
+    if text == "official" || text == "community" { return true }
+    guard text.hasPrefix("own:") else { return false }
+    let origin = String(text.dropFirst(4))
+    return Self.origin(of: origin) == origin
+  }
+
+  /// Parses an array of cloud relay groups (`"official"` | `"community"`), deduplicated in order.
+  public static func parseRelayGroups(_ value: JSONValue?) -> [RelayGroup]? {
+    guard case .array(let items)? = value else { return nil }
+    var groups: [RelayGroup] = []
+    for item in items {
+      guard let raw = item.stringValue, let group = RelayGroup(rawValue: raw) else { continue }
+      if !groups.contains(group) { groups.append(group) }
+    }
+    return groups
+  }
+
+  /// Parses a host routing policy object (`{ mode: "priority" | "auto", order: [...] }`).
+  public static func parseRelayPolicy(_ value: JSONValue?) -> RelayPolicy? {
+    guard case .object(let obj)? = value,
+      let rawMode = obj["mode"]?.stringValue,
+      let mode = RelayRoutingMode(rawValue: rawMode),
+      case .array(let rawOrder)? = obj["order"]
+    else { return nil }
+    var order: [String] = []
+    let maxOrder = maxSavedOwnRelays + 2
+    for item in rawOrder {
+      guard let slot = item.stringValue, isPolicySlot(slot), !order.contains(slot) else { continue }
+      order.append(slot)
+      if order.count >= maxOrder { break }
+    }
+    return RelayPolicy(mode: mode, order: order)
+  }
+
+  /// Extracts the cloud relay group scopes (`g` array) from an unverified `kr1.<payload>.<sig>`
+  /// relay token. Returns `nil` if the token is not a well-formed `kr1.` token or omits `g`.
+  public static func relayTokenGroups(_ token: String?) -> [RelayGroup]? {
+    guard let token, token.hasPrefix(relayTokenPrefix) else { return nil }
+    let body = token.dropFirst(relayTokenPrefix.count)
+    let parts = body.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 2 else { return nil }
+    let payload = String(parts[0])
+    let signature = parts[1]
+    guard (1...maxRelayTokenPayload).contains(payload.utf8.count), !signature.isEmpty,
+      let data = Data(base64URL: payload),
+      String(data: data, encoding: .utf8) != nil,
+      let json = try? JSONDecoder().decode(JSONValue.self, from: data),
+      case .object(let obj) = json
+    else { return nil }
+    guard let groups = parseRelayGroups(obj["g"]), !groups.isEmpty else { return nil }
+    return groups
+  }
+
+  /// Effective cloud relay groups for a `kr1.` token, defaulting to `[.community]` when `g` is omitted.
+  public static func effectiveRelayTokenGroups(_ token: String?) -> [RelayGroup] {
+    relayTokenGroups(token) ?? [.community]
+  }
+}
+
+/// Cloud relay service tier carried in signed region lists, `kr1.` tokens, and host policies.
+public enum RelayGroup: String, Codable, Hashable, Sendable, CaseIterable {
+  /// Paid Pro official relay tier (eligible for Remote Desktop traffic).
+  case official
+  /// Community-sponsored free relay pool (not eligible for Remote Desktop video).
+  case community
+}
+
+/// Effective tier of a cloud relay endpoint, distinguishing the fallback main relay from regional pools.
+public enum RelayPoolTier: String, Codable, Hashable, Sendable, CaseIterable {
+  case official
+  case community
+  case main
+}
+
+/// Host-side multi-relay routing mode.
+public enum RelayRoutingMode: String, Codable, Hashable, Sendable, CaseIterable {
+  /// Follow the configured tier priority order, failing over only on refusal/timeout and failing back.
+  case priority
+  /// Automatically select the fastest healthy relay across all enabled tiers.
+  case auto
+}
+
+/// Host routing policy pushed in welcomes, `relay.own` updates, and Pairing v5 codes.
+public struct RelayPolicy: Codable, Hashable, Sendable {
+  public var mode: RelayRoutingMode
+  /// Ordered priority slots (`"official"`, `"community"`, or `"own:<origin>"`).
+  public var order: [String]
+
+  public init(mode: RelayRoutingMode = .priority, order: [String] = []) {
+    self.mode = mode
+    self.order = order
+  }
 }
 
 /// Why a relay closed a socket, by the code it closed it with.
@@ -245,30 +363,64 @@ extension Relay {
 
 /// An owner-hosted relay endpoint advertised by a host alongside or instead of Kettu relays.
 public struct OwnRelayEndpoint: Codable, Hashable, Sendable {
+  public var id: String?
+  public var name: String?
   public var url: String
   public var pin: String?
 
-  public init(url: String, pin: String? = nil) {
+  public init(url: String, pin: String? = nil, id: String? = nil, name: String? = nil) {
+    self.id = id
+    self.name = name
     self.url = url
     self.pin = pin
+  }
+
+  static func parse(json: JSONValue?) -> OwnRelayEndpoint? {
+    guard let json, let rawUrl = json["url"]?.stringValue,
+      let origin = Relay.origin(of: rawUrl), origin == rawUrl
+    else { return nil }
+    let pin = json["pin"]?.stringValue.flatMap {
+      origin.hasPrefix("https:") && HostRelay.isPin($0) ? $0 : nil
+    }
+    let id = json["id"]?.stringValue.flatMap { Relay.isOwnRelayId($0) ? $0 : nil }
+    let name = Relay.normalizedOwnRelayName(json["name"]?.stringValue)
+    return OwnRelayEndpoint(url: origin, pin: pin, id: id, name: name)
   }
 }
 
 /// Where a host is on the relay: its id and its relays' origins, the main one first, as its
-/// pairing code or its last welcome said, plus an optional `own` relay endpoint for dual-relay hosts.
+/// pairing code or its last welcome said, plus optional self-hosted endpoints, cloud relay groups,
+/// and routing policy for dual- and multi-relay hosts.
 public struct HostRelay: Codable, Hashable, Sendable {
   public var id: String
   public var urls: [String]
   /// The pin of the first relay's certificate, which alone vouches for it.
   public var pin: String?
-  /// The owner's own relay endpoint when enabled alongside or instead of Kettu relays.
+  /// The owner's primary own relay endpoint when enabled alongside or instead of Kettu relays.
   public var own: OwnRelayEndpoint?
+  /// Multi-relay: enabled self-hosted relay endpoints in host priority order (up to `Relay.maxEnabledOwnRelays`).
+  public var owns: [OwnRelayEndpoint]?
+  /// Multi-relay: cloud relay groups actively served by the host (`official` / `community`).
+  public var groups: [RelayGroup]?
+  /// Multi-relay: host routing policy (`mode` and `order` slots).
+  public var policy: RelayPolicy?
 
-  public init(id: String, urls: [String], pin: String? = nil, own: OwnRelayEndpoint? = nil) {
+  public init(
+    id: String,
+    urls: [String],
+    pin: String? = nil,
+    own: OwnRelayEndpoint? = nil,
+    owns: [OwnRelayEndpoint]? = nil,
+    groups: [RelayGroup]? = nil,
+    policy: RelayPolicy? = nil
+  ) {
     self.id = id
     self.urls = urls
     self.pin = pin
     self.own = own
+    self.owns = owns
+    self.groups = groups
+    self.policy = policy
   }
 
   /// A welcome's relay, or nil when it is none; the URLs that are not origins are dropped, and a
@@ -278,18 +430,25 @@ public struct HostRelay: Codable, Hashable, Sendable {
       return nil
     }
     self.id = id
-    self.urls = urls.prefix(Relay.maxRegions).compactMap(\.stringValue).filter { Relay.origin(of: $0) == $0 }
+    self.urls = urls.prefix(Relay.maxRegions * 2).compactMap(\.stringValue).filter { Relay.origin(of: $0) == $0 }
     if let pin = json?["pin"]?.stringValue, Self.isPin(pin), self.urls.first?.hasPrefix("https:") == true {
       self.pin = pin
     }
-    if let ownJson = json?["own"], let rawUrl = ownJson["url"]?.stringValue,
-      let origin = Relay.origin(of: rawUrl), origin == rawUrl
-    {
-      let ownPin = ownJson["pin"]?.stringValue.flatMap {
-        origin.hasPrefix("https:") && Self.isPin($0) ? $0 : nil
+    var parsedOwns: [OwnRelayEndpoint] = []
+    if case .array(let rawOwns)? = json?["owns"] {
+      for item in rawOwns {
+        guard parsedOwns.count < Relay.maxEnabledOwnRelays,
+          let endpoint = OwnRelayEndpoint.parse(json: item),
+          !parsedOwns.contains(where: { $0.url == endpoint.url })
+        else { continue }
+        parsedOwns.append(endpoint)
       }
-      self.own = OwnRelayEndpoint(url: origin, pin: ownPin)
     }
+    let parsedOwn = OwnRelayEndpoint.parse(json: json?["own"])
+    self.owns = parsedOwns.isEmpty ? nil : parsedOwns
+    self.own = parsedOwn ?? parsedOwns.first
+    self.groups = Relay.parseRelayGroups(json?["groups"])
+    self.policy = Relay.parseRelayPolicy(json?["policy"])
   }
 
   private static func isOfficialURL(_ url: String, main: String, officialOrigins: Set<String>) -> Bool {
@@ -298,22 +457,41 @@ public struct HostRelay: Codable, Hashable, Sendable {
     return officialOrigins.contains(normalized)
   }
 
+  /// Whether this host advertises any multi-relay metadata (`owns`, `groups`, or `policy`).
+  public var hasMultiRelayMetadata: Bool {
+    (owns?.count ?? 0) >= 2 || groups != nil || policy != nil
+  }
+
   /// Whether this is solely an owner-hosted relay (no trusted or verified official Kettu relay URL).
   public func isOwn(main: String, officialOrigins: Set<String> = []) -> Bool {
-    if urls.isEmpty { return own != nil }
+    if urls.isEmpty { return own != nil || !(owns?.isEmpty ?? true) }
     return !urls.contains { Self.isOfficialURL($0, main: main, officialOrigins: officialOrigins) }
   }
 
-  /// Returns the owner's own relay endpoint from either `own` or legacy own-only `urls`,
+  /// Returns all distinct owner-hosted relay endpoints in host priority order from `owns`, `own`,
+  /// or legacy own-only `urls`, ignoring any endpoint whose origin is a known official Kettu relay.
+  public func ownEndpoints(main: String, officialOrigins: Set<String> = []) -> [OwnRelayEndpoint] {
+    var result: [OwnRelayEndpoint] = []
+    func appendUnique(_ endpoint: OwnRelayEndpoint?) {
+      guard let endpoint, !Self.isOfficialURL(endpoint.url, main: main, officialOrigins: officialOrigins),
+        !result.contains(where: { $0.url == endpoint.url })
+      else { return }
+      result.append(endpoint)
+    }
+    if let owns {
+      for endpoint in owns { appendUnique(endpoint) }
+    }
+    appendUnique(own)
+    if result.isEmpty, isOwn(main: main, officialOrigins: officialOrigins), let first = urls.first {
+      appendUnique(OwnRelayEndpoint(url: first, pin: pin))
+    }
+    return result
+  }
+
+  /// Returns the owner's primary own relay endpoint from `owns`, `own`, or legacy own-only `urls`,
   /// ignoring any endpoint whose origin is a known official Kettu relay.
   public func ownEndpoint(main: String, officialOrigins: Set<String> = []) -> OwnRelayEndpoint? {
-    if let own {
-      return Self.isOfficialURL(own.url, main: main, officialOrigins: officialOrigins) ? nil : own
-    }
-    if isOwn(main: main, officialOrigins: officialOrigins), let first = urls.first {
-      return OwnRelayEndpoint(url: first, pin: pin)
-    }
-    return nil
+    ownEndpoints(main: main, officialOrigins: officialOrigins).first
   }
 
   /// Trusted or verified official Kettu relay origins advertised by the host.

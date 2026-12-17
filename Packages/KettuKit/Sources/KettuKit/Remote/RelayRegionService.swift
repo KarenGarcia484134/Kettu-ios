@@ -56,12 +56,51 @@ public actor RelayRegionService {
     public var idsByOrigin: [String: String] = [:]
     /// All known verified official relay origins, always including `main`.
     public var officialOrigins: Set<String> = []
+    /// Effective cloud relay pool tier (`official`, `community`, or `main`) keyed by origin.
+    public var groupsByOrigin: [String: RelayPoolTier] = [:]
+    /// Cloud relay groups authorized in the active `kr1.` relay token (nil if no token / omitted).
+    public var relayTokenGroups: [RelayGroup]?
+    /// Friendly display names of known self-hosted relays keyed by normalized origin.
+    public var ownNames: [String: String] = [:]
     /// The serial of this device's list, nil before it has one.
     public var serial: Int?
     /// Current user-selected relay node preference.
     public var preference: RelayPreference = .automatic
 
     public init() {}
+  }
+
+  /// Resolved host routing policy combining host-declared policy and per-host client override.
+  public struct EffectiveRelayPolicy: Hashable, Sendable {
+    public var mode: RelayRoutingMode
+    public var order: [String]
+    public var hasHostPolicy: Bool
+
+    public init(mode: RelayRoutingMode, order: [String], hasHostPolicy: Bool) {
+      self.mode = mode
+      self.order = order
+      self.hasHostPolicy = hasHostPolicy
+    }
+  }
+
+  /// Ordered relay candidates and effective dialing strategy for a host dial round.
+  public struct RelayDialPlan: Hashable, Sendable {
+    public var endpoints: [RelayEndpoint]
+    public var mode: RelayRoutingMode
+    public var effectivePolicy: EffectiveRelayPolicy
+
+    public init(endpoints: [RelayEndpoint], mode: RelayRoutingMode, effectivePolicy: EffectiveRelayPolicy) {
+      self.endpoints = endpoints
+      self.mode = mode
+      self.effectivePolicy = effectivePolicy
+    }
+  }
+
+  /// Live multi-relay state pushed by a host over `relay.own`.
+  private struct LiveHostRelayState: Equatable {
+    var entries: [RelayOwnEntry] = []
+    var groups: [RelayGroup]?
+    var policy: RelayPolicy?
   }
 
   /// A verified official region remembered alongside the serial of the signed list it came from.
@@ -140,8 +179,8 @@ public actor RelayRegionService {
   private var measuringOwn: Set<String> = []
   /// Each host's regions with its leg, by the host's id.
   private var hosts: [String: [HostLegRegion]] = [:]
-  /// Each host's active own relay and its host-to-relay RTT reported over `relay.own`.
-  private var hostOwn: [String: (endpoint: OwnRelayEndpoint, hostRtt: Int?)] = [:]
+  /// Each host's live own relays, cloud groups, and routing policy reported over `relay.own`.
+  private var hostOwn: [String: LiveHostRelayState] = [:]
   private var drainedUntil: [String: Date] = [:]
   /// Per-origin recent connection failure timestamps retained up to 15 minutes.
   private var regionFailures: [String: [Date]] = [:]
@@ -306,11 +345,23 @@ public actor RelayRegionService {
     for endpoint in endpoints {
       let origin = Relay.origin(of: endpoint.url) ?? endpoint.url
       guard !isOfficialOrigin(origin) else { continue }
-      next[origin] = OwnRelayEndpoint(url: origin, pin: endpoint.pin)
+      let prev = next[origin]
+      next[origin] = OwnRelayEndpoint(
+        url: origin,
+        pin: endpoint.pin ?? prev?.pin,
+        id: endpoint.id ?? prev?.id,
+        name: endpoint.name ?? prev?.name)
     }
-    for (_, entry) in hostOwn where next[entry.endpoint.url] == nil {
-      guard !isOfficialOrigin(entry.endpoint.url) else { continue }
-      next[entry.endpoint.url] = entry.endpoint
+    for (_, state) in hostOwn {
+      for entry in state.entries {
+        guard !isOfficialOrigin(entry.url) else { continue }
+        let prev = next[entry.url]
+        next[entry.url] = OwnRelayEndpoint(
+          url: entry.url,
+          pin: prev?.pin ?? entry.pin,
+          id: prev?.id ?? entry.id,
+          name: prev?.name ?? entry.name)
+      }
     }
     let before = ownRelays
     ownRelays = next
@@ -415,12 +466,13 @@ public actor RelayRegionService {
     exchanging = nil
     if fresh != nil { Logger.remote.info("Got a relay token") }
     let had = relay != nil
+    let prevGroups = relay?.relayGroups
     if let fresh {
       relay = fresh
     } else if let held = relay, held.expiresAt.timeIntervalSince(now()) <= timing.retryGap {
       relay = nil
     }
-    if had != (relay != nil) { changed() }
+    if had != (relay != nil) || prevGroups != relay?.relayGroups { changed() }
     return relay
   }
 
@@ -619,10 +671,18 @@ public actor RelayRegionService {
       }
       if ownRelays.removeValue(forKey: region.origin) != nil { updated = true }
       if ownTimes.removeValue(forKey: region.origin) != nil { updated = true }
-      let staleHostOwnIds = hostOwn.compactMap { $0.value.endpoint.url == region.origin ? $0.key : nil }
-      for hostId in staleHostOwnIds {
-        hostOwn.removeValue(forKey: hostId)
-        updated = true
+      for hostId in Array(hostOwn.keys) {
+        guard var state = hostOwn[hostId] else { continue }
+        let beforeCount = state.entries.count
+        state.entries.removeAll { $0.url == region.origin }
+        if state.entries.count != beforeCount {
+          updated = true
+          if state.entries.isEmpty && state.groups == nil && state.policy == nil {
+            hostOwn.removeValue(forKey: hostId)
+          } else {
+            hostOwn[hostId] = state
+          }
+        }
       }
     }
     return updated
@@ -734,27 +794,181 @@ public actor RelayRegionService {
     return healthy + coolingDown + draining
   }
 
-  /// Updates a host's own relay metadata and host-side leg RTT pushed via `relay.own`.
-  /// Defends against verified official relay origins ever being admitted as owner-hosted relays.
+  /// Updates a host's own relay metadata, cloud groups, routing policy, and host-side leg RTT
+  /// pushed via `relay.own`. Defends against verified official relay origins ever being admitted
+  /// as owner-hosted relays.
   public func hostOwnRelay(_ hostId: String, message: RelayOwnMessage) async {
-    if let own = message.own {
-      let origin = Relay.origin(of: own.url) ?? own.url
-      guard !isOfficialOrigin(origin) else {
-        let removedHost = hostOwn.removeValue(forKey: hostId) != nil
-        let removedOwn = ownRelays.removeValue(forKey: origin) != nil
-        let removedTime = ownTimes.removeValue(forKey: origin) != nil
-        if removedHost || removedOwn || removedTime { changed() }
-        return
+    let previous = hostOwn[hostId]
+    var filtered: [RelayOwnEntry] = []
+    for entry in message.entries {
+      let origin = Relay.origin(of: entry.url) ?? entry.url
+      if isOfficialOrigin(origin) {
+        ownRelays.removeValue(forKey: origin)
+        ownTimes.removeValue(forKey: origin)
+        continue
       }
-      let normalized = OwnRelayEndpoint(url: origin, pin: own.pin)
-      let current = hostOwn[hostId]
-      hostOwn[hostId] = (normalized, message.hostRtt)
-      ownRelays[origin] = normalized
-      if current?.endpoint != normalized || current?.hostRtt != message.hostRtt { changed() }
-      await measureOwn([normalized])
-    } else if hostOwn.removeValue(forKey: hostId) != nil {
-      changed()
+      var normalized = entry
+      normalized.url = origin
+      if !filtered.contains(where: { $0.url == origin }) {
+        filtered.append(normalized)
+      }
     }
+    let nextGroups = message.groups ?? previous?.groups
+    let nextPolicy = message.policy ?? previous?.policy
+    let nextState = LiveHostRelayState(entries: filtered, groups: nextGroups, policy: nextPolicy)
+    if nextState.entries.isEmpty && nextState.groups == nil && nextState.policy == nil {
+      if hostOwn.removeValue(forKey: hostId) != nil { changed() }
+      return
+    }
+    hostOwn[hostId] = nextState
+    for entry in filtered {
+      let prev = ownRelays[entry.url]
+      ownRelays[entry.url] = OwnRelayEndpoint(
+        url: entry.url,
+        pin: entry.pin ?? prev?.pin,
+        id: entry.id ?? prev?.id,
+        name: entry.name ?? prev?.name)
+    }
+    if previous != nextState { changed() }
+    if !filtered.isEmpty {
+      await measureOwn(filtered.map(\.endpoint))
+    }
+  }
+
+  /// Cloud relay pool tier (`official`, `community`, or `main`) for a cloud relay origin.
+  public func cloudRelayGroup(for origin: String) -> RelayPoolTier {
+    let normalized = Relay.origin(of: origin) ?? origin
+    let normalizedMain = Relay.origin(of: main) ?? main
+    if normalized == normalizedMain { return .main }
+    if let verified = verifiedRegion(origin: normalized) {
+      return verified.effectiveGroup
+    }
+    return .community
+  }
+
+  /// Whether the host last reported an active control connection to the given own relay origin
+  /// (`nil` when unreported).
+  public func isOwnRelayConnected(hostId: String, origin: String) -> Bool? {
+    let normalized = Relay.origin(of: origin) ?? origin
+    return hostOwn[hostId]?.entries.first(where: { $0.url == normalized })?.connected
+  }
+
+  /// Effective active own relay endpoints for `hostId`, anchored to `hostRelay`'s configured own
+  /// endpoints and enriched with any live display metadata reported via `relay.own`.
+  public func effectiveOwnEndpoints(for hostId: String, hostRelay: HostRelay) -> [OwnRelayEndpoint] {
+    let knownOfficial = officialOrigins()
+    let configured = hostRelay.ownEndpoints(main: main, officialOrigins: knownOfficial)
+    guard !configured.isEmpty, let live = hostOwn[hostId], !live.entries.isEmpty else {
+      return configured
+    }
+    let liveByUrl = Dictionary(uniqueKeysWithValues: live.entries.map { ($0.url, $0.endpoint) })
+    return configured.map { ep in
+      guard let liveEp = liveByUrl[ep.url] else { return ep }
+      return OwnRelayEndpoint(
+        url: ep.url,
+        pin: ep.pin ?? liveEp.pin,
+        id: ep.id ?? liveEp.id,
+        name: ep.name ?? liveEp.name)
+    }
+  }
+
+  /// Resolves the effective routing policy (`mode` and priority slot `order`) for a host by
+  /// combining its host-declared policy with the client's per-host `routePreference` override.
+  public func resolveEffectivePolicy(
+    for hostId: String,
+    hostRelay: HostRelay,
+    routePreference: RelayRoutePreference
+  ) -> EffectiveRelayPolicy {
+    let live = hostOwn[hostId]
+    let hostPolicy = live?.policy ?? hostRelay.policy
+    let activeGroups = live?.groups ?? hostRelay.groups
+    let owns = effectiveOwnEndpoints(for: hostId, hostRelay: hostRelay)
+    let knownOfficial = officialOrigins()
+    let hasCloud =
+      !hostRelay.isOwn(main: main, officialOrigins: knownOfficial)
+      || !(activeGroups?.isEmpty ?? true)
+
+    func defaultOrder() -> [String] {
+      var slots: [String] = []
+      func appendUnique(_ slot: String) {
+        if !slots.contains(slot) { slots.append(slot) }
+      }
+      if let declared = hostPolicy?.order {
+        for slot in declared where Relay.isPolicySlot(slot) { appendUnique(slot) }
+      }
+      if let activeGroups {
+        if activeGroups.contains(.official) { appendUnique("official") }
+        if activeGroups.contains(.community) { appendUnique("community") }
+      } else if hasCloud {
+        appendUnique("official")
+        appendUnique("community")
+      }
+      for ep in owns {
+        appendUnique("own:\(ep.url)")
+      }
+      return slots
+    }
+
+    let base = defaultOrder()
+    switch routePreference {
+    case .auto:
+      return EffectiveRelayPolicy(mode: .auto, order: base, hasHostPolicy: false)
+    case .preferOfficial:
+      return EffectiveRelayPolicy(
+        mode: .priority,
+        order: ["official"] + base.filter { $0 != "official" },
+        hasHostPolicy: true)
+    case .preferCommunity:
+      return EffectiveRelayPolicy(
+        mode: .priority,
+        order: ["community"] + base.filter { $0 != "community" },
+        hasHostPolicy: true)
+    case .preferOwn(let origin):
+      let normalized = Relay.origin(of: origin) ?? origin
+      let slot = "own:\(normalized)"
+      return EffectiveRelayPolicy(
+        mode: .priority,
+        order: [slot] + base.filter { $0 != slot },
+        hasHostPolicy: true)
+    case .own:
+      let ownSlots = base.filter { $0.hasPrefix("own:") }
+      let rest = base.filter { !$0.hasPrefix("own:") }
+      return EffectiveRelayPolicy(mode: .priority, order: ownSlots + rest, hasHostPolicy: true)
+    case .official:
+      let cloudSlots = base.filter { $0 == "official" || $0 == "community" }
+      let rest = base.filter { $0 != "official" && $0 != "community" }
+      return EffectiveRelayPolicy(mode: .priority, order: cloudSlots + rest, hasHostPolicy: true)
+    case .follow:
+      if let hostPolicy {
+        return EffectiveRelayPolicy(mode: hostPolicy.mode, order: base, hasHostPolicy: true)
+      }
+      return EffectiveRelayPolicy(mode: .auto, order: base, hasHostPolicy: false)
+    }
+  }
+
+  /// 0-based priority tier index of `origin` under the host's effective policy, or `nil` when in `.auto` mode.
+  public func relayTier(
+    for origin: String,
+    hostId: String,
+    hostRelay: HostRelay,
+    routePreference: RelayRoutePreference
+  ) -> Int? {
+    let effective = resolveEffectivePolicy(for: hostId, hostRelay: hostRelay, routePreference: routePreference)
+    guard effective.mode == .priority else { return nil }
+    let normalized = Relay.origin(of: origin) ?? origin
+    let isOwn = !isOfficialOrigin(normalized)
+    return slotTierIndex(origin: normalized, isOwn: isOwn, order: effective.order)
+  }
+
+  private func slotTierIndex(origin: String, isOwn: Bool, order: [String]) -> Int {
+    if isOwn {
+      return order.firstIndex(of: "own:\(origin)") ?? order.count
+    }
+    let group = cloudRelayGroup(for: origin)
+    if group == .official {
+      return order.firstIndex(of: "official") ?? order.count
+    }
+    return order.firstIndex(of: "community") ?? order.count
   }
 
   /// Official relay endpoints to query for account discovery (`GET /v1/hosts`): active verified
@@ -800,33 +1014,55 @@ public actor RelayRegionService {
     }
   }
 
-  /// Combined relay endpoints to try for `hostId` in priority order, factoring in per-host
-  /// `routePreference`, global `preference`, composite stability score, failure cooldowns, draining
-  /// regions, own-relay availability, and (during pairing) top 3 fastest active verified official
-  /// regions.
-  public func rankedEndpoints(
+  /// Combined relay dial plan (ordered endpoints + effective routing mode) for `hostId`, factoring
+  /// in host policy, per-host `routePreference`, global `preference`, cloud relay groups, token
+  /// entitlement scopes, composite stability score, failure cooldowns, draining regions, multiple
+  /// own relays, and (during pairing) top 3 fastest active verified cloud regions.
+  public func rankedPlan(
     for hostId: String,
     hostRelay: HostRelay,
     includeOfficial: Bool,
     excluding: String? = nil,
-    routePreference: RelayRoutePreference = .auto,
+    routePreference: RelayRoutePreference = .follow,
     forPairing: Bool = false
-  ) -> [RelayEndpoint] {
+  ) -> RelayDialPlan {
     let at = now()
     let knownOfficial = officialOrigins()
+    let live = hostOwn[hostId]
+    let activeGroups = live?.groups ?? hostRelay.groups
+    let tokenGroups = relay?.relayGroups
+    let effective = resolveEffectivePolicy(for: hostId, hostRelay: hostRelay, routePreference: routePreference)
 
-    var official: [RelayEndpoint] = []
-    if includeOfficial && !hostRelay.isOwn(main: main, officialOrigins: knownOfficial) {
+    func cloudGroupPermitted(_ origin: String) -> Bool {
+      let pool = cloudRelayGroup(for: origin)
+      if let tokenGroups, pool == .official && !tokenGroups.contains(.official) {
+        return false
+      }
+      guard let activeGroups else { return true }
+      if activeGroups.isEmpty { return false }
+      if pool == .official { return activeGroups.contains(.official) }
+      return activeGroups.contains(.community)
+    }
+
+    var cloudCandidates: [RelayEndpoint] = []
+    let cloudAllowedByGroups = activeGroups == nil || !(activeGroups?.isEmpty ?? true)
+    let hostHasCloud =
+      !hostRelay.isOwn(main: main, officialOrigins: knownOfficial)
+      || (activeGroups != nil && !(activeGroups?.isEmpty ?? true))
+
+    if includeOfficial && cloudAllowedByGroups && hostHasCloud {
       let rankedOfficial = (self.ranked(hostId) ?? []).filter { $0.origin != excluding }
-      official = rankedOfficial.map(\.endpoint)
+      for region in rankedOfficial where cloudGroupPermitted(region.origin) {
+        cloudCandidates.append(region.endpoint)
+      }
       if forPairing {
         let allowRegions = hasRelayToken || (features != nil && !features!.contains(Relay.relayTokensFeature))
         if allowRegions {
           let pairingRegions = activeRegionsOrdered(excluding: excluding)
-            .filter { $0.pin == nil || hasRelayToken }
+            .filter { ($0.pin == nil || hasRelayToken) && cloudGroupPermitted($0.origin) }
             .prefix(3)
-          for region in pairingRegions where !official.contains(where: { $0.origin == region.origin }) {
-            official.append(region.endpoint)
+          for region in pairingRegions where !cloudCandidates.contains(where: { $0.origin == region.origin }) {
+            cloudCandidates.append(region.endpoint)
           }
         }
       }
@@ -834,25 +1070,41 @@ public actor RelayRegionService {
         for origin in hostRelay.officialURLs(main: main, officialOrigins: knownOfficial)
         where origin != excluding && !Relay.isTrusted(origin, main: main) {
           guard let region = verifiedRegion(origin: origin), region.state == .active, region.pin != nil,
-            !official.contains(where: { $0.origin == region.origin })
+            cloudGroupPermitted(region.origin),
+            !cloudCandidates.contains(where: { $0.origin == region.origin })
           else { continue }
-          official.append(region.endpoint)
+          cloudCandidates.append(region.endpoint)
         }
       }
       let named = Relay.relays(for: hostRelay, main: main, last: nil).filter { $0 != excluding }
-      for origin in allowed(named) where !official.contains(where: { $0.origin == origin }) {
-        official.append(RelayEndpoint(origin: origin, penaltyMs: regionPenalty(origin)))
+      for origin in allowed(named)
+      where cloudGroupPermitted(origin) && !cloudCandidates.contains(where: { $0.origin == origin }) {
+        cloudCandidates.append(
+          RelayEndpoint(
+            origin: origin,
+            penaltyMs: regionPenalty(origin),
+            group: cloudRelayGroup(for: origin)))
+      }
+      // Cold-start safety: if host explicitly advertised only `official` URLs before the local region
+      // list was fetched/verified, preserve the host's trusted non-main origins so pairing doesn't strand.
+      if cloudCandidates.isEmpty, activeGroups == [.official] {
+        let fallbackNamed = hostRelay.urls.filter {
+          $0 != excluding && $0 != main && Relay.isTrusted($0, main: main)
+        }
+        for origin in allowed(fallbackNamed) where !cloudCandidates.contains(where: { $0.origin == origin }) {
+          cloudCandidates.append(
+            RelayEndpoint(origin: origin, penaltyMs: regionPenalty(origin), group: .official))
+        }
       }
     }
 
-    let ownInfo = hostRelay.ownEndpoint(main: main, officialOrigins: knownOfficial)
-    let ownEndpoint =
-      ownInfo.flatMap { info -> RelayEndpoint? in
-        guard info.url != excluding else { return nil }
-        return RelayEndpoint(origin: info.url, pin: info.pin, sendsToken: false)
-      }
+    let ownInfos = effectiveOwnEndpoints(for: hostId, hostRelay: hostRelay)
+    let ownEndpoints: [RelayEndpoint] = ownInfos.compactMap { info in
+      guard info.url != excluding else { return nil }
+      return RelayEndpoint(origin: info.url, pin: info.pin, sendsToken: false, group: nil)
+    }
 
-    func tier(for endpoint: RelayEndpoint) -> Int {
+    func healthTier(for endpoint: RelayEndpoint) -> Int {
       if endpoint.sendsToken && isDrained(endpoint.origin, at: at) { return 2 }
       if isCoolingDown(endpoint.origin, at: at) { return 1 }
       return 0
@@ -868,7 +1120,7 @@ public actor RelayRegionService {
       let full: Int?
       if !endpoint.sendsToken {
         device = ownTimes[endpoint.origin]?.rtt
-        let pushed = hostOwn[hostId]?.endpoint.url == endpoint.origin ? hostOwn[hostId]?.hostRtt : nil
+        let pushed = live?.entries.first(where: { $0.url == endpoint.origin })?.hostRtt
         full = device.flatMap { d in pushed.map { d + $0 } }
       } else {
         device = times[endpoint.origin]?.rtt
@@ -880,35 +1132,35 @@ public actor RelayRegionService {
       return (fullScore, deviceScore, penalty + failPenalty)
     }
 
-    func sortByScore(_ list: [RelayEndpoint]) -> [RelayEndpoint] {
-      guard list.count > 1 else { return list }
-      return list.enumerated().sorted { lhs, rhs in
-        let leftTier = tier(for: lhs.element)
-        let rightTier = tier(for: rhs.element)
-        if leftTier != rightTier { return leftTier < rightTier }
-        let a = scores(for: lhs.element)
-        let b = scores(for: rhs.element)
-        switch (a.full, b.full) {
-        case (let x?, let y?) where x != y: return x < y
-        case (nil, _?): return false
-        case (_?, nil): return true
-        default: break
-        }
-        switch (a.device, b.device) {
-        case (let x?, let y?) where x != y: return x < y
-        case (nil, _?): return false
-        case (_?, nil): return true
-        default: break
-        }
-        if a.unknownPenalty != b.unknownPenalty { return a.unknownPenalty < b.unknownPenalty }
-        return lhs.offset < rhs.offset
-      }.map(\.element)
+    func compareHealthAndScore(
+      _ lhs: (endpoint: RelayEndpoint, order: Int),
+      _ rhs: (endpoint: RelayEndpoint, order: Int)
+    ) -> Bool {
+      let leftTier = healthTier(for: lhs.endpoint)
+      let rightTier = healthTier(for: rhs.endpoint)
+      if leftTier != rightTier { return leftTier < rightTier }
+      let a = scores(for: lhs.endpoint)
+      let b = scores(for: rhs.endpoint)
+      switch (a.full, b.full) {
+      case (let x?, let y?) where x != y: return x < y
+      case (nil, _?): return false
+      case (_?, nil): return true
+      default: break
+      }
+      switch (a.device, b.device) {
+      case (let x?, let y?) where x != y: return x < y
+      case (nil, _?): return false
+      case (_?, nil): return true
+      default: break
+      }
+      if a.unknownPenalty != b.unknownPenalty { return a.unknownPenalty < b.unknownPenalty }
+      return lhs.order < rhs.order
     }
 
     func promote(_ targetOrigin: String, sendsToken: Bool, in list: [RelayEndpoint]) -> [RelayEndpoint] {
       guard
         let idx = list.firstIndex(where: {
-          $0.sendsToken == sendsToken && $0.origin == targetOrigin && tier(for: $0) == 0
+          $0.sendsToken == sendsToken && $0.origin == targetOrigin && healthTier(for: $0) == 0
         })
       else {
         return list
@@ -919,81 +1171,176 @@ public actor RelayRegionService {
       return prioritized
     }
 
-    switch routePreference {
-    case .own:
-      let sortedOfficial = sortByScore(official)
-      if let ownEndpoint {
-        let otherOfficial = sortedOfficial.filter { $0.origin != ownEndpoint.origin }
-        if tier(for: ownEndpoint) == 0 {
-          return [ownEndpoint] + otherOfficial
-        }
-        let healthyOfficial = otherOfficial.filter { tier(for: $0) == 0 }
-        let restOfficial = otherOfficial.filter { tier(for: $0) > 0 }
-        return healthyOfficial + [ownEndpoint] + restOfficial
-      }
-      return sortedOfficial
+    // Legacy `routePreference == .official` during background compare (`excluding != nil`) omits own relays.
+    let includedOwn: [RelayEndpoint]
+    if routePreference == .official && excluding != nil && !cloudCandidates.isEmpty {
+      includedOwn = []
+    } else {
+      includedOwn = ownEndpoints.filter { own in !cloudCandidates.contains(where: { $0.origin == own.origin }) }
+    }
 
-    case .official:
-      var sortedOfficial = sortByScore(official)
-      if !sortedOfficial.isEmpty {
-        if case .official(let targetId) = preference,
-          let matched = matchingOfficialOrigin(targetId: targetId, in: sortedOfficial)
-        {
-          sortedOfficial = promote(matched, sendsToken: true, in: sortedOfficial)
-        }
-        // Only append own relay as fallback on initial connect, not during background comparison.
-        if excluding == nil, let ownEndpoint, !sortedOfficial.contains(where: { $0.origin == ownEndpoint.origin }) {
-          sortedOfficial.append(ownEndpoint)
-        }
-        return sortedOfficial
-      }
-      return ownEndpoint.map { [$0] } ?? []
+    let combined = cloudCandidates + includedOwn
+    guard !combined.isEmpty else {
+      return RelayDialPlan(endpoints: [], mode: effective.mode, effectivePolicy: effective)
+    }
 
-    case .auto:
-      var candidates = official
-      if let ownEndpoint, !candidates.contains(where: { $0.origin == ownEndpoint.origin }) {
-        candidates.append(ownEndpoint)
-      }
-      let orderedAuto = sortByScore(candidates)
-      guard orderedAuto.count > 1 else { return orderedAuto }
-
-      switch preference {
-      case .automatic:
-        return orderedAuto
-      case .own(let targetOrigin):
-        return promote(targetOrigin, sendsToken: false, in: orderedAuto)
-      case .official(let targetId):
-        if let matched = matchingOfficialOrigin(targetId: targetId, in: orderedAuto) {
-          return promote(matched, sendsToken: true, in: orderedAuto)
+    if effective.mode == .priority {
+      let preferredOfficialOrigin: String? =
+        if case .official(let targetId) = preference {
+          matchingOfficialOrigin(targetId: targetId, in: cloudCandidates)
+        } else {
+          nil
         }
-        return orderedAuto
+      let normalizedMain = Relay.origin(of: main) ?? main
+      let annotated = combined.enumerated().map {
+        idx, endpoint -> (endpoint: RelayEndpoint, slotTier: Int, health: Int, isMain: Bool, order: Int) in
+        let slot = slotTierIndex(origin: endpoint.origin, isOwn: !endpoint.sendsToken, order: effective.order)
+        let health = healthTier(for: endpoint)
+        var tagged = endpoint
+        tagged.tier = slot
+        tagged.coolingDown = health > 0
+        return (tagged, slot, health, endpoint.sendsToken && endpoint.origin == normalizedMain, idx)
+      }
+      let sorted = annotated.sorted { lhs, rhs in
+        if lhs.health != rhs.health { return lhs.health < rhs.health }
+        if lhs.slotTier != rhs.slotTier { return lhs.slotTier < rhs.slotTier }
+        if let preferredOfficialOrigin, lhs.endpoint.sendsToken, rhs.endpoint.sendsToken {
+          if lhs.endpoint.origin == preferredOfficialOrigin && rhs.endpoint.origin != preferredOfficialOrigin {
+            return true
+          }
+          if rhs.endpoint.origin == preferredOfficialOrigin && lhs.endpoint.origin != preferredOfficialOrigin {
+            return false
+          }
+        }
+        if lhs.endpoint.sendsToken && rhs.endpoint.sendsToken && lhs.isMain != rhs.isMain {
+          return !lhs.isMain
+        }
+        return compareHealthAndScore((lhs.endpoint, lhs.order), (rhs.endpoint, rhs.order))
+      }
+      return RelayDialPlan(endpoints: sorted.map(\.endpoint), mode: .priority, effectivePolicy: effective)
+    }
+
+    // Auto mode: composite RTT + stability score across all cloud and own relays, honoring global preference.
+    let orderedAuto = combined.enumerated()
+      .sorted { compareHealthAndScore(($0.element, $0.offset), ($1.element, $1.offset)) }
+      .map { entry -> RelayEndpoint in
+        var tagged = entry.element
+        tagged.coolingDown = healthTier(for: tagged) > 0
+        return tagged
+      }
+    guard orderedAuto.count > 1 else {
+      return RelayDialPlan(endpoints: orderedAuto, mode: .auto, effectivePolicy: effective)
+    }
+    let finalized: [RelayEndpoint]
+    switch preference {
+    case .automatic:
+      finalized = orderedAuto
+    case .own(let targetOrigin):
+      finalized = promote(targetOrigin, sendsToken: false, in: orderedAuto)
+    case .official(let targetId):
+      if let matched = matchingOfficialOrigin(targetId: targetId, in: orderedAuto) {
+        finalized = promote(matched, sendsToken: true, in: orderedAuto)
+      } else {
+        finalized = orderedAuto
       }
     }
+    return RelayDialPlan(endpoints: finalized, mode: .auto, effectivePolicy: effective)
+  }
+
+  /// Combined relay endpoints to try for `hostId` in priority order, factoring in host policy,
+  /// per-host `routePreference`, global `preference`, composite stability score, failure cooldowns,
+  /// draining regions, own-relay availability, and (during pairing) top 3 fastest active verified
+  /// cloud regions.
+  public func rankedEndpoints(
+    for hostId: String,
+    hostRelay: HostRelay,
+    includeOfficial: Bool,
+    excluding: String? = nil,
+    routePreference: RelayRoutePreference = .follow,
+    forPairing: Bool = false
+  ) -> [RelayEndpoint] {
+    rankedPlan(
+      for: hostId,
+      hostRelay: hostRelay,
+      includeOfficial: includeOfficial,
+      excluding: excluding,
+      routePreference: routePreference,
+      forPairing: forPairing
+    ).endpoints
+  }
+
+  /// Relay endpoints permitted for a binary Data Lane (`policy`), preserving the host's effective
+  /// routing order and mode. Under `.noCommunity` (Remote Desktop), ONLY self-hosted own relays
+  /// and paid Official Relay (Pro) endpoints are returned; Community Sponsored Pool and main relay
+  /// endpoints are strictly excluded.
+  public func dataLaneRelayEndpoints(
+    for hostId: String,
+    hostRelay: HostRelay,
+    includeOfficial: Bool,
+    policy: DataLaneRelayPolicy,
+    routePreference: RelayRoutePreference = .follow
+  ) -> (endpoints: [RelayEndpoint], mode: RelayRoutingMode) {
+    let plan = rankedPlan(
+      for: hostId,
+      hostRelay: hostRelay,
+      includeOfficial: policy != .noOfficial && includeOfficial,
+      excluding: nil,
+      routePreference: routePreference,
+      forPairing: false)
+    let normalizedMain = Relay.origin(of: main) ?? main
+    let filtered = plan.endpoints.filter { endpoint in
+      if !endpoint.sendsToken { return true }
+      switch policy {
+      case .any:
+        return true
+      case .noMain:
+        return endpoint.group != .main && endpoint.origin != normalizedMain
+      case .noCommunity:
+        return endpoint.group == .official && endpoint.origin != normalizedMain
+      case .noOfficial:
+        return false
+      }
+    }
+    return (filtered, plan.mode)
   }
 
   /// Resolves the preferred relay origin scoped to a specific host, returning `nil` whenever the
-  /// active global or per-host preference does not match a healthy available route on THAT host.
+  /// active global or per-host preference does not match a healthy available route on THAT host,
+  /// or when following a host's explicit priority policy (which uses tiered priority failover +
+  /// 60s failback instead of single-URL locking).
   public func preferredOrigin(
     for hostId: String,
     hostRelay: HostRelay?,
     includeOfficial: Bool,
-    routePreference: RelayRoutePreference = .auto
+    routePreference: RelayRoutePreference = .follow
   ) -> String? {
     guard let hostRelay else { return nil }
     let at = now()
-    let knownOfficial = officialOrigins()
+    let effective = resolveEffectivePolicy(for: hostId, hostRelay: hostRelay, routePreference: routePreference)
+    if routePreference == .follow && effective.hasHostPolicy && effective.mode == .priority {
+      return nil
+    }
+    let owns = effectiveOwnEndpoints(for: hostId, hostRelay: hostRelay)
+    if case .preferOwn(let targetOrigin) = routePreference {
+      let normalized = Relay.origin(of: targetOrigin) ?? targetOrigin
+      guard owns.contains(where: { $0.url == normalized }) else { return nil }
+      return isCoolingDown(normalized, at: at) ? nil : normalized
+    }
     if routePreference == .own {
-      guard let ownOrigin = hostRelay.ownEndpoint(main: main, officialOrigins: knownOfficial)?.url else { return nil }
+      guard let ownOrigin = owns.first?.url else { return nil }
       return isCoolingDown(ownOrigin, at: at) ? nil : ownOrigin
     }
+
     let endpoints = rankedEndpoints(
       for: hostId, hostRelay: hostRelay, includeOfficial: includeOfficial, routePreference: routePreference)
     guard !endpoints.isEmpty else { return nil }
 
     let resolved: (origin: String, sendsToken: Bool)?
     switch routePreference {
-    case .own:
-      resolved = hostRelay.ownEndpoint(main: main, officialOrigins: knownOfficial).map { ($0.url, false) }
+    case .preferOfficial:
+      resolved = endpoints.first(where: { $0.sendsToken && $0.group == .official }).map { ($0.origin, true) }
+    case .preferCommunity:
+      resolved = endpoints.first(where: { $0.sendsToken && $0.group != .official }).map { ($0.origin, true) }
     case .official:
       if case .official(let targetId) = preference,
         let matched = matchingOfficialOrigin(targetId: targetId, in: endpoints)
@@ -1002,7 +1349,7 @@ public actor RelayRegionService {
       } else {
         resolved = nil
       }
-    case .auto:
+    case .follow, .auto:
       switch preference {
       case .automatic:
         resolved = nil
@@ -1011,6 +1358,8 @@ public actor RelayRegionService {
       case .official(let targetId):
         resolved = matchingOfficialOrigin(targetId: targetId, in: endpoints).map { ($0, true) }
       }
+    case .own, .preferOwn:
+      resolved = nil
     }
     guard let resolved else { return nil }
     if resolved.sendsToken && isDrained(resolved.origin, at: at) { return nil }
@@ -1059,7 +1408,8 @@ public actor RelayRegionService {
       return false
     case .own(let targetOrigin):
       return isOwn && origin == targetOrigin
-        && hostRelay?.ownEndpoint(main: main, officialOrigins: officialOrigins())?.url == targetOrigin
+        && (hostRelay?.ownEndpoints(main: main, officialOrigins: officialOrigins()).contains { $0.url == targetOrigin }
+          ?? false)
     case .official(let targetId):
       guard !isOwn else { return false }
       if targetId == "main" { return origin == main }
@@ -1207,6 +1557,27 @@ public actor RelayRegionService {
     return (drainedUntil[normalized] ?? .distantPast) > at
   }
 
+  /// Signed STUN servers from the verified region list (`host:port` / `[ipv6]:port`; ZERO TURN).
+  /// Returns empty while official relay use is inactive (local mode or signed out).
+  public func stunServers() -> [String] {
+    guard active else { return [] }
+    if let list, !list.stun.isEmpty {
+      return list.stun
+    }
+    for item in verifiedForwarded where !item.list.stun.isEmpty {
+      return item.list.stun
+    }
+    return []
+  }
+
+  /// Records one anonymous P2P NAT traversal outcome for the daily relay report.
+  /// Ignored while official relay use is inactive (local mode or relay disabled).
+  public func recordP2pPunch(opened: Bool, reason: P2pFailureReason? = nil) {
+    guard active else { return }
+    saved.stats.punched(opened: opened, reason: reason, at: now())
+    save()
+  }
+
   /// A relay's try ended: counted for the day, and one not reached records failure cooldown and
   /// triggers a region list refresh.
   public func dialed(_ origin: String, _ attempt: RelayAttempt) {
@@ -1283,8 +1654,15 @@ public actor RelayRegionService {
     for (origin, time) in times { if let rtt = time.rtt { snapshot.roundTrips[origin] = rtt } }
     for (origin, time) in ownTimes { if let rtt = time.rtt { snapshot.ownRoundTrips[origin] = rtt } }
     snapshot.officialOrigins = officialOrigins()
+    snapshot.relayTokenGroups = relay?.relayGroups
+    for (origin, endpoint) in ownRelays {
+      if let name = endpoint.name, !name.isEmpty {
+        snapshot.ownNames[origin] = name
+      }
+    }
 
     let normalizedMain = Relay.origin(of: main) ?? main
+    snapshot.groupsByOrigin[normalizedMain] = .main
     var idSerial: [String: Int] = [:]
     var originSerial: [String: Int] = [:]
 
@@ -1297,6 +1675,7 @@ public actor RelayRegionService {
       if (originSerial[origin] ?? Int.min) <= serial {
         snapshot.idsByOrigin[origin] = region.id
         originSerial[origin] = serial
+        snapshot.groupsByOrigin[origin] = origin == normalizedMain ? .main : region.effectiveGroup
         if origin != normalizedMain {
           snapshot.names[origin] = region.name
           if !region.names.isEmpty {

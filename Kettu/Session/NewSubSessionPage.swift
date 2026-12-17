@@ -115,7 +115,10 @@ struct NewSubSessionPage: View {
     .onAppear {
       if drafts == nil { drafts = DraftAttachments(host: host) }
     }
-    .onChange(of: agent) { values = [:] }
+    .onChange(of: agent) {
+      values = [:]
+      draftProvider = nil
+    }
     .task(id: SubSessionDetails.key(host, all)) { await details.refresh(host, all) }
   }
 
@@ -148,6 +151,9 @@ struct NewSubSessionPage: View {
         }
         PlainTextEditor(
           placeholder: "What should it do?", text: $prompt, lines: 2...6, isFocused: $focused, style: .callout,
+          onPaste: { text in
+            (text as NSString).length > 10_000 && (drafts?.attachPastedText(text) ?? false)
+          },
           returnToSend: returnToSend, canSubmit: canStart, onSubmit: start
         )
         .padding(.horizontal, 8)
@@ -218,7 +224,7 @@ struct NewSubSessionPage: View {
       }
       Spacer(minLength: 0)
       if let agent {
-        let activeProv = draftProvider?.view ?? host.defaultProviderView(for: agent)
+        let activeProv = effectiveProviderArg(for: agent)?.view
         let provName = activeProv.map { host.provider(id: $0.providerId)?.name ?? $0.providerId }
         let provModel = activeProv.map { view in
           AgentProviderRouting.displayModelName(
@@ -226,6 +232,7 @@ struct NewSubSessionPage: View {
             modelName: host.provider(id: view.providerId)?.models.first { $0.id == view.model }?.name
           )
         }
+        let hideOfficial = activeProv == nil && host.isOfficialDisabled(for: agent)
         Button {
           toggle(.model)
         } label: {
@@ -235,7 +242,8 @@ struct NewSubSessionPage: View {
             fallback: host.agentName(agent),
             online: connected,
             providerName: provName,
-            modelOverride: provModel
+            modelOverride: provModel,
+            hideOfficialModel: hideOfficial
           )
         }
         .buttonStyle(ComposerChipStyle(open: card == .model))
@@ -245,7 +253,8 @@ struct NewSubSessionPage: View {
             options,
             fallback: host.agentName(agent),
             providerName: provName,
-            modelOverride: provModel
+            modelOverride: provModel,
+            hideOfficialModel: hideOfficial
           ))
       }
       Button(action: start) {
@@ -297,7 +306,7 @@ struct NewSubSessionPage: View {
           .accessibilityHidden(true)
       }
       if card == .model, let agent {
-        let activeProv = draftProvider?.view ?? host.defaultProviderView(for: agent)
+        let activeProv = effectiveProviderArg(for: agent)?.view
         ModelMenu(
           agentId: agent,
           host: host,
@@ -312,7 +321,7 @@ struct NewSubSessionPage: View {
               draftProvider = .provider(
                 SessionProviderView(
                   providerId: provider.id, model: selection.modelId, protocol: selection.protocol))
-            } else {
+            } else if !host.isOfficialDisabled(for: agent) {
               draftProvider = .official
               if let modelOpt = options.first(where: { $0.category == .model }) {
                 values[modelOpt.id] = .string(selection.modelId)
@@ -354,6 +363,16 @@ struct NewSubSessionPage: View {
 
   // MARK: Start
 
+  private func effectiveProviderArg(for agent: String) -> SessionProviderArg? {
+    if let draftProvider {
+      if case .official = draftProvider, host.isOfficialDisabled(for: agent) {
+        return host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
+      }
+      return draftProvider
+    }
+    return host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
+  }
+
   private var canStart: Bool {
     let hasText = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     let attached = drafts.map { !$0.isEmpty } ?? false
@@ -372,7 +391,7 @@ struct NewSubSessionPage: View {
     Task {
       defer { starting = false }
       do {
-        let providerArg = draftProvider ?? host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
+        let providerArg = effectiveProviderArg(for: agent)
         let summary = try await host.client.createSession(
           agentId: agent, projectPath: parent.projectPath, options: start, prompt: content, parentId: parent.id,
           provider: providerArg)

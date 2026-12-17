@@ -290,12 +290,16 @@ struct ModelChipLabel: View {
   var providerName: String? = nil
   /// Active custom provider model display name when a custom provider is selected.
   var modelOverride: String? = nil
+  /// Hides official model/effort/speed fallback when official models are disabled and no provider is active.
+  var hideOfficialModel = false
 
   var body: some View {
-    let model = options.first { $0.category == .model }
-    let effortName = options.first { $0.category == .thoughtLevel && !$0.isBoolean }?.shownEffortName
-    let speed = ComposerOptions.activeSpeed(options)
-    let ultra = ComposerOptions.ultracodeOn(options)
+    let suppressOfficial = hideOfficialModel && modelOverride == nil
+    let model = suppressOfficial ? nil : options.first { $0.category == .model }
+    let effortName =
+      suppressOfficial ? nil : options.first { $0.category == .thoughtLevel && !$0.isBoolean }?.shownEffortName
+    let speed = suppressOfficial ? nil : ComposerOptions.activeSpeed(options)
+    let ultra = suppressOfficial ? false : ComposerOptions.ultracodeOn(options)
     let resolvedModel = modelOverride ?? model?.valueName ?? fallback
     let modelText = Text(verbatim: resolvedModel).fontWeight(.medium).foregroundStyle(Palette.ink)
     let withProvider: Text =
@@ -418,12 +422,18 @@ enum ComposerOptions {
 
   /// The model button's VoiceOver label, naming the active provider, speed tier, and effort level while shown.
   static func modelLabel(
-    _ options: [ConfigOption], fallback: String, providerName: String? = nil, modelOverride: String? = nil
+    _ options: [ConfigOption],
+    fallback: String,
+    providerName: String? = nil,
+    modelOverride: String? = nil,
+    hideOfficialModel: Bool = false
   ) -> Text {
-    let model = modelOverride ?? options.first { $0.category == .model }?.valueName ?? fallback
-    let speed = providerName == nil ? options.activeSpeed?.label : nil
+    let suppressOfficial = hideOfficialModel && modelOverride == nil
+    let model =
+      modelOverride ?? (suppressOfficial ? nil : options.first { $0.category == .model }?.valueName) ?? fallback
+    let speed = (!suppressOfficial && providerName == nil) ? options.activeSpeed?.label : nil
     let effort =
-      ultracodeOn(options)
+      (suppressOfficial || ultracodeOn(options))
       ? nil
       : options.first { $0.category == .thoughtLevel && !$0.isBoolean }?.shownEffortName
     let details = [model, providerName, speed, effort].compactMap { $0?.isEmpty == false ? $0 : nil }

@@ -6,6 +6,11 @@ extension HostClient {
     try await call("files.list", ["projectPath": .string(projectPath)])
   }
 
+  /// Lists a folder's direct files and subfolders (used to lazily expand git-ignored folders).
+  public func listFolder(_ projectPath: String, path: String) async throws -> FolderList {
+    try await call("files.listFolder", ["projectPath": .string(projectPath), "path": .string(path)])
+  }
+
   public func readFile(_ projectPath: String, path: String) async throws -> FileContent {
     try await call("files.read", ["projectPath": .string(projectPath), "path": .string(path)])
   }

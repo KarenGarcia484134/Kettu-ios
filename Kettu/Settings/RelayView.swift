@@ -450,30 +450,51 @@ struct ConnectionView: View {
 
   private func hostRouteSummary(_ host: HostModel) -> (detail: String, pillText: Text, pillTone: Tone) {
     let officialPaused =
-      app.account.isSignedIn && !app.account.relayOn && host.usesKettuRelay && host.ownRelayEndpoint == nil
-    switch (host.state, host.reach) {
-    case (.connected, .direct?):
-      return (String(localized: "Local network"), Text("Local network"), .ok)
-    case (.connected, .relay(let origin, _, _, true)?):
-      let detail: String =
-        if host.isDualRelay && host.relayRoutePreference == .own {
-          String(localized: "Own relay · Prefer own")
-        } else {
-          String(localized: "Own relay · \(OwnRelay.name(origin))")
+      app.account.isSignedIn && !app.account.relayOn && host.usesKettuRelay && host.ownRelayEndpoints.isEmpty
+    switch host.state {
+    case .connected:
+      let active = host.activeRouteInfo
+      switch active.kind {
+      case .direct:
+        return (String(localized: "Local network"), Text("Local network"), .ok)
+      case .ownRelay(let origin, let label, _):
+        let detail =
+          active.isFailover
+          ? String(localized: "Backup · \(label)")
+          : String(localized: "Own relay · \(label)")
+        if let rtt = regions.ownRoundTrip(origin) {
+          return (detail, Text(verbatim: rtt), active.isFailover ? .warn : .blue)
         }
-      if let rtt = regions.ownRoundTrip(origin) {
-        return (detail, Text(verbatim: rtt), .blue)
+        return (detail, Text("Own relay"), active.isFailover ? .warn : .blue)
+      case .officialRelay(let origin, let region, let regionNames):
+        let label = regions.regionLabel(origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
+        let base = label.map { String(localized: "Official relay · \($0)") } ?? String(localized: "Official relay")
+        let detail = active.isFailover ? String(localized: "Backup · \(base)") : base
+        if let rtt = regions.roundTrip(origin) {
+          let tone: Tone = active.isFailover ? .warn : ((regions.roundTripMs(origin) ?? Int.max) < 80 ? .ok : .fox)
+          return (detail, Text(verbatim: rtt), tone)
+        }
+        return (detail, Text("Pro"), active.isFailover ? .warn : .fox)
+      case .communityRelay(let origin, let region, let regionNames):
+        let label = regions.regionLabel(origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
+        let base = label.map { String(localized: "Community pool · \($0)") } ?? String(localized: "Community pool")
+        let detail = active.isFailover ? String(localized: "Backup · \(base)") : base
+        if let rtt = regions.roundTrip(origin) {
+          let tone: Tone = active.isFailover ? .warn : ((regions.roundTripMs(origin) ?? Int.max) < 80 ? .ok : .neutral)
+          return (detail, Text(verbatim: rtt), tone)
+        }
+        return (detail, Text("Community"), active.isFailover ? .warn : .neutral)
+      case .mainRelay(let origin):
+        let base = String(localized: "Main relay")
+        let detail = active.isFailover ? String(localized: "Backup · \(base)") : base
+        if let rtt = regions.roundTrip(origin) {
+          return (detail, Text(verbatim: rtt), active.isFailover ? .warn : .neutral)
+        }
+        return (detail, Text("Main"), active.isFailover ? .warn : .neutral)
+      case .disconnected:
+        return (String(localized: "Online"), Text("Online"), .ok)
       }
-      return (detail, Text("Own relay"), .blue)
-    case (.connected, .relay(let origin, let region, let regionNames, false)?):
-      let label = regions.regionLabel(origin, main: main, fallbackRegion: region, fallbackNames: regionNames)
-      let detail = label.map { String(localized: "Official relay · \($0)") } ?? String(localized: "Official relay")
-      if let rtt = regions.roundTrip(origin) {
-        let tone: Tone = (regions.roundTripMs(origin) ?? Int.max) < 80 ? .ok : .neutral
-        return (detail, Text(verbatim: rtt), tone)
-      }
-      return (detail, Text("Official"), .neutral)
-    case (.connecting, _), (.reconnecting, _):
+    case .connecting, .reconnecting:
       return (host.statusLabel, Text("Connecting"), .blue)
     default:
       if officialPaused {
@@ -528,25 +549,62 @@ private struct OfficialRelayRegionSheet: View {
       Form {
         Section {
           automaticRow(isSelected: currentSelection == .automatic)
-          ForEach(officialRegionOrigins(), id: \.self) { origin in
-            let regionId = regions.regionId(for: origin, main: main)
-            officialRegionRow(
-              origin: origin,
-              regionId: regionId,
-              inUse: use.kettuOrigins.contains(origin),
-              isSelected: regionId.map { currentSelection == .official(id: $0) } ?? false)
-          }
-        } header: {
-          Text("Official Kettu regions")
         } footer: {
           FormFootnoteMark {
             Text(
-              "Only localized official Kettu regions are shown here. Owner-hosted relays are configured per computer."
+              "Only localized Kettu cloud regions are shown here. Self-hosted relays are configured per computer or under self-hosted discovery."
             )
           }
         }
+
+        let grouped = groupedRegionOrigins()
+        if !grouped.official.isEmpty {
+          Section {
+            ForEach(grouped.official, id: \.self) { origin in
+              let regionId = regions.regionId(for: origin, main: main)
+              officialRegionRow(
+                origin: origin,
+                regionId: regionId,
+                inUse: use.kettuOrigins.contains(origin),
+                isSelected: regionId.map { currentSelection == .official(id: $0) } ?? false,
+                locked: !app.account.hasOfficialRelayEntitlement)
+            }
+          } header: {
+            HStack(spacing: 6) {
+              Text("Official Relay")
+              Pill("Pro", tone: .fox)
+            }
+          } footer: {
+            FormFootnoteMark {
+              if !app.account.hasOfficialRelayEntitlement {
+                Text("Requires Kettu Pro. Supports Remote Desktop video streaming.")
+              } else {
+                Text("Dedicated low-latency nodes that also support Remote Desktop.")
+              }
+            }
+          }
+        }
+
+        if !grouped.community.isEmpty {
+          Section {
+            ForEach(grouped.community, id: \.self) { origin in
+              let regionId = regions.regionId(for: origin, main: main)
+              officialRegionRow(
+                origin: origin,
+                regionId: regionId,
+                inUse: use.kettuOrigins.contains(origin),
+                isSelected: regionId.map { currentSelection == .official(id: $0) } ?? false,
+                locked: false)
+            }
+          } header: {
+            HStack(spacing: 6) {
+              Text("Community Sponsored Pool")
+              Pill("Free", tone: .ok)
+            }
+          }
+        }
       }
-      .formPage(Text("Official relay regions"), density: .compact)
+      .formPage(Text("Cloud relay regions"), density: .compact)
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
           Button {
@@ -602,20 +660,29 @@ private struct OfficialRelayRegionSheet: View {
     .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 
-  private func officialRegionRow(origin: String, regionId: String?, inUse: Bool, isSelected: Bool) -> some View {
+  private func officialRegionRow(
+    origin: String, regionId: String?, inUse: Bool, isSelected: Bool, locked: Bool
+  ) -> some View {
     let rttText = regions.roundTrip(origin)
     let rttMs = regions.roundTripMs(origin)
     let fallback = RelayRegionStatus.reachFallback(for: origin, in: app.hosts)
     let label = regions.name(origin, main: main, fallbackRegion: fallback.region, fallbackNames: fallback.names)
     return Button {
-      guard let regionId else { return }
+      guard let regionId, !locked else { return }
       app.setPreferredRelay(.official(id: regionId))
     } label: {
       HStack(spacing: 12) {
-        radioIcon(selected: isSelected)
+        if locked {
+          Image(icon: .lock)
+            .font(Typography.icon(15))
+            .foregroundStyle(Palette.ink3)
+            .frame(width: 22)
+        } else {
+          radioIcon(selected: isSelected)
+        }
         HStack(spacing: 7) {
           Text(verbatim: label)
-            .foregroundStyle(Palette.ink)
+            .foregroundStyle(locked ? Palette.ink3 : Palette.ink)
             .lineLimit(1)
           if inUse {
             ConnectionMark(signal: .online, size: 7)
@@ -631,7 +698,7 @@ private struct OfficialRelayRegionSheet: View {
       }
       .contentShape(Rectangle())
     }
-    .disabled(regionId == nil)
+    .disabled(regionId == nil || locked)
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
@@ -643,12 +710,12 @@ private struct OfficialRelayRegionSheet: View {
       .frame(width: 22)
   }
 
-  /// Active official regions first, then remaining verified official regions ordered by round-trip latency.
-  private func officialRegionOrigins() -> [String] {
+  /// Active cloud regions split into Official Relay (Pro) and Community Sponsored Pool, ordered by latency.
+  private func groupedRegionOrigins() -> (official: [String], community: [String]) {
     let listed = regions.snapshot.regions.map(\.origin)
     let all = (listed.isEmpty ? [main] : listed) + use.kettuOrigins.filter { !listed.contains($0) }.sorted()
     let times = regions.snapshot.roundTrips
-    return all.enumerated().sorted { a, b in
+    let sorted = all.enumerated().sorted { a, b in
       let used = (use.kettuOrigins.contains(a.element), use.kettuOrigins.contains(b.element))
       if used.0 != used.1 { return used.0 }
       switch (times[a.element], times[b.element]) {
@@ -657,8 +724,12 @@ private struct OfficialRelayRegionSheet: View {
       case (nil, .some): return false
       default: return a.offset < b.offset
       }
-    }
-    .map(\.element)
+    }.map(\.element)
+
+    let groupsByOrigin = regions.snapshot.groupsByOrigin
+    let official = sorted.filter { groupsByOrigin[$0] == .official }
+    let community = sorted.filter { groupsByOrigin[$0] != .official }
+    return (official, community)
   }
 }
 
@@ -680,25 +751,36 @@ private struct SelfHostedRelayDiscoverySection: View {
   let onRemove: () -> Void
 
   var body: some View {
+    let saved = app.ownRelayDiscoveries
     Section {
-      if let summary = app.ownRelayDiscovery {
-        NavigationLink(value: AppRoute.ownRelayDiscovery) {
-          TwoLineLabel(
-            title: Text(verbatim: summary.name),
-            note: Text(verbatim: detailLine(for: summary)),
-            icon: .relay
-          )
+      if !saved.isEmpty {
+        ForEach(saved) { summary in
+          NavigationLink(value: AppRoute.ownRelayDiscovery) {
+            TwoLineLabel(
+              title: Text(verbatim: summary.displayName),
+              note: Text(verbatim: detailLine(for: summary)),
+              icon: .relay
+            )
+          }
         }
+        NavigationLink(value: AppRoute.ownRelayDiscovery) {
+          Label("Manage self-hosted relays", image: .settings)
+            .foregroundStyle(Palette.primaryInk)
+        }
+        .labelStyle(TintedLabelStyle())
         Button(role: .destructive, action: onRemove) {
-          Label("Remove saved relay", image: .trash)
-            .foregroundStyle(Palette.dangerStrong)
+          Label(
+            saved.count > 1 ? "Remove all saved relays" : "Remove saved relay",
+            image: .trash
+          )
+          .foregroundStyle(Palette.dangerStrong)
         }
       } else {
         NavigationLink(value: AppRoute.ownRelayDiscovery) {
           HStack(spacing: 10) {
             TwoLineLabel(
               title: Text("Self-hosted relay discovery"),
-              note: Text("Find computers on your own relay without a Kettu account"),
+              note: Text("Find computers on your own relays without a Kettu account"),
               icon: .relay
             )
             Spacer(minLength: 8)
@@ -710,21 +792,30 @@ private struct SelfHostedRelayDiscoverySection: View {
         }
       }
     } header: {
-      Text("Self-hosted relay discovery")
+      if saved.isEmpty {
+        Text("Self-hosted relay discovery")
+      } else {
+        CountedHeader(title: Text("Self-hosted relay discovery"), count: saved.count)
+      }
     } footer: {
       FormFootnoteMark {
         Text(
-          "Saved securely in this device's Keychain. Works without signing in to a Kettu account and even when the official Kettu relay is off."
+          "Save up to 8 self-hosted relays in this device's Keychain. Each access key is stored separately and never sent to Kettu's servers."
         )
       }
     }
   }
 
-  /// 组合脱敏密钥尾号与证书锁定状态。
+  /// Combines hostname (when aliased), masked key suffix, and certificate pin status.
   private func detailLine(for summary: OwnRelayDiscoverySummary) -> String {
-    if summary.isPinned {
-      return [summary.maskedKey, String(localized: "Pinned certificate")].joined(separator: " · ")
+    var parts: [String] = []
+    if let alias = summary.alias, !alias.isEmpty {
+      parts.append(summary.name)
     }
-    return summary.maskedKey
+    parts.append(summary.maskedKey)
+    if summary.isPinned {
+      parts.append(String(localized: "Pinned certificate"))
+    }
+    return parts.joined(separator: " · ")
   }
 }

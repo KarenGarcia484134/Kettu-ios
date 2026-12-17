@@ -1,23 +1,41 @@
 import KettuKit
 import SwiftUI
 
-/// 自建中继免账号发现与管理页：支持粘贴/输入自建中继链接（自动拆分地址、密钥与 SPKI 指纹）、
-/// 将访问密钥安全存入本机 Keychain、列出在线电脑并支持单台或多台同码配对。
+/// Multi-relay self-hosted discovery and management page: stores 0–8 self-hosted relay links
+/// in Keychain (each access key isolated in its own Keychain item), queries each relay
+/// independently, deduplicates discovered computers by relay ID, and supports single or batch
+/// 6-digit code pairing without a Kettu account.
 struct OwnRelayDiscoveryView: View {
+  private enum EditorTarget: Identifiable {
+    case add
+    case edit(OwnRelayDiscoverySummary)
+
+    var id: String {
+      switch self {
+      case .add: "add"
+      case .edit(let summary): summary.id
+      }
+    }
+  }
+
   @Environment(AppModel.self) private var app
-  @State private var editing = false
-  @State private var result: OwnRelayHosts?
+  @State private var editor: EditorTarget?
+  @State private var multiResult: MultiOwnRelayHosts?
   @State private var loading = false
   @State private var pairing: AccountHost?
   @State private var group: GroupPairingModel?
   @State private var notAdded: AccountPairingAlert?
-  @State private var confirmingClear = false
+  @State private var removingSummary: OwnRelayDiscoverySummary?
 
-  /// 将发现结果结合本机已配对列表映射为 `AccountComputer`，可连接项优先排在前面。
+  private var savedRelays: [OwnRelayDiscoverySummary] {
+    app.ownRelayDiscoveries
+  }
+
+  /// Maps deduplicated discovered hosts against local paired hosts (connectable first).
   private var computers: [AccountComputer] {
-    guard case .listed(let hosts) = result else { return [] }
+    guard let multiResult else { return [] }
     let activeKnown = app.knownHosts.hosts.filter { !$0.wasRemoved }
-    let rows = hosts.map { host -> AccountComputer in
+    let rows = multiResult.hosts.map { host -> AccountComputer in
       if let known = activeKnown.first(where: { $0.publicKey == host.publicKey }) {
         return AccountComputer(
           id: host.relayId, name: host.name, platform: host.platform, client: nil, state: .added(hostId: known.id))
@@ -33,7 +51,6 @@ struct OwnRelayDiscoveryView: View {
     }.map(\.element)
   }
 
-  /// 当前仍未配对、可立即发起连接的在线电脑。
   private var connectable: [AccountHost] {
     computers.compactMap(\.host)
   }
@@ -43,47 +60,80 @@ struct OwnRelayDiscoveryView: View {
   }
 
   var body: some View {
-    let summary = app.ownRelayDiscovery
     Form {
-      if let summary, !editing {
-        OwnRelaySavedSummarySection(
-          summary: summary,
-          onChange: { editing = true },
-          onRemove: { confirmingClear = true }
+      if savedRelays.isEmpty {
+        OwnRelayDiscoveryConfigForm(
+          existing: nil,
+          onSaved: {
+            Task { await loadHosts() }
+          },
+          onCancel: nil
         )
+      } else {
+        savedRelaysSection
         OwnRelayDiscoveryHostListSection(
-          summary: summary,
-          result: result,
+          summaries: savedRelays,
+          result: multiResult?.summary,
           computers: computers,
           connectable: connectable,
           loading: loading,
           waits: waits,
           onRefresh: { Task { await loadHosts() } },
-          onUpdateKey: { editing = true },
+          onUpdateKey: {
+            if let bad = savedRelays.first(where: { multiResult?.perRelay[$0.url] == .keyRefused })
+              ?? savedRelays.first
+            {
+              editor = .edit(bad)
+            }
+          },
           onConnect: { pairing = $0 },
           onConnectAll: { group = GroupPairingModel(hosts: $0, app: app) },
           onAnswer: { app.pairingRequests.bringForward($0) }
-        )
-      } else {
-        OwnRelayDiscoveryConfigForm(
-          existing: summary,
-          onSaved: {
-            editing = false
-            Task { await loadHosts() }
-          },
-          onCancel: summary == nil ? nil : { editing = false }
         )
       }
     }
     .formPage(Text("Find on your own relay"), density: .compact)
     .refreshable {
-      if app.ownRelayDiscovery != nil && !editing {
+      if !savedRelays.isEmpty {
         await loadHosts()
       }
     }
     .task(id: refreshKey) {
-      if app.ownRelayDiscovery != nil && !editing {
+      if !savedRelays.isEmpty {
         await loadHosts()
+      } else {
+        multiResult = nil
+      }
+    }
+    .sheet(item: $editor) { target in
+      NavigationStack {
+        Form {
+          OwnRelayDiscoveryConfigForm(
+            existing: {
+              if case .edit(let summary) = target { return summary }
+              return nil
+            }(),
+            onSaved: {
+              editor = nil
+              Task { await loadHosts() }
+            },
+            onCancel: { editor = nil }
+          )
+        }
+        .formPage(
+          target.id == "add" ? Text("Add self-hosted relay") : Text("Edit self-hosted relay"),
+          density: .compact
+        )
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button(role: .cancel) {
+              editor = nil
+            } label: {
+              Image(icon: .close)
+            }
+            .accessibilityLabel(Text("Cancel"))
+          }
+        }
       }
     }
     .sheet(item: $pairing, onDismiss: { Task { await loadHosts() } }) { host in
@@ -106,18 +156,119 @@ struct OwnRelayDiscoveryView: View {
       }
     }
     .confirmationDialog(
-      Text("Remove saved relay?"),
-      isPresented: $confirmingClear,
+      Text("Remove \(removingSummary?.displayName ?? String(localized: "saved relay"))?"),
+      isPresented: Binding(
+        get: { removingSummary != nil },
+        set: { if !$0 { removingSummary = nil } }
+      ),
       titleVisibility: .visible
     ) {
-      Button("Remove saved relay", role: .destructive) {
-        app.clearOwnRelayDiscovery()
-        result = nil
-        editing = false
+      if let target = removingSummary {
+        Button("Remove saved relay", role: .destructive) {
+          app.removeOwnRelayDiscovery(id: target.id)
+          removingSummary = nil
+          Task { await loadHosts() }
+        }
       }
       Button("Cancel", role: .cancel) {}
     } message: {
       Text("The access key will be removed from this device's Keychain. Paired computers stay on this device.")
+    }
+  }
+
+  @ViewBuilder private var savedRelaysSection: some View {
+    Section {
+      ForEach(savedRelays) { summary in
+        savedRelayRow(summary)
+      }
+      Button {
+        editor = .add
+      } label: {
+        HStack {
+          Label("Add self-hosted relay…", image: .plus)
+            .foregroundStyle(savedRelays.count < OwnRelayDiscoveryStore.maxEntries ? Palette.primaryInk : Palette.ink3)
+            .fontWeight(.medium)
+          Spacer()
+          Text(verbatim: "\(savedRelays.count)/\(OwnRelayDiscoveryStore.maxEntries)")
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+            .monospacedDigit()
+        }
+      }
+      .labelStyle(TintedLabelStyle())
+      .disabled(savedRelays.count >= OwnRelayDiscoveryStore.maxEntries)
+    } header: {
+      CountedHeader(title: Text("Saved self-hosted relays"), count: savedRelays.count)
+    } footer: {
+      FormFootnoteMark {
+        Text("Each access key is isolated in this device's Keychain and sent only to its own relay.")
+      }
+    }
+  }
+
+  private func savedRelayRow(_ summary: OwnRelayDiscoverySummary) -> some View {
+    HStack(spacing: 12) {
+      MarkTile(size: .small) { Image(icon: .relay).font(Typography.icon(17)).foregroundStyle(Palette.iconInk) }
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
+          Text(verbatim: summary.displayName)
+            .font(Typography.scaled(16, .medium, relativeTo: .callout))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+          if let badge = perRelayStatusBadge(for: summary.url) {
+            Pill(badge.text, tone: badge.tone)
+          }
+        }
+        HStack(spacing: 6) {
+          if let alias = summary.alias, !alias.isEmpty {
+            Text(verbatim: summary.name)
+              .font(Typography.mono(12, relativeTo: .caption))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+          }
+          Text(verbatim: summary.maskedKey)
+            .font(Typography.mono(12, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
+          if summary.isPinned {
+            Pill("Cert pinned", tone: .blue)
+          }
+        }
+      }
+      Spacer(minLength: 4)
+      Menu {
+        Button {
+          editor = .edit(summary)
+        } label: {
+          Label("Edit relay or key…", image: .key)
+        }
+        Divider()
+        Button(role: .destructive) {
+          removingSummary = summary
+        } label: {
+          Label("Remove saved relay", image: .trash)
+        }
+      } label: {
+        Image(icon: .more)
+          .font(Typography.icon(16))
+          .foregroundStyle(Palette.ink3)
+          .frame(width: 28, height: 28)
+      }
+      .accessibilityLabel(Text("More options"))
+    }
+    .padding(.vertical, 2)
+  }
+
+  private func perRelayStatusBadge(for url: String) -> (text: Text, tone: Tone)? {
+    guard let outcome = multiResult?.perRelay[url] else { return nil }
+    switch outcome {
+    case .listed(let hosts):
+      return (Text("\(hosts.count) online"), hosts.isEmpty ? .neutral : .ok)
+    case .keyRefused:
+      return (Text("Key refused"), .bad)
+    case .unsupported:
+      return (Text("Update relay"), .warn)
+    case .unreachable:
+      return (Text("Unreachable"), .warn)
     }
   }
 
@@ -126,66 +277,19 @@ struct OwnRelayDiscoveryView: View {
   }
 
   private func loadHosts() async {
-    guard app.ownRelayDiscovery != nil else {
-      result = nil
+    guard !savedRelays.isEmpty else {
+      multiResult = nil
       return
     }
     loading = true
     defer { loading = false }
-    result = await app.ownRelayHosts(includePaired: true)
+    multiResult = await app.multiOwnRelayHosts(includePaired: true)
   }
 }
 
-/// 已保存的自建中继摘要区块：展示域名、脱敏密钥尾号、SPKI 证书锁定状态与更换/清除入口。
-private struct OwnRelaySavedSummarySection: View {
-  let summary: OwnRelayDiscoverySummary
-  let onChange: () -> Void
-  let onRemove: () -> Void
-
-  var body: some View {
-    Section {
-      HStack(spacing: 12) {
-        MarkTile(size: .small) { Image(icon: .relay).font(Typography.icon(17)).foregroundStyle(Palette.iconInk) }
-        VStack(alignment: .leading, spacing: 2) {
-          Text(verbatim: summary.name)
-            .font(Typography.scaled(16, .medium, relativeTo: .callout))
-            .foregroundStyle(Palette.ink)
-            .lineLimit(1)
-          HStack(spacing: 6) {
-            Text(verbatim: summary.maskedKey)
-              .font(Typography.mono(12.5, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink3)
-            if summary.isPinned {
-              Pill("Cert pinned", tone: .blue)
-            }
-          }
-        }
-        Spacer(minLength: 4)
-      }
-      .padding(.vertical, 2)
-
-      Button(action: onChange) {
-        Label("Change relay or key", image: .key)
-      }
-      .labelStyle(TintedLabelStyle())
-
-      Button(role: .destructive, action: onRemove) {
-        Label("Remove saved relay", image: .trash)
-          .foregroundStyle(Palette.dangerStrong)
-      }
-    } header: {
-      Text("Saved self-hosted relay")
-    } footer: {
-      FormFootnoteMark {
-        Text("Stored in this device's Keychain and never sent to Kettu's servers.")
-      }
-    }
-  }
-}
-
-/// 自建中继发现页的在线电脑列表区块，处理加载态、401/404/不可达错误与单台/批量配对。
+/// Aggregated online computers discovered across all saved self-hosted relays (deduplicated by relay ID).
 private struct OwnRelayDiscoveryHostListSection: View {
-  let summary: OwnRelayDiscoverySummary
+  let summaries: [OwnRelayDiscoverySummary]
   let result: OwnRelayHosts?
   let computers: [AccountComputer]
   let connectable: [AccountHost]
@@ -196,6 +300,13 @@ private struct OwnRelayDiscoveryHostListSection: View {
   let onConnect: (AccountHost) -> Void
   let onConnectAll: ([AccountHost]) -> Void
   let onAnswer: (String) -> Void
+
+  private var relayTargetName: String {
+    if summaries.count == 1, let only = summaries.first {
+      return only.displayName
+    }
+    return String(localized: "your saved relays")
+  }
 
   var body: some View {
     Section {
@@ -210,7 +321,7 @@ private struct OwnRelayDiscoveryHostListSection: View {
           )
         }
         if computers.isEmpty {
-          Text("No discoverable computers are online on \(summary.name) right now.")
+          Text("No discoverable computers are online on \(relayTargetName) right now.")
             .foregroundStyle(Palette.ink3)
         }
         if connectable.count >= 2 {
@@ -242,7 +353,7 @@ private struct OwnRelayDiscoveryHostListSection: View {
       case .unreachable:
         VStack(alignment: .leading, spacing: 10) {
           Banner(tone: .warn, icon: .alert) {
-            Text("Couldn't reach \(summary.name). Check the relay address, certificate, and network connection.")
+            Text("Couldn't reach \(relayTargetName). Check the relay address, certificate, and network connection.")
           }
           Button("Try again", action: onRefresh)
             .buttonStyle(.secondary(.regular, fill: true))
@@ -258,7 +369,9 @@ private struct OwnRelayDiscoveryHostListSection: View {
       }
     } header: {
       HStack {
-        CountedHeader(title: Text("Computers on this relay"), count: computers.count)
+        CountedHeader(
+          title: Text(summaries.count > 1 ? "Computers on your relays" : "Computers on this relay"),
+          count: computers.count)
         Spacer()
         Button(action: onRefresh) {
           HStack(spacing: 5) {
@@ -286,15 +399,17 @@ private struct OwnRelayDiscoveryHostListSection: View {
   }
 }
 
-/// 自建中继发现链接输入与编辑表单：支持粘贴自动拆分、证书指纹展示、本地校验与 Keychain 保存。
+/// Self-hosted relay discovery add/edit form supporting optional alias, paste auto-split,
+/// certificate SPKI pin badge, local validation, and isolated Keychain storage.
 private struct OwnRelayDiscoveryConfigForm: View {
-  private enum Field: Hashable { case address, key }
+  private enum Field: Hashable { case alias, address, key }
 
   let existing: OwnRelayDiscoverySummary?
   let onSaved: () -> Void
   let onCancel: (() -> Void)?
 
   @Environment(AppModel.self) private var app
+  @State private var alias = ""
   @State private var address = ""
   @State private var key = ""
   @State private var pin: String?
@@ -304,20 +419,31 @@ private struct OwnRelayDiscoveryConfigForm: View {
   @State private var initialized = false
   @FocusState private var focused: Field?
 
-  /// 当前输入已满足基础格式要求，允许尝试保存。
   private var ready: Bool {
     guard let link = OwnRelay.parse(address), OwnRelay.problem(link.url) == nil else { return false }
+    let trimmedAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedAlias.isEmpty && Relay.normalizedOwnRelayName(trimmedAlias) == nil { return false }
     let resolvedKey = key.isEmpty ? link.key : key
+    if existing != nil && resolvedKey == nil { return true }
     return resolvedKey.map(OwnRelay.isAccessKey) ?? false
   }
 
-  /// 当前地址对应的已提取 SPKI 指纹。
   private var activePin: String? {
     guard let origin = Relay.origin(of: address) else { return nil }
     return pinFor == origin ? pin : nil
   }
 
   var body: some View {
+    Section {
+      TextField(text: $alias, prompt: Text("e.g. Home NAS, Office VPS")) {
+        Text("Display name")
+      }
+      .focused($focused, equals: .alias)
+      .onChange(of: alias) { _, _ in errorMessage = nil }
+    } header: {
+      Text("Display name (optional)")
+    }
+
     Section {
       TextField(text: $address, prompt: Text(verbatim: "https://relay.example.com#key=krk_…")) {
         Text("Address, or the link the relay printed")
@@ -361,9 +487,9 @@ private struct OwnRelayDiscoveryConfigForm: View {
       HStack {
         Group {
           if showsKey {
-            TextField(text: $key, prompt: Text(verbatim: "krk_…")) { Text("Access key") }
+            TextField(text: $key, prompt: keyPrompt) { Text("Access key") }
           } else {
-            SecureField(text: $key, prompt: Text(verbatim: "krk_…")) { Text("Access key") }
+            SecureField(text: $key, prompt: keyPrompt) { Text("Access key") }
           }
         }
         .font(Typography.mono(15))
@@ -402,7 +528,7 @@ private struct OwnRelayDiscoveryConfigForm: View {
         Button {
           save()
         } label: {
-          Text("Save & find computers").frame(maxWidth: .infinity)
+          Text(existing == nil ? "Save & find computers" : "Save changes").frame(maxWidth: .infinity)
         }
         .buttonStyle(.primary(.large, fill: true))
         .disabled(!ready)
@@ -416,6 +542,7 @@ private struct OwnRelayDiscoveryConfigForm: View {
         guard !initialized else { return }
         initialized = true
         if let existing {
+          alias = existing.alias ?? ""
           address = existing.url
           pin = existing.pin
           pinFor = existing.url
@@ -428,7 +555,10 @@ private struct OwnRelayDiscoveryConfigForm: View {
     }
   }
 
-  /// 解析完整自建中继链接，自动拆分地址、密钥与证书指纹。
+  private var keyPrompt: Text {
+    existing != nil ? Text("Leave blank to keep saved key") : Text(verbatim: "krk_…")
+  }
+
   private func split(_ text: String) {
     guard let link = OwnRelay.parse(text), link.key != nil || link.pin != nil else { return }
     address = link.url
@@ -437,7 +567,6 @@ private struct OwnRelayDiscoveryConfigForm: View {
     pinFor = link.url
   }
 
-  /// 从系统剪贴板读取并自动拆分自建中继链接。
   private func pasteFromClipboard() {
     errorMessage = nil
     guard let text = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
@@ -454,7 +583,6 @@ private struct OwnRelayDiscoveryConfigForm: View {
     pinFor = link.url
   }
 
-  /// 校验输入并保存至本机 Keychain，随后立即清空表单明文密钥。
   private func save() {
     errorMessage = nil
     guard let parsed = OwnRelay.parse(address) else {
@@ -465,18 +593,31 @@ private struct OwnRelayDiscoveryConfigForm: View {
       errorMessage = Self.addressProblemMessage(problem)
       return
     }
-    let resolvedKey =
-      key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      ? parsed.key : key.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let resolvedKey, OwnRelay.isAccessKey(resolvedKey) else {
+    let trimmedAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalizedAlias: String? = trimmedAlias.isEmpty ? nil : Relay.normalizedOwnRelayName(trimmedAlias)
+    if !trimmedAlias.isEmpty && normalizedAlias == nil {
+      errorMessage = String(localized: "Display name must be 1–64 characters with no control characters.")
+      return
+    }
+    let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedKey: String? = trimmedKey.isEmpty ? parsed.key : trimmedKey
+    if existing == nil {
+      guard let resolvedKey, OwnRelay.isAccessKey(resolvedKey) else {
+        errorMessage = String(localized: "Enter the access key the relay printed.")
+        return
+      }
+    } else if let resolvedKey, !OwnRelay.isAccessKey(resolvedKey) {
       errorMessage = String(localized: "Enter the access key the relay printed.")
       return
     }
     let resolvedPin = parsed.pin ?? (pinFor == parsed.url ? pin : nil)
     let link = OwnRelay.Link(url: parsed.url, key: resolvedKey, pin: resolvedPin)
     do {
-      try app.saveOwnRelayDiscovery(link)
-      // 保存完成后立即清空内存中的明文密钥输入。
+      if let existing {
+        try app.updateOwnRelayDiscovery(id: existing.id, link: link, alias: .some(normalizedAlias))
+      } else {
+        try app.addOwnRelayDiscovery(link, alias: normalizedAlias)
+      }
       key = ""
       onSaved()
     } catch let error as OwnRelayDiscoveryStore.SaveError {
@@ -502,13 +643,18 @@ private struct OwnRelayDiscoveryConfigForm: View {
     case .invalidAddress(let problem): addressProblemMessage(problem)
     case .invalidKey: String(localized: "Enter the access key the relay printed.")
     case .invalidPin: String(localized: "Invalid certificate pin. Paste the full link the relay printed.")
+    case .duplicate: String(localized: "This self-hosted relay is already saved on this device.")
+    case .limitReached: String(localized: "You can save up to 8 self-hosted relays on this device.")
+    case .notFound: String(localized: "This saved relay no longer exists.")
+    case .invalidName: String(localized: "Display name must be 1–64 characters with no control characters.")
     }
   }
 }
 
-/// Computers 首页（`HostsView`）使用的自建中继发现区块，免登录展示已保存自建中继上的未配对在线电脑。
+/// Home (`HostsView`) discovery section aggregating online unpaired computers across all saved
+/// self-hosted relays without requiring a Kettu account.
 struct OwnRelayHomeDiscoverySection: View {
-  let summary: OwnRelayDiscoverySummary
+  let summaries: [OwnRelayDiscoverySummary]
   let result: OwnRelayHosts?
   let loading: Bool
   let onRefresh: () -> Void
@@ -518,6 +664,20 @@ struct OwnRelayHomeDiscoverySection: View {
 
   private var hosts: [AccountHost] {
     if case .listed(let listed) = result { listed } else { [] }
+  }
+
+  private var headerTitle: Text {
+    if summaries.count == 1, let only = summaries.first {
+      return Text("On \(only.displayName)")
+    }
+    return Text("On your self-hosted relays")
+  }
+
+  private var targetName: String {
+    if summaries.count == 1, let only = summaries.first {
+      return only.displayName
+    }
+    return String(localized: "your saved relays")
   }
 
   var body: some View {
@@ -534,7 +694,7 @@ struct OwnRelayHomeDiscoverySection: View {
           )
         }
         if hosts.isEmpty {
-          Text("No unpaired computers online on \(summary.name) right now.")
+          Text("No unpaired computers online on \(targetName) right now.")
             .foregroundStyle(Palette.ink3)
         }
         if hosts.count >= 2 {
@@ -561,7 +721,7 @@ struct OwnRelayHomeDiscoverySection: View {
 
       case .unreachable:
         HStack(spacing: 10) {
-          Text("Couldn't reach \(summary.name).").foregroundStyle(Palette.ink3)
+          Text("Couldn't reach \(targetName).").foregroundStyle(Palette.ink3)
           Spacer()
           Button("Try again", action: onRefresh).buttonStyle(.secondary(.small))
         }
@@ -575,7 +735,7 @@ struct OwnRelayHomeDiscoverySection: View {
       }
     } header: {
       HStack {
-        CountedHeader(title: Text("On \(summary.name)"), count: hosts.count)
+        CountedHeader(title: headerTitle, count: hosts.count)
         Spacer()
         Button(action: onRefresh) {
           HStack(spacing: 5) {

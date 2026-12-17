@@ -221,11 +221,193 @@ struct PairingCodeFixtures: Decodable {
             "https://relay.kettu.sh", "https://a.relay.kettu.sh", "https://b.relay.kettu.sh",
             "https://c.relay.kettu.sh", "https://d.relay.kettu.sh",
           ])) == nil)
-    // Version 5 is unsupported.
-    var v5 = Data([5])
-    v5.append(hostKey)
-    v5.append(secret)
-    #expect(PairingCode(fragment: v5.base64URL) == nil)
+    // Version 6 is unsupported.
+    var v6 = Data([6])
+    v6.append(hostKey)
+    v6.append(secret)
+    #expect(PairingCode(fragment: v6.base64URL) == nil)
+  }
+
+  @Test func encodesAndDecodesV5MultiRelayPairingCodesByteForByte() throws {
+    let hostKey = Data((0..<32).map { UInt8($0 + 1) })
+    let secret = Data((0..<32).map { UInt8($0 + 40) })
+    let relayIdBytes = Data((0..<16).map { UInt8($0 + 80) })
+    let relayId = Relay.base32(relayIdBytes)
+    let officialMain = "https://relay.kettu.sh"
+    let officialHk = "https://hk.relay.kettu.sh"
+    let own1 = "https://own1.example.com"
+    let own2 = "https://203.0.113.7:7443"
+    let own2PinBytes = Data((0..<32).map { UInt8($0 + 120) })
+    let own2Pin = own2PinBytes.base64URL
+    let lan = DirectAddress(host: "192.168.1.20", port: 47123)
+
+    // Construct raw v5 wire bytes manually per spec to verify exact cross-platform layout:
+    // [0x05][hostKey:32][secret:32][relayId:16][flags:1][officialCount:1][urls...][ownCount:1][owns...][orderCount:1][order...][addrs...]
+    var raw = Data([5])
+    raw.append(hostKey)
+    raw.append(secret)
+    raw.append(relayIdBytes)
+    raw.append(0x01 | 0x02 | 0x04)  // priority + official + community
+    raw.append(2)  // officialCount = 2
+    for url in [officialMain, officialHk] {
+      let ascii = Data(url.utf8)
+      raw.append(UInt8(ascii.count))
+      raw.append(ascii)
+    }
+    raw.append(2)  // ownCount = 2
+    // own[0]: unpinned
+    let own1Ascii = Data(own1.utf8)
+    raw.append(UInt8(own1Ascii.count))
+    raw.append(own1Ascii)
+    raw.append(0)
+    // own[1]: pinned
+    let own2Ascii = Data(own2.utf8)
+    raw.append(UInt8(own2Ascii.count))
+    raw.append(own2Ascii)
+    raw.append(1)
+    raw.append(own2PinBytes)
+    // order: own[1], official, own[0], community -> [0x11, 0x00, 0x10, 0x01]
+    raw.append(4)
+    raw.append(contentsOf: [0x11, 0x00, 0x10, 0x01])
+    // direct address
+    let lanAscii = Data(lan.host.utf8)
+    raw.append(UInt8(lanAscii.count))
+    raw.append(lanAscii)
+    raw.append(UInt8((lan.port >> 8) & 0xff))
+    raw.append(UInt8(lan.port & 0xff))
+
+    let fragment = raw.base64URL
+    let decoded = try #require(PairingCode(fragment: fragment))
+    #expect(decoded.version == PairingCode.multiRelayVersion)
+    #expect(decoded.hostKey == hostKey)
+    #expect(decoded.secret == secret)
+    #expect(decoded.addresses == [lan])
+    let relay = try #require(decoded.relay)
+    #expect(relay.id == relayId)
+    #expect(relay.urls == [officialMain, officialHk])
+    #expect(relay.groups == [.official, .community])
+    #expect(
+      relay.owns == [
+        OwnRelayEndpoint(url: own1, pin: nil),
+        OwnRelayEndpoint(url: own2, pin: own2Pin),
+      ])
+    #expect(relay.own == OwnRelayEndpoint(url: own1, pin: nil))
+    #expect(
+      relay.policy
+        == RelayPolicy(
+          mode: .priority,
+          order: ["own:\(own2)", "official", "own:\(own1)", "community"]))
+    #expect(decoded.encode() == fragment)
+    #expect(PairingCode(link: try #require(decoded.link)) == decoded)
+
+    // Auto mode with zero own relays and explicit community-only group (flags = 0x04).
+    let communityAuto = PairingCode(
+      hostKey: hostKey,
+      secret: secret,
+      addresses: [],
+      relay: HostRelay(
+        id: relayId,
+        urls: [officialMain],
+        groups: [.community],
+        policy: RelayPolicy(mode: .auto, order: ["community"])))
+    #expect(communityAuto.version == PairingCode.multiRelayVersion)
+    #expect(communityAuto.needsAccount(main: officialMain))
+    let autoFragment = try #require(communityAuto.encode())
+    let decodedAuto = try #require(PairingCode(fragment: autoFragment))
+    #expect(decodedAuto == communityAuto)
+    #expect(decodedAuto.relay?.policy?.mode == .auto)
+    #expect(decodedAuto.relay?.groups == [.community])
+    #expect(decodedAuto.relay?.owns == nil)
+
+    // Multiple own relays without cloud URLs does NOT need a Kettu account and clamps at 4 own relays.
+    let fiveOwns = (1...5).map { OwnRelayEndpoint(url: "https://own\($0).example.com") }
+    let ownOnlyMulti = PairingCode(
+      hostKey: hostKey,
+      secret: secret,
+      addresses: [],
+      relay: HostRelay(
+        id: relayId,
+        urls: [],
+        owns: fiveOwns,
+        groups: [],
+        policy: RelayPolicy(mode: .priority, order: fiveOwns.map { "own:\($0.url)" })))
+    #expect(ownOnlyMulti.version == PairingCode.multiRelayVersion)
+    #expect(!ownOnlyMulti.needsAccount(main: officialMain))
+    let ownOnlyFragment = try #require(ownOnlyMulti.encode())
+    let decodedOwnOnly = try #require(PairingCode(fragment: ownOnlyFragment))
+    #expect(decodedOwnOnly.relay?.owns?.count == 4)
+    #expect(decodedOwnOnly.relay?.groups == [])
+    #expect(decodedOwnOnly.relay?.policy?.order.count == 4)
+  }
+
+  @Test func refusesMalformedV5PairingCodes() {
+    let hostKey = Data(repeating: 0x11, count: 32)
+    let secret = Data(repeating: 0x22, count: 32)
+    let relayIdBytes = Data(repeating: 0x33, count: 16)
+    let pinBytes = Data(repeating: 0x44, count: 32)
+
+    func makeV5(
+      flags: UInt8 = 0x05,
+      urls: [String] = ["https://relay.kettu.sh"],
+      owns: [(url: String, hasPin: UInt8, pin: Data?)] = [("https://own.example.com", 0, nil)],
+      order: [UInt8] = [0x10, 0x01],
+      truncateOrderCount: Bool = false
+    ) -> String {
+      var bytes = Data([5])
+      bytes.append(hostKey)
+      bytes.append(secret)
+      bytes.append(relayIdBytes)
+      bytes.append(flags)
+      bytes.append(UInt8(urls.count))
+      for url in urls {
+        let data = Data(url.utf8)
+        bytes.append(UInt8(data.count))
+        bytes.append(data)
+      }
+      bytes.append(UInt8(owns.count))
+      for own in owns {
+        let data = Data(own.url.utf8)
+        bytes.append(UInt8(data.count))
+        bytes.append(data)
+        bytes.append(own.hasPin)
+        if let pin = own.pin { bytes.append(pin) }
+      }
+      if !truncateOrderCount {
+        bytes.append(UInt8(order.count))
+        bytes.append(contentsOf: order)
+      }
+      return bytes.base64URL
+    }
+
+    // Unknown flag bits (0x08) must be rejected.
+    #expect(PairingCode(fragment: makeV5(flags: 0x08)) == nil)
+    #expect(PairingCode(fragment: makeV5(flags: 0xFF)) == nil)
+    // Too many official URLs (> 4).
+    #expect(
+      PairingCode(
+        fragment: makeV5(
+          urls: (1...5).map { "https://r\($0).relay.kettu.sh" })) == nil)
+    // Too many own relays (> 4).
+    #expect(
+      PairingCode(
+        fragment: makeV5(
+          owns: (1...5).map { ("https://own\($0).example.com", 0, nil) })) == nil)
+    // Out-of-range own slot index (0x11 when only 1 own relay exists).
+    #expect(PairingCode(fragment: makeV5(order: [0x11])) == nil)
+    // Unknown order slot token (0x02, 0x0F).
+    #expect(PairingCode(fragment: makeV5(order: [0x02])) == nil)
+    #expect(PairingCode(fragment: makeV5(order: [0x0F])) == nil)
+    // Duplicate order slot tokens.
+    #expect(PairingCode(fragment: makeV5(order: [0x01, 0x01])) == nil)
+    #expect(PairingCode(fragment: makeV5(order: [0x10, 0x10])) == nil)
+    // Too many order slots (> 8).
+    #expect(PairingCode(fragment: makeV5(order: [0, 1, 2, 3, 4, 5, 6, 7, 8])) == nil)
+    // Missing orderCount byte.
+    #expect(PairingCode(fragment: makeV5(truncateOrderCount: true)) == nil)
+    // Pin on plain http own URL.
+    #expect(PairingCode(fragment: makeV5(owns: [("http://127.0.0.1:7080", 1, pinBytes)])) == nil)
+    // Invalid hasPin flag (2).
+    #expect(PairingCode(fragment: makeV5(owns: [("https://own.example.com", 2, nil)])) == nil)
   }
 
   @Test func matchesDesktopCanonicalV4PairingCodeVectorsByteForByte() throws {
@@ -403,7 +585,7 @@ private final class Flag: Sendable {
         [
           "type": "hello", "protocol": ["min": 1, "max": 4],
           "client": ["kind": "ios", "version": "1.2.3", "platform": "ios"],
-          "features": ["image-refs", "tool-digests", "tool-output-append", "response-stream"],
+          "features": ["image-refs", "tool-digests", "tool-output-append", "response-stream", "device-list-watch"],
           "device": ["name": "iPhone", "model": "iPhone"],
         ]
       ])

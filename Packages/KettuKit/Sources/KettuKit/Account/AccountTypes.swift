@@ -26,12 +26,35 @@ public struct SignedInAccount: Codable, Hashable, Sendable {
   /// Nil from a service that does not report them.
   public var plan: AccountPlan?
   public var usage: AccountUsage?
+  /// Entitled cloud relay groups reported by `/api/v1/me` (omitted on older servers -> `[.community]`).
+  public var relayGroups: [RelayGroup]?
 
-  public init(profile: AccountProfile, subscription: String, plan: AccountPlan?, usage: AccountUsage?) {
+  public init(
+    profile: AccountProfile,
+    subscription: String,
+    plan: AccountPlan?,
+    usage: AccountUsage?,
+    relayGroups: [RelayGroup]? = nil
+  ) {
     self.profile = profile
     self.subscription = subscription
     self.plan = plan
     self.usage = usage
+    self.relayGroups = relayGroups
+  }
+
+  /// Effective cloud relay groups this account may connect through (defaults to `[.community]`).
+  public var effectiveRelayGroups: [RelayGroup] {
+    if let relayGroups, !relayGroups.isEmpty { return relayGroups }
+    if subscription == "active" || subscription == "trialing" {
+      return [.official, .community]
+    }
+    return [.community]
+  }
+
+  /// Whether this account is entitled to the paid Official Relay tier.
+  public var hasOfficialRelayEntitlement: Bool {
+    effectiveRelayGroups.contains(.official)
   }
 }
 
@@ -141,10 +164,17 @@ public struct AccountReading: Hashable, Sendable {
     let avatar = account["avatarUrl"]
     guard name == .null || name?.stringValue != nil, avatar == .null || avatar?.stringValue != nil else { return nil }
     let avatarURL = avatar?.stringValue.flatMap { $0.isEmpty ? nil : URL(string: $0, relativeTo: base)?.absoluteURL }
+    let parsedRelayGroups =
+      Relay.parseRelayGroups(json["relayGroups"])
+      ?? Relay.parseRelayGroups(json["relay_groups"])
+      ?? Relay.parseRelayGroups(account["relayGroups"])
+      ?? Relay.parseRelayGroups(account["relay_groups"])
+    let normalizedRelayGroups = parsedRelayGroups.flatMap { $0.isEmpty ? nil : $0 }
     self.account = SignedInAccount(
       profile: AccountProfile(
         id: id, email: email, name: name?.stringValue.flatMap { $0.isEmpty ? nil : $0 }, avatarURL: avatarURL),
-      subscription: subscription, plan: Self.plan(json["plan"]), usage: Self.usage(json["usage"]))
+      subscription: subscription, plan: Self.plan(json["plan"]), usage: Self.usage(json["usage"]),
+      relayGroups: normalizedRelayGroups)
   }
 
   private static func count(_ value: JSONValue?) -> Int64? {

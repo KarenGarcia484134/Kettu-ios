@@ -3,15 +3,87 @@ import Foundation
 import Synchronization
 import os
 
-/// Per-host relay route preference controlling how a host picks between owner-hosted and official
-/// Kettu relays when both are available.
-public enum RelayRoutePreference: String, Codable, Hashable, Sendable, CaseIterable {
-  /// Automatically pick the fastest available relay path (default).
+/// Per-host relay route override controlling how this device routes to a host across
+/// self-hosted relays, paid Official Relay (Pro), and Community Sponsored Pool tiers.
+public enum RelayRoutePreference: Hashable, Sendable, Codable {
+  /// Follow the host's configured routing mode and priority order (default).
+  case follow
+  /// Automatically pick the fastest healthy relay on this device regardless of host order.
   case auto
-  /// Prefer the host's owner-hosted relay when configured.
+  /// Prefer the paid Official Relay (Pro) cloud tier.
+  case preferOfficial
+  /// Prefer the Community Sponsored Pool cloud tier.
+  case preferCommunity
+  /// Prefer a specific self-hosted relay identified by its normalized origin.
+  case preferOwn(origin: String)
+  /// Legacy value: prefer the host's primary self-hosted relay.
   case own
-  /// Prefer official Kettu relays when enabled and signed in.
+  /// Legacy value: prefer official/cloud Kettu relays.
   case official
+
+  public init?(rawValue: String) {
+    let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch trimmed {
+    case "follow": self = .follow
+    case "auto": self = .auto
+    case "prefer:official": self = .preferOfficial
+    case "prefer:community": self = .preferCommunity
+    case "own": self = .own
+    case "official": self = .official
+    default:
+      if trimmed.hasPrefix("prefer:own:") {
+        let rest = String(trimmed.dropFirst("prefer:own:".count))
+        guard let origin = Relay.origin(of: rest) else { return nil }
+        self = .preferOwn(origin: origin)
+      } else {
+        return nil
+      }
+    }
+  }
+
+  public var rawValue: String {
+    switch self {
+    case .follow: "follow"
+    case .auto: "auto"
+    case .preferOfficial: "prefer:official"
+    case .preferCommunity: "prefer:community"
+    case .preferOwn(let origin): "prefer:own:\(origin)"
+    case .own: "own"
+    case .official: "official"
+    }
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    let raw = try container.decode(String.self)
+    guard let parsed = Self(rawValue: raw) else {
+      throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid RelayRoutePreference: \(raw)")
+    }
+    self = parsed
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
+  }
+
+  /// Whether this override forces a specific preferred tier or relay rather than `follow` or `auto`.
+  public var isPrefer: Bool {
+    switch self {
+    case .follow, .auto: false
+    case .preferOfficial, .preferCommunity, .preferOwn, .own, .official: true
+    }
+  }
+
+  /// Canonical policy slot targeted when preferring an explicit tier (`"official"`, `"community"`, or `"own:<origin>"`).
+  public var preferredSlot: String? {
+    switch self {
+    case .preferOfficial: "official"
+    case .preferCommunity: "community"
+    case .preferOwn(let origin): "own:\(origin)"
+    case .follow, .auto, .own, .official: nil
+    }
+  }
 }
 
 /// A host this device can connect to: its name, the public key the handshake checks, and where it
@@ -43,12 +115,12 @@ public struct KnownHost: Codable, Hashable, Sendable, Identifiable {
   /// The account this device was signed in to when the host closed it as another account's; the
   /// next welcome clears it.
   public var refusedAccount: String?
-  /// Per-host relay route preference (`auto`, `own`, or `official`); defaults to `auto`.
-  public var relayRoutePreference: RelayRoutePreference = .auto
+  /// Per-host relay route override (`follow`, `auto`, `prefer:*`, or legacy `own`/`official`); defaults to `follow`.
+  public var relayRoutePreference: RelayRoutePreference = .follow
 
   public init(
     name: String, publicKey: Data, addresses: [DirectAddress], platform: String? = nil, version: String? = nil,
-    deviceName: String? = nil, relay: HostRelay? = nil, relayRoutePreference: RelayRoutePreference = .auto
+    deviceName: String? = nil, relay: HostRelay? = nil, relayRoutePreference: RelayRoutePreference = .follow
   ) {
     self.name = name
     self.publicKey = publicKey
@@ -76,7 +148,7 @@ public struct KnownHost: Codable, Hashable, Sendable, Identifiable {
     account = try container.decodeIfPresent(String.self, forKey: .account)
     refusedAccount = try container.decodeIfPresent(String.self, forKey: .refusedAccount)
     relayRoutePreference =
-      try container.decodeIfPresent(RelayRoutePreference.self, forKey: .relayRoutePreference) ?? .auto
+      try container.decodeIfPresent(RelayRoutePreference.self, forKey: .relayRoutePreference) ?? .follow
   }
 
   /// Whether the host belongs to another Kettu account than `signedIn`, the one this device is

@@ -12,6 +12,23 @@ extension MarketplaceModel {
     plugin.contents.shownTitle(locale: WorkflowLocale.code)
   }
 
+  /// Uninstall confirmation copy, appending active memory layer fallback notice when applicable.
+  static func uninstallMessage(for plugin: InstalledKettuPlugin?) -> Text {
+    let base = String(
+      localized:
+        "It leaves with everything it brought: its skills, MCP servers, commands, roles and Workflows."
+    )
+    guard let activeLayers = plugin?.activeMemoryLayers, !activeLayers.isEmpty else {
+      return Text(verbatim: base)
+    }
+    let layers = MemoryText.formattedLayers(activeLayers)
+    let notice = String(
+      localized:
+        "Currently providing \(layers) memory. Uninstalling will automatically switch those layers back to Kettu built-in (Markdown) without deleting your local files or remote data."
+    )
+    return Text(verbatim: "\(base)\n\n\(notice)")
+  }
+
   /// Installs the package a plan held. Throws why it could not, which the consent shows.
   func installPlan(_ plan: PluginPlan) async throws {
     let plugin = try await host.client.installPlugin(token: plan.token)
@@ -47,19 +64,24 @@ extension MarketplaceModel {
       plugin,
       failure: { String(localized: "Couldn't change \($0): \($1)") },
       run: { try await client.setPluginEnabled(id: plugin.id, enabled: on) })
-    if next != nil { await loadKept() }
+    if next != nil {
+      await loadKept()
+      if plugin.contents.memoryBackend != nil { Task { await HostMemory.of(host).load() } }
+    }
   }
 
   /// 更新插件单个非敏感设置项，失败时抛出错误由表单提示。
   func setPluginSetting(_ plugin: InstalledKettuPlugin, key: String, value: PluginSettingValue) async throws {
     let next = try await host.client.setPluginSetting(id: plugin.id, key: key, value: value)
     kettuPlugins.keep(next)
+    if next.contents.memoryBackend != nil { Task { await HostMemory.of(host).load() } }
   }
 
   /// 更新或清空插件敏感密钥设置，原值仅加密传给宿主钥匙串存储。
   func setPluginSecret(_ plugin: InstalledKettuPlugin, key: String, value: String?) async throws {
     let next = try await host.client.setPluginSecret(id: plugin.id, key: key, value: value)
     kettuPlugins.keep(next)
+    if next.contents.memoryBackend != nil { Task { await HostMemory.of(host).load() } }
   }
 
   /// 更新插件某个通知渠道订阅的系统事件种类列表。
@@ -166,6 +188,9 @@ extension MarketplaceModel {
       kettuPlugins.drop(plugin.id)
       await loadKept()
       await loadCommunityInstalled(refresh: true)
+      if plugin.contents.memoryBackend != nil || plugin.activeMemoryLayers?.isEmpty == false {
+        Task { await HostMemory.of(host).load() }
+      }
       show(String(localized: "\(pluginName(plugin)) is uninstalled."))
     } catch {
       show(String(localized: "Couldn't uninstall \(pluginName(plugin)): \(error.localizedDescription)"), ok: false)

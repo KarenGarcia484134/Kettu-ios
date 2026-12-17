@@ -26,9 +26,6 @@ public enum LocalFileLink {
     case unreadable(path: String, reason: UnreadableReason)
   }
 
-  private static let lineSuffixRegex = try! NSRegularExpression(
-    pattern: #"^(.*?)(?::(\d+)(?:(?::\d+)|(?:[-–]\d+))?|#L(\d+)(?:-L?\d+)?)$"#)
-
   /// Whether `url` represents a local file link (either already wrapped with `kettu-file:` or a
   /// raw local path / `file:` URI / Windows drive path).
   public static func isLocalURL(_ url: URL) -> Bool {
@@ -202,23 +199,107 @@ public enum LocalFileLink {
     return normalized
   }
 
-  /// Strips `:line`, `:line:col`, `:line-end`, or `#Lline(-Lend)` suffixes from a local file path.
+  /// Strips `:line`, `:line:col`, `:line-end`, or `#Lline(-Lend)` suffixes from a local file path
+  /// in strictly O(1) amortized backward scan without regex backtracking.
   public static func splitLineSuffix(_ path: String) -> (path: String, line: Int?) {
-    let ns = path as NSString
-    let range = NSRange(location: 0, length: ns.length)
-    guard let match = lineSuffixRegex.firstMatch(in: path, range: range) else { return (path, nil) }
-    let head = ns.substring(with: match.range(at: 1))
-    guard !head.isEmpty else { return (path, nil) }
-    let lineText: String? =
-      if match.range(at: 2).location != NSNotFound {
-        ns.substring(with: match.range(at: 2))
-      } else if match.range(at: 3).location != NSNotFound {
-        ns.substring(with: match.range(at: 3))
+    guard !path.isEmpty else { return (path, nil) }
+    let end = path.endIndex
+    // Must end with an ASCII digit.
+    let lastIdx = path.index(before: end)
+    guard path[lastIdx].isASCII, path[lastIdx].isNumber else { return (path, nil) }
+
+    // Walk backward across trailing digits.
+    var d2Start = end
+    while d2Start > path.startIndex {
+      let prev = path.index(before: d2Start)
+      if path[prev].isASCII && path[prev].isNumber {
+        d2Start = prev
       } else {
-        nil
+        break
       }
-    let parsedLine = lineText.flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
-    return (head, parsedLine)
+    }
+    guard d2Start > path.startIndex else { return (path, nil) }
+
+    // Check for `#L\d+(?:-L?\d+)?` first, then `:\d+(?:(?::\d+)|(?:[-–]\d+))?`.
+    let sepBeforeD2 = path.index(before: d2Start)
+    let sepChar = path[sepBeforeD2]
+
+    // Case A: `#L<n>` or `#L<n>-<m>` or `#L<n>-L<m>`.
+    if sepChar == "L" && sepBeforeD2 > path.startIndex {
+      let beforeL = path.index(before: sepBeforeD2)
+      if path[beforeL] == "#" {
+        let head = String(path[..<beforeL])
+        guard !head.isEmpty else { return (path, nil) }
+        let parsed = Int(path[d2Start..<end]).flatMap { $0 > 0 ? $0 : nil }
+        return (head, parsed)
+      }
+      if path[beforeL] == "-", let matched = matchHashLRange(in: path, dashIndex: beforeL) {
+        return matched
+      }
+    } else if sepChar == "-" {
+      if let matched = matchHashLRange(in: path, dashIndex: sepBeforeD2) {
+        return matched
+      }
+    }
+
+    // Case B: `:<n>` or `:<n>:<col>` or `:<n>-<m>` or `:<n>–<m>`.
+    if sepChar == ":" {
+      // Check whether this is `:<line>:<col>` (there is a preceding `:<digits>`).
+      if let outer = matchColonDigitsBefore(in: path, end: sepBeforeD2) {
+        return outer
+      }
+      let head = String(path[..<sepBeforeD2])
+      guard !head.isEmpty else { return (path, nil) }
+      let parsed = Int(path[d2Start..<end]).flatMap { $0 > 0 ? $0 : nil }
+      return (head, parsed)
+    }
+    if sepChar == "-" || sepChar == "–" {
+      if let outer = matchColonDigitsBefore(in: path, end: sepBeforeD2) {
+        return outer
+      }
+    }
+
+    return (path, nil)
+  }
+
+  private static func matchHashLRange(in path: String, dashIndex: String.Index) -> (path: String, line: Int?)? {
+    var d1Start = dashIndex
+    while d1Start > path.startIndex {
+      let prev = path.index(before: d1Start)
+      if path[prev].isASCII && path[prev].isNumber {
+        d1Start = prev
+      } else {
+        break
+      }
+    }
+    guard d1Start < dashIndex, d1Start > path.startIndex else { return nil }
+    let lIdx = path.index(before: d1Start)
+    guard path[lIdx] == "L", lIdx > path.startIndex else { return nil }
+    let hashIdx = path.index(before: lIdx)
+    guard path[hashIdx] == "#" else { return nil }
+    let head = String(path[..<hashIdx])
+    guard !head.isEmpty else { return nil }
+    let parsed = Int(path[d1Start..<dashIndex]).flatMap { $0 > 0 ? $0 : nil }
+    return (head, parsed)
+  }
+
+  private static func matchColonDigitsBefore(in path: String, end: String.Index) -> (path: String, line: Int?)? {
+    var d1Start = end
+    while d1Start > path.startIndex {
+      let prev = path.index(before: d1Start)
+      if path[prev].isASCII && path[prev].isNumber {
+        d1Start = prev
+      } else {
+        break
+      }
+    }
+    guard d1Start < end, d1Start > path.startIndex else { return nil }
+    let colonIdx = path.index(before: d1Start)
+    guard path[colonIdx] == ":" else { return nil }
+    let head = String(path[..<colonIdx])
+    guard !head.isEmpty else { return nil }
+    let parsed = Int(path[d1Start..<end]).flatMap { $0 > 0 ? $0 : nil }
+    return (head, parsed)
   }
 
   // MARK: - Private helpers

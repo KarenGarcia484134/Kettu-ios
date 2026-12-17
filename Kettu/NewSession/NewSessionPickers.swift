@@ -439,9 +439,9 @@ struct NewSessionAgentSheet: View {
 
   private func agentRow(_ status: AgentStatus) -> some View {
     let outdated = status.isOutdatedForNewSession
-    let needsSignIn = status.signIn == "required"
+    let needsSignIn = host.requiresOfficialSignIn(status)
     let selected = !outdated && !agentNeedsChoice && status.id == selectedAgentId
-    let sub = NewSessionAgentFormat.sheetSubtitle(status)
+    let sub = NewSessionAgentFormat.sheetSubtitle(status, host: host)
     let tag = !outdated && !needsSignIn ? ModelMenu.tag(status, host: host, displayMode: planLimitDisplayMode) : nil
     let title = NewSessionAgentFormat.title(status, host: host)
     return HStack(spacing: 11) {

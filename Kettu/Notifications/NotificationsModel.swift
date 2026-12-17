@@ -363,8 +363,18 @@ final class NotificationsModel {
     }
   }
 
+  /// Resolves the local session origin and parent-session hint for a push notice so foreground
+  /// notification sounds distinguish Bot (`bot_main`) and subtask/subagent turns cleanly.
+  func sessionSoundContext(for notice: PushNotice) -> (origin: SessionOrigin?, hasParent: Bool) {
+    guard let sessionId = notice.sessionId,
+      let host = host(signedAs: notice.host),
+      let summary = host.summaries[sessionId]
+    else { return (nil, false) }
+    return (summary.origin, summary.parentId != nil)
+  }
+
   private func tidy() async {
-    guard let app else { return }
+    guard app != nil else { return }
     let center = UNUserNotificationCenter.current()
     let delivered = await center.deliveredNotifications()
     if !delivered.isEmpty {

@@ -1,4 +1,5 @@
 import KettuKit
+import KettuP2P
 import Network
 import Observation
 import SwiftUI
@@ -121,6 +122,9 @@ final class AppModel {
   var newSession: NewSessionTarget?
   /// The iPad's layout, where every page is pushed on the detail column.
   var regular = false
+  /// True when `SplitMain` is wide enough (`>= 820pt`) to dock two columns and present sessions
+  /// via `selection` beside the sidebar rather than pushing `.session` onto `paths[.sessions]`.
+  var usesSplitSelection = false
   /// The pairing page over the tabs, when it is open.
   var pairing: PairingStart?
   /// The full-screen Remote Desktop viewer over the tabs, when it is open.
@@ -156,9 +160,11 @@ final class AppModel {
   var chosenDeviceName = UserDefaults.standard.string(forKey: "deviceName") {
     didSet { defaults.set(chosenDeviceName, forKey: "deviceName") }
   }
-  /// 本机已保存的自建中继发现配置摘要（不含完整访问密钥，密钥仅保存在 Keychain）。
-  private(set) var ownRelayDiscovery: OwnRelayDiscoverySummary?
-  /// 自建中继发现配置变更版本号，用于触发首页与发现页刷新。
+  /// Non-sensitive summaries of saved self-hosted relay discovery entries (keys stay isolated in Keychain).
+  private(set) var ownRelayDiscoveries: [OwnRelayDiscoverySummary] = []
+  /// Primary saved self-hosted discovery summary for compatibility.
+  var ownRelayDiscovery: OwnRelayDiscoverySummary? { ownRelayDiscoveries.first }
+  /// Revision counter incremented whenever saved self-hosted discovery entries change.
   private(set) var ownRelayDiscoveryRevision = 0
   /// Local, chosen in the onboarding: this device goes through none of Kettu's servers, so it
   /// signs in to no account and gives its hosts no push target. Signing in ends it.
@@ -173,6 +179,7 @@ final class AppModel {
   @ObservationIgnored let knownHosts = KnownHostStore()
   @ObservationIgnored let ownRelayDiscoveryStore = OwnRelayDiscoveryStore()
   @ObservationIgnored private let deviceKeys = DeviceKeyStore.shared
+  @ObservationIgnored private var peerSystem: LibDataChannelPeerSystem?
   @ObservationIgnored let deviceCache = DeviceCache()
   @ObservationIgnored let draftStore = DraftStore()
   @ObservationIgnored private let network = NWPathMonitor()
@@ -230,9 +237,13 @@ final class AppModel {
 
   init() {
     pairingRequests.app = self
+    let regions = account.regions
+    peerSystem = LibDataChannelPeerSystem {
+      await regions.stunServers()
+    }
     LegacyDefaults.remove(from: defaults)
     ShownLanguage.show(language.localization)
-    ownRelayDiscovery = try? ownRelayDiscoveryStore.summary()
+    ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     if defaults.bool(forKey: "welcomeFinished") { phase = .main }
     startKnownHosts()
     followAccount()
@@ -310,15 +321,15 @@ final class AppModel {
     account.preferredRelay = preference
   }
 
-  /// Registers paired host own-relay endpoints with the region service for latency probing.
+  /// Registers all paired host own-relay endpoints with the region service for latency probing.
   func syncOwnRelays() {
-    let endpoints = allHosts.compactMap(\.ownRelayEndpoint)
+    let endpoints = allHosts.flatMap(\.ownRelayEndpoints)
     Task { await account.regions.registerOwnRelays(endpoints) }
   }
 
   /// Refreshes latency measurements across all official regions and known owner-hosted relays.
   func refreshRelaySpeeds() async {
-    let endpoints = allHosts.compactMap(\.ownRelayEndpoint)
+    let endpoints = allHosts.flatMap(\.ownRelayEndpoints)
     await account.regions.registerOwnRelays(endpoints)
     await account.regions.measureAll()
   }
@@ -431,7 +442,7 @@ final class AppModel {
     allHosts = known.map { host in
       let channel = RemoteChannel(
         host: host, client: client, deviceKey: { try deviceKeys.key() }, store: knownHosts,
-        relay: account.relayAccess, account: account.signedInId.read, cellularOnly: cellularOnly)
+        relay: account.relayAccess, account: account.signedInId.read, cellularOnly: cellularOnly, peers: peerSystem)
       let model = HostModel(
         info: host.info, channel: channel, deviceName: host.deviceName, deviceCache: deviceCache,
         drafts: draftStore)
@@ -481,7 +492,7 @@ final class AppModel {
     return RemoteChannel(
       pairing: code, device: PairingDevice(name: deviceName, model: UIDevice.current.model), client: client,
       deviceKey: { try deviceKeys.key() }, store: knownHosts, relay: account.relayAccess,
-      account: account.signedInId.read, cellularOnly: cellularOnly)
+      account: account.signedInId.read, cellularOnly: cellularOnly, peers: peerSystem)
   }
 
   /// 为未登录 daemon 代签发并挂载账号凭证的执行结果。
@@ -625,26 +636,63 @@ final class AppModel {
     )
   }
 
-  /// 保存本机用于自建中继免账号发现的连接链接（密钥安全写入 Keychain，仅对外暴露非敏感摘要）。
+  /// Saves or updates the primary self-hosted relay discovery link (keys stay isolated in Keychain).
   func saveOwnRelayDiscovery(_ link: OwnRelay.Link) throws {
-    ownRelayDiscovery = try ownRelayDiscoveryStore.save(link)
+    _ = try ownRelayDiscoveryStore.save(link)
+    ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     ownRelayDiscoveryRevision += 1
   }
 
-  /// 清除本机保存在 Keychain 中的自建中继发现凭据。
+  /// Adds a new self-hosted relay discovery entry to Keychain (up to 8 entries, isolated per-relay keys).
+  @discardableResult
+  func addOwnRelayDiscovery(_ link: OwnRelay.Link, alias: String? = nil) throws -> OwnRelayDiscoverySummary {
+    let added = try ownRelayDiscoveryStore.add(link, alias: alias)
+    ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
+    ownRelayDiscoveryRevision += 1
+    return added
+  }
+
+  /// Updates an existing self-hosted relay discovery entry by `id`.
+  @discardableResult
+  func updateOwnRelayDiscovery(
+    id: String,
+    link: OwnRelay.Link? = nil,
+    alias: String?? = nil
+  ) throws -> OwnRelayDiscoverySummary {
+    let updated = try ownRelayDiscoveryStore.update(id: id, link: link, alias: alias)
+    ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
+    ownRelayDiscoveryRevision += 1
+    return updated
+  }
+
+  /// Removes a single saved self-hosted relay discovery entry and deletes its isolated Keychain key.
+  func removeOwnRelayDiscovery(id: String) {
+    try? ownRelayDiscoveryStore.remove(id: id)
+    ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
+    ownRelayDiscoveryRevision += 1
+  }
+
+  /// Clears all saved self-hosted relay discovery entries from Keychain.
   func clearOwnRelayDiscovery() {
-    try? ownRelayDiscoveryStore.clear()
-    ownRelayDiscovery = nil
+    try? ownRelayDiscoveryStore.clearAll()
+    ownRelayDiscoveries = []
     ownRelayDiscoveryRevision += 1
   }
 
-  /// 使用本机 Keychain 中保存的自建中继链接查询在线可发现电脑（免登录、不受官方中继开关限制）。
-  /// 严禁将自建中继发现结果传入官方 `healOfflineHosts`，以免污染官方中继 `urls`。
-  func ownRelayHosts(includePaired: Bool = false) async -> OwnRelayHosts {
-    guard let link = try? ownRelayDiscoveryStore.read() else { return .unreachable }
+  /// Queries all saved self-hosted discovery relays independently (sending each relay ONLY its own
+  /// access key) and deduplicates discovered hosts by `relayId`.
+  func multiOwnRelayHosts(includePaired: Bool = false) async -> MultiOwnRelayHosts {
+    let saved = (try? ownRelayDiscoveryStore.links()) ?? []
+    guard !saved.isEmpty else { return MultiOwnRelayHosts() }
     let paired: Set<Data> =
       includePaired ? [] : Set(knownHosts.hosts.filter { !$0.wasRemoved }.map(\.publicKey))
-    return await Discovery.ownRelayHosts(link: link, paired: paired)
+    return await Discovery.ownRelayHosts(links: saved.map(\.link), paired: paired)
+  }
+
+  /// Queries saved self-hosted discovery relays and returns the aggregated `OwnRelayHosts` summary.
+  func ownRelayHosts(includePaired: Bool = false) async -> OwnRelayHosts {
+    let multi = await multiOwnRelayHosts(includePaired: includePaired)
+    return multi.summary
   }
 
   /// Pairs with one of the account's computers through the relay, comparing a code; the computer
@@ -665,7 +713,7 @@ final class AppModel {
     let deviceKeys = deviceKeys
     let channel = RemoteChannel(
       host: host, client: client, deviceKey: { try deviceKeys.key() }, store: knownHosts, relay: account.relayAccess,
-      account: account.signedInId.read, cellularOnly: cellularOnly)
+      account: account.signedInId.read, cellularOnly: cellularOnly, peers: peerSystem)
     return added(host, on: channel)
   }
 
@@ -813,9 +861,12 @@ final class AppModel {
   func openStarted(_ ref: SessionRef) {
     pendingExternalBackfill = nil
     prefetch(ref)
-    if regular {
+    if usesSplitSelection {
       newSession = nil
       open(ref, regular: true)
+    } else if newSession != nil {
+      newSession = nil
+      open(ref, regular: false)
     } else {
       var path = paths[stack] ?? []
       if !path.isEmpty { path.removeLast() }
@@ -824,10 +875,10 @@ final class AppModel {
     }
   }
 
-  /// Opens a session: beside the list on iPad, pushed on the section in front on iPhone.
+  /// Opens a session: beside the list in dockable split layouts, or pushed on the stack otherwise.
   func open(_ ref: SessionRef, regular: Bool) {
     prefetch(ref)
-    if regular {
+    if regular && usesSplitSelection {
       pendingExternalBackfill = nil
       section = .sessions
       paths[.sessions] = []
@@ -843,9 +894,21 @@ final class AppModel {
   func adaptNavigation(toRegular nextRegular: Bool) {
     guard regular != nextRegular else { return }
     regular = nextRegular
-    if nextRegular {
-      // Compact -> Regular (unfolding): promote a single root-level pushed session into
-      // SplitMain's selection; pushed routes on non-Sessions tabs already live in `paths[.sessions]`.
+    if !nextRegular {
+      // Regular -> Compact (folding): move the selected session onto the shared compact
+      // NavigationStack so TabsMain opens on the exact same screen.
+      adaptSplitSelection(enabled: false)
+    }
+  }
+
+  /// Updates whether `SplitMain` can dock two columns (`>= 820pt`), promoting a single root-level
+  /// pushed session into `selection` when entering 2-column mode and demoting `selection` onto
+  /// `paths[.sessions]` when narrowing to single-column regular mode.
+  func adaptSplitSelection(enabled: Bool) {
+    let changed = usesSplitSelection != enabled
+    usesSplitSelection = enabled
+    if enabled {
+      guard changed else { return }
       if section == .sessions {
         if let stack = paths[.sessions], stack.count == 1, case .session(let ref) = stack[0] {
           selection = ref
@@ -854,15 +917,11 @@ final class AppModel {
       } else if !(paths[.sessions]?.isEmpty ?? true) {
         selection = nil
       }
-    } else {
-      // Regular -> Compact (folding): move the selected session onto the shared compact
-      // NavigationStack so TabsMain opens on the exact same screen.
-      if let ref = selection {
-        selection = nil
-        let existing = paths[.sessions] ?? []
-        paths[.sessions] = [.session(ref)] + existing
-        section = .sessions
-      }
+    } else if let ref = selection {
+      selection = nil
+      let existing = paths[.sessions] ?? []
+      paths[.sessions] = [.session(ref)] + existing
+      section = .sessions
     }
   }
 
@@ -933,7 +992,7 @@ final class AppModel {
     prefetch(ref)
     let context = externalSessionContext(host: host, sessionId: sessionId)
 
-    if regular {
+    if regular && usesSplitSelection {
       pendingExternalBackfill = nil
       if let context, context.origin == .botMain, let botId = context.botId, context.botKnown {
         let homeId = context.botHomeHostId ?? hostId
@@ -973,7 +1032,7 @@ final class AppModel {
   /// 外部入口打开 Workflow 任务页：已知所属项目时将项目页合成在返回栈下方。
   func openExternalTask(hostId: String, taskId: String, regular: Bool) {
     guard let host = host(hostId) else { return }
-    if regular {
+    if regular && usesSplitSelection {
       pendingExternalBackfill = nil
       section = .sessions
       selection = nil
@@ -999,7 +1058,7 @@ final class AppModel {
     let needsScopedPush = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .usage
-    if regular { selection = nil }
+    if selection != nil { selection = nil }
     paths[.sessions] = needsScopedPush ? [.usage(hostId: hostId)] : []
   }
 
@@ -1009,13 +1068,13 @@ final class AppModel {
     let needsScopedPush = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .routines
-    if regular { selection = nil }
+    if selection != nil { selection = nil }
     paths[.sessions] = needsScopedPush ? [.routines(hostId: hostId)] : []
   }
 
   /// 冷启动时因缺少本地缓存而先以单层打开的外部会话，在拉取到摘要或详情后静默补齐所属父级页。
   func backfillExternalSessionIfNeeded(hostId: String, sessionId: String, sessionView: SessionView? = nil) {
-    guard !regular,
+    guard !usesSplitSelection,
       let pending = pendingExternalBackfill,
       pending.hostId == hostId,
       pending.sessionId == sessionId
@@ -1226,7 +1285,7 @@ final class AppModel {
     agentInbox.removeHost(host.id)
     allHosts.removeAll { $0.id == host.id }
     let removedId = host.id
-    let remainingOwnRelays = allHosts.compactMap(\.ownRelayEndpoint)
+    let remainingOwnRelays = allHosts.flatMap(\.ownRelayEndpoints)
     Task {
       await account.regions.removeHost(removedId)
       await account.regions.registerOwnRelays(remainingOwnRelays)

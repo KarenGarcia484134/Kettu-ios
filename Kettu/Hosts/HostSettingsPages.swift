@@ -281,6 +281,7 @@ struct AllowedDevicesPage: View {
   @State private var ids: [String]?
   @State private var readError: String?
   @State private var failure: String?
+  @State private var deviceListWatchToken = UUID()
 
   private var devices: MobileDevicesModel { .of(host) }
 
@@ -319,6 +320,8 @@ struct AllowedDevicesPage: View {
     }
     .formPage(Text("Mobile devices"))
     .failureAlert($failure)
+    .onAppear { host.deviceListWatcher.retain(deviceListWatchToken) }
+    .onDisappear { host.deviceListWatcher.release(deviceListWatchToken) }
     .task {
       async let list: Void = devices.load()
       do { ids = try await devices.client.allowed() } catch { readError = error.localizedDescription }

@@ -32,6 +32,26 @@ final class FilesModel {
       Task { await rebuildTree() }
     }
   }
+  /// Files and folders ignored by `.gitignore`.
+  var showIgnored = UserDefaults.standard.object(forKey: "files.showIgnored") as? Bool ?? false {
+    didSet {
+      UserDefaults.standard.set(showIgnored, forKey: "files.showIgnored")
+      Task {
+        await rebuildTree()
+        if showIgnored {
+          await loadExpandedIgnoredFolders(force: false)
+        }
+      }
+    }
+  }
+  /// Lazy `files.listFolder` snapshots keyed by ignored folder path.
+  private(set) var folderReads: [String: FolderList] = [:]
+  /// Ignored folders currently being loaded via `files.listFolder`.
+  private(set) var loadingFolders: Set<String> = []
+  /// Per-folder read errors keyed by ignored folder path.
+  private(set) var folderReadErrors: [String: String] = [:]
+  /// Monotonic counter bumped whenever `folderReads` updates so path filtering refreshes cleanly.
+  private(set) var folderReadsVersion = 0
   var query = ""
   private(set) var filtered: (matches: [PathMatch], total: Int)?
   private(set) var search: Search = .idle
@@ -50,6 +70,9 @@ final class FilesModel {
     var tree: FileTree
     var changes: [String: ChangeStatus]
     var expanded: Set<String>
+    var folderReads: [String: FolderList]
+    var showHidden: Bool
+    var showIgnored: Bool
   }
 
   @ObservationIgnored private static var saved: [String: Saved] = [:]
@@ -62,9 +85,20 @@ final class FilesModel {
     watch = GitWatch(client: host.client, projectPath: projectPath)
     if let saved = Self.saved[key] {
       list = saved.list
-      tree = saved.tree
       changes = saved.changes
       expanded = saved.expanded
+      folderReads = saved.folderReads
+      if saved.showHidden == showHidden && saved.showIgnored == showIgnored {
+        tree = saved.tree
+      } else {
+        tree = Self.buildTree(
+          from: saved.list,
+          changes: saved.changes,
+          showHidden: showHidden,
+          showIgnored: showIgnored,
+          folderReads: saved.folderReads
+        )
+      }
     }
   }
 
@@ -76,26 +110,153 @@ final class FilesModel {
     }
   }
 
-  /// 在后台线程用 Set 合并已删除路径并过滤隐藏文件，避免大仓库主线程 O(D×N) 线性查重卡死。
-  private nonisolated static func shownPaths(
-    _ list: FileList, changes: [String: ChangeStatus], showHidden: Bool
-  ) -> [String] {
+  /// Merges deleted git paths and builds `FileTree` off the main thread (including empty folders,
+  /// ignored files, and lazily loaded ignored folders) so large repositories stay responsive.
+  private nonisolated static func buildTree(
+    from list: FileList,
+    changes: [String: ChangeStatus],
+    showHidden: Bool,
+    showIgnored: Bool,
+    folderReads: [String: FolderList]
+  ) -> FileTree {
     let existing = Set(list.paths)
     let deleted = changes.compactMap { $0.value == .deleted && !existing.contains($0.key) ? $0.key : nil }
     let paths = deleted.isEmpty ? list.paths : list.paths + deleted
-    guard !showHidden else { return paths }
-    return paths.filter { path in !path.split(separator: "/").contains { $0.hasPrefix(".") } }
+    return FileTree(
+      paths: paths,
+      folders: list.folders,
+      ignoredPaths: showIgnored ? list.ignored : [],
+      ignoredFolders: showIgnored ? list.ignoredFolders : [],
+      folderReads: showIgnored ? folderReads : [:],
+      showHidden: showHidden
+    )
+  }
+
+  /// Collects all currently loaded file paths eligible for path filtering and sibling media paging.
+  private nonisolated static func filterablePaths(
+    _ list: FileList,
+    showHidden: Bool,
+    showIgnored: Bool,
+    folderReads: [String: FolderList]
+  ) -> [String] {
+    var result: [String] = []
+    var seen: Set<String> = []
+    let visible: (String) -> Bool = { path in
+      !path.isEmpty && (showHidden || !FilePath.isHidden(path))
+    }
+
+    for path in list.paths where visible(path) && seen.insert(path).inserted {
+      result.append(path)
+    }
+    if showIgnored {
+      for path in list.ignored where visible(path) && seen.insert(path).inserted {
+        result.append(path)
+      }
+      let ignoredRoots = list.ignoredFolders.filter(visible)
+      if !ignoredRoots.isEmpty {
+        for (folder, read) in folderReads
+        where ignoredRoots.contains(where: { FilePath.isWithin(folder, folder: $0) }) {
+          for path in read.files where visible(path) && seen.insert(path).inserted {
+            result.append(path)
+          }
+        }
+      }
+    }
+    return result
   }
 
   private func rebuildTree() async {
     guard let list else { return }
     let changes = self.changes
     let showHidden = self.showHidden
+    let showIgnored = self.showIgnored
+    let folderReads = self.folderReads
     tree = await Task.detached(priority: .userInitiated) {
-      let paths = Self.shownPaths(list, changes: changes, showHidden: showHidden)
-      return FileTree(paths: paths)
+      Self.buildTree(
+        from: list,
+        changes: changes,
+        showHidden: showHidden,
+        showIgnored: showIgnored,
+        folderReads: folderReads
+      )
     }.value
     save()
+  }
+
+  /// Whether turning on `showIgnored` can reveal git-ignored entries hidden by the current filter.
+  var hasFilterableIgnoredEntries: Bool {
+    guard !showIgnored, let list else { return false }
+    return list.hasIgnoredEntries
+  }
+
+  /// Whether turning on `showHidden` can reveal dot-prefixed entries hidden by the current filter.
+  var hasFilterableHiddenEntries: Bool {
+    guard !showHidden, let list else { return false }
+    let normalHasHidden =
+      list.paths.contains(where: FilePath.isHidden)
+      || list.folders.contains(where: FilePath.isHidden)
+      || changes.contains { $0.value == .deleted && FilePath.isHidden($0.key) }
+    if normalHasHidden { return true }
+    let ignoredHasHidden =
+      list.ignored.contains(where: FilePath.isHidden)
+      || list.ignoredFolders.contains(where: FilePath.isHidden)
+    guard ignoredHasHidden else { return false }
+    if showIgnored { return true }
+    let hasVisibleNonHiddenIgnored =
+      list.ignored.contains { !FilePath.isHidden($0) }
+      || list.ignoredFolders.contains { !FilePath.isHidden($0) }
+    return !hasVisibleNonHiddenIgnored
+  }
+
+  private func pruneFolderReads(for list: FileList) {
+    guard !folderReads.isEmpty || !folderReadErrors.isEmpty else { return }
+    let roots = list.ignoredFolders
+    var changed = false
+    for folder in Array(folderReads.keys) {
+      let valid = expanded.contains(folder) && roots.contains(where: { FilePath.isWithin(folder, folder: $0) })
+      if !valid {
+        folderReads.removeValue(forKey: folder)
+        changed = true
+      }
+    }
+    for folder in Array(folderReadErrors.keys) {
+      if !roots.contains(where: { FilePath.isWithin(folder, folder: $0) }) {
+        folderReadErrors.removeValue(forKey: folder)
+      }
+    }
+    if changed { folderReadsVersion += 1 }
+  }
+
+  /// Lazily reads direct children of an ignored folder (or nested subfolder inside one).
+  func loadFolder(_ folder: String, force: Bool = false) async {
+    guard showIgnored, !offline else { return }
+    guard force || folderReads[folder] == nil else { return }
+    guard !loadingFolders.contains(folder) else { return }
+    loadingFolders.insert(folder)
+    folderReadErrors[folder] = nil
+    defer { loadingFolders.remove(folder) }
+    do {
+      let read = try await host.client.listFolder(projectPath, path: folder)
+      guard showIgnored else { return }
+      folderReads[folder] = read
+      folderReadsVersion += 1
+      await rebuildTree()
+    } catch let error as HostRequestError where error.code == "unknown_method" {
+      folderReads[folder] = FolderList(files: [], folders: [], truncated: false)
+      folderReadsVersion += 1
+    } catch {
+      folderReadErrors[folder] = host.words(for: error) ?? error.localizedDescription
+    }
+  }
+
+  private func loadExpandedIgnoredFolders(force: Bool) async {
+    guard showIgnored, !offline else { return }
+    let ordered = expanded.sorted { $0.count < $1.count }
+    for folder in ordered where tree.isLazyIgnoredFolder(folder) {
+      if force || folderReads[folder] == nil {
+        await loadFolder(folder, force: force)
+      }
+    }
   }
 
   private nonisolated struct Stored: Codable, Sendable {
@@ -114,7 +275,15 @@ final class FilesModel {
 
   private func save() {
     guard let list else { return }
-    Self.saved[key] = Saved(list: list, tree: tree, changes: changes, expanded: expanded)
+    Self.saved[key] = Saved(
+      list: list,
+      tree: tree,
+      changes: changes,
+      expanded: expanded,
+      folderReads: folderReads,
+      showHidden: showHidden,
+      showIgnored: showIgnored
+    )
     let stored = Stored(list: list, changes: changes, expanded: expanded)
     let url = storeURL
     Task.detached(priority: .utility) {
@@ -170,7 +339,11 @@ final class FilesModel {
     do {
       let list = try await host.client.files(projectPath)
       self.list = list
+      pruneFolderReads(for: list)
       await rebuildTree()
+      if showIgnored {
+        await loadExpandedIgnoredFolders(force: true)
+      }
       failure = nil
     } catch {
       failure = error.localizedDescription
@@ -211,15 +384,33 @@ final class FilesModel {
   }
 
   func toggle(_ folder: String) {
-    if expanded.contains(folder) { expanded.remove(folder) } else { expanded.insert(folder) }
+    if expanded.contains(folder) {
+      expanded.remove(folder)
+    } else {
+      expanded.insert(folder)
+      if showIgnored, tree.isLazyIgnoredFolder(folder), folderReads[folder] == nil {
+        Task { await loadFolder(folder) }
+      }
+    }
   }
 
   /// Shows a file in the tree: its folders open, the filter cleared, and the row selected.
   func reveal(_ path: String) {
     query = ""
-    expanded.formUnion(FilePath.foldersAbove(path))
+    let ancestors = FilePath.foldersAbove(path)
+    expanded.formUnion(ancestors)
     selected = path
     revealCount += 1
+    if showIgnored {
+      let unread = ancestors.filter { tree.isLazyIgnoredFolder($0) && folderReads[$0] == nil }
+      if !unread.isEmpty {
+        Task {
+          for folder in unread {
+            await loadFolder(folder)
+          }
+        }
+      }
+    }
   }
 
   /// The words to search the contents for when the query starts with `?`, or with the full-width
@@ -255,15 +446,27 @@ final class FilesModel {
         return
       }
       let limit = Self.filterLimit
-      let result = await Task.detached { PathFilter.filter(text, list.paths, limit: limit) }.value
+      let showHidden = self.showHidden
+      let showIgnored = self.showIgnored
+      let folderReads = self.folderReads
+      let result = await Task.detached {
+        let candidates = Self.filterablePaths(
+          list,
+          showHidden: showHidden,
+          showIgnored: showIgnored,
+          folderReads: folderReads
+        )
+        return PathFilter.filter(text, candidates, limit: limit)
+      }.value
       if !Task.isCancelled { filtered = result }
     }
   }
 
   /// The pictures and videos in a file's folder, in the tree's order, for the viewer to page through.
   func mediaBeside(_ path: String) -> [String] {
+    guard let list else { return [] }
     let folder = FilePath.folder(path)
-    return (list?.paths ?? [])
+    return Self.filterablePaths(list, showHidden: showHidden, showIgnored: showIgnored, folderReads: folderReads)
       .filter { FilePath.folder($0) == folder && [.image, .video].contains(FilePath.mediaKind($0)) }
       .sorted { FilePath.name($0).lowercased() < FilePath.name($1).lowercased() }
   }
@@ -272,14 +475,26 @@ final class FilesModel {
   func existingNames(in folder: String) -> Set<String> {
     var names: Set<String> = []
     let prefix = folder.isEmpty ? "" : folder + "/"
-    for path in list?.paths ?? [] {
-      guard path.hasPrefix(prefix) else { continue }
-      let rest = path.dropFirst(prefix.count)
-      if let slash = rest.firstIndex(of: "/") {
-        names.insert(String(rest[..<slash]))
-      } else if !rest.isEmpty {
-        names.insert(String(rest))
+    func collect(_ paths: [String]) {
+      for path in paths {
+        guard path.hasPrefix(prefix) else { continue }
+        let rest = path.dropFirst(prefix.count)
+        if let slash = rest.firstIndex(of: "/") {
+          names.insert(String(rest[..<slash]))
+        } else if !rest.isEmpty {
+          names.insert(String(rest))
+        }
       }
+    }
+    if let list {
+      collect(list.paths)
+      collect(list.folders)
+      collect(list.ignored)
+      collect(list.ignoredFolders)
+    }
+    if let read = folderReads[folder] {
+      collect(read.files)
+      collect(read.folders)
     }
     return names
   }

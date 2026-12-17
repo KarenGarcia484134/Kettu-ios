@@ -459,6 +459,15 @@ final class MarketplaceModel {
     }
   }
 
+  /// Records or clears the cached update status for one installed skill.
+  func setSkillUpdate(_ info: SkillUpdateInfo?, for id: String) {
+    if let info {
+      skillUpdates[id] = info
+    } else {
+      skillUpdates.removeValue(forKey: id)
+    }
+  }
+
   /// Reads a skill's `SKILL.md` and file list from the host, caching successful reads.
   func loadSkillFiles(id: String, kind: String? = nil, path: String? = nil) async -> SkillFilesResult? {
     let cacheKey = "\(kind ?? ""):\(id):\(path ?? "")"

@@ -34,18 +34,24 @@ public enum RelayAttempt: Sendable {
 }
 
 extension Relay {
-  /// Asks each of a host's relays in turn to join this device to the host, the next one starting
-  /// when the one before has not joined within `stagger` or has failed, and keeps the first that
-  /// joins; the others are closed. It throws only `CancellationError`.
+  /// Asks a host's relays to join this device to the host, keeping the first that joins and closing
+  /// the rest. In `.auto` mode, dials sequentially with `stagger`; in `.priority` mode, dials
+  /// tier-by-tier (healthy tiers first, cooling-down tiers last), launching all endpoints within a
+  /// tier concurrently, advancing at 0 ms when every endpoint in the frontier tier fails/refuses,
+  /// and staggering the next tier after `tierStagger` on silence. Throws only `CancellationError`.
   /// - Parameters:
   ///   - relays: the relays, in the order to try them.
   ///   - id: the host's relay id.
   ///   - token: this device's relay token, or its access token where the relays take no other;
   ///     nil for a relay the host's owner runs, which takes none.
   ///   - timeout: how long the whole try has.
+  ///   - stagger: delay between sequential starts in `.auto` mode.
+  ///   - mode: `.auto` (sequential stagger) or `.priority` (tiered staggered failover).
+  ///   - tierStagger: delay before dialing the next tier on silence in `.priority` mode.
   ///   - attempted: a relay's try ended, unless the dial ended first.
   public static func dial(
     relays: [RelayEndpoint], id: String, token: String?, timeout: Duration, stagger: Duration = Relay.stagger,
+    mode: RelayRoutingMode = .auto, tierStagger: Duration? = nil,
     open: @escaping @Sendable (URL, _ pin: String?) throws -> any RelaySocket,
     attempted: @escaping @Sendable (String, RelayAttempt) -> Void = { _, _ in }
   ) async throws -> RelayDialResult {
@@ -56,25 +62,25 @@ extension Relay {
 
     enum Event: Sendable {
       case joined(any RelaySocket, String)
-      /// A relay that did not join, with its refusal and whether it was an official tokened endpoint.
-      case settled(SettledRefusal?)
-      /// The wait after the `started`th relay ran out.
+      /// A relay that did not join, with its refusal and tier index (for priority mode).
+      case settled(SettledRefusal?, tierIndex: Int)
+      /// The wait after the `started`th relay or tier ran out.
       case stagger(Int)
       case timeout
     }
 
-    @Sendable func attempt(_ endpoint: RelayEndpoint) async -> Event {
+    @Sendable func attempt(_ endpoint: RelayEndpoint, tierIndex: Int) async -> Event {
       let relay = endpoint.origin
       guard let url = socketURL(relay, path: connectPath(id)), let socket = try? open(url, endpoint.pin) else {
         attempted(relay, .unreachable)
-        return .settled(nil)
+        return .settled(nil, tierIndex: tierIndex)
       }
       do {
         try await socket.open()
       } catch {
         socket.close()
         if !Task.isCancelled { attempted(relay, .unreachable) }
-        return .settled(nil)
+        return .settled(nil, tierIndex: tierIndex)
       }
       socket.send(.text(connectMessage(token: endpoint.sendsToken ? token : nil)))
       do {
@@ -88,28 +94,64 @@ extension Relay {
         if !Task.isCancelled { attempted(relay, .answered) }
         // A relay that closed without a reason answered, but said nothing of the host.
         let refusal = closed.code.flatMap(RelayRefusal.init(closeCode:)) ?? .offline
-        return .settled(SettledRefusal(refusal: refusal, sendsToken: endpoint.sendsToken))
+        return .settled(SettledRefusal(refusal: refusal, sendsToken: endpoint.sendsToken), tierIndex: tierIndex)
       } catch {
         socket.close()
-        return .settled(nil)
+        return .settled(nil, tierIndex: tierIndex)
       }
     }
 
     guard !relays.isEmpty else { return .unreachable }
+
+    // Build dial batches: one endpoint per batch in `.auto` mode, or grouped by (coolingDown, tier)
+    // in `.priority` mode so healthy higher tiers are dialed concurrently before lower/cooling tiers.
+    let batches: [[RelayEndpoint]]
+    let effectiveStagger: Duration
+    if mode == .priority {
+      var healthyByTier: [Int: [RelayEndpoint]] = [:]
+      var coolingByTier: [Int: [RelayEndpoint]] = [:]
+      for (idx, endpoint) in relays.enumerated() {
+        let key = endpoint.tier ?? idx
+        if endpoint.coolingDown {
+          coolingByTier[key, default: []].append(endpoint)
+        } else {
+          healthyByTier[key, default: []].append(endpoint)
+        }
+      }
+      var grouped: [[RelayEndpoint]] = []
+      for tier in healthyByTier.keys.sorted() {
+        if let list = healthyByTier[tier], !list.isEmpty { grouped.append(list) }
+      }
+      for tier in coolingByTier.keys.sorted() {
+        if let list = coolingByTier[tier], !list.isEmpty { grouped.append(list) }
+      }
+      batches = grouped
+      effectiveStagger = tierStagger ?? (stagger == .zero ? .zero : Relay.priorityTierStagger)
+    } else {
+      batches = relays.map { [$0] }
+      effectiveStagger = stagger
+    }
+
     let result = await withTaskGroup(of: Event.self) { group -> RelayDialResult in
-      var next = 0
+      var nextBatch = 0
+      var remainingPerBatch = batches.map(\.count)
       var unsettled = relays.count
       var refusals: [SettledRefusal] = []
 
-      func startNext() {
-        guard next < relays.count else { return }
-        let relay = relays[next]
-        next += 1
-        let started = next
-        group.addTask { await attempt(relay) }
-        if next < relays.count {
+      func startNextBatch() {
+        guard nextBatch < batches.count else { return }
+        let batchIndex = nextBatch
+        let batch = batches[batchIndex]
+        nextBatch += 1
+        let started = nextBatch
+        for endpoint in batch {
+          group.addTask { await attempt(endpoint, tierIndex: batchIndex) }
+        }
+        if nextBatch < batches.count {
           group.addTask {
-            try? await Task.sleep(for: stagger)
+            if effectiveStagger > .zero {
+              try? await Task.sleep(for: effectiveStagger)
+            }
             return .stagger(started)
           }
         }
@@ -140,20 +182,24 @@ extension Relay {
         try? await Task.sleep(for: timeout)
         return .timeout
       }
-      startNext()
+      startNextBatch()
       while let event = await group.next() {
         switch event {
         case .joined(let socket, let relay):
           return await finish(.joined(socket, relay: relay))
-        case .settled(let refusal):
+        case .settled(let refusal, let tierIndex):
           unsettled -= 1
+          remainingPerBatch[tierIndex] -= 1
           if let refusal { refusals.append(refusal) }
           if unsettled == 0 { return await finish(verdict()) }
-          // One that failed makes way for the next at once.
-          startNext()
+          // In `.auto` mode every batch has size 1; in `.priority` mode advance immediately (0 ms)
+          // as soon as every endpoint in the current frontier tier has settled with a failure/refusal.
+          if tierIndex == nextBatch - 1, remainingPerBatch[tierIndex] == 0 {
+            startNextBatch()
+          }
         case .stagger(let started):
-          // Only the wait after the latest start counts.
-          if started == next { startNext() }
+          // Only the wait after the latest batch start counts.
+          if started == nextBatch { startNextBatch() }
         case .timeout:
           return await finish(verdict())
         }

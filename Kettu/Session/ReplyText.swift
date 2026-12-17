@@ -106,10 +106,43 @@ nonisolated final class CodeGroundFragment: NSTextLayoutFragment {
 /// A file reference's icon, in the thread's ink as the kit's references draw it.
 enum FileReference {
   static let color = Palette.threadInk
-  /// "report.js:42" as its name and its line, which reads quieter.
+  /// "report.js:42" as its name and its line, which reads quieter, in O(1) amortized backward scan.
   static func split(_ text: String) -> (String, String) {
-    guard let range = text.range(of: #":\d+(-\d+)?$"#, options: .regularExpression) else { return (text, "") }
-    return (String(text[..<range.lowerBound]), String(text[range]))
+    guard !text.isEmpty else { return (text, "") }
+    let cursor = text.endIndex
+    // Read trailing ASCII digits.
+    var digits2Start = cursor
+    while digits2Start > text.startIndex {
+      let prev = text.index(before: digits2Start)
+      if text[prev].isASCII && text[prev].isNumber {
+        digits2Start = prev
+      } else {
+        break
+      }
+    }
+    guard digits2Start < cursor, digits2Start > text.startIndex else { return (text, "") }
+    let sep = text.index(before: digits2Start)
+    if text[sep] == ":" {
+      return (String(text[..<sep]), String(text[sep...]))
+    }
+    if text[sep] == "-" {
+      var digits1Start = sep
+      while digits1Start > text.startIndex {
+        let prev = text.index(before: digits1Start)
+        if text[prev].isASCII && text[prev].isNumber {
+          digits1Start = prev
+        } else {
+          break
+        }
+      }
+      if digits1Start < sep, digits1Start > text.startIndex {
+        let colon = text.index(before: digits1Start)
+        if text[colon] == ":" {
+          return (String(text[..<colon]), String(text[colon...]))
+        }
+      }
+    }
+    return (text, "")
   }
 }
 
@@ -155,6 +188,8 @@ struct ReplyAttributes {
   let font: UIFont
   var color: UIColor = UIColor(Palette.prose)
   var strike = false
+  var alignment: NSTextAlignment = .natural
+  var lineSpacing: CGFloat?
   let pr: PullRequestRef?
   var references = ReferenceContext()
   let traits: UITraitCollection
@@ -164,7 +199,8 @@ struct ReplyAttributes {
   func make(_ text: AttributedString) -> NSAttributedString {
     let out = NSMutableAttributedString()
     let paragraph = NSMutableParagraphStyle()
-    paragraph.lineSpacing = ReplyType.lineSpacing(font)
+    paragraph.lineSpacing = lineSpacing ?? ReplyType.lineSpacing(font)
+    paragraph.alignment = alignment
     let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
     let ink = UIColor(Palette.ink)
     for run in text.runs {
@@ -576,7 +612,7 @@ final class ReplyTextView: UIView {
     if let known = sizes[key] { return known }
     lay(finiteWidth ?? 1_000_000)
     let used = layout.usageBoundsForTextContainer
-    var maxWidth: CGFloat = used.width.isFinite ? max(0, used.width) : 0
+    var maxWidth: CGFloat = finiteWidth != nil && used.width.isFinite ? max(0, used.width) : 0
     var maxHeight: CGFloat = used.maxY.isFinite ? max(0, used.maxY) : 0
     // Enumerate all layout fragments with ensuresLayout because TextKit 2's
     // usageBoundsForTextContainer can under-report multi-paragraph runs with
@@ -585,8 +621,22 @@ final class ReplyTextView: UIView {
       fragment in
       let frame = fragment.layoutFragmentFrame
       guard GeometrySafety.isValidRect(frame) else { return true }
-      if finiteWidth == nil, frame.maxX < 999_999 {
-        maxWidth = max(maxWidth, frame.maxX)
+      if finiteWidth == nil {
+        if fragment.textLineFragments.isEmpty {
+          if frame.maxX < 999_999 {
+            maxWidth = max(maxWidth, frame.maxX)
+          }
+        } else {
+          // Measure actual glyph widths so centered or right-aligned paragraphs inside the
+          // unconstrained 1_000_000pt probe container report their natural content width.
+          for line in fragment.textLineFragments {
+            let lineWidth = line.typographicBounds.width
+            if lineWidth.isFinite, lineWidth >= 0 {
+              let indent = frame.minX < 10_000 ? max(0, frame.minX) : 0
+              maxWidth = max(maxWidth, indent + lineWidth)
+            }
+          }
+        }
       }
       maxHeight = max(maxHeight, frame.maxY)
       let surface = fragment.renderingSurfaceBounds

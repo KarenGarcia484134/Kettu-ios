@@ -539,6 +539,11 @@ struct McpServerPage: View {
       } label: {
         Label("Check connection", image: .refresh)
       }
+      Button {
+        Task { await model.checkSingleServerUpdate(server) }
+      } label: {
+        Label("Check for updates", image: .refresh)
+      }
       if !server.spec.inputs.isEmpty {
         Button {
           sheet = .keys(server)

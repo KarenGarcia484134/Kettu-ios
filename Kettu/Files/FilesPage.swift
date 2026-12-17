@@ -20,6 +20,9 @@ private struct NewItemTarget: Identifiable {
 private struct FilterKey: Equatable {
   var query: String
   var list: FileList?
+  var showHidden: Bool
+  var showIgnored: Bool
+  var folderReadsVersion: Int
 }
 
 /// The session's project on the host as a tree: changed files carry git's letter in its color,
@@ -90,7 +93,15 @@ struct FilesPage: View {
     }
     .task { await model.load() }
     .task { await model.follow() }
-    .task(id: FilterKey(query: model.query, list: model.list)) { await model.update(for: model.query) }
+    .task(
+      id: FilterKey(
+        query: model.query,
+        list: model.list,
+        showHidden: model.showHidden,
+        showIgnored: model.showIgnored,
+        folderReadsVersion: model.folderReadsVersion
+      )
+    ) { await model.update(for: model.query) }
     .onDisappear { model.stopWatching() }
     .navigationDestination(isPresented: $terminalOpened) {
       SessionPanelPage(panel: .surfaces, session: session)
@@ -185,6 +196,10 @@ struct FilesPage: View {
         Label("Show hidden files", image: .eye)
       }
       // 恢复系统菜单原生的勾选样式，避免继承根视图 `.toggleStyle(.soft)` 导致拆分与禁用。
+      .toggleStyle(.automatic)
+      Toggle(isOn: $model.showIgnored) {
+        Label("Show ignored files", image: .eyeOff)
+      }
       .toggleStyle(.automatic)
       Button {
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { model.collapseAll() }
@@ -289,12 +304,26 @@ struct FilesPage: View {
         .padding(.top, 8)
       }
     } else if model.query.trimmingCharacters(in: .whitespaces).isEmpty {
-      if list.paths.isEmpty {
-        note(Text("No files in this project."))
+      let rows = model.treeRows
+      if rows.isEmpty {
+        emptyTreeNote
       } else {
         let folders = model.changedFolders
         LazyVStack(spacing: 0) {
-          ForEach(model.treeRows) { row in treeRow(row, changedFolders: folders) }
+          ForEach(rows) { row in
+            treeRow(row, changedFolders: folders)
+            if row.isFolder, model.expanded.contains(row.path) {
+              if let error = model.folderReadErrors[row.path] {
+                folderStatusRow(depth: row.depth + 1, message: Text(error), retryFolder: row.path)
+              } else if model.folderReads[row.path]?.truncated == true {
+                folderStatusRow(
+                  depth: row.depth + 1,
+                  message: Text("This folder has more files than the list shows."),
+                  retryFolder: nil
+                )
+              }
+            }
+          }
         }
         .padding(.top, 8)
       }
@@ -313,6 +342,74 @@ struct FilesPage: View {
         }
       }
     }
+  }
+
+  @ViewBuilder private var emptyTreeNote: some View {
+    let showIgnoredAction = model.hasFilterableIgnoredEntries
+    let showHiddenAction = model.hasFilterableHiddenEntries
+    if showIgnoredAction || showHiddenAction {
+      VStack(alignment: .leading, spacing: 10) {
+        Text(emptyFilterMessage(ignored: showIgnoredAction, hidden: showHiddenAction))
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 8) {
+            emptyFilterButtons(ignored: showIgnoredAction, hidden: showHiddenAction)
+          }
+          VStack(alignment: .leading, spacing: 8) {
+            emptyFilterButtons(ignored: showIgnoredAction, hidden: showHiddenAction)
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 24)
+      .padding(.top, 12)
+    } else {
+      note(Text("No files in this project."))
+    }
+  }
+
+  private func emptyFilterMessage(ignored: Bool, hidden: Bool) -> LocalizedStringKey {
+    switch (ignored, hidden) {
+    case (true, true): "All files in this project are hidden or ignored."
+    case (true, false): "All files in this project are ignored by .gitignore."
+    case (false, true): "All files in this project are hidden."
+    case (false, false): "No files in this project."
+    }
+  }
+
+  @ViewBuilder private func emptyFilterButtons(ignored: Bool, hidden: Bool) -> some View {
+    if ignored {
+      Button("Show ignored files") {
+        model.showIgnored = true
+      }
+      .buttonStyle(.secondary(.small))
+    }
+    if hidden {
+      Button("Show hidden files") {
+        model.showHidden = true
+      }
+      .buttonStyle(.secondary(.small))
+    }
+  }
+
+  private func folderStatusRow(depth: Int, message: Text, retryFolder: String?) -> some View {
+    HStack(spacing: 8) {
+      message
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .lineLimit(2)
+      Spacer(minLength: 8)
+      if let retryFolder, !model.offline {
+        Button("Try again") {
+          Task { await model.loadFolder(retryFolder, force: true) }
+        }
+        .buttonStyle(.secondary(.small))
+      }
+    }
+    .padding(.leading, 16 + CGFloat(depth) * indent + Typography.iconSpace(14) + 8)
+    .padding(.trailing, 20)
+    .padding(.vertical, 6)
   }
 
   private func note(_ text: Text) -> some View {
@@ -340,6 +437,7 @@ struct FilesPage: View {
   private func treeRow(_ row: FileTree.Row, changedFolders: Set<String>) -> some View {
     let open = model.expanded.contains(row.path)
     let change = row.isFolder ? nil : model.changes[row.path]
+    let loading = row.isFolder && model.loadingFolders.contains(row.path)
     return Button {
       if row.isFolder {
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { model.toggle(row.path) }
@@ -356,14 +454,16 @@ struct FilesPage: View {
         if row.isFolder {
           Image(icon: open ? .folderOpen : .folder)
             .font(Typography.icon(18))
-            .foregroundStyle(Palette.iconInk)
+            .foregroundStyle(row.isIgnored ? Palette.faint : Palette.iconInk)
             .frame(width: Typography.iconSpace(20))
         } else {
-          TreeMark(name: FilePath.name(row.path))
+          TreeMark(name: FilePath.name(row.path), ignored: row.isIgnored)
         }
-        TreeName(name: FilePath.name(row.path), change: change, folder: row.isFolder)
+        TreeName(name: FilePath.name(row.path), change: change, folder: row.isFolder, ignored: row.isIgnored)
         Spacer(minLength: 8)
-        if let change {
+        if loading {
+          ProgressView().controlSize(.mini)
+        } else if let change {
           ChangeLetter(status: change)
         } else if row.isFolder && changedFolders.contains(row.path) {
           Circle().fill(Palette.limitWarn).frame(width: 6, height: 6).frame(width: 14)
@@ -382,7 +482,7 @@ struct FilesPage: View {
         fileActions(row.path)
       }
     } preview: {
-      LiftedRow(path: row.path, change: change)
+      LiftedRow(path: row.path, change: change, ignored: row.isIgnored)
     }
     .accessibilityValue(row.isFolder ? (open ? Text("Expanded") : Text("Collapsed")) : Text(verbatim: ""))
     .id(row.path)
@@ -555,16 +655,21 @@ struct FilesPage: View {
   private func fileRow(_ path: String, positions: [Int]) -> some View {
     let folder = FilePath.folder(path)
     let change = model.changes[path]
+    let ignored = model.tree.isIgnored(path)
     return Button {
       if change != .deleted { open(path) }
     } label: {
       HStack(spacing: 8) {
-        TreeMark(name: FilePath.name(path))
+        TreeMark(name: FilePath.name(path), ignored: ignored)
         HStack(alignment: .firstTextBaseline, spacing: 7) {
           Text(markedName(path, positions))
             .font(Typography.scaled(15.5, relativeTo: .body))
             .strikethrough(change == .deleted, color: .secondary)
-            .foregroundStyle(change == .deleted ? AnyShapeStyle(.secondary) : AnyShapeStyle(Palette.ink))
+            .foregroundStyle(
+              change == .deleted
+                ? AnyShapeStyle(.secondary)
+                : (ignored ? AnyShapeStyle(Palette.ink3) : AnyShapeStyle(Palette.ink))
+            )
             .lineLimit(1)
             .layoutPriority(1)
           if !folder.isEmpty {
@@ -583,7 +688,7 @@ struct FilesPage: View {
     .contextMenu {
       if change != .deleted { fileActions(path) }
     } preview: {
-      LiftedRow(path: path, change: change)
+      LiftedRow(path: path, change: change, ignored: ignored)
     }
     .id(path)
   }
@@ -719,18 +824,24 @@ struct FilesPage: View {
   }
 }
 
-/// A name in the tree: a folder's in medium, a deleted file's gray and struck through.
+/// A name in the tree: a folder's in medium, a deleted file's gray and struck through, and an
+/// ignored entry dimmed.
 private struct TreeName: View {
   let name: String
   let change: ChangeStatus?
   var folder = false
+  var ignored = false
 
   var body: some View {
     Text(name)
       .font(Typography.scaled(15.5, folder ? .medium : .regular, relativeTo: .body))
       .tracking(-0.2)
       .strikethrough(change == .deleted, color: .secondary)
-      .foregroundStyle(change == .deleted ? AnyShapeStyle(.secondary) : AnyShapeStyle(Palette.ink))
+      .foregroundStyle(
+        change == .deleted
+          ? AnyShapeStyle(.secondary)
+          : (ignored ? AnyShapeStyle(Palette.ink3) : AnyShapeStyle(Palette.ink))
+      )
       .lineLimit(1)
       .truncationMode(.middle)
   }
@@ -740,11 +851,12 @@ private struct TreeName: View {
 private struct LiftedRow: View {
   let path: String
   let change: ChangeStatus?
+  var ignored = false
 
   var body: some View {
     HStack(spacing: 8) {
-      TreeMark(name: FilePath.name(path))
-      TreeName(name: FilePath.name(path), change: change)
+      TreeMark(name: FilePath.name(path), ignored: ignored)
+      TreeName(name: FilePath.name(path), change: change, ignored: ignored)
       Spacer(minLength: 8)
       let folder = FilePath.folder(path)
       if !folder.isEmpty {

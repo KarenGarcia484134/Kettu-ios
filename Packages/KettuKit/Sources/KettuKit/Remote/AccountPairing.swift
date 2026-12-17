@@ -282,6 +282,32 @@ public enum OwnRelayHosts: Hashable, Sendable {
   case unreachable
 }
 
+/// Aggregated discovery result across 0...N independently queried self-hosted relays.
+public struct MultiOwnRelayHosts: Hashable, Sendable {
+  /// Per-relay outcome keyed by normalized relay origin (`url`).
+  public var perRelay: [String: OwnRelayHosts]
+  /// Deduplicated discoverable hosts merged across all reachable own relays (by `relayId`).
+  public var hosts: [AccountHost]
+
+  public init(perRelay: [String: OwnRelayHosts] = [:], hosts: [AccountHost] = []) {
+    self.perRelay = perRelay
+    self.hosts = hosts
+  }
+
+  /// Aggregate status matching `OwnRelayHosts` for convenience when displaying a unified summary.
+  public var summary: OwnRelayHosts {
+    if !hosts.isEmpty { return .listed(hosts) }
+    if perRelay.values.contains(where: {
+      if case .listed = $0 { return true }; return false
+    }) {
+      return .listed([])
+    }
+    if perRelay.values.contains(.keyRefused) { return .keyRefused }
+    if perRelay.values.contains(.unsupported) { return .unsupported }
+    return .unreachable
+  }
+}
+
 /// 禁止 HTTP 自动跟随重定向的代理，防止访问密钥或账号令牌随 3xx 响应泄漏到第三方地址。
 private final class DiscoveryNoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   func urlSession(
@@ -418,6 +444,64 @@ extension Discovery {
     default:
       return .unreachable
     }
+  }
+
+  /// Queries multiple self-hosted relays independently — sending EACH relay ONLY its own access
+  /// key — and merges/deduplicates discovered hosts by `relayId` while preserving all own relay
+  /// endpoints (and their SPKI pins) that advertised each host.
+  public static func ownRelayHosts(
+    links: [OwnRelay.Link], paired: Set<Data>,
+    fetch: @escaping EndpointFetch = Discovery.fetchEndpoint
+  ) async -> MultiOwnRelayHosts {
+    guard !links.isEmpty else { return MultiOwnRelayHosts() }
+    var uniqueLinks: [OwnRelay.Link] = []
+    for link in links {
+      let origin = Relay.origin(of: link.url) ?? link.url
+      if !uniqueLinks.contains(where: { (Relay.origin(of: $0.url) ?? $0.url) == origin }) {
+        uniqueLinks.append(OwnRelay.Link(url: origin, key: link.key, pin: link.pin))
+      }
+    }
+    let answers = await withTaskGroup(of: (Int, String, OwnRelayHosts).self) { group in
+      for (index, link) in uniqueLinks.enumerated() {
+        group.addTask {
+          let outcome = await ownRelayHosts(link: link, paired: paired, fetch: fetch)
+          return (index, link.url, outcome)
+        }
+      }
+      var list: [(Int, String, OwnRelayHosts)] = []
+      for await item in group { list.append(item) }
+      return list.sorted { $0.0 < $1.0 }
+    }
+
+    var perRelay: [String: OwnRelayHosts] = [:]
+    var byId: [String: AccountHost] = [:]
+    var order: [String] = []
+    for (_, origin, outcome) in answers {
+      perRelay[origin] = outcome
+      guard case .listed(let hosts) = outcome else { continue }
+      for host in hosts {
+        if var existing = byId[host.relayId] {
+          for endpoint in host.relayEndpoints where !endpoint.sendsToken {
+            if !existing.relays.contains(endpoint.origin) {
+              existing.relays.append(endpoint.origin)
+              existing.relayEndpoints.append(endpoint)
+            } else if let idx = existing.relayEndpoints.firstIndex(where: { $0.origin == endpoint.origin }),
+              existing.relayEndpoints[idx].pin == nil, let pin = endpoint.pin
+            {
+              existing.relayEndpoints[idx].pin = pin
+            }
+          }
+          if existing.clientId == nil, let clientId = host.clientId {
+            existing.clientId = clientId
+          }
+          byId[host.relayId] = existing
+        } else {
+          byId[host.relayId] = host
+          order.append(host.relayId)
+        }
+      }
+    }
+    return MultiOwnRelayHosts(perRelay: perRelay, hosts: order.compactMap { byId[$0] })
   }
 
   public static let fetchEndpoint: EndpointFetch = { endpoint, url, token in
@@ -648,7 +732,9 @@ public actor AccountPairing {
       for frame in try channel.seal(.json(Discovery.revealMessage(nonce))) { try transport.send(frame) }
       let transcript = DiscoveryTranscript(handshakeHash: hash, hostNonce: hostNonce!, deviceNonce: nonce)
       let code = transcript.code
-      for frame in try channel.seal(.json(helloMessage(client, pairing: device))) { try transport.send(frame) }
+      for frame in try channel.seal(.json(helloMessage(client, pairing: device, deviceListWatch: true))) {
+        try transport.send(frame)
+      }
       guard !done else { return }
       self.channel = channel
       self.code = code
@@ -688,9 +774,18 @@ public actor AccountPairing {
     if let own = host.relayEndpoints.first(where: { !$0.sendsToken && $0.origin == origin })
       ?? (host.isOwnRelayOnly ? host.relayEndpoints.first : nil)
     {
-      // 自建中继兜底：仅保留自建端点与证书指纹，绝不写入官方 mainRelay。
+      // Self-hosted fallback: keep ONLY self-hosted own endpoints with pins, never official mainRelay.
+      let ownList = host.relayEndpoints.filter { !$0.sendsToken }.map {
+        OwnRelayEndpoint(url: $0.origin, pin: $0.pin)
+      }
+      let primary = OwnRelayEndpoint(url: own.origin, pin: own.pin)
+      let orderedOwns = [primary] + ownList.filter { $0.url != primary.url }
       fallbackRelay = HostRelay(
-        id: host.relayId, urls: [], pin: nil, own: OwnRelayEndpoint(url: own.origin, pin: own.pin))
+        id: host.relayId,
+        urls: [],
+        pin: nil,
+        own: primary,
+        owns: orderedOwns.count > 1 ? orderedOwns : nil)
     } else {
       let fallbackUrls = host.relayEndpoints.filter { $0.sendsToken && $0.pin == nil }.map(\.origin)
       fallbackRelay = HostRelay(id: host.relayId, urls: fallbackUrls.isEmpty ? [mainRelay] : fallbackUrls)

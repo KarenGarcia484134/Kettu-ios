@@ -779,7 +779,7 @@ private struct ProjectBotsAtWorkSheet: View {
   @Environment(AppModel.self) private var app
   @Environment(\.splitSidebarDocked) private var splitSidebarDocked
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.inSplitLayout) private var inSplitLayout
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   var body: some View {
     NavigationStack {
@@ -834,7 +834,7 @@ private struct ProjectBotsAtWorkSheet: View {
                 HStack(spacing: 8) {
                   Button {
                     dismiss()
-                    app.open(SessionRef(hostId: host.id, sessionId: item.summary.id), regular: inSplitLayout)
+                    app.open(SessionRef(hostId: host.id, sessionId: item.summary.id), regular: splitCanDockColumns)
                   } label: {
                     Label("View work session", image: .external)
                   }

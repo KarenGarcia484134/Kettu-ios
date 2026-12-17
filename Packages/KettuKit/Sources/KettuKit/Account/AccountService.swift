@@ -175,7 +175,15 @@ public struct AccountService: Sendable {
     guard let token = body?["token"]?.stringValue, (1...Relay.maxAccessToken).contains(token.utf8.count),
       let expiresAt = body?["expiresAt"]?.intValue, expiresAt >= 0
     else { throw unexpected("/api/v1/relay/token") }
-    return RelayToken(token: token, expiresAt: Date(timeIntervalSince1970: Double(expiresAt) / 1000))
+    let parsedGroups =
+      Relay.parseRelayGroups(body?["relayGroups"])
+      ?? Relay.parseRelayGroups(body?["relay_groups"])
+      ?? Relay.relayTokenGroups(token)
+    let groups = parsedGroups.flatMap { $0.isEmpty ? nil : $0 }
+    return RelayToken(
+      token: token,
+      expiresAt: Date(timeIntervalSince1970: Double(expiresAt) / 1000),
+      relayGroups: groups)
   }
 
   /// Sends a problem report of this device: the zip it packed, what the user wrote and the app's
@@ -305,10 +313,19 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
 public struct RelayToken: Hashable, Sendable {
   public var token: String
   public var expiresAt: Date
+  /// Cloud relay groups authorized for this token (from response `relayGroups` or `kr1.` `g` claim).
+  public var relayGroups: [RelayGroup]?
 
-  public init(token: String, expiresAt: Date) {
+  public init(token: String, expiresAt: Date, relayGroups: [RelayGroup]? = nil) {
     self.token = token
     self.expiresAt = expiresAt
+    self.relayGroups = relayGroups
+  }
+
+  /// Effective cloud relay groups authorized by this token (defaults to `[.community]` when omitted).
+  public var effectiveRelayGroups: [RelayGroup] {
+    if let relayGroups, !relayGroups.isEmpty { return relayGroups }
+    return Relay.effectiveRelayTokenGroups(token)
   }
 }
 

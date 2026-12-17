@@ -29,6 +29,19 @@ final class AccountModel {
   var isSignedIn: Bool { account != nil }
   var isSigningIn: Bool { status == .signingIn }
 
+  /// Cloud relay groups authorized for this account (from active `kr1.` relay token or `/api/v1/me`).
+  var entitledRelayGroups: [RelayGroup] {
+    if let tokenGroups = regionStatus.snapshot.relayTokenGroups, !tokenGroups.isEmpty {
+      return tokenGroups
+    }
+    return account?.effectiveRelayGroups ?? []
+  }
+
+  /// Whether this signed-in account is entitled to the paid Official Relay (Pro) tier.
+  var hasOfficialRelayEntitlement: Bool {
+    entitledRelayGroups.contains(.official)
+  }
+
   /// The account's page on the website, where the profile, sign-in methods, devices, subscription
   /// and deleting the account are managed.
   var manageURL: URL { core.page("/account/") }

@@ -134,6 +134,8 @@ struct AcknowledgementsView: View {
         license("SwiftTerm", "MIT", "https://github.com/migueldeicaza/SwiftTerm")
         license("SwiftTreeSitter", "BSD-3-Clause", "https://github.com/ChimeHQ/SwiftTreeSitter")
         license("tree-sitter grammars", "MIT", "https://github.com/tree-sitter")
+        license("libdatachannel", "MPL-2.0", "https://github.com/paullouisageneau/libdatachannel")
+        license("OpenSSL", "Apache-2.0", "https://github.com/openssl/openssl")
         license("JetBrains Mono", "OFL-1.1", "https://github.com/JetBrains/JetBrainsMono")
         license("Source Serif 4", "OFL-1.1", "https://github.com/adobe-fonts/source-serif")
         license("Simple Icons", "CC0-1.0", "https://simpleicons.org")

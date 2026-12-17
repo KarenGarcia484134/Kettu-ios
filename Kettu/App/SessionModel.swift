@@ -280,8 +280,17 @@ final class SessionModel {
 
   /// Effective provider shown in the composer chip and model sheet.
   var effectiveProvider: SessionProviderView? {
-    if switchingTo != nil {
-      return switchProvider?.view
+    if let switchingTo {
+      if let switchProvider {
+        if case .official = switchProvider, host.isOfficialDisabled(for: switchingTo) {
+          return host.defaultProviderView(for: switchingTo)
+        }
+        return switchProvider.view
+      }
+      if switchingTo != session?.agentId {
+        return host.defaultProviderView(for: switchingTo)
+      }
+      return nil
     }
     return AgentProviderRouting.resolveEffectiveProvider(
       optimistic: optimisticProvider,
@@ -1180,7 +1189,18 @@ final class SessionModel {
     } else if let agent = switchingTo {
       let options = switchOptions
       let summarize = switchSummarize
-      let provider = switchProvider
+      let provider: SessionProviderArg? =
+        if let switchProvider {
+          if case .official = switchProvider, host.isOfficialDisabled(for: agent) {
+            host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
+          } else {
+            switchProvider
+          }
+        } else if agent != session.agentId {
+          host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
+        } else {
+          nil
+        }
       taken.switchTo = (agent, options, summarize, provider)
       cancelSwitch()
       send(taken) {
@@ -1351,7 +1371,17 @@ final class SessionModel {
     }
     if switchingTo != agentId { switchOptions = [:] }
     switchingTo = agentId
-    switchProvider = provider
+    if let provider {
+      if case .official = provider, host.isOfficialDisabled(for: agentId) {
+        switchProvider = host.defaultProviderView(for: agentId).map(SessionProviderArg.provider)
+      } else {
+        switchProvider = provider
+      }
+    } else if agentId != session?.agentId {
+      switchProvider = host.defaultProviderView(for: agentId).map(SessionProviderArg.provider)
+    } else {
+      switchProvider = nil
+    }
     switchOptions.merge(options) { $1 }
   }
 
@@ -1381,6 +1411,9 @@ final class SessionModel {
 
     // When already staging a switch to another agent, keep provider staged on that switch.
     if let stagedAgent = switchingTo, stagedAgent != currentAgentId {
+      if nextView == nil, host.isOfficialDisabled(for: stagedAgent) {
+        return
+      }
       switchProvider = nextView.map(SessionProviderArg.provider) ?? .official
       if nextView == nil,
         let modelOptId = host.agentOptions.first(where: { $0.agentId == stagedAgent })?.config
@@ -1392,6 +1425,15 @@ final class SessionModel {
     }
 
     let currentBase = baseProvider
+    let officialDisabled = host.isOfficialDisabled(for: currentAgentId)
+    // Never switch to official or fall back to official when officialDisabled is set.
+    // Only allow cancelling a pending provider switch on an existing historical official session.
+    if nextView == nil, officialDisabled {
+      guard currentBase == nil, hasTurns else { return }
+      if effectiveProvider == nil && session?.pendingProvider == nil && providerSwitchNotice == nil {
+        return
+      }
+    }
     let currentBaseRecord = currentBase.flatMap { host.provider(id: $0.providerId) }
     let currentTarget: SessionProviderTarget =
       if let currentBase {
@@ -1438,7 +1480,9 @@ final class SessionModel {
           choice: .provider(provider.id, model: selection.modelId)
         )
       }
-    } else if agentConfig.defaultSelection?.kind == .provider || !agentConfig.bindings.isEmpty {
+    } else if !officialDisabled,
+      agentConfig.defaultSelection?.kind == .provider || !agentConfig.bindings.isEmpty
+    {
       host.rememberAgentModelSelection(
         agentId: currentAgentId,
         choice: .official(model: selection.modelId)

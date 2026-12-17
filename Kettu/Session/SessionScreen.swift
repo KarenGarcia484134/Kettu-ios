@@ -76,6 +76,9 @@ struct SessionScreen: View {
   /// Measured height of the session viewport so compact-height displays (folded/unfolded iPhone Duo)
   /// keep the composer comfortably bounded alongside the software keyboard.
   @State private var viewportHeight: CGFloat = 0
+  /// Top safe-area inset of the session viewport so vertical-bar layouts without a top navigation
+  /// bar keep comfortable breathing room below the display edge without double-padding.
+  @State private var viewportTopSafeArea: CGFloat = 0
   /// System vertical bar edge reported by iOS 27.1+ inside this navigation hierarchy.
   @State private var systemVerticalBarEdge: SessionVerticalBarEdge?
   /// This screen's own claim on the session, apart from any other screen showing it.
@@ -126,7 +129,7 @@ struct SessionScreen: View {
   /// Back to a step's task: back down the stack when its page is right under this one.
   private func openTask(_ taskId: String) {
     let route = AppRoute.task(TaskRef(hostId: model.host.id, taskId: taskId))
-    if taskBelow == taskId || (!inSplitLayout && app.isDirectlyBelowCurrent(route)) {
+    if taskBelow == taskId || (hasBackButton && app.isDirectlyBelowCurrent(route)) {
       dismiss()
     } else {
       app.open(TaskRef(hostId: model.host.id, taskId: taskId))
@@ -141,7 +144,7 @@ struct SessionScreen: View {
       } else {
         .noProject(hostId: model.host.id)
       }
-    if !inSplitLayout, app.isDirectlyBelowCurrent(route) {
+    if hasBackButton, app.isDirectlyBelowCurrent(route) {
       dismiss()
     } else {
       app.open(route)
@@ -320,7 +323,7 @@ struct SessionScreen: View {
     let openChat: (() -> Void)? = botRef.map { ref in
       let target = BotRef(hostId: homeHost.id, botId: ref.botId)
       return {
-        if !inSplitLayout, app.isDirectlyBelowCurrent(.bot(target)) {
+        if hasBackButton, app.isDirectlyBelowCurrent(.bot(target)) {
           dismiss()
         } else {
           app.open(target)
@@ -383,6 +386,7 @@ struct SessionScreen: View {
       SessionViewportChromeModifier(
         viewportMeasurement: $viewportMeasurement,
         viewportHeight: $viewportHeight,
+        viewportTopSafeArea: $viewportTopSafeArea,
         systemVerticalBarEdge: $systemVerticalBarEdge,
         keyboard: keyboard,
         showsBadgedBackButton: showsBadgedBackButton,
@@ -402,12 +406,14 @@ struct SessionScreen: View {
         // Show the native sidebar toggle (or standalone settings avatar) in split detail root.
         AccountToolbarItem()
       }
-      ToolbarItem(placement: .principal) {
-        if let botHeader {
-          BotNavTitleView(context: botHeader)
-            .frame(maxWidth: titleWidth)
-        } else {
-          titleItem
+      if !showsVerticalRail {
+        ToolbarItem(placement: .principal) {
+          if let botHeader {
+            BotNavTitleView(context: botHeader)
+              .frame(maxWidth: titleWidth)
+          } else {
+            titleItem
+          }
         }
       }
       if botHeader == nil, !isCompactHeaderWidth, swarm.hasSwarm {
@@ -431,7 +437,9 @@ struct SessionScreen: View {
         verticalRailToolbarContent
       }
     }
+    .navigationTitle(showsVerticalRail ? "" : (botHeader?.bot.name ?? displayTitle))
     .navigationBarTitleDisplayMode(.inline)
+    .toolbarBackgroundVisibility(showsVerticalRail ? .hidden : .automatic, for: .navigationBar)
     .provideMenuSafeTop()
     .modifier(
       SessionMenusOverlayModifier(
@@ -442,6 +450,8 @@ struct SessionScreen: View {
         summary: summary,
         viewers: viewers,
         panelSummary: panelSummary,
+        menuTopInset: showsVerticalRail && viewportTopSafeArea < 4 ? 12 : 2,
+        flashedTopInset: topBaseInset,
         reduceMotion: reduceMotion,
         closeMenu: closeMenu,
         openChanges: { open(.changes) },
@@ -604,6 +614,7 @@ struct SessionScreen: View {
           track: track,
           outlineTrailingClearance: outlineTrailingClearance,
           outlineTopClearance: outlineTopClearance,
+          topBaseInset: topBaseInset,
           outlineAnchor: outlineAnchor,
           drawnLive: drawnLive,
           isStep: isStep,
@@ -658,7 +669,7 @@ struct SessionScreen: View {
       }
     // 为顶部悬浮胶囊（重连、页内查找、工作流面包屑、Bot/多端/Swarm 胶囊、计划条）预留滚动内容起始边距，避免遮挡首条消息或搜索命中项。
     let topMargin: CGFloat =
-      8
+      topBaseInset
       + (showsConnectionCapsule ? 40 : 0)
       + (showsFloatingFind ? 48 : 0)
       + (showsFloatingTaskCrumb ? 42 : 0)
@@ -779,6 +790,7 @@ struct SessionScreen: View {
         answersInDock: docks(thread.session),
         userBubbleLeadingInset: userBubbleLeadingInset,
         topMargin: topMargin,
+        hideTopScrollEdgeEffect: showsVerticalRail,
         listScroller: listScroller
       )
     )
@@ -846,10 +858,16 @@ struct SessionScreen: View {
       || (backOnline && isStep)
   }
 
+  /// Top inset above floating top capsules and conversation content: adds comfortable breathing
+  /// room below the top display edge when vertical-bar mode collapses the top navigation bar.
+  private var topBaseInset: CGFloat {
+    showsVerticalRail && viewportTopSafeArea < 4 ? 14 : 8
+  }
+
   /// 页内查找开启时为右侧大纲条预留的顶部避让高度，防止大纲刻度与触控热区压住 FindBar 右侧关闭按钮。
   private var outlineTopClearance: CGFloat {
     guard model.finding else { return 0 }
-    return 8 + (showsConnectionCapsule ? 40 : 0) + 48
+    return topBaseInset + (showsConnectionCapsule ? 40 : 0) + 48
   }
 
   /// 关闭页内查找：先释放输入框焦点并调度键盘对账，避免第三方输入法（如微信输入法）残留底部空白。
@@ -1746,7 +1764,7 @@ struct SessionScreen: View {
       } else if summary.isBotWork {
         if let botTarget {
           row(Text("Open Bot chat"), .bot) {
-            if !inSplitLayout, app.isDirectlyBelowCurrent(.bot(botTarget)) {
+            if hasBackButton, app.isDirectlyBelowCurrent(.bot(botTarget)) {
               dismiss()
             } else {
               app.open(botTarget)
@@ -1765,7 +1783,7 @@ struct SessionScreen: View {
       } else if parent != nil || projectTarget != nil {
         if let parent, let parentRef {
           row(Text("Back to \(parent.shownTitle)"), .back) {
-            if !inSplitLayout, app.isDirectlyBelowCurrent(.session(parentRef)) {
+            if hasBackButton, app.isDirectlyBelowCurrent(.session(parentRef)) {
               dismiss()
             } else {
               app.open(.session(parentRef))
@@ -2136,6 +2154,7 @@ private struct OutlineListLayer: View {
 private struct SessionViewportChromeModifier: ViewModifier {
   @Binding var viewportMeasurement: SessionViewportMeasurement
   @Binding var viewportHeight: CGFloat
+  @Binding var viewportTopSafeArea: CGFloat
   @Binding var systemVerticalBarEdge: SessionVerticalBarEdge?
   let keyboard: KeyboardInsetObserver
   let showsBadgedBackButton: Bool
@@ -2145,8 +2164,9 @@ private struct SessionViewportChromeModifier: ViewModifier {
   func body(content: Content) -> some View {
     content
       .background {
-        Palette.app
+        Palette.app.ignoresSafeArea()
         ThemeBackgroundLayer(region: .thread, fallbackRegion: .window)
+          .ignoresSafeArea()
       }
       .onGeometryChange(for: SessionViewportMeasurement.self) { proxy in
         SessionViewportMeasurement(
@@ -2165,6 +2185,13 @@ private struct SessionViewportChromeModifier: ViewModifier {
       } action: { height in
         if GeometrySafety.valueChangedMeaningfully(from: viewportHeight, to: height) {
           viewportHeight = height
+        }
+      }
+      .onGeometryChange(for: CGFloat.self) { proxy in
+        GeometrySafety.nonNegativeFinite(proxy.safeAreaInsets.top)
+      } action: { top in
+        if GeometrySafety.valueChangedMeaningfully(from: viewportTopSafeArea, to: top) {
+          viewportTopSafeArea = top
         }
       }
       .kettuOnVerticalBarEdgeChange { edge in
@@ -2194,6 +2221,8 @@ private struct SessionMenusOverlayModifier: ViewModifier {
   let summary: SessionSummary?
   let viewers: [SessionViewer]?
   let panelSummary: PanelSummary
+  let menuTopInset: CGFloat
+  let flashedTopInset: CGFloat
   let reduceMotion: Bool
   let closeMenu: () -> Void
   let openChanges: () -> Void
@@ -2217,7 +2246,7 @@ private struct SessionMenusOverlayModifier: ViewModifier {
           GeometryReader { geometry in
             let maxHeight = FloatingMenuLayout.maxHeightBelow(
               containerHeight: geometry.size.height,
-              topOffset: 2
+              topOffset: menuTopInset
             )
             let prWidth = CGFloat(
               SessionViewportLayout.floatingCardWidth(
@@ -2244,7 +2273,7 @@ private struct SessionMenusOverlayModifier: ViewModifier {
                 makeSessionMenu(summary, maxHeight, menuWidth)
               }
             }
-            .padding(.top, 2)
+            .padding(.top, menuTopInset)
             .frame(maxWidth: .infinity, alignment: .top)
           }
           .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .top).combined(with: .opacity))
@@ -2259,7 +2288,7 @@ private struct SessionMenusOverlayModifier: ViewModifier {
           .padding(.horizontal, 14)
           .frame(height: 38)
           .kettuGlass(in: Capsule())
-          .padding(.top, 8)
+          .padding(.top, flashedTopInset)
           .id(flashed.id)
           .transition(.move(edge: .top).combined(with: .opacity))
           .accessibilityAddTraits(.isStaticText)
@@ -2272,7 +2301,7 @@ private struct SessionMenusOverlayModifier: ViewModifier {
           GeometryReader { geometry in
             let maxHeight = FloatingMenuLayout.maxHeightBelow(
               containerHeight: geometry.size.height,
-              topOffset: 2
+              topOffset: menuTopInset
             )
             let viewersWidth = CGFloat(
               SessionViewportLayout.floatingCardWidth(
@@ -2297,7 +2326,7 @@ private struct SessionMenusOverlayModifier: ViewModifier {
                 pullRequest = PullRequestTarget(url: pr.url)
               }
             )
-            .padding(.top, 2)
+            .padding(.top, menuTopInset)
             .frame(maxWidth: .infinity, alignment: .top)
           }
           .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .top).combined(with: .opacity))
@@ -2308,7 +2337,7 @@ private struct SessionMenusOverlayModifier: ViewModifier {
           GeometryReader { geometry in
             let maxHeight = FloatingMenuLayout.maxHeightBelow(
               containerHeight: geometry.size.height,
-              topOffset: 2
+              topOffset: menuTopInset
             )
             let panelMaxWidth = CGFloat(
               SessionViewportLayout.floatingCardWidth(
@@ -2319,7 +2348,7 @@ private struct SessionMenusOverlayModifier: ViewModifier {
             makePanelMenu(maxHeight)
               .frame(maxWidth: panelMaxWidth)
               .padding(.horizontal, 16)
-              .padding(.top, 2)
+              .padding(.top, menuTopInset)
               .frame(maxWidth: .infinity, alignment: .topTrailing)
           }
           .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
@@ -2755,6 +2784,7 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
   let track: OutlineTrack
   let outlineTrailingClearance: CGFloat
   let outlineTopClearance: CGFloat
+  let topBaseInset: CGFloat
   let outlineAnchor: CGFloat
   let drawnLive: String?
   let isStep: Bool
@@ -2911,7 +2941,29 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
           .transition(.opacity)
       }
     }
-    .padding(.top, 8)
+    .padding(.top, topBaseInset)
+    .frame(maxWidth: .infinity)
+    .background(alignment: .top) {
+      if showsFloatingPlan {
+        // Soft top scrim gradient fade behind the floating PlanStrip area so scrolled message
+        // text underneath attenuates smoothly in both Light and Dark appearances.
+        LinearGradient(
+          stops: [
+            .init(color: Palette.app.opacity(0.92), location: 0),
+            .init(color: Palette.app.opacity(0.78), location: 0.48),
+            .init(color: Palette.app.opacity(0.36), location: 0.78),
+            .init(color: Palette.app.opacity(0), location: 1),
+          ],
+          startPoint: .top,
+          endPoint: .bottom
+        )
+        .padding(.bottom, -24)
+        .ignoresSafeArea(.container, edges: .horizontal)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .transition(.opacity)
+      }
+    }
     .animation(.easeOut(duration: 0.2), value: plan == nil)
     .animation(.easeOut(duration: 0.2), value: model.finding)
     .animation(.easeOut(duration: 0.2), value: hasTaskCrumb)
@@ -2933,6 +2985,7 @@ private struct SessionListStyleModifier: ViewModifier {
   let answersInDock: Bool
   let userBubbleLeadingInset: CGFloat
   let topMargin: CGFloat
+  let hideTopScrollEdgeEffect: Bool
   let listScroller: ThreadListScroller
 
   func body(content: Content) -> some View {
@@ -2957,6 +3010,7 @@ private struct SessionListStyleModifier: ViewModifier {
       .buttonStyle(.borderless)
       // Room for the capsule that floats over the top of the thread; the task's crumb takes its own.
       .contentMargins(.top, topMargin, for: .scrollContent)
+      .kettuScrollEdgeTopHidden(hideTopScrollEdgeEffect)
       .defaultScrollAnchor(.bottom)
       // 底部使用自管键盘垫高底栏，需滚动即收起键盘，避免 .interactively 在上下拖动时无响应。
       .scrollDismissesKeyboard(.immediately)

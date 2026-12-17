@@ -145,9 +145,69 @@ extension HostClient {
     let result = try await channel.request(
       "remote.useOwnRelay",
       ["url": .string(url), "key": key.map(JSONValue.string) ?? .null, "pin": pin.map(JSONValue.string) ?? .null])
+    return Self.parseOwnRelayCheck(result, fallbackUrl: url)
+  }
+
+  /// Adds a new self-hosted relay entry to a multi-relay host after verifying connectivity and key.
+  public func addOwnRelay(url: String, key: String?, pin: String?, name: String? = nil) async throws -> OwnRelayCheck {
+    var params: JSONObject = [
+      "url": .string(url),
+      "key": key.map(JSONValue.string) ?? .null,
+      "pin": pin.map(JSONValue.string) ?? .null,
+    ]
+    if let name { params["name"] = .string(name) }
+    let result = try await channel.request("remote.addOwnRelay", .object(params))
+    return Self.parseOwnRelayCheck(result, fallbackUrl: url)
+  }
+
+  /// Updates an existing self-hosted relay entry by ID (`name`, `url`, `key`, `pin`, and/or `enabled`).
+  public func updateOwnRelay(
+    id: String,
+    name: String?? = nil,
+    url: String? = nil,
+    key: String?? = nil,
+    pin: String?? = nil,
+    enabled: Bool? = nil
+  ) async throws -> OwnRelayCheck {
+    var params: JSONObject = ["id": .string(id)]
+    if let name { params["name"] = name.map(JSONValue.string) ?? .null }
+    if let url { params["url"] = .string(url) }
+    if let key { params["key"] = key.map(JSONValue.string) ?? .null }
+    if let pin { params["pin"] = pin.map(JSONValue.string) ?? .null }
+    if let enabled { params["enabled"] = .bool(enabled) }
+    let result = try await channel.request("remote.updateOwnRelay", .object(params))
+    return Self.parseOwnRelayCheck(result, fallbackUrl: url ?? "")
+  }
+
+  /// Removes a saved self-hosted relay entry by ID on a multi-relay host.
+  public func removeOwnRelay(id: String) async throws {
+    try await send("remote.removeOwnRelay", ["id": .string(id)])
+  }
+
+  /// Reorders the host's relay priority slots (`"official"`, `"community"`, `"own:<id>"`).
+  public func reorderRelays(order: [String]) async throws {
+    try await send("remote.reorderRelays", ["order": .array(order.map(JSONValue.string))])
+  }
+
+  /// Switches the host's routing mode between `"priority"` and `"auto"`.
+  public func setRelayMode(_ mode: RelayRoutingMode) async throws {
+    try await send("remote.setRelayMode", ["mode": .string(mode.rawValue)])
+  }
+
+  private static func parseOwnRelayCheck(_ result: JSONValue, fallbackUrl: String) -> OwnRelayCheck {
     if result["ok"]?.boolValue == true {
+      let features: [String]? =
+        if case .array(let items)? = result["features"] {
+          items.compactMap(\.stringValue)
+        } else {
+          nil
+        }
       return .ok(
-        url: result["url"]?.stringValue ?? url, pin: result["pin"]?.stringValue, version: result["version"]?.stringValue
+        url: result["url"]?.stringValue ?? fallbackUrl,
+        pin: result["pin"]?.stringValue,
+        version: result["version"]?.stringValue,
+        id: result["id"]?.stringValue,
+        features: features
       )
     }
     return .failed(result["problem"]?.stringValue.flatMap(OwnRelayProblem.init(rawValue:)) ?? .other)

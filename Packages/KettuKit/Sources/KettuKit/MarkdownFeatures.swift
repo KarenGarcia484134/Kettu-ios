@@ -41,6 +41,7 @@ public enum MarkdownAlerts {
   public static func parseMarker(from attributed: AttributedString) -> (
     kind: MarkdownAlertKind, body: AttributedString
   )? {
+    guard attributed.characters.first == "[" else { return nil }
     let raw = String(attributed.characters)
     guard let parsed = parseMarker(from: raw) else { return nil }
     let prefixLen = raw.count - parsed.remainder.count

@@ -293,7 +293,28 @@ actor TestHost {
       if let own = relay.own {
         var ownObject: JSONObject = ["url": .string(own.url)]
         if let ownPin = own.pin { ownObject["pin"] = .string(ownPin) }
+        if let ownId = own.id { ownObject["id"] = .string(ownId) }
+        if let ownName = own.name { ownObject["name"] = .string(ownName) }
         relayObject["own"] = .object(ownObject)
+      }
+      if let owns = relay.owns {
+        relayObject["owns"] = .array(
+          owns.map { entry in
+            var obj: JSONObject = ["url": .string(entry.url)]
+            if let entryPin = entry.pin { obj["pin"] = .string(entryPin) }
+            if let entryId = entry.id { obj["id"] = .string(entryId) }
+            if let entryName = entry.name { obj["name"] = .string(entryName) }
+            return .object(obj)
+          })
+      }
+      if let groups = relay.groups {
+        relayObject["groups"] = .array(groups.map { .string($0.rawValue) })
+      }
+      if let policy = relay.policy {
+        relayObject["policy"] = [
+          "mode": .string(policy.mode.rawValue),
+          "order": .array(policy.order.map(JSONValue.string)),
+        ]
       }
       welcome["relay"] = .object(relayObject)
     }
@@ -863,7 +884,7 @@ struct Setup {
         [
           "type": "hello", "protocol": ["min": 1, "max": 4],
           "client": ["kind": "ios", "version": "1.2.3", "platform": "ios"],
-          "features": ["image-refs", "tool-digests", "tool-output-append", "response-stream"],
+          "features": ["image-refs", "tool-digests", "tool-output-append", "response-stream", "device-list-watch"],
         ]
       ])
 

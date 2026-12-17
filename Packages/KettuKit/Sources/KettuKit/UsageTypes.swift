@@ -856,13 +856,53 @@ extension [PlanLimit] {
     return core.contains(where: { word in !word.allSatisfy { $0.isASCII && $0.isNumber } }) ? core : tokens
   }
 
+  /// Strips trailing effort suffixes such as `(high)` or `-xhigh` in strictly O(N) time without
+  /// nested-quantifier regex backtracking.
   private static func stripEffortValue(_ value: String) -> String {
-    value
-      .replacing(
-        #/(?i)(?:\s*\(\s*(?:low|medium|high|xhigh|minimal|max|thinking)\s*\)|[-_\s]+(?:low|medium|high|xhigh|minimal|max|thinking))+$/#,
-        with: ""
-      )
-      .trimmingCharacters(in: .whitespacesAndNewlines)
+    var slice = value[...]
+    while !slice.isEmpty {
+      if slice.last == ")" {
+        var idx = slice.index(before: slice.endIndex)
+        while idx > slice.startIndex, slice[slice.index(before: idx)].isWhitespace {
+          idx = slice.index(before: idx)
+        }
+        let wordEnd = idx
+        while idx > slice.startIndex, slice[slice.index(before: idx)].isLetter {
+          idx = slice.index(before: idx)
+        }
+        let word = slice[idx..<wordEnd].lowercased()
+        guard effortWords.contains(word) else { break }
+        while idx > slice.startIndex, slice[slice.index(before: idx)].isWhitespace {
+          idx = slice.index(before: idx)
+        }
+        guard idx > slice.startIndex, slice[slice.index(before: idx)] == "(" else { break }
+        idx = slice.index(before: idx)
+        while idx > slice.startIndex, slice[slice.index(before: idx)].isWhitespace {
+          idx = slice.index(before: idx)
+        }
+        slice = slice[..<idx]
+        continue
+      }
+
+      var idx = slice.endIndex
+      while idx > slice.startIndex, slice[slice.index(before: idx)].isLetter {
+        idx = slice.index(before: idx)
+      }
+      let word = slice[idx..<slice.endIndex].lowercased()
+      guard effortWords.contains(word), idx > slice.startIndex else { break }
+      let sepEnd = idx
+      while idx > slice.startIndex {
+        let prev = slice[slice.index(before: idx)]
+        if prev == "-" || prev == "_" || prev.isWhitespace {
+          idx = slice.index(before: idx)
+        } else {
+          break
+        }
+      }
+      guard idx < sepEnd else { break }
+      slice = slice[..<idx]
+    }
+    return slice.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private static func matchesModelName(_ own: Set<String>, _ name: String) -> Bool {

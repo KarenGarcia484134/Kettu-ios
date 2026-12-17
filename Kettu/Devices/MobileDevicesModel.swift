@@ -18,12 +18,14 @@ final class MobileDevicesModel {
   static func of(_ host: HostModel) -> MobileDevicesModel {
     models = models.filter { $0.value.host != nil }
     if let entry = models[ObjectIdentifier(host)] { return entry.model }
-    let model = MobileDevicesModel(channel: host.client.channel, messages: host.deviceMessages())
+    let model = MobileDevicesModel(
+      channel: host.client.channel, messages: host.deviceMessages(), listWatcher: host.deviceListWatcher)
     models[ObjectIdentifier(host)] = Entry(host: host, model: model)
     return model
   }
 
   let client: MobileDeviceClient
+  let listWatcher: MobileDeviceListWatcher
   private(set) var environment: MobileDeviceEnvironment?
   /// Every device on the host, as it last listed them.
   private(set) var devices: [MobileDevice] = []
@@ -43,8 +45,11 @@ final class MobileDevicesModel {
   @ObservationIgnored private var resuming = false
   @ObservationIgnored private var loading = false
 
-  private init(channel: any HostChannel, messages: AsyncStream<ChannelMessage>) {
+  private init(
+    channel: any HostChannel, messages: AsyncStream<ChannelMessage>, listWatcher: MobileDeviceListWatcher
+  ) {
     client = MobileDeviceClient(channel: channel)
+    self.listWatcher = listWatcher
     task = Task { [weak self] in
       for await message in messages {
         guard let self else { return }

@@ -380,7 +380,7 @@ struct CommunityItemPage: View {
         if let plugin = model.kettuPlugins.plugin(ofListing: listingId) { Task { await model.uninstallPlugin(plugin) } }
       }
     } message: {
-      Text("It leaves with everything it brought: its skills, MCP servers, commands, roles and Workflows.")
+      MarketplaceModel.uninstallMessage(for: model.kettuPlugins.plugin(ofListing: listingId))
     }
     .alert(
       String(localized: "Replace existing theme?"),
@@ -411,12 +411,22 @@ struct CommunityItemPage: View {
       if !preview {
         if let kept = model.keptCommunityServer(listing.id) {
           Button {
+            Task { await model.checkSingleServerUpdate(kept) }
+          } label: {
+            Label("Check for updates", image: .refresh)
+          }
+          Button {
             openServerManage = true
           } label: {
             Label("Manage on \(host.displayName)", image: .sliders)
           }
           serverMenu(kept)
         } else if let kept = model.keptCommunitySkill(listing.id) {
+          Button {
+            Task { await model.checkSingleSkillUpdate(kept) }
+          } label: {
+            Label("Check for updates", image: .refresh)
+          }
           Button {
             sheet = .skillAgents(kept)
           } label: {
@@ -443,11 +453,28 @@ struct CommunityItemPage: View {
           }
           .destructiveMenuIcon()
         } else if listing.kind == "theme", let installedTheme = themes.installedTheme(forListingId: listing.id) {
+          Button {
+            Task {
+              await model.checkSingleThemeUpdate(
+                listingId: listing.id,
+                name: installedTheme.theme.name,
+                installedVersion: installedTheme.marketplace?.version ?? installedTheme.theme.version)
+            }
+          } label: {
+            Label("Check for updates", image: .refresh)
+          }
           if themes.selectedId != installedTheme.id {
             Button {
               themes.select(id: installedTheme.id, host: host, crossFade: true)
             } label: {
               Label("Use this theme", image: .check)
+            }
+          }
+          if themes.hasCustomOptions(for: installedTheme) {
+            Button {
+              themes.resetOptions(for: installedTheme, host: host)
+            } label: {
+              Label("Reset options", image: .refresh)
             }
           }
           if installedTheme.isRemovable {
@@ -459,11 +486,26 @@ struct CommunityItemPage: View {
             }
             .destructiveMenuIcon()
           }
-        } else if listing.kind == "workflow", model.listingWorkflow(listing.id) == nil {
-          Button {
-            Task { _ = await model.addCommunityWorkflow(listing.id, name: listing.name, approve: false) }
-          } label: {
-            Label("Add without approving", image: .plus)
+        } else if listing.kind == "workflow" {
+          if let entry = model.listingWorkflow(listing.id) {
+            let installedVersion: String? =
+              if case .community(_, let version, _, _)? = entry.origin { version } else { nil }
+            Button {
+              Task {
+                await model.checkSingleWorkflowUpdate(
+                  listingId: listing.id,
+                  name: entry.shownName,
+                  installedVersion: installedVersion)
+              }
+            } label: {
+              Label("Check for updates", image: .refresh)
+            }
+          } else {
+            Button {
+              Task { _ = await model.addCommunityWorkflow(listing.id, name: listing.name, approve: false) }
+            } label: {
+              Label("Add without approving", image: .plus)
+            }
           }
         }
       }
@@ -529,7 +571,7 @@ struct CommunityItemPage: View {
     head(listing, server: server, bundle: bundle)
     factsSection(listing, server: server, bundle: bundle)
     if listing.kind == "theme" {
-      ThemeListingDetailSections(model: model, listing: listing)
+      ThemeListingDetailSections(model: model, listing: listing, preview: preview)
     } else {
       beforeInstallSection(listing, server: server, bundle: bundle)
     }

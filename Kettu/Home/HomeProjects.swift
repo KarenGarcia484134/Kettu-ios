@@ -15,59 +15,22 @@ struct HomeProject: Identifiable, Equatable {
     lhs.host === rhs.host && lhs.project == rhs.project && lhs.nodes == rhs.nodes
   }
 
-  /// Builds one host's project rows: `No project` fixed first (when scratch sessions exist),
+  /// Builds one host's project rows: `No project` fixed first (when scratch sessions or tasks exist),
   /// then pinned projects (by `pinnedProjectOrder` then `pinnedAt`), then unpinned projects in host order.
   static func rows(for host: HostModel, hiddenBotIds: Set<String> = []) -> [HomeProject] {
-    let active = host.projects.filter { $0.archivedAt == nil }
-    let activePaths = Set(active.map(\.path))
-    var folderToOwner: [String: String] = [:]
-    for project in active {
-      if folderToOwner[project.path] == nil { folderToOwner[project.path] = project.path }
-      for folder in project.folders ?? [] where folderToOwner[folder] == nil {
-        folderToOwner[folder] = project.path
-      }
+    let buckets = HomeProjectGrouping.rows(
+      homeTree: host.homeTree.map(\.core),
+      botWorkNodes: host.projectBotWorkNodes(hiddenBotIds: hiddenBotIds).map(\.core),
+      projects: host.projects,
+      noProject: host.noProject
+    )
+    return buckets.map { bucket in
+      HomeProject(
+        host: host,
+        project: bucket.project,
+        nodes: bucket.nodes.map { HomeNode(host: host, core: $0) }
+      )
     }
-    func owner(of node: HomeNode) -> String {
-      folderToOwner[node.projectPath]
-        ?? (node.session?.projectOwner.flatMap { activePaths.contains($0) ? $0 : nil })
-        ?? node.projectPath
-    }
-    var byPath: [String: [HomeNode]] = [:]
-    var scratch: [HomeNode] = []
-    for node in host.homeTree {
-      if node.scratch {
-        scratch.append(node)
-      } else {
-        byPath[owner(of: node), default: []].append(node)
-      }
-    }
-    for node in host.projectBotWorkNodes(hiddenBotIds: hiddenBotIds) {
-      byPath[owner(of: node), default: []].append(node)
-    }
-    var out: [HomeProject] = []
-    if !scratch.isEmpty {
-      out.append(HomeProject(host: host, project: nil, nodes: scratch.sorted(by: latestFirst)))
-    }
-    let pinnedRaw = active.filter { $0.pinnedAt != nil }
-    let unpinned = active.filter { $0.pinnedAt == nil }
-    let pinnedOrder = host.noProject?.pinnedProjectOrder ?? []
-    let pinnedRank = Dictionary(pinnedOrder.enumerated().map { ($1, $0) }) { first, _ in first }
-    let pinned = pinnedRaw.sorted { a, b in
-      switch (pinnedRank[a.path], pinnedRank[b.path]) {
-      case (let x?, let y?): return x != y ? x < y : a.path < b.path
-      case (_?, nil): return true
-      case (nil, _?): return false
-      case (nil, nil):
-        let ax = a.pinnedAt ?? 0
-        let bx = b.pinnedAt ?? 0
-        return ax != bx ? ax < bx : a.path < b.path
-      }
-    }
-    for project in pinned + unpinned {
-      let nodes = (byPath[project.path] ?? []).sorted(by: latestFirst)
-      out.append(HomeProject(host: host, project: project, nodes: nodes))
-    }
-    return out
   }
 
   /// No project first, one for each computer that has such sessions, then each computer's
@@ -82,10 +45,6 @@ struct HomeProject: Identifiable, Equatable {
       }
     }
     return loose + placed
-  }
-
-  private static func latestFirst(_ a: HomeNode, _ b: HomeNode) -> Bool {
-    a.updatedAt != b.updatedAt ? a.updatedAt > b.updatedAt : a.id < b.id
   }
 
   var name: Text { project.map { Text(verbatim: $0.name) } ?? Text("No project") }
