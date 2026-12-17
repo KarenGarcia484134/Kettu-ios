@@ -709,7 +709,13 @@ private struct SplitMain: View {
         if showsDockedSidebar {
           sidebarView
             .frame(width: sidebarWidth)
-            .background(Palette.app.ignoresSafeArea())
+            .background {
+              ZStack {
+                Palette.app
+                ThemeBackgroundLayer(region: .sidebar, fallbackRegion: .window)
+              }
+              .ignoresSafeArea()
+            }
             .environment(\.horizontalSizeClass, .compact)
             .zIndex(2)
             .transition(.move(edge: .leading))
@@ -743,7 +749,13 @@ private struct SplitMain: View {
           .transition(.opacity)
         sidebarView
           .frame(width: min(sidebarWidth, max(280, splitFrame.width - 64)))
-          .background(Palette.app.ignoresSafeArea())
+          .background {
+            ZStack {
+              Palette.app
+              ThemeBackgroundLayer(region: .sidebar, fallbackRegion: .window)
+            }
+            .ignoresSafeArea()
+          }
           .environment(\.horizontalSizeClass, .compact)
           .shadow(color: .black.opacity(0.22), radius: 24, x: 6, y: 0)
           .zIndex(11)

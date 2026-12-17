@@ -17,12 +17,20 @@ struct AppearanceView: View {
 
   private var activeLightColors: ThemePreviewColors {
     if themes.pinnedMode == .dark { return .kettu(dark: false) }
-    return ThemePreviewColors.from(installed: themes.activeInstalledTheme, dark: false)
+    let active = themes.activeInstalledTheme
+    return ThemePreviewColors.from(
+      installed: active,
+      optionValues: active.map { themes.optionValues(for: $0.id) },
+      dark: false)
   }
 
   private var activeDarkColors: ThemePreviewColors {
     if themes.pinnedMode == .light { return .kettu(dark: true) }
-    return ThemePreviewColors.from(installed: themes.activeInstalledTheme, dark: true)
+    let active = themes.activeInstalledTheme
+    return ThemePreviewColors.from(
+      installed: active,
+      optionValues: active.map { themes.optionValues(for: $0.id) },
+      dark: true)
   }
 
   var body: some View {

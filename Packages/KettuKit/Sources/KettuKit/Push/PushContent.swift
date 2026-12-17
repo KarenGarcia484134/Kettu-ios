@@ -295,6 +295,8 @@ public struct ActivityFacts: Hashable, Sendable {
   public var feedbackPill: String?
   /// Stable dismiss key for user-dismissible terminal states (`error`, `ended`, `limit`).
   public var dismissKey: String?
+  /// Optional sound scenario override from the host (for example, `bot` or `subtask`).
+  public var soundScenario: KettuNotificationSoundScenario?
 
   public init() {}
 
@@ -338,6 +340,7 @@ public struct ActivityFacts: Hashable, Sendable {
     phase = json["phase"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     activityKind = json["activityKind"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     runningCount = json["runningCount"]?.intValue.flatMap { $0 > 0 ? $0 : nil }
+    soundScenario = json["soundScenario"]?.stringValue.flatMap(KettuNotificationSoundScenario.init(rawValue:))
   }
 
   private static func date(_ json: JSONValue?) -> Date? {

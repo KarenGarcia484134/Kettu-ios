@@ -851,28 +851,6 @@ private final class StubChannel: HostChannel {
         ],
         "failed": [],
       ],
-      "themes.catalog": [
-        "status": "ok",
-        "themes": [
-          [
-            "id": "catppuccin",
-            "name": "Catppuccin",
-            "author": "Catppuccin",
-            "version": "2.0.0",
-            "license": "MIT",
-            "preview": [
-              "light": ["bg-app": "#eff1f5", "attention": "#fe640b"],
-              "dark": ["bg-app": "#1e1e2e", "attention": "#fab387"],
-            ],
-            "action": "install",
-          ]
-        ],
-      ],
-      "themes.installCatalog": [
-        "status": "installed",
-        "id": "catppuccin",
-        "ignored": [],
-      ],
     ])
     let client = HostClient(channel: channel)
 
@@ -885,15 +863,6 @@ private final class StubChannel: HostChannel {
     #expect(resolvedLight["control-on"] == "#5e81ac")
     #expect(resolvedLight["switch-on"] == "#5e81ac")
     #expect(resolvedLight["code-inline"] == "#2e3440")
-
-    let catalog = try await client.themeCatalog(refresh: true)
-    #expect(catalog.isOK)
-    #expect(catalog.themes.count == 1)
-    #expect(catalog.themes[0].id == "catppuccin")
-
-    let install = try await client.installCatalogTheme(id: "catppuccin")
-    #expect(install.status == "installed")
-    #expect(install.id == "catppuccin")
   }
 
   @Test func parsesCssColorsAcrossFormats() throws {

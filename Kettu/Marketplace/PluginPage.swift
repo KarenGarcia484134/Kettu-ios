@@ -259,6 +259,19 @@ struct KettuPluginPage: View {
     .contentMargins(.top, -16, for: .scrollContent)
     .navigationTitle(Text(verbatim: ""))
     .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if let plugin {
+        ToolbarItem(placement: .topBarTrailing) {
+          Menu {
+            PluginMenu(model: model, plugin: plugin, uninstalling: $uninstalling)
+          } label: {
+            Image(icon: .more)
+          }
+          .menuOrder(.fixed)
+          .accessibilityLabel(Text("More options"))
+        }
+      }
+    }
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if let plugin {
         PluginBar(model: model, plugin: plugin, sheet: $sheet, uninstalling: $uninstalling)

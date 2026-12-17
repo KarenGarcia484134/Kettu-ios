@@ -49,10 +49,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
   func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
     -> UNNotificationPresentationOptions
   {
-    if let notice = NotificationsModel.notice(of: notification.request.content),
-      ThemeSoundManager.shared.playForegroundSound(for: notice.kind)
-    {
-      return [.banner, .list]
+    if let notice = NotificationsModel.notice(of: notification.request.content) {
+      let context = NotificationsModel.shared.sessionSoundContext(for: notice)
+      if ThemeSoundManager.shared.playForegroundSound(
+        for: notice,
+        sessionOrigin: context.origin,
+        hasParentSession: context.hasParent)
+      {
+        return [.banner, .list]
+      }
     }
     return [.banner, .list, .sound]
   }

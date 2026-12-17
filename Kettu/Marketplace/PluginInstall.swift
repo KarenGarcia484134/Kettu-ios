@@ -106,7 +106,9 @@ struct PluginHolds: View {
         ))
     }
     if !contents.settings.isEmpty {
-      add("settings", .settings, Text("Settings of its own"), names(contents.settings.map(\.title)))
+      add(
+        "settings", .settings, Text("Settings of its own"),
+        names(contents.settings.map { $0.shownTitle(locale: WorkflowLocale.code) }))
     }
     return lines
   }

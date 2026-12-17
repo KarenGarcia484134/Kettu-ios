@@ -277,6 +277,139 @@ extension MarketplaceModel {
     return communityInstalled?.standings[listing]?.update(from: version)
   }
 
+  // MARK: Single-item cache-bypassing update checks
+
+  /// Bypasses cache to check whether an installed Marketplace theme has an update.
+  func checkSingleThemeUpdate(listingId: String, name: String, installedVersion: String?) async {
+    let key = "check:theme:\(listingId)"
+    guard !busy.contains(key) else { return }
+    busy.insert(key)
+    defer { busy.remove(key) }
+    do {
+      let read = try await host.client.communityInstalled(refresh: true)
+      communityInstalled = read
+      await loadListing(listingId, fresh: true)
+      await ThemeStore.shared.refresh(from: host)
+      let current =
+        ThemeStore.shared.installedTheme(forListingId: listingId)?.marketplace?.version
+        ?? installedVersion
+      reportStandingUpdate(standing: read.standings[listingId], name: name, installedVersion: current)
+    } catch {
+      show(String(localized: "Couldn't check \(name) for an update: \(error.localizedDescription)"), ok: false)
+    }
+  }
+
+  /// Bypasses cache to check whether an installed skill (Marketplace or catalog/GitHub) has an update.
+  func checkSingleSkillUpdate(_ kept: MarketSkill) async {
+    let key = "check:skill:\(kept.id)"
+    guard !busy.contains(key) else { return }
+    busy.insert(key)
+    defer { busy.remove(key) }
+    let name = MarketText.title(kept.name)
+    do {
+      if let listingId = CommunityIds.listing(of: kept.id) {
+        let read = try await host.client.communityInstalled(refresh: true)
+        communityInstalled = read
+        await loadListing(listingId, fresh: true)
+        if let result = try? await host.client.checkSkillUpdates(ids: [kept.id]) {
+          setSkillUpdate(result.updates[kept.id], for: kept.id)
+        }
+        if let version = read.standings[listingId]?.update(from: kept.version) {
+          show(String(localized: "\(name) \(version) is available."))
+          return
+        }
+        if let info = skillUpdates[kept.id], info.hasUpdate {
+          if let latest = info.latest, !latest.isEmpty {
+            show(String(localized: "\(name) \(latest) is available."))
+          } else {
+            show(String(localized: "An update is available for \(name)."))
+          }
+          return
+        }
+        reportStandingUpdate(standing: read.standings[listingId], name: name, installedVersion: kept.version)
+      } else {
+        let result = try await host.client.checkSkillUpdates(ids: [kept.id])
+        let info = result.updates[kept.id]
+        setSkillUpdate(info, for: kept.id)
+        await loadSkills(refresh: true)
+        if let error = info?.error, !error.isEmpty {
+          show(String(localized: "Couldn't check \(name) for an update: \(error)"), ok: false)
+        } else if let info, info.hasUpdate {
+          if let latest = info.latest, !latest.isEmpty {
+            show(String(localized: "\(name) \(latest) is available."))
+          } else {
+            show(String(localized: "An update is available for \(name)."))
+          }
+        } else {
+          show(String(localized: "\(name) is up to date."))
+        }
+      }
+    } catch {
+      show(String(localized: "Couldn't check \(name) for an update: \(error.localizedDescription)"), ok: false)
+    }
+  }
+
+  /// Bypasses cache to check whether an installed Marketplace workflow has an update.
+  func checkSingleWorkflowUpdate(listingId: String, name: String, installedVersion: String?) async {
+    let key = "check:workflow:\(listingId)"
+    guard !busy.contains(key) else { return }
+    busy.insert(key)
+    defer { busy.remove(key) }
+    do {
+      let read = try await host.client.communityInstalled(refresh: true)
+      communityInstalled = read
+      await loadListing(listingId, fresh: true)
+      await WorkflowLibrary.of(host).load()
+      let current: String? =
+        if case .community(_, let version, _, _)? = listingWorkflow(listingId)?.origin {
+          version
+        } else {
+          installedVersion
+        }
+      reportStandingUpdate(standing: read.standings[listingId], name: name, installedVersion: current)
+    } catch {
+      show(String(localized: "Couldn't check \(name) for an update: \(error.localizedDescription)"), ok: false)
+    }
+  }
+
+  /// Bypasses cache to check whether an installed MCP server has an update.
+  func checkSingleServerUpdate(_ kept: MarketServer) async {
+    let key = "check:server:\(kept.id)"
+    guard !busy.contains(key) else { return }
+    busy.insert(key)
+    defer { busy.remove(key) }
+    let name = kept.title
+    do {
+      if let listingId = CommunityIds.listing(of: kept.id) {
+        let read = try await host.client.communityInstalled(refresh: true)
+        communityInstalled = read
+        await loadListing(listingId, fresh: true)
+        reportStandingUpdate(standing: read.standings[listingId], name: name, installedVersion: kept.version)
+      } else {
+        await loadCatalog(refresh: true)
+        await loadKept()
+        show(String(localized: "\(name) is up to date."))
+      }
+    } catch {
+      show(String(localized: "Couldn't check \(name) for an update: \(error.localizedDescription)"), ok: false)
+    }
+  }
+
+  private func reportStandingUpdate(standing: CommunityStanding?, name: String, installedVersion: String?) {
+    if let newer = standing?.update(from: installedVersion) {
+      show(String(localized: "\(name) \(newer) is available."))
+      return
+    }
+    switch standing {
+    case .takenDown?, .gone?:
+      show(String(localized: "\(name) is no longer listed in the Marketplace."))
+    case .unknown(let reason)? where !reason.isEmpty:
+      show(String(localized: "Couldn't check \(name) for an update: \(reason)"), ok: false)
+    default:
+      show(String(localized: "\(name) is up to date."))
+    }
+  }
+
   // MARK: Installing from it
 
   /// The host downloads and checks the listing's skill, then Kettu keeps it for `agents`.

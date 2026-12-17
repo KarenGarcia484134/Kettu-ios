@@ -498,12 +498,17 @@ struct WorkflowPage: View {
   // MARK: The menu
 
   private func menu(_ entry: WorkflowEntry) -> some View {
-    Menu {
-      if case .github = entry.origin {
+    let canCheckUpdate: Bool =
+      switch entry.origin {
+      case .github?, .community?: true
+      default: false
+      }
+    return Menu {
+      if canCheckUpdate {
         Button {
           checkForUpdate(entry)
         } label: {
-          Label(checking ? "Checking…" : "Check for update", image: .refresh)
+          Label(checking ? "Checking…" : "Check for updates", image: .refresh)
         }
         .disabled(checking)
       }
@@ -534,12 +539,29 @@ struct WorkflowPage: View {
     Task {
       defer { checking = false }
       do {
-        let refresh = try await host.client.refreshWorkflow(entry.id)
-        library.keep(refresh.entry)
-        checked =
-          refresh.changed
-          ? String(localized: "\(entry.shownName) changed; approve the new version to use it")
-          : String(localized: "\(entry.shownName) is up to date")
+        if case .community(let listingId, let version, _, _)? = entry.origin {
+          let read = try await host.client.communityInstalled(refresh: true)
+          await library.load()
+          let standing = read.standings[listingId]
+          if let newer = standing?.update(from: version) {
+            checked = String(localized: "\(entry.shownName) \(newer) is available.")
+          } else if case .takenDown? = standing {
+            checked = String(localized: "\(entry.shownName) is no longer listed in the Marketplace.")
+          } else if case .gone? = standing {
+            checked = String(localized: "\(entry.shownName) is no longer listed in the Marketplace.")
+          } else if case .unknown(let reason)? = standing, !reason.isEmpty {
+            failure = reason
+          } else {
+            checked = String(localized: "\(entry.shownName) is up to date.")
+          }
+        } else {
+          let refresh = try await host.client.refreshWorkflow(entry.id)
+          library.keep(refresh.entry)
+          checked =
+            refresh.changed
+            ? String(localized: "\(entry.shownName) changed; approve the new version to use it")
+            : String(localized: "\(entry.shownName) is up to date")
+        }
       } catch {
         failure = error.localizedDescription
       }

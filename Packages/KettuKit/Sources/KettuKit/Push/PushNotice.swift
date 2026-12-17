@@ -50,11 +50,14 @@ public struct PushNotice: Codable, Hashable, Sendable {
   /// True when the notification represents a single non-multi-select question that supports inline
   /// custom text replies from the Lock Screen without unlocking.
   public var allowsTextReply: Bool?
+  /// Optional notification sound scenario override carried from the host (such as `bot` or `subtask`).
+  public var soundScenario: KettuNotificationSoundScenario?
 
   public init(
     host: String, hostName: String, tag: String, kind: Kind, sessionId: String? = nil, agentId: String? = nil,
     requestId: String? = nil, deviceId: String? = nil, allow: String? = nil, deny: String? = nil,
-    quickOptionIds: [String]? = nil, allowsTextReply: Bool? = nil
+    quickOptionIds: [String]? = nil, allowsTextReply: Bool? = nil,
+    soundScenario: KettuNotificationSoundScenario? = nil
   ) {
     self.host = host
     self.hostName = hostName
@@ -68,6 +71,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     self.deny = deny
     self.quickOptionIds = quickOptionIds
     self.allowsTextReply = allowsTextReply
+    self.soundScenario = soundScenario
   }
 
   /// The notice of a notification's content; nil for content no notification shows.
@@ -131,7 +135,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
     self.init(
       host: content.host, hostName: content.hostName, tag: content.tag, kind: kind, sessionId: content.sessionId,
       agentId: agentId, requestId: requestId, deviceId: deviceId, allow: allowId,
-      deny: denyId, quickOptionIds: quickOptionIds, allowsTextReply: allowsTextReply)
+      deny: denyId, quickOptionIds: quickOptionIds, allowsTextReply: allowsTextReply,
+      soundScenario: content.facts.soundScenario)
   }
 
   /// The category whose actions answer or manage the notification, nil when none apply.

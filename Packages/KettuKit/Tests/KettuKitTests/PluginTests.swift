@@ -553,4 +553,43 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     ]).decode()
     #expect(own.plugins.first?.name == "code-review" && own.errors.first?.agentId == "codex")
   }
+
+  @Test func decodesLocalizedPluginSettingsInSplitAndInlineObjectForms() throws {
+    // 1. Split format emitted by agent-host (`title` + `titles`, `description` + `descriptions`).
+    let splitSetting: PluginSetting = try j([
+      "key": "mode",
+      "type": "select",
+      "title": "Sync mode",
+      "titles": ["en": "Sync mode", "zh-CN": "同步模式"],
+      "description": "How often to sync",
+      "descriptions": ["en": "How often to sync", "zh-CN": "同步频率"],
+      "options": [
+        ["value": "auto", "title": "Automatic", "titles": ["en": "Automatic", "zh-CN": "自动"]],
+        ["value": "manual", "title": "Manual", "titles": ["en": "Manual", "zh-CN": "手动"]],
+      ],
+    ]).decode()
+    #expect(splitSetting.shownTitle(locale: "zh-Hans-CN") == "同步模式")
+    #expect(splitSetting.shownTitle(locale: "en-US") == "Sync mode")
+    #expect(splitSetting.shownDescription(locale: "zh-CN") == "同步频率")
+    #expect(splitSetting.options?.first?.shownTitle(locale: "zh-Hans") == "自动")
+
+    // 2. Inline localized map format (`title: Record<string, string>`, `description: Record<string, string>`).
+    let inlineSetting: PluginSetting = try j([
+      "key": "channel",
+      "type": "select",
+      "title": ["en": "Delivery channel", "zh-CN": "投递渠道"],
+      "description": ["en": "Select where alerts go", "zh-CN": "选择提醒去向"],
+      "options": [
+        ["value": "dm", "title": ["en": "Direct message", "zh-CN": "私聊"]],
+        ["value": "group", "title": ["en": "Group chat", "zh-CN": "群聊"]],
+      ],
+    ]).decode()
+    #expect(inlineSetting.title == "Delivery channel")
+    #expect(inlineSetting.shownTitle(locale: "zh-CN") == "投递渠道")
+    #expect(inlineSetting.shownTitle(locale: "en") == "Delivery channel")
+    #expect(inlineSetting.shownDescription(locale: "zh-Hans-CN") == "选择提醒去向")
+    #expect(inlineSetting.shownDescription(locale: "en-US") == "Select where alerts go")
+    #expect(inlineSetting.options?[0].shownTitle(locale: "zh-CN") == "私聊")
+    #expect(inlineSetting.options?[1].shownTitle(locale: "en-US") == "Group chat")
+  }
 }

@@ -85355,6 +85355,96 @@
           }
         }
       }
+    },
+    "%@ %@ is available.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ %2$@ 可更新。"
+          }
+        }
+      }
+    },
+    "%@ is no longer listed in the Marketplace.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已从市场下架。"
+          }
+        }
+      }
+    },
+    "An update is available for %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 有可用更新。"
+          }
+        }
+      }
+    },
+    "Author": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "作者"
+          }
+        }
+      }
+    },
+    "Options that only apply on desktop (such as window material) are hidden on mobile.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅适用于桌面端的选项（如窗口材质）在手机端自动隐藏。"
+          }
+        }
+      }
+    },
+    "Provided by": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提供方"
+          }
+        }
+      }
+    },
+    "Reset options": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重置选项"
+          }
+        }
+      }
+    },
+    "Theme options": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主题选项"
+          }
+        }
+      }
+    },
+    "This removes \"%@\" from %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这会将“%1$@”从 %2$@ 移除。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

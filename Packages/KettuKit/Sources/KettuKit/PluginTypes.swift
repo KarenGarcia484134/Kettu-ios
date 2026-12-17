@@ -113,10 +113,27 @@ public struct PluginSetting: Hashable, Sendable, Codable, Identifiable {
     public var title: String
     public var titles: [String: String]?
 
+    private enum CodingKeys: String, CodingKey { case value, title, titles }
+
     public init(value: String, title: String, titles: [String: String]? = nil) {
       self.value = value
       self.title = title
       self.titles = titles
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      value = try c.decode(String.self, forKey: .value)
+      let decoded = try PluginText.decodeLocalizedField(from: c, textKey: .title, mapKey: .titles)
+      title = decoded.text ?? value
+      titles = decoded.texts
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encode(value, forKey: .value)
+      try c.encode(title, forKey: .title)
+      try c.encodeIfPresent(titles, forKey: .titles)
     }
 
     public func shownTitle(locale: String) -> String {
@@ -134,6 +151,61 @@ public struct PluginSetting: Hashable, Sendable, Codable, Identifiable {
   public var `default`: JSONValue?
   public var options: [Option]?
   public var required: Bool?
+
+  private enum CodingKeys: String, CodingKey {
+    case key, type, title, titles, description, descriptions, `default`, options, required
+  }
+
+  public init(
+    key: String,
+    type: String,
+    title: String,
+    titles: [String: String]? = nil,
+    description: String? = nil,
+    descriptions: [String: String]? = nil,
+    `default`: JSONValue? = nil,
+    options: [Option]? = nil,
+    required: Bool? = nil
+  ) {
+    self.key = key
+    self.type = type
+    self.title = title
+    self.titles = titles
+    self.description = description
+    self.descriptions = descriptions
+    self.`default` = `default`
+    self.options = options
+    self.required = required
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    key = try c.decode(String.self, forKey: .key)
+    type = try c.decode(String.self, forKey: .type)
+    let decodedTitle = try PluginText.decodeLocalizedField(from: c, textKey: .title, mapKey: .titles)
+    title = decodedTitle.text ?? key
+    titles = decodedTitle.texts
+    let decodedDescription = try PluginText.decodeLocalizedField(
+      from: c, textKey: .description, mapKey: .descriptions)
+    description = decodedDescription.text
+    descriptions = decodedDescription.texts
+    `default` = try c.decodeIfPresent(JSONValue.self, forKey: .default)
+    options = try c.decodeIfPresent([Option].self, forKey: .options)
+    required = try c.decodeIfPresent(Bool.self, forKey: .required)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(key, forKey: .key)
+    try c.encode(type, forKey: .type)
+    try c.encode(title, forKey: .title)
+    try c.encodeIfPresent(titles, forKey: .titles)
+    try c.encodeIfPresent(description, forKey: .description)
+    try c.encodeIfPresent(descriptions, forKey: .descriptions)
+    try c.encodeIfPresent(`default`, forKey: .default)
+    try c.encodeIfPresent(options, forKey: .options)
+    try c.encodeIfPresent(required, forKey: .required)
+  }
 
   public var id: String { key }
   public var isSecret: Bool { type == "secret" }
@@ -350,17 +422,74 @@ public struct PluginLinkDecl: Hashable, Sendable, Codable, Identifiable {
 
 /// A plugin's texts by language tag, in the language shown, else English, else the package's own.
 public enum PluginText {
-  public static func pick(_ texts: [String: String], own: String, locale: String) -> String {
-    let normalized = locale.replacingOccurrences(of: "_", with: "-")
-    if let exact = texts[normalized] ?? texts[locale] { return exact }
-    let lower = normalized.lowercased()
-    let short = lower.split(separator: "-").first.map(String.init) ?? lower
-    if short == "zh", lower.contains("hans") || lower.contains("cn") || lower == "zh",
-      let zh = texts["zh-CN"] ?? texts["zh-Hans"] ?? texts["zh"]
-    {
-      return zh
+  /// Decodes a localized field that may arrive either as `field: String` with an optional sibling
+  /// `fields: [String: String]`, or directly as `field: [String: String]`.
+  static func decodeLocalizedField<K: CodingKey>(
+    from container: KeyedDecodingContainer<K>,
+    textKey: K,
+    mapKey: K
+  ) throws -> (text: String?, texts: [String: String]?) {
+    var texts = try container.decodeIfPresent([String: String].self, forKey: mapKey)
+    if let direct = try? container.decodeIfPresent(String.self, forKey: textKey) {
+      return (direct, texts)
     }
-    return texts[short] ?? texts["en"] ?? own
+    if let localized = try? container.decodeIfPresent([String: String].self, forKey: textKey) {
+      var merged = localized
+      if let extra = texts {
+        for (k, v) in extra { merged[k] = v }
+      }
+      texts = merged.isEmpty ? nil : merged
+      let fallback =
+        merged["en"] ?? merged["en-US"]
+        ?? merged.sorted(by: { $0.key < $1.key }).first(where: {
+          !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        })?.value
+      return (fallback, texts)
+    }
+    let fallback =
+      texts?["en"] ?? texts?["en-US"]
+      ?? texts?.sorted(by: { $0.key < $1.key }).first(where: {
+        !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      })?.value
+    return (fallback, texts)
+  }
+
+  public static func pick(_ texts: [String: String], own: String, locale: String) -> String {
+    func nonEmpty(_ text: String?) -> String? {
+      guard let text else { return nil }
+      return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+    }
+
+    let normalized = locale.replacingOccurrences(of: "_", with: "-")
+    if let exact = nonEmpty(texts[normalized]) ?? nonEmpty(texts[locale]) { return exact }
+    let lower = normalized.lowercased()
+    for (key, value) in texts where key.replacingOccurrences(of: "_", with: "-").lowercased() == lower {
+      if let picked = nonEmpty(value) { return picked }
+    }
+    let short = lower.split(separator: "-").first.map(String.init) ?? lower
+    if short == "zh" {
+      if lower.contains("hant") || lower.contains("tw") || lower.contains("hk") || lower.contains("mo") {
+        if let zhHant = nonEmpty(texts["zh-TW"]) ?? nonEmpty(texts["zh-Hant"]) ?? nonEmpty(texts["zh-HK"]) {
+          return zhHant
+        }
+      }
+      if let zhHans = nonEmpty(texts["zh-CN"]) ?? nonEmpty(texts["zh-Hans"]) ?? nonEmpty(texts["zh"]) {
+        return zhHans
+      }
+    }
+    if let base = nonEmpty(texts[short]) { return base }
+    if let byPrefix = texts.sorted(by: { $0.key < $1.key }).first(where: {
+      $0.key.replacingOccurrences(of: "_", with: "-").lowercased().hasPrefix(short + "-")
+        && nonEmpty($0.value) != nil
+    }) {
+      return byPrefix.value
+    }
+    if let en = nonEmpty(texts["en"]) ?? nonEmpty(texts["en-US"]) { return en }
+    if let ownValue = nonEmpty(own) { return ownValue }
+    if let any = texts.sorted(by: { $0.key < $1.key }).first(where: { nonEmpty($0.value) != nil }) {
+      return any.value
+    }
+    return own
   }
 }
 

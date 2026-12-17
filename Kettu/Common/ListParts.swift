@@ -5,9 +5,16 @@ import SwiftUI
 // with a count, and two-line rows led by a round mark, with no cards and no dividers.
 
 extension View {
-  /// A plain list's ground: the kit's neutral white page, `--bg-app`.
+  /// A plain list's ground: the kit's neutral white page (`--bg-app`) layered with any active
+  /// theme `window` image background.
   func listGround() -> some View {
-    background(Palette.app.ignoresSafeArea())
+    background {
+      ZStack {
+        Palette.app
+        ThemeBackgroundLayer(region: .window)
+      }
+      .ignoresSafeArea()
+    }
   }
 
   /// A white card with the kit's hairline ring (`.card`, radius 18).
