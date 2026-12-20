@@ -82,6 +82,10 @@ final class SessionModel {
   /// Counts the times the thread was replaced as a whole, by a snapshot or a saved copy, as
   /// against patched or given earlier entries.
   private(set) var threadGeneration = 0
+  /// Monotonic counter incremented when disk-backed `.file` media in this session should revalidate.
+  /// Only views rendering `.file` media observe this property.
+  private(set) var mediaGeneration: UInt64 = 0
+  @ObservationIgnored private var mediaRefreshTask: Task<Void, Never>?
   /// The host's earlier page is on its way.
   private(set) var loadingOlder = false
   /// Steps whose whole entry is being read, and those whose read failed.
@@ -97,12 +101,22 @@ final class SessionModel {
   let attachments: DraftAttachments
   /// 队列立即发送协调器，确保在途期间防止连点重复派发，并在失败时保留队列条目。
   let queueSend = QueueSendNowCoordinator()
+  /// Coordinates editing queued prompts back into the composer without dropping non-text payloads.
+  let queueEdit = QueueEditCoordinator()
+  /// Coordinates two-step expired-cache Summarize-first sends (`/compact` + queued draft).
+  let summarizeSend = SummarizeFirstCoordinator()
+  /// Locally tracked optimistic queued prompts awaiting host `session.patches` reconciliation.
+  private(set) var optimisticQueue = OptimisticQueue()
   /// Tracks dismissal and optimistic in-flight suppression for the composer's next-message guess.
   private(set) var suggestionState = PromptSuggestionState()
   /// The values chosen for the agent picked to take over, such as its model, and whether it sums
   /// up the earlier conversation first.
   var switchOptions: [String: ConfigValue] = [:]
   var switchSummarize = false
+  /// When enabled from the expired-cache pop, compacts the conversation before sending the draft.
+  var summarizeBeforeSend = false
+  /// Last observed prompt cache metadata for this session so cache refreshes clear `summarizeBeforeSend`.
+  @ObservationIgnored private var observedPromptCache: PromptCache?
   /// The last request that failed, said over the composer or the dock until it is closed.
   var actionFailure: ActionFailure?
   /// Tracks whether an older host rejected direct `bot_work` approval with `restricted` without a usable fallback.
@@ -148,10 +162,10 @@ final class SessionModel {
   private(set) var puttingBack = false
   /// Pending Edit from here confirmation facts presented as a sheet on `SessionScreen`.
   var pendingEditFacts: EditFromFacts?
+  /// Coordinates offline-held messages so each message stays persisted until confirmed by the host.
+  private let heldQueue = HeldMessageQueue<HeldMessage>()
   /// Messages written while the computer was being reached again, sent in order once it is back.
-  private(set) var held: [HeldMessage] = [] {
-    didSet { keepDraft() }
-  }
+  var held: [HeldMessage] { heldQueue.messages }
 
   /// The thread's entries in order.
   var entries: [ThreadEntry] {
@@ -217,6 +231,8 @@ final class SessionModel {
   @ObservationIgnored private var seq = 0
   /// 本地挂起中的乐观发送气泡队列，待主机回声后无感原位替换或失败时撤回。
   @ObservationIgnored private var optimisticSends = OptimisticSendQueue()
+  /// Logical tick captured when `reconnecting()` begins before `HostModel` requests a reconnect snapshot.
+  @ObservationIgnored private var pendingReconnectSnapshotTick: UInt64?
   /// Batches that wait for a snapshot, or for a thread that is not live to be live again.
   @ObservationIgnored private var early: [PatchBatch] = []
   /// The thread went stale only because the connection dropped, so a resumed session makes it
@@ -254,19 +270,33 @@ final class SessionModel {
     if let saved = host.savedDraft(id) {
       attachments.restore(saved)
       draft = saved.text
-      held = saved.held.map(HeldMessage.init(saved:))
+      heldQueue.restore(saved.held.map(HeldMessage.init(saved:)))
     }
     attachments.changed = { [weak self] in self?.keepDraft() }
   }
 
-  /// Keeps what the box holds and the messages held on disk, so they outlive the app.
-  private func keepDraft() {
+  private func currentSessionDraft() -> SessionDraft {
     let (items, surfaces) = attachments.saved
-    host.keepDraft(
-      SessionDraft(text: draft, items: items, surfaces: surfaces, held: held.map(\.saved)), for: id)
+    return SessionDraft(text: draft, items: items, surfaces: surfaces, held: held.map(\.saved))
+  }
+
+  /// Keeps what the box holds and the messages held on disk, so they outlive the app.
+  private func keepDraft(immediate: Bool = false) {
+    host.keepDraft(currentSessionDraft(), for: id, immediate: immediate)
+  }
+
+  /// Saves the draft and held queue and waits until `DraftStore` writes them to disk.
+  private func persistDraftNow() async {
+    await host.saveAndFlushDraft(currentSessionDraft(), for: id)
   }
 
   var session: SessionView? { thread?.session }
+
+  /// Effective queue rendered in `ComposerQueue`, overlaying optimistic local queue entries onto
+  /// `hostQueue` while filtering out items already confirmed removed via `sessions.unqueue`.
+  func displayedQueue(for hostQueue: [QueuedPrompt]) -> [QueuedPrompt] {
+    optimisticQueue.merged(with: hostQueue)
+  }
 
   /// The session's agent by its harness's name, such as Claude Code for any of its accounts, or
   /// "the agent".
@@ -395,7 +425,15 @@ final class SessionModel {
     if agentId != session?.agentId { agentId = session?.agentId }
     if projectPath != session?.projectPath { projectPath = session?.projectPath }
     if status != session?.status { status = session?.status }
+    if let session {
+      let nextCache = session.usage?.cache
+      if let previousCache = observedPromptCache, previousCache != nextCache {
+        summarizeBeforeSend = false
+      }
+      observedPromptCache = nextCache
+    }
     suggestionState.observe(suggestion: session?.suggestion, isActivelyRunning: session?.isActivelyRunning ?? false)
+    if let queue = session?.queue { queueEdit.reconcileQueue(queue) }
     mirrorSummary()
     // A value the host now holds needs no holding here.
     if !pendingOptions.isEmpty, let config = session?.config {
@@ -486,10 +524,44 @@ final class SessionModel {
     host.screenChanged(id)
     if let tapClaim { releaseTap(tapClaim) }
     if thread == nil { drawCached() }
+    let generationBeforeLoad = threadGeneration
     await load()
+    // Re-entering a session whose thread is still live does not trigger `readSnapshot`, so
+    // invalidate here once to ensure any overwritten disk files revalidate via `length: 0`.
+    if threadGeneration == generationBeforeLoad {
+      invalidateSessionMedia(immediate: true)
+    }
     // What was held when the app last ran, or while no screen showed the session, goes now.
     if cachedAt == nil { sendHeld() }
     await attachments.confirmRestored()
+  }
+
+  /// Marks disk-backed `.file` media in this session stale and notifies mounted media views to
+  /// revalidate (debounced for bursts of tool completions, or immediate on session entry/snapshot).
+  func invalidateSessionMedia(immediate: Bool = false) {
+    MediaLoading.invalidateSession(hostId: host.id, sessionId: id)
+    if immediate {
+      bumpMediaGeneration()
+    } else {
+      scheduleMediaRefresh()
+    }
+  }
+
+  /// Notifies mounted `.file` media views to revalidate after an external/host-wide invalidation.
+  func bumpMediaGeneration() {
+    mediaRefreshTask?.cancel()
+    mediaRefreshTask = nil
+    mediaGeneration &+= 1
+  }
+
+  private func scheduleMediaRefresh() {
+    mediaRefreshTask?.cancel()
+    mediaRefreshTask = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(180))
+      guard !Task.isCancelled, let self else { return }
+      self.mediaRefreshTask = nil
+      self.mediaGeneration &+= 1
+    }
   }
 
   /// The screen drew the live thread for the first time since the tap.
@@ -631,18 +703,27 @@ final class SessionModel {
     droppedLive = false
     early = []
     optimisticSends.clear()
+    optimisticQueue.clear()
+    pendingReconnectSnapshotTick = nil
     needsRead = true
   }
 
   /// Drops the conversation, which the host no longer lets this device see.
   func forget(because reason: ClosingReason) {
     cancelOpening()
+    mediaRefreshTask?.cancel()
+    mediaRefreshTask = nil
+    MediaLoading.forgetSession(hostId: host.id, sessionId: id)
+    heldQueue.cancelDrain()
+    summarizeSend.cancel()
     thread = nil
     threadChanged(.whole)
     cachedAt = nil
     droppedLive = false
     early = []
     optimisticSends.clear()
+    optimisticQueue.clear()
+    pendingReconnectSnapshotTick = nil
     failure = reason.notice
   }
 
@@ -692,6 +773,7 @@ final class SessionModel {
   /// others on screen, so the batches that come from now on wait for its snapshot.
   func reconnecting() {
     awaitingSnapshot = true
+    pendingReconnectSnapshotTick = optimisticQueue.currentTick
   }
 
   /// Takes the snapshot the reconnect read with its watch, or watches and reads the session again
@@ -699,13 +781,18 @@ final class SessionModel {
   func reopened(_ snapshot: Result<SessionSnapshot, any Error>?) async {
     guard let snapshot else {
       await load()
+      if cachedAt == nil { sendHeld() }
       return
     }
     if let opening {
-      if await opening.value { return }
+      if await opening.value {
+        if cachedAt == nil { sendHeld() }
+        return
+      }
       guard !Task.isCancelled else { return }
     }
     await read { _ in try snapshot.get() }
+    if cachedAt == nil { sendHeld() }
   }
 
   private func read(_ snapshot: @escaping (SessionModel) async throws -> SessionSnapshot?) async {
@@ -727,6 +814,8 @@ final class SessionModel {
   private func readSnapshot(
     _ read: (SessionModel) async throws -> SessionSnapshot?, generation: Int
   ) async -> Bool {
+    let snapshotStartTick = pendingReconnectSnapshotTick ?? optimisticQueue.currentTick
+    pendingReconnectSnapshotTick = nil
     defer {
       if readGeneration == generation { awaitingSnapshot = false }
     }
@@ -743,12 +832,24 @@ final class SessionModel {
       let held = early
       early = []
       seq = try thread.apply(held, after: snapshot.seq, partial: snapshot.older != nil)
-      // Reconcile pending optimistic bubbles against the authoritative snapshot so echoed messages
-      // settle cleanly without duplicates while unsent ones stay at the tail.
-      optimisticSends.reconcileSnapshot(&thread, ownDeviceId: ownDeviceId)
+      // Reconcile pending optimistic bubbles and queued prompts against the authoritative snapshot
+      // so echoed/accepted items settle cleanly without duplicates while unsent ones stay visible.
+      let claimedUserEntryIds = optimisticSends.reconcileSnapshot(&thread, ownDeviceId: ownDeviceId)
+      let drainedQueuedIds = optimisticQueue.reconcileSnapshot(
+        thread,
+        snapshotStartTick: snapshotStartTick,
+        earlyBatches: held,
+        afterSeq: snapshot.seq,
+        ownDeviceId: ownDeviceId,
+        claimedUserEntryIds: claimedUserEntryIds
+      )
+      for drainedId in drainedQueuedIds {
+        queueEdit.forget(drainedId)
+      }
       self.thread = thread
       threadChanged(.whole)
       threadGeneration += 1
+      invalidateSessionMedia(immediate: true)
       older = snapshot.older
       needsRead = false
       cachedAt = nil
@@ -836,13 +937,43 @@ final class SessionModel {
     let interval = Signposts.session.beginInterval("Apply patches", id: Signposts.session.makeSignpostID())
     defer { Signposts.session.endInterval("Apply patches", interval) }
     do {
+      let oldSeq = seq
+      let previousHostQueue = current.session.queue
+      let mayMutateDisk = batches.contains { batch in
+        batch.seq > oldSeq
+          && batch.patches.contains { patch in
+            switch patch {
+            case .entryAppendText, .entryAppendOutput, .sessionUpdate: false
+            default: true
+            }
+          }
+      }
+      let previousEntries = mayMutateDisk ? current.byId : [:]
       // Apply incremental patches onto a local copy before publishing so a throwing patch never
       // leaves partial state behind and avoids force-unwrapping `thread`.
       let result = try optimisticSends.apply(
         batches, after: seq, partial: older != nil, ownDeviceId: ownDeviceId, to: &current)
       thread = current
       seq = result.lastSeq
+      let drainedQueuedIds = optimisticQueue.reconcilePatches(
+        batches,
+        after: oldSeq,
+        previousHostQueue: previousHostQueue,
+        currentHostQueue: current.session.queue,
+        sessionStatus: current.session.status,
+        ownDeviceId: ownDeviceId,
+        claimedUserEntryIds: result.settledUserEntryIds
+      )
+      for drainedId in drainedQueuedIds {
+        queueEdit.forget(drainedId)
+      }
       threadChanged(result.structural ? .whole : .entries(result.touchedIds))
+      if mayMutateDisk,
+        MediaThreadMutation.mayHaveMutatedMedia(
+          previous: previousEntries, current: current.byId, batches: batches, after: oldSeq)
+      {
+        invalidateSessionMedia(immediate: false)
+      }
       host.saveThread(of: self)
     } catch {
       // A gap, as when something was dropped on the way, or a patch that does not apply: the
@@ -886,11 +1017,14 @@ final class SessionModel {
   }
 
   /// 撤回指定 ID 的乐观发送气泡（发送 RPC 失败或转入排队队列时调用）。
-  private func rollbackOptimistic(_ optimisticId: String?) {
-    guard let optimisticId else { return }
+  @discardableResult
+  private func rollbackOptimistic(_ optimisticId: String?) -> Bool {
+    guard let optimisticId else { return false }
     if optimisticSends.rollback(id: optimisticId, from: &thread) {
       threadChanged(.whole)
+      return true
     }
+    return false
   }
 
   /// What the batches after `seq` changed of the thread.
@@ -931,15 +1065,24 @@ final class SessionModel {
   /// 当前是否已有队列消息“立即发送”请求在途。
   var isSendingQueuedNow: Bool { queueSend.isSending }
 
+  /// Whether a queued prompt edit (`sessions.unqueue`) is currently in flight.
+  var isEditingQueued: Bool { queueEdit.isEditing }
+
+  /// Whether a two-step Summarize-first (`/compact` + queued draft) send is currently in flight.
+  var isSummarizingBeforeSend: Bool { summarizeSend.isInFlight }
+
   /// 输入框是否包含草稿内容（非空白文本、附件或批注评论，包含尚未上传完成的附件）。
   var hasDraftContent: Bool {
     let hasText = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     return hasText || !attachments.isEmpty || !comments.isEmpty
   }
 
-  /// Whether the draft can go: text or attachments, every attachment added, to a live thread.
+  /// Whether the draft can go: text or attachments, every attachment added, to a live thread,
+  /// and neither Edit from here, Put back, queued-message Edit, nor Summarize-first compaction is
+  /// in flight.
   var canSend: Bool {
-    hasDraftContent && attachments.isReady && (cachedAt == nil || host.signal.isBusy)
+    !rewinding && !puttingBack && !queueEdit.isEditing && !summarizeSend.isInFlight && hasDraftContent
+      && attachments.isReady && (cachedAt == nil || host.signal.isBusy)
   }
 
   /// What a message took out of the box, to put back as it was if the computer refuses it.
@@ -950,11 +1093,28 @@ final class SessionModel {
     let comments: [PassageComment]
     /// The agent picked to take over with it, and its values.
     var switchTo: (agentId: String, options: [String: ConfigValue], summarize: Bool, provider: SessionProviderArg?)?
+
+    /// Captures local composer metadata for lossless queued-message editing on this device.
+    func queuedSnapshot(text: String) -> LocalQueuedPromptSnapshot {
+      LocalQueuedPromptSnapshot(
+        draft: text,
+        comments: comments,
+        attachmentMentions: attachments.mentionsByRecordId,
+        pastedTexts: attachments.pastedByRecordId
+      )
+    }
   }
 
-  /// Empties the box for a message.
-  private func take() -> Taken {
-    let taken = Taken(draft: draft, attachments: attachments.take(), comments: comments)
+  /// Empties the box for a message, keeping unsent tray attachments when `attachmentDisposition`
+  /// is `.preserveTrayAttachments`.
+  private func take(
+    attachmentDisposition: PermissionDenyAttachmentDisposition = .takeAll
+  ) -> Taken {
+    let taken = Taken(
+      draft: draft,
+      attachments: attachments.take(disposition: attachmentDisposition),
+      comments: comments
+    )
     draft = ""
     comments = []
     return taken
@@ -962,9 +1122,11 @@ final class SessionModel {
 
   /// Puts back a message that did not go, ahead of anything written since, and says why.
   private func putBack(_ taken: Taken, because error: any Error) {
-    draft = draft.isEmpty ? taken.draft : "\(taken.draft)\n\(draft)"
     attachments.putBack(taken.attachments)
     comments = taken.comments + comments
+    if !taken.draft.isEmpty {
+      draft = draft.isEmpty ? taken.draft : "\(taken.draft)\n\(draft)"
+    }
     if let picked = taken.switchTo, switchingTo == nil {
       switchingTo = picked.agentId
       switchOptions = picked.options
@@ -987,13 +1149,18 @@ final class SessionModel {
 
   /// Fills the composer with `text` and sends it immediately via the standard send pipeline.
   func sendSuggestion(_ text: String, runningMode: RunningSendMode? = nil) {
+    guard !rewinding, !puttingBack, !queueEdit.isEditing, !summarizeSend.isInFlight else { return }
     guard let accepted = PromptSuggestion.acceptedText(text) else { return }
     draft = accepted
     send(runningMode: runningMode)
   }
 
   /// Runs what sends a message the box held; a failure puts the message back.
-  private func send(_ taken: Taken, _ action: @escaping () async throws -> Void) {
+  private func send(
+    _ taken: Taken,
+    onFailure: (() -> Void)? = nil,
+    _ action: @escaping () async throws -> Void
+  ) {
     let hold = suggestionState.beginSend(current: session?.suggestion)
     Task {
       do {
@@ -1002,6 +1169,7 @@ final class SessionModel {
       } catch {
         suggestionState.endSend(hold, failed: true)
         putBack(taken, because: error)
+        onFailure?()
       }
     }
   }
@@ -1079,7 +1247,8 @@ final class SessionModel {
     }
   }
 
-  /// Restores turns set aside by Edit from here and restores the composer draft saved before it.
+  /// Restores turns set aside by Edit from here and restores the composer draft saved before it,
+  /// preserving any text, comments, attachments, or mentions added while Put back was in flight.
   func putBackRewound() {
     guard !puttingBack, !rewinding else { return }
     guard host.state.isConnected else {
@@ -1087,15 +1256,36 @@ final class SessionModel {
       return
     }
     actionFailure = nil
+    let snapshot = PutBackDraftSnapshot(
+      text: draft,
+      commentIds: Set(comments.map(\.id)),
+      attachmentIds: Set(attachments.items.map(\.id)),
+      surfaceTokens: Set(attachments.surfaces.map(\.token))
+    )
     puttingBack = true
     Task {
       defer { puttingBack = false }
       do {
         let returned = try await host.client.putBack(id)
         let payload = Rewind.extractDraftPayload(from: returned)
-        draft = payload.text
-        comments = []
-        attachments.replaceRestored(attachments: payload.attachments, surfaces: payload.surfaces)
+        let nextDraft = Rewind.reconcilePutBackDraft(
+          restored: payload.text,
+          draftAtStart: snapshot.text,
+          currentDraft: draft
+        )
+        attachments.replaceRestored(
+          attachments: payload.attachments,
+          surfaces: payload.surfaces,
+          preserving: snapshot
+        )
+        comments = Rewind.reconcilePutBackComments(
+          current: comments,
+          commentIdsAtStart: snapshot.commentIds,
+          id: \.id
+        )
+        if draft != nextDraft {
+          draft = nextDraft
+        }
       } catch is CancellationError {
         return
       } catch {
@@ -1114,13 +1304,30 @@ final class SessionModel {
   /// Sends the draft and its attachments. While a turn is running, respects `runningMode` (or the
   /// device's stored `RunningSendMode` preference when nil), falling back to queueing when the
   /// active agent does not support steering.
-  func send(runningMode: RunningSendMode? = nil) {
-    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+  ///
+  /// When `summarizeFirst` is true on an idle, non-switching session:
+  /// - If `hasCompactCommand` is true, enqueues `/compact` first and then unconditionally enqueues
+  ///   the draft via `sessions.queue` (never falling back to `sessions.prompt` while local status
+  ///   sync lags). If `/compact` fails, aborts before sending the draft, restores the draft with an
+  ///   error, and restores `summarizeBeforeSend` if the cache metadata has not changed.
+  /// - Otherwise prepends a summarize instruction to non-empty draft text while keeping the
+  ///   original draft for rollback on failure.
+  func send(
+    runningMode: RunningSendMode? = nil,
+    summarizeFirst: Bool = false,
+    hasCompactCommand: Bool = false,
+    forceQueue: Bool = false
+  ) {
+    let rawText = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard canSend, let session else { return }
     actionFailure = nil
     // `/btw` asks beside the session, unless the agent has a command of that name.
-    if text.hasPrefix("/btw "), session.sideChat != nil, !session.commands.contains(where: { $0.name == "btw" }) {
-      let question = String(text.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+    if ComposerSummarizeFirst.isSideQuestion(
+      trimmedText: rawText,
+      hasSideChat: session.sideChat != nil,
+      sessionCommands: session.commands
+    ) {
+      let question = String(rawText.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
       guard !question.isEmpty else { return }
       // The attachments stay in the box, since a side question takes none.
       let taken = Taken(draft: draft, attachments: .empty, comments: [])
@@ -1129,64 +1336,97 @@ final class SessionModel {
       send(taken) { try await self.host.client.sideAsk(self.id, question: question) }
       return
     }
+
+    let cacheAtSend = session.usage?.cache
+    let summarizeAction = ComposerSummarizeFirst.resolve(
+      summarizeRequested: summarizeFirst,
+      isSwitchingAgent: switchingTo != nil,
+      isActivelyRunning: session.isActivelyRunning,
+      hasCompactCommand: hasCompactCommand,
+      draftText: rawText
+    )
+
+    if case .compactThenQueue = summarizeAction {
+      guard !summarizeSend.isInFlight else { return }
+      guard host.state.isConnected else {
+        fail(HostRequestError(code: "offline", message: ""), notSent: true)
+        return
+      }
+      guard held.isEmpty else {
+        fail(HostRequestError(code: "busy", message: ""), notSent: true)
+        sendHeld()
+        return
+      }
+      let afterEntryId = thread?.order.last { !PendingOptimisticSend.isOptimistic(id: $0) }
+      let taken = take()
+      let refs = taken.attachments.content
+      let commented = taken.comments
+      let message = Self.commentedMessage(commented, rawText)
+      let content: [UserContent] = (message.isEmpty ? [] : [.text(message)]) + refs
+      let marker = PassageComment.queuedMarker(commented, text: rawText)
+      let hold = suggestionState.beginSend(current: session.suggestion)
+      summarizeBeforeSend = false
+      _ = summarizeSend.startCompactThenQueue(
+        sessionId: id,
+        content: content,
+        comments: marker,
+        using: host.client
+      ) { [weak self] queuedId in
+        guard let self else { return }
+        self.recordQueued(queuedId, text: rawText, taken: taken)
+        if let queuedId {
+          self.optimisticQueue.insertConfirmed(
+            hostId: queuedId,
+            content: content,
+            comments: marker,
+            afterEntryId: afterEntryId,
+            wasEmpty: afterEntryId == nil,
+            currentHostQueue: self.session?.queue ?? [],
+            currentThread: self.thread,
+            ownDeviceId: self.ownDeviceId
+          )
+        }
+        self.suggestionState.endSend(hold, failed: false)
+      } onFailure: { [weak self] error in
+        guard let self else { return }
+        self.suggestionState.endSend(hold, failed: true)
+        self.putBack(taken, because: error.underlying)
+        if error.stage == .compact, self.session?.usage?.cache == cacheAtSend {
+          self.summarizeBeforeSend = true
+        }
+      }
+      return
+    }
+
+    let text: String
+    let onSendFailure: (() -> Void)?
+    if case .prependInstruction(let prefixed) = summarizeAction {
+      text = prefixed
+      summarizeBeforeSend = false
+      onSendFailure = { [weak self] in
+        guard let self, self.session?.usage?.cache == cacheAtSend else { return }
+        self.summarizeBeforeSend = true
+      }
+    } else {
+      text = rawText
+      summarizeBeforeSend = false
+      onSendFailure = nil
+    }
+
     var taken = take()
     let refs = taken.attachments.content
     let commented = taken.comments
-    if !host.state.isConnected {
-      // Kept on the phone while the computer is reached again, and sent as typed once it is back.
-      held.append(HeldMessage(text: text, taken: taken.attachments, comments: commented))
+    if !host.state.isConnected || (!held.isEmpty && switchingTo == nil) {
+      // Kept on the phone while the computer is reached again (or while earlier held messages are
+      // still draining), and sent as typed once it is back.
+      heldQueue.append(HeldMessage(text: text, taken: taken.attachments, comments: commented))
+      keepDraft(immediate: true)
+      if host.state.isConnected { sendHeld() }
       return
     }
     let message = Self.commentedMessage(commented, text)
     let content: [UserContent] = (message.isEmpty ? [] : [.text(message)]) + refs
-    if !commented.isEmpty, switchingTo == nil {
-      let marker = QueuedComments(
-        count: commented.count, text: String((text.isEmpty ? commented[0].note : text).prefix(QueuedComments.maxText)))
-      if session.isActivelyRunning {
-        let effectiveMode = (runningMode ?? RunningSendMode.current()).effectiveMode(supportsSteering: supportsSteering)
-        if effectiveMode == .steer {
-          queueAndSteer(taken, content: content, comments: marker)
-        } else {
-          send(taken) { _ = try await self.host.client.queue(self.id, content: content, comments: marker) }
-        }
-      } else {
-        let optimisticId = appendOptimistic(content: content)
-        let hold = suggestionState.beginSend(current: session.suggestion)
-        Task {
-          do {
-            let queuedId = try await self.host.client.queue(self.id, content: content, comments: marker)
-            self.suggestionState.endSend(hold, failed: false)
-            if queuedId != nil { self.rollbackOptimistic(optimisticId) }
-          } catch {
-            self.suggestionState.endSend(hold, failed: true)
-            self.rollbackOptimistic(optimisticId)
-            self.putBack(taken, because: error)
-          }
-        }
-      }
-    } else if session.isActivelyRunning {
-      let effectiveMode = (runningMode ?? RunningSendMode.current()).effectiveMode(supportsSteering: supportsSteering)
-      if effectiveMode == .steer {
-        queueAndSteer(taken, content: content)
-      } else {
-        send(taken) { _ = try await self.host.client.queue(self.id, content: content) }
-      }
-    } else if session.isWaitingBackground {
-      // 后台任务空闲等待态下，追问直接通过 `sessions.queue` 投递为新回合（与桌面端一致）。
-      let optimisticId = appendOptimistic(content: content)
-      let hold = suggestionState.beginSend(current: session.suggestion)
-      Task {
-        do {
-          let queuedId = try await self.host.client.queue(self.id, content: content)
-          self.suggestionState.endSend(hold, failed: false)
-          if queuedId != nil { self.rollbackOptimistic(optimisticId) }
-        } catch {
-          self.suggestionState.endSend(hold, failed: true)
-          self.rollbackOptimistic(optimisticId)
-          self.putBack(taken, because: error)
-        }
-      }
-    } else if let agent = switchingTo {
+    if let agent = switchingTo, !forceQueue, !session.isActivelyRunning, !session.isWaitingBackground {
       let options = switchOptions
       let summarize = switchSummarize
       let provider: SessionProviderArg? =
@@ -1207,7 +1447,71 @@ final class SessionModel {
         try await self.host.client.switchAgent(
           self.id, agentId: agent, content: content, options: options, summarize: summarize, provider: provider)
       }
-    } else {
+      return
+    }
+
+    let marker = switchingTo == nil ? PassageComment.queuedMarker(commented, text: text) : nil
+    let route = ComposerSendRoute.resolve(
+      isActivelyRunning: session.isActivelyRunning,
+      isWaitingBackground: session.isWaitingBackground,
+      hasComments: !commented.isEmpty && switchingTo == nil,
+      runningMode: runningMode ?? RunningSendMode.current(),
+      supportsSteering: supportsSteering,
+      forceQueue: forceQueue
+    )
+
+    switch route {
+    case .queueAndSteer:
+      queueAndSteer(taken, text: text, content: content, comments: marker)
+    case .queue(optimistic: false):
+      let pendingQueue = optimisticQueue.enqueue(content: content, comments: marker, in: thread)
+      send(
+        taken,
+        onFailure: { [weak self] in
+          self?.optimisticQueue.rollback(localId: pendingQueue.localId)
+          onSendFailure?()
+        }
+      ) {
+        let queuedId = try await self.host.client.queue(self.id, content: content, comments: marker)
+        self.recordQueued(queuedId, text: text, taken: taken)
+        self.optimisticQueue.confirm(
+          localId: pendingQueue.localId,
+          itemId: queuedId,
+          currentHostQueue: self.session?.queue ?? []
+        )
+      }
+    case .queue(optimistic: true):
+      let afterEntryId = thread?.order.last { !PendingOptimisticSend.isOptimistic(id: $0) }
+      let optimisticId = appendOptimistic(content: content)
+      let hold = suggestionState.beginSend(current: session.suggestion)
+      Task {
+        do {
+          let queuedId = try await self.host.client.queue(self.id, content: content, comments: marker)
+          self.recordQueued(queuedId, text: text, taken: taken)
+          self.suggestionState.endSend(hold, failed: false)
+          if let queuedId {
+            let wasUnsettled = self.rollbackOptimistic(optimisticId)
+            if wasUnsettled {
+              self.optimisticQueue.insertConfirmed(
+                hostId: queuedId,
+                content: content,
+                comments: marker,
+                afterEntryId: afterEntryId,
+                wasEmpty: afterEntryId == nil,
+                currentHostQueue: self.session?.queue ?? [],
+                currentThread: self.thread,
+                ownDeviceId: self.ownDeviceId
+              )
+            }
+          }
+        } catch {
+          self.suggestionState.endSend(hold, failed: true)
+          self.rollbackOptimistic(optimisticId)
+          self.putBack(taken, because: error)
+          onSendFailure?()
+        }
+      }
+    case .prompt:
       let optimisticId = appendOptimistic(content: content)
       let hold = suggestionState.beginSend(current: session.suggestion)
       Task {
@@ -1218,25 +1522,47 @@ final class SessionModel {
           self.suggestionState.endSend(hold, failed: true)
           self.rollbackOptimistic(optimisticId)
           self.putBack(taken, because: error)
+          onSendFailure?()
         }
       }
     }
   }
 
+  private func recordQueued(_ itemId: String?, text: String, taken: Taken) {
+    guard let itemId else { return }
+    queueEdit.recordQueued(itemId: itemId, snapshot: taken.queuedSnapshot(text: text))
+  }
+
   /// Queues the message and steers it into the running turn. If queueing fails, the draft is
   /// restored; once queued, a failed steer rolls back the optimistic bubble and leaves the
   /// message safely in the queue.
-  private func queueAndSteer(_ taken: Taken, content: [UserContent], comments: QueuedComments? = nil) {
+  private func queueAndSteer(
+    _ taken: Taken, text: String, content: [UserContent], comments: QueuedComments? = nil
+  ) {
+    let afterEntryId = thread?.order.last { !PendingOptimisticSend.isOptimistic(id: $0) }
     let optimisticId = appendOptimistic(content: content, steered: true)
     Task {
       do {
         guard let itemId = try await self.host.client.queue(self.id, content: content, comments: comments) else {
           return
         }
+        self.recordQueued(itemId, text: text, taken: taken)
         do {
           try await self.host.client.steer(self.id, itemId: itemId)
         } catch {
-          self.rollbackOptimistic(optimisticId)
+          let wasUnsettled = self.rollbackOptimistic(optimisticId)
+          if wasUnsettled {
+            self.optimisticQueue.insertConfirmed(
+              hostId: itemId,
+              content: content,
+              comments: comments,
+              afterEntryId: afterEntryId,
+              wasEmpty: afterEntryId == nil,
+              currentHostQueue: self.session?.queue ?? [],
+              currentThread: self.thread,
+              ownDeviceId: self.ownDeviceId
+            )
+          }
           self.fail(error)
         }
       } catch {
@@ -1252,10 +1578,18 @@ final class SessionModel {
   /// turn and sends it as the next one. Once queued, a failed steer leaves it in the queue.
   func sendIntoTurn() {
     guard let drafted = takeDraft() else { return }
+    let afterEntryId = thread?.order.last { !PendingOptimisticSend.isOptimistic(id: $0) }
     let optimisticId = appendOptimistic(content: drafted.content, steered: true)
+    let snapshot = drafted.taken.queuedSnapshot(text: drafted.text)
     Task {
       do {
-        try await self.steer(drafted.content, comments: drafted.marker, optimisticId: optimisticId)
+        try await self.steer(
+          drafted.content,
+          comments: drafted.marker,
+          optimisticId: optimisticId,
+          afterEntryId: afterEntryId,
+          snapshot: snapshot
+        )
       } catch {
         self.rollbackOptimistic(optimisticId)
         self.putBack(drafted.taken, because: error)
@@ -1264,75 +1598,137 @@ final class SessionModel {
   }
 
   /// Denies the request in the dock with the draft as what to do instead: the denial first, then
-  /// the words, sent into the turn the denial lets go on. An option that takes a note carries them.
+  /// the words, sent into the turn the denial lets go on. An option that takes a note carries the
+  /// text directly while preserving any unsent tray attachments in the composer.
   func deny(_ tool: ToolEntry) {
-    guard let permission = tool.permission else { return }
-    let deny =
-      permission.options.first { $0.kind == .rejectOnce } ?? permission.options.first { $0.kind == .rejectAlways }
-    guard let deny, let drafted = takeDraft() else { return }
+    guard canSend, let permission = tool.permission else { return }
+    guard
+      let plan = PermissionDenyPlan.resolve(
+        permission: permission,
+        draftText: draft,
+        comments: comments,
+        hasAttachments: !attachments.isEmpty || !attachments.surfaces.isEmpty
+      ),
+      let drafted = takeDraft(attachmentDisposition: plan.attachmentDisposition)
+    else { return }
+    let afterEntryId = thread?.order.last { !PendingOptimisticSend.isOptimistic(id: $0) }
     let content = drafted.content
     let marker = drafted.marker
-    let note = deny.note == true ? content.plainText : nil
+    let snapshot = drafted.taken.queuedSnapshot(text: drafted.text)
+    let unusedMentionRecords = PermissionDenyPlan.unsentMentionRecordIdsToCleanUp(
+      disposition: plan.attachmentDisposition,
+      takenRecords: drafted.taken.attachments.attachmentRecords
+    )
     send(drafted.taken) {
-      try await self.host.client.respondToPermission(
-        self.id, requestId: permission.requestId, optionId: deny.id, note: note)
-      if note == nil { try await self.steer(content, comments: marker) }
+      try await plan.execute(sessionId: self.id, using: self.host.client) {
+        try await self.steer(content, comments: marker, afterEntryId: afterEntryId, snapshot: snapshot)
+      }
+      if !unusedMentionRecords.isEmpty {
+        self.host.removeAttachments(unusedMentionRecords)
+      }
     }
   }
 
-  /// The draft, comments, and attachments as content, emptying the box; nil when it cannot go.
-  private func takeDraft() -> (taken: Taken, content: [UserContent], marker: QueuedComments?)? {
+  /// The draft, comments, and selected attachments as content, emptying the taken parts of the
+  /// box; nil when it cannot go.
+  private func takeDraft(
+    attachmentDisposition: PermissionDenyAttachmentDisposition = .takeAll
+  ) -> (taken: Taken, text: String, content: [UserContent], marker: QueuedComments?)? {
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard canSend else { return nil }
-    let taken = take()
+    let taken = take(attachmentDisposition: attachmentDisposition)
     let message = Self.commentedMessage(taken.comments, text)
     let content: [UserContent] = (message.isEmpty ? [] : [.text(message)]) + taken.attachments.content
-    let marker = taken.comments.first.map { first in
-      QueuedComments(
-        count: taken.comments.count,
-        text: String((text.isEmpty ? first.note : text).prefix(QueuedComments.maxText)))
-    }
-    return (taken, content, marker)
+    let marker = PassageComment.queuedMarker(taken.comments, text: text)
+    return (taken, text, content, marker)
   }
 
   /// Queues the message and sends it now (steering where supported, else stopping and sending next).
   /// Once it is queued only a failed send-now can follow, which leaves it in the queue.
-  private func steer(_ content: [UserContent], comments: QueuedComments? = nil, optimisticId: String? = nil)
-    async throws
-  {
+  private func steer(
+    _ content: [UserContent],
+    comments: QueuedComments? = nil,
+    optimisticId: String? = nil,
+    afterEntryId: String? = nil,
+    snapshot: LocalQueuedPromptSnapshot? = nil
+  ) async throws {
     guard let itemId = try await host.client.queue(id, content: content, comments: comments) else { return }
+    if let snapshot { queueEdit.recordQueued(itemId: itemId, snapshot: snapshot) }
     do {
       try await host.client.sendNow(id, itemId: itemId)
     } catch {
-      rollbackOptimistic(optimisticId)
+      let wasUnsettled = optimisticId == nil ? true : rollbackOptimistic(optimisticId)
+      if wasUnsettled {
+        optimisticQueue.insertConfirmed(
+          hostId: itemId,
+          content: content,
+          comments: comments,
+          afterEntryId: afterEntryId,
+          wasEmpty: afterEntryId == nil,
+          currentHostQueue: session?.queue ?? [],
+          currentThread: thread,
+          ownDeviceId: ownDeviceId
+        )
+      }
       fail(error)
     }
   }
 
   /// Drops a message held while the computer was away, and the attachments it added there.
+  /// Messages currently awaiting host confirmation are not dropped mid-flight.
   func removeHeld(_ message: HeldMessage) {
-    held.removeAll { $0.id == message.id }
+    guard heldQueue.remove(id: message.id) != nil else { return }
+    keepDraft(immediate: true)
     host.removeAttachments(message.taken.records)
   }
 
-  /// Sends what was held while the computer was away, oldest first, through the usual path; one
-  /// the computer refuses goes back into the box.
+  /// Sends what was held while the computer was away, oldest first, through the usual path. Each
+  /// message stays persisted until the host confirms receipt; one the computer refuses goes back
+  /// into the box.
   func sendHeld() {
-    guard host.state.isConnected, session != nil, !held.isEmpty else { return }
-    let waiting = held
-    held = []
-    Task {
-      for message in waiting {
+    heldQueue.startDrain(
+      canSend: { [weak self] in
+        guard let self else { return false }
+        return self.host.state.isConnected && self.session != nil
+      },
+      send: { [weak self] message in
+        guard let self else { throw CancellationError() }
+        let afterEntryId = self.thread?.order.last { !PendingOptimisticSend.isOptimistic(id: $0) }
         let content: [UserContent] =
           (message.message.isEmpty ? [] : [.text(message.message)]) + message.taken.content
-        do {
-          // Through the queue, which sends at once when no turn runs and keeps their order.
-          _ = try await host.client.queue(id, content: content, comments: message.marker)
-        } catch {
-          putBack(Taken(draft: message.text, attachments: message.taken, comments: message.comments), because: error)
+        // Through the queue, which sends at once when no turn runs and keeps their order.
+        let queuedId = try await self.host.client.queue(self.id, content: content, comments: message.marker)
+        if let queuedId {
+          self.queueEdit.recordQueued(
+            itemId: queuedId,
+            snapshot: LocalQueuedPromptSnapshot(
+              draft: message.text,
+              comments: message.comments,
+              attachmentMentions: message.taken.mentionsByRecordId,
+              pastedTexts: message.taken.pastedByRecordId
+            )
+          )
+          self.optimisticQueue.insertConfirmed(
+            hostId: queuedId,
+            content: content,
+            comments: message.marker,
+            afterEntryId: afterEntryId,
+            wasEmpty: afterEntryId == nil,
+            currentHostQueue: self.session?.queue ?? [],
+            currentThread: self.thread,
+            ownDeviceId: self.ownDeviceId
+          )
         }
+      },
+      onPutBack: { [weak self] message, error in
+        self?.putBack(
+          Taken(draft: message.text, attachments: message.taken, comments: message.comments),
+          because: error)
+      },
+      persistAndFlush: { [weak self] in
+        await self?.persistDraftNow()
       }
-    }
+    )
   }
 
   /// Adds a comment on the passage in `replyQuote`; with `send`, sends it with the draft now.
@@ -1346,19 +1742,11 @@ final class SessionModel {
 
   /// Each comment as its passage quoted and the note under it, then the message itself.
   static func commentedMessage(_ comments: [PassageComment], _ text: String) -> String {
-    let parts = comments.map { replyMessage($0.passage, $0.note) } + (text.isEmpty ? [] : [text])
-    return parts.joined(separator: "\n\n")
+    PassageComment.formatMessage(comments, text: text)
   }
 
   static func replyMessage(_ passage: String, _ answer: String) -> String {
-    var quoted = passage.replacingOccurrences(of: "\r\n?", with: "\n", options: .regularExpression)
-      .replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    if quoted.count > 2000 {
-      quoted = String(quoted.prefix(2000)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
-    }
-    let lines = quoted.split(separator: "\n", omittingEmptySubsequences: false).map { $0.isEmpty ? ">" : "> \($0)" }
-    return lines.joined(separator: "\n") + "\n\n" + answer
+    PassageComment.formatReply(passage, answer)
   }
 
   /// Picks the agent that takes over with the next message, with the values chosen for it; the
@@ -1610,20 +1998,93 @@ final class SessionModel {
   /// 立即发送指定队列消息：若智能体支持实时插入则直接并入当前轮次，否则由主机停止当前轮次并作为下一轮发送。
   /// 在途期间忽略重复触发；操作失败时保留队列消息并展示错误原因。
   func sendNow(_ itemId: String) {
+    guard !PendingQueuedPrompt.isOptimistic(id: itemId) else { return }
     guard !queueSend.isSending else { return }
     actionFailure = nil
     _ = queueSend.startSendNow(sessionId: id, itemId: itemId, using: host.client) { [weak self] error in
-      self?.fail(error)
+      guard let self else { return }
+      if let hostError = error as? HostRequestError, hostError.code == "not_found" {
+        if self.optimisticQueue.discardMissing(hostId: itemId) {
+          self.queueEdit.forget(itemId)
+        }
+      }
+      self.fail(error)
     }
   }
 
   func resumeQueue() { run { try await self.host.client.resumeQueue(self.id) } }
 
-  /// Takes a queued message back into the box to change it.
+  /// Takes a queued message back into the composer to edit, restoring its text, structured passage
+  /// comments, attachments, and surface references after removing it from the host queue.
   func edit(_ item: QueuedPrompt) {
-    let text = item.content.plainText
-    draft = draft.isEmpty ? text : "\(text)\n\(draft)"
-    unqueue(item.id)
+    guard !item.isOptimisticPending else { return }
+    guard !queueEdit.isEditing, !rewinding, !puttingBack else { return }
+    guard queueSend.inFlightItemId != item.id else { return }
+    guard host.state.isConnected else {
+      fail(host.words(for: HostRequestError(code: "offline", message: "")))
+      return
+    }
+    actionFailure = nil
+
+    let existingAttachmentCount = attachments.items.count
+    let existingAttachmentIds = Set(attachments.items.compactMap(\.record?.id))
+
+    _ = queueEdit.startEdit(
+      sessionId: id,
+      item: item,
+      existingAttachmentCount: existingAttachmentCount,
+      existingAttachmentIds: existingAttachmentIds,
+      using: host.client
+    ) { [weak self] outcome in
+      guard let self else { return }
+      switch outcome {
+      case .restored(let payload, let localSnapshot):
+        self.optimisticQueue.markRemoved(hostId: item.id)
+        let nextDraft = QueuedPromptEdit.mergeDraft(restored: payload.text, into: self.draft)
+        let mentions = QueuedPromptEdit.resolvedAttachmentMentions(
+          for: payload.attachments,
+          localSnapshot: localSnapshot,
+          draftText: nextDraft
+        )
+        let pasted = localSnapshot?.pastedTexts ?? [:]
+        // Update attachments and comments before assigning `draft` so SwiftUI's mention pruning
+        // observes the merged text and preserves restored surface and file mentions.
+        self.attachments.prependRestored(
+          attachments: payload.attachments,
+          surfaces: payload.surfaces,
+          mentions: mentions,
+          pasted: pasted
+        )
+        if !payload.comments.isEmpty {
+          self.comments = QueuedPromptEdit.mergeComments(restored: payload.comments, into: self.comments)
+        }
+        if self.draft != nextDraft {
+          self.draft = nextDraft
+        }
+        self.focusComposer = true
+      case .blocked(let reason):
+        switch reason {
+        case .unsupportedRefs:
+          self.fail(
+            String(
+              localized: "This queued message contains attachments that can't be edited back into the composer."))
+        case .attachmentLimitExceeded(let limit, _, _):
+          self.fail(
+            String(
+              localized: "Remove some attachments from the draft before editing this queued message (limit \(limit))."))
+        }
+      case .busy:
+        break
+      }
+    } onError: { [weak self] error in
+      guard let self else { return }
+      if let hostError = error as? HostRequestError, hostError.code == "not_found" {
+        if self.optimisticQueue.discardMissing(hostId: item.id) {
+          self.queueEdit.forget(item.id)
+        }
+      }
+      self.fail(error)
+    }
   }
 
   func retry() { run { try await self.host.client.retry(self.id) } }
@@ -1837,7 +2298,23 @@ final class SessionModel {
     }
   }
 
-  func unqueue(_ itemId: String) { run { try await self.host.client.unqueue(self.id, itemId: itemId) } }
+  func unqueue(_ itemId: String) {
+    guard !PendingQueuedPrompt.isOptimistic(id: itemId) else { return }
+    Task {
+      do {
+        try await self.host.client.unqueue(self.id, itemId: itemId)
+        self.queueEdit.forget(itemId)
+        self.optimisticQueue.markRemoved(hostId: itemId)
+      } catch {
+        if let hostError = error as? HostRequestError, hostError.code == "not_found" {
+          if self.optimisticQueue.discardMissing(hostId: itemId) {
+            self.queueEdit.forget(itemId)
+          }
+        }
+        self.fail(error)
+      }
+    }
+  }
 
   /// Shows the value at once and sends it; a value the host refuses goes back to the host's.
   func setOption(_ optionId: String, _ value: ConfigValue) {
@@ -1929,13 +2406,6 @@ struct ActionFailure: Identifiable, Equatable {
   var notSent = false
 }
 
-/// A note on a passage of a reply, held until the next message.
-struct PassageComment: Identifiable, Hashable {
-  let id = UUID()
-  let passage: String
-  let note: String
-}
-
 /// A message written while the computer was being reached again.
 struct HeldMessage: Identifiable {
   let id = UUID()
@@ -1969,8 +2439,6 @@ struct HeldMessage: Identifiable {
   var message: String { SessionModel.commentedMessage(comments, text) }
 
   var marker: QueuedComments? {
-    guard let first = comments.first else { return nil }
-    return QueuedComments(
-      count: comments.count, text: String((text.isEmpty ? first.note : text).prefix(QueuedComments.maxText)))
+    PassageComment.queuedMarker(comments, text: text)
   }
 }

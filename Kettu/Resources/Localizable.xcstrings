@@ -84676,6 +84676,26 @@
         }
       }
     },
+    "Move left": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左移"
+          }
+        }
+      }
+    },
+    "Move right": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右移"
+          }
+        }
+      }
+    },
     "Move to top": {
       "localizations": {
         "zh-Hans": {
@@ -85442,6 +85462,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "这会将“%1$@”从 %2$@ 移除。"
+          }
+        }
+      }
+    },
+    "Remove some attachments from the draft before editing this queued message (limit %lld).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑这条排队消息前，请先移除草稿中的部分附件（上限 %lld 个）。"
+          }
+        }
+      }
+    },
+    "This queued message contains attachments that can't be edited back into the composer.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条排队消息包含无法回填到输入框的附件。"
+          }
+        }
+      }
+    },
+    "This video can't be read.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取此视频。"
+          }
+        }
+      }
+    },
+    "Video %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视频 %lld"
           }
         }
       }
