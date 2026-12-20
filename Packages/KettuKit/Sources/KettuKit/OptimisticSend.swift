@@ -96,9 +96,9 @@ public struct OptimisticSendQueue: Sendable {
     partial: Bool = false,
     ownDeviceId: String?,
     to thread: inout ThreadState
-  ) throws -> (lastSeq: Int, touchedIds: Set<String>, structural: Bool) {
+  ) throws -> (lastSeq: Int, touchedIds: Set<String>, structural: Bool, settledUserEntryIds: Set<String>) {
     let relevant = batches.filter { $0.seq > seq }
-    guard !relevant.isEmpty else { return (seq, [], false) }
+    guard !relevant.isEmpty else { return (seq, [], false, []) }
 
     // 收集本批次新增条目中匹配挂起乐观发送的映射关系（按发送先后顺序，oldest first）
     var remaining = pending
@@ -168,13 +168,15 @@ public struct OptimisticSendQueue: Sendable {
 
     thread = snapshotBeforeApply
     pending = nextPending
-    return (lastSeq, touchedIds, hasStructuralPatch || hadPending)
+    let settledUserEntryIds = Set(settled.compactMap { $0.hostEntry["id"]?.stringValue })
+    return (lastSeq, touchedIds, hasStructuralPatch || hadPending, settledUserEntryIds)
   }
 
   /// 收到 `sessions.open` / `sessions.snapshot` 全量快照后，核对挂起中的乐观条目：
   /// 已在快照中出现的本设备同指纹消息结算移除；尚未出现的继续保留在快照末尾。
-  public mutating func reconcileSnapshot(_ thread: inout ThreadState, ownDeviceId: String?) {
-    guard !pending.isEmpty else { return }
+  @discardableResult
+  public mutating func reconcileSnapshot(_ thread: inout ThreadState, ownDeviceId: String?) -> Set<String> {
+    guard !pending.isEmpty else { return [] }
     var taken: Set<String> = []
     var kept: [PendingOptimisticSend] = []
 
@@ -214,6 +216,7 @@ public struct OptimisticSendQueue: Sendable {
     for item in pending {
       thread.upsertLocalEntry(item.entryJSON)
     }
+    return taken
   }
 
   // MARK: 指纹匹配纯函数

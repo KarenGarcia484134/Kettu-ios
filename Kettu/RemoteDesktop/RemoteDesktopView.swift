@@ -82,6 +82,9 @@ struct RemoteDesktopView: View {
     .onChange(of: scenePhase) { _, next in
       stream.setSceneActive(next == .active)
     }
+    .onChange(of: stream.activeDisplayIndex) { _, _ in
+      viewport.reset()
+    }
   }
 
   // MARK: - Top Compact HUD

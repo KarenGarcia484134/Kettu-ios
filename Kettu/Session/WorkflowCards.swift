@@ -144,7 +144,7 @@ private struct SuggestionPending: View {
   private var host: HostModel { model.host }
   private var library: WorkflowLibrary { WorkflowLibrary.of(host) }
   private var chosen: WorkflowEntry? { library.entry(workflowId) }
-  private var workflow: Workflow? { chosen?.block == nil ? chosen?.workflow : nil }
+  private var workflow: Workflow? { chosen?.usable == true ? chosen?.workflow : nil }
   private var agentId: String? { model.agentId }
   private var connected: Bool { host.state.isConnected }
 
@@ -232,7 +232,7 @@ private struct SuggestionPending: View {
     CardField(label: Text("Workflow")) {
       HStack(spacing: 8) {
         Menu {
-          ForEach(library.entries) { entry in
+          ForEach(WorkflowMenu.entries(from: library.entries)) { entry in
             Button {
               if entry.id != workflowId { pins = [:] }
               workflowId = entry.id
@@ -249,7 +249,7 @@ private struct SuggestionPending: View {
               }
               if entry.id == workflowId { Image(icon: .check) }
             }
-            .disabled(entry.block != nil)
+            .disabled(!entry.usable)
           }
         } label: {
           HStack(spacing: 5) {
