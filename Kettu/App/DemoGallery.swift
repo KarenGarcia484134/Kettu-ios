@@ -42,7 +42,9 @@
           "terminals.list": ["terminals.", "git."], "devices.list": ["git.", "devices."],
         ], reach: .direct(DirectAddress(host: "192.168.1.20", port: 4400)))
       let macbook = HostModel(
-        info: HostInfo(id: "gallery-macbook", name: "MacBook Pro", kind: .laptop, system: "macOS", version: "0.2.4"),
+        info: HostInfo(
+          id: "gallery-macbook", name: UserDefaults.standard.string(forKey: "KettuHomeHostName") ?? "MacBook Pro",
+          kind: .laptop, system: "macOS", version: "0.2.4"),
         channel: mac)
       guard !one, home.count > 1 else { return [macbook] }
       let box = DemoChannel(

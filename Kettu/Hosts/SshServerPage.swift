@@ -65,7 +65,9 @@ struct SshServerPage: View {
       }
     }
     .disabled(!host.state.isConnected)
-    .heroPage()
+    .heroPage(Text(verbatim: model.server(id)?.title ?? "")) {
+      Image(icon: .server).font(Typography.icon(18)).foregroundStyle(Palette.iconInk)
+    }
     .drawer(item: $trusting) { probe in SshKeyDrawer(model: model, probe: probe) }
     .drawer(item: $typing) { field in
       if let server = model.server(id) { editor(server, field) }

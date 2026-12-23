@@ -28,6 +28,8 @@ struct SplitMain: View {
     return false
   }
   private var nothingOpen: Bool { app.selection == nil && stack.isEmpty }
+  /// The list fills a window with no room for two columns while nothing is open.
+  private var listAlone: Bool { nothingOpen && !plan.canDockTwoColumns }
 
   private var column3Context: TabletColumn3Context {
     if let route = stack.last {
@@ -63,21 +65,23 @@ struct SplitMain: View {
     ZStack(alignment: .leading) {
       HStack(spacing: 0) {
         if docked && hasSideBar {
-          RootTabs(barless: true)
+          SplitList(barless: true)
             .environment(\.horizontalSizeClass, .compact)
             .frame(width: listWidth)
           Palette.line.frame(width: 0.5).ignoresSafeArea()
         } else if docked {
           list(width: listWidth)
         }
-        page(plan)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .frame(width: plan.slidesSidebarOut ? CGFloat(plan.detailColumnWidth) : nil)
-          .environment(\.horizontalSizeClass, plan.detailSizeClass == .compact ? .compact : .regular)
-          .transaction(value: plan.detailLayoutIdentity) { transaction in
-            transaction.animation = nil
-            transaction.disablesAnimations = true
-          }
+        Group {
+          if listAlone { SplitList().environment(\.horizontalSizeClass, .compact) } else { page(plan) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(width: plan.slidesSidebarOut ? CGFloat(plan.detailColumnWidth) : nil)
+        .environment(\.horizontalSizeClass, plan.detailSizeClass == .compact ? .compact : .regular)
+        .transaction(value: plan.detailLayoutIdentity) { transaction in
+          transaction.animation = nil
+          transaction.disablesAnimations = true
+        }
         if plan.showsDockedColumn3 {
           Palette.line.frame(width: 0.5).ignoresSafeArea()
           TabletWorkbenchColumn(context: column3Context, state: workbench, floating: false)
@@ -155,6 +159,9 @@ struct SplitMain: View {
     .onChange(of: plan.showsDockedColumn3) { sidebarToggle.action = toggleList }
     .onChange(of: plan.detailSizeClass) { _, next in detailSizeClass = next }
     .onChange(of: column3Context) { _, next in workbench.resetForContextChange(isOverview: next == .overview) }
+    .onChange(of: app.youAsks) {
+      if !plan.sidebarVisible && !listAlone { toggleList() }
+    }
     .onChange(of: app.selection) { hideListOver() }
     .onChange(of: app.paths[.home]) { hideListOver() }
     .onGeometryChange(for: CGRect.self) {
@@ -179,7 +186,7 @@ struct SplitMain: View {
   /// The iPhone's tabs as a card with a margin around it.
   private func list(width: CGFloat) -> some View {
     let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
-    return RootTabs()
+    return SplitList()
       .environment(\.horizontalSizeClass, .compact)
       .background(Palette.app)
       .clipShape(shape)
@@ -281,6 +288,8 @@ struct SplitMain: View {
           app.goBack()
         } else if app.selection != nil {
           app.selection = nil
+        } else {
+          app.youInList = false
         }
       },
       previousSession: { step(-1) },
@@ -401,6 +410,32 @@ private struct SplitTouches: UIViewControllerRepresentable {
       if let x = touches.first?.location(in: nil).x { onTouch(x) }
       state = .failed
     }
+  }
+}
+
+/// The list: the tabs, with You pushed over them in the list's own column. What You opens goes to
+/// the page beside it.
+private struct SplitList: View {
+  var barless = false
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    NavigationStack(
+      path: Binding(
+        get: { app.youInList ? [AppRoute.settings] : [] },
+        set: { next in
+          app.youInList = next.first == .settings
+          // A row that is a link opens its page beside the list as well.
+          if let route = next.last, route != .settings { app.openInPlace(route) }
+        })
+    ) {
+      RootTabs(barless: barless)
+        .navigationDestination(for: AppRoute.self) { _ in
+          YouView { app.openInPlace($0) }
+        }
+    }
+    .tint(Palette.control)
+    .onChange(of: app.section) { app.youInList = false }
   }
 }
 

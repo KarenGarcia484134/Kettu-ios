@@ -354,7 +354,7 @@ struct RemoteDesktopView: View {
       Text(verbatim: noticeText(notice))
         .font(Typography.scaled(12.5, .medium, relativeTo: .footnote))
         .foregroundStyle(.white.opacity(0.95))
-        .lineLimit(3)
+        .lineLimit(5)
         .frame(maxWidth: .infinity, alignment: .leading)
 
       Button {
@@ -652,7 +652,22 @@ struct RemoteDesktopView: View {
     case .encoderFallback:
       if !notice.message.isEmpty { return notice.message }
       return String(localized: "Switched to compatibility video mode.")
-    case .unknown:
+    case .screenSaverViewOnly:
+      return String(
+        localized:
+          "The screen saver on \(host.displayName) is on. This device only watches, so Kettu leaves it on. Turn off Only watch to close it, or wait: the picture appears by itself when it ends."
+      )
+    case .screenSaverProtected:
+      return String(
+        localized:
+          "The screen saver on \(host.displayName) is on and asks for a sign-in there, so Kettu can’t close it. The picture appears by itself once someone signs in."
+      )
+    case .screenSaverActive:
+      return String(
+        localized:
+          "The screen saver on \(host.displayName) is on and Kettu couldn’t close it. The picture appears by itself when it ends."
+      )
+    case .uipiCleared, .screenSaverCleared, .unknown:
       return notice.message
     }
   }

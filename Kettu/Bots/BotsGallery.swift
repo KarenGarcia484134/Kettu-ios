@@ -5,7 +5,8 @@
 
   /// The Bots on made-up data: `-KettuGallery bots` is three computers with a Bot in each state a
   /// Bot can be in, `-KettuGallery bots-empty` none. The whole-app demo takes its Bots from here.
-  /// `-KettuBotsAsk YES` has Dev ask for a project instead of working on.
+  /// `-KettuBotsAsk YES` has Dev ask for a project instead of working on, and `-KettuBotsAsk work`
+  /// pass on what a work session of its asks, after a question answered before.
   enum BotsGallery {
     static var page: String? {
       let name = UserDefaults.standard.string(forKey: "KettuGallery")
@@ -121,6 +122,14 @@
       case "bots.channelsList": return try JSONValue(encoding: channels)
       case "bots.listTargets": return ["targets": try JSONValue(encoding: Self.targets)]
       case "bots.readAvatar": return .null
+      case "bots.checkFolder":
+        // Folders under the home folder are there, any other is not.
+        let path = params["path"]?.stringValue ?? ""
+        guard path.hasPrefix("~/") else {
+          return ["ok": false, "path": .string(path), "reason": "There is no folder at this path."]
+        }
+        let name = path.split(separator: "/").last.map(String.init) ?? path
+        return ["ok": true, "path": .string("/Users/me/\(path.dropFirst(2))"), "name": .string(name)]
       case "bots.setPaused":
         guard let index else { return .null }
         let paused = params["paused"]?.boolValue ?? false
@@ -248,7 +257,7 @@
     // MARK: Computers
 
     private mutating func mac() {
-      let asks = UserDefaults.standard.bool(forKey: "KettuBotsAsk")
+      let asks = Self.passesOn || UserDefaults.standard.bool(forKey: "KettuBotsAsk")
       let projects: [BotGrant] = [
         .project(
           hostId: nil, hostName: nil, path: "/Users/me/Dev/habit-tracker", name: "habit-tracker", level: .commands),
@@ -458,6 +467,7 @@
         ),
         said("Fix the flaky streak test in habits-web and open a PR to dev."),
       ]
+      if Self.passesOn { return past + [work(answered: true), wrote("Mondays it is."), work(answered: false)] }
       guard !asks else {
         return past + [
           wrote("On it. habits-web is on build-box and I can’t change anything there yet, so I’m asking you first."),
@@ -481,6 +491,49 @@
         ],
         wrote("Both report back here. You can keep giving me things in the meantime."),
       ]
+    }
+
+    private static var passesOn: Bool { UserDefaults.standard.string(forKey: "KettuBotsAsk") == "work" }
+
+    /// What the work session on the streak test asks through Dev: a question, answered, or a command.
+    private func work(answered: Bool) -> JSONValue {
+      let asked: JSONObject =
+        answered
+        ? [
+          "id": "e-week", "toolTitle": "Ask", "toolKind": "other",
+          "permission": [
+            "requestId": "r-week", "options": [],
+            "questions": [
+              [
+                "header": "Week start", "question": "Which day should the week start on?", "multiSelect": false,
+                "allowsText": true, "secret": false, "options": [["label": "Monday"], ["label": "Sunday"]],
+              ]
+            ],
+          ],
+          "permissionResult": [
+            "outcome": "answered", "optionId": "answer", "kind": "allow_once",
+            "questions": [
+              ["question": "Which day should the week start on?", "answered": true, "answer": "Monday"]
+            ],
+          ],
+        ]
+        : [
+          "id": "e-work", "toolTitle": "Run npm test", "toolKind": "execute",
+          "rawInput": "npm test -- streak --runInBand --repeat 200 && git push origin fix/flaky-streak",
+          "reason": "Runs the streak test 200 times, then pushes the fix.",
+          "permission": [
+            "requestId": "r-work",
+            "options": [
+              ["id": "allow-once", "name": "Allow once", "kind": "allow_once"],
+              ["id": "reject-once", "name": "Deny", "kind": "reject_once"],
+            ],
+          ],
+        ]
+      let from: JSONObject = [
+        "kind": "bot_work_request", "workSessionId": "s-flaky", "workSessionTitle": "Fix the flaky streak test",
+        "workAgentId": "claude-code", "workHostId": "gallery-box", "workHostName": "build-box", "locations": [],
+      ]
+      return .object(from.merging(asked) { $1 })
     }
 
     private func access(outcome: JSONValue) -> JSONValue {
@@ -516,9 +569,18 @@
           "origin": "bot_main", "bot": row["bot"] ?? .null, "routine": nil, "subagent": nil, "queue": [],
           "queuePaused": false, "commands": [],
         ],
-        "entries": .array(entries), "seq": 1, "older": nil, "plan": nil,
+        "entries": .array(id == "s-dev" ? entries + [Self.plan] : entries), "seq": 1, "older": nil, "plan": nil,
       ]
     }
+
+    private static let plan: JSONValue = [
+      "kind": "plan", "id": "e-plan",
+      "items": .array(
+        [
+          ("Read the open issues", "completed"), ("Hand out the CSV export", "completed"),
+          ("Fix the flaky streak test", "in_progress"), ("Draft the release notes", "pending"),
+        ].map { ["content": .string($0.0), "priority": "medium", "status": .string($0.1)] }),
+    ]
 
     private func summary(
       _ id: String, _ title: String, bot: BotView, role: String, working: Bool

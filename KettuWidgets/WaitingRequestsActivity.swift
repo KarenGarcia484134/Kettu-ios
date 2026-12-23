@@ -31,7 +31,7 @@ struct WaitingRequestsActivity: Widget {
       } compactLeading: {
         IslandWho(shown: shown).liveSurface()
       } compactTrailing: {
-        IslandHow(shown: shown).liveSurface()
+        IslandHow(shown: shown, counts: true).liveSurface()
       } minimal: {
         IslandMinimal(shown: shown).liveSurface()
       }
@@ -87,10 +87,7 @@ struct FollowActivity: Widget {
       } compactTrailing: {
         FollowHow(state: state, isSession: what.isSession).liveSurface()
       } minimal: {
-        Group {
-          if case .bot = what.subject { FollowWho(what: what, state: state) } else { FollowHow(state: state) }
-        }
-        .liveSurface()
+        FollowMinimal(what: what, state: state).liveSurface()
       }
       .widgetURL(what.url)
     }

@@ -648,9 +648,32 @@ public struct RemoteDesktopFrame: Hashable, Sendable {
 /// Non-blocking host notice codes emitted during a remote desktop session.
 public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   case uipiBlocked = "uipi_blocked"
+  case uipiCleared = "uipi_cleared"
   case permissionLost = "permission_lost"
   case encoderFallback = "encoder_fallback"
+  case screenSaverViewOnly = "screen_saver_view_only"
+  case screenSaverProtected = "screen_saver_protected"
+  case screenSaverActive = "screen_saver_active"
+  case screenSaverCleared = "screen_saver_cleared"
   case unknown
+
+  /// The earlier notices this one ends. Nil for a notice that says something itself.
+  private var ends: [RemoteDesktopNoticeCode]? {
+    switch self {
+    case .uipiCleared: [.uipiBlocked]
+    case .screenSaverCleared: [.screenSaverViewOnly, .screenSaverProtected, .screenSaverActive]
+    default: nil
+    }
+  }
+
+  /// What a viewer does with the notice it shows once this one arrives.
+  public enum Effect: Hashable, Sendable { case show, clear, keep }
+
+  public func effect(on shown: RemoteDesktopNoticeCode?, message: String) -> Effect {
+    if let ends { return shown.map(ends.contains) == true ? .clear : .keep }
+    // A code this version does not know has only its message to show.
+    return self == .unknown && message.isEmpty ? .keep : .show
+  }
 }
 
 /// Reasons a host closed an active remote desktop viewer session.

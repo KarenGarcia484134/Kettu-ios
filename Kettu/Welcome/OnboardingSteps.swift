@@ -915,7 +915,8 @@ struct OnboardingNotifications: View {
           .disabled(hosts.allSatisfy { notifications.states[$0.id] == nil })
           .onboardingSeparator(index > 0)
         }
-        OnboardingListRow(title: Text("Live Activity"), note: Text("Requests that wait, on the Lock Screen")) {
+        OnboardingListRow(title: Text("Live Activity"), note: Text("What runs and what needs you, on the Lock Screen"))
+        {
           Tile(icon: .phone)
         } trail: {
           Toggle(isOn: $notifications.liveActivity) { Text("Live Activity") }

@@ -59,6 +59,8 @@ enum InboxCopy {
       return (String(localized: "Device"), .wait)
     case .projectMcp, .mcpChange, .mcpAsk:
       return ("MCP", .wait)
+    case .extensionChange(let e):
+      return (e.kindName, .wait)
     case .botChange, .botTargetAccess, .botSshAccess:
       return (String(localized: "Bot"), .wait)
     case .sshAccess, .sshExec, .sshRollout:

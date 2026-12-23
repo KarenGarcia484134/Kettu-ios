@@ -52,7 +52,12 @@ struct AgentPage: View {
         ContentUnavailableView("This agent is gone", image: .help)
       }
     }
-    .heroPage()
+    .heroPage(Text(verbatim: agent.map(shownName) ?? "")) {
+      if let agent {
+        AgentMark(agent.id, size: 21).agentDot(accounts.count > 1 ? nil : host.agentColor(agent), size: 8)
+          .opacity(isOn ? 1 : 0.45)
+      }
+    }
     .toolbar {
       if let agent, agent.registered != false {
         ToolbarItem(placement: .topBarTrailing) { SetMore { more(agent) } }
@@ -97,12 +102,16 @@ struct AgentPage: View {
     }
   }
 
+  private func shownName(_ agent: AgentStatus) -> String {
+    accounts.count > 1 ? agent.harnessName ?? agent.name : agent.name
+  }
+
   private func page(_ agent: AgentStatus) -> some View {
     let installed = AgentGuide.installKind(agent) == nil && !agent.installsPackage
     return Form {
       Section {
         SetHero(
-          title: Text(verbatim: accounts.count > 1 ? agent.harnessName ?? agent.name : agent.name),
+          title: Text(verbatim: shownName(agent)),
           tag: host.isDefaultAgent(agent) ? Text("Default") : nil,
           line: agent.programVersion.map { Text(verbatim: $0) }, host: host
         ) {

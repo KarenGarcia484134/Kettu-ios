@@ -29,6 +29,7 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
   case taskDelivery(TaskDeliveryEntry)
   case pluginDenial(PluginDenialEntry)
   case mcpChange(McpChangeEntry)
+  case extensionChange(ExtensionChangeEntry)
   case botDispatch(BotDispatchEntry)
   case botHandoff(BotHandoffEntry)
   case botChange(BotChangeEntry)
@@ -79,6 +80,7 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case .taskDelivery(let e): e.id
     case .pluginDenial(let e): e.id
     case .mcpChange(let e): e.id
+    case .extensionChange(let e): e.id
     case .botDispatch(let e): e.id
     case .botHandoff(let e): e.id
     case .botChange(let e): e.id
@@ -135,6 +137,7 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case "task_delivery": self = decode(ThreadEntry.taskDelivery)
     case "plugin_denial": self = decode(ThreadEntry.pluginDenial)
     case "mcp_change": self = decode(ThreadEntry.mcpChange)
+    case "extension_change": self = decode(ThreadEntry.extensionChange)
     case "bot_dispatch": self = decode(ThreadEntry.botDispatch)
     case "bot_handoff": self = decode(ThreadEntry.botHandoff)
     case "bot_change": self = decode(ThreadEntry.botChange)

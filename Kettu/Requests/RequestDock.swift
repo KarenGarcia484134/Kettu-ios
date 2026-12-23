@@ -23,6 +23,8 @@ struct RequestDock: View {
   var replyInstead: (() -> Void)?
   /// A saved copy shown offline can't answer; the request may be gone by now.
   var connected = true
+  /// The thread keeps the request to one line, so the dock says all of it.
+  var whole = false
   /// The dock of a request that brings its own, such as an MCP server's form; the screen draws it.
   var own: ((OpenRequest) -> AnyView?)?
   @State private var answered = 0
@@ -107,7 +109,7 @@ struct RequestDock: View {
   /// A card that closes on its own when nobody answers, rather than denying.
   private var isSettings: Bool {
     switch request {
-    case .settings, .mcpChange, .botChange, .botTargetAccess, .botSshAccess, .routineChange: true
+    case .settings, .mcpChange, .extensionChange, .botChange, .botTargetAccess, .botSshAccess, .routineChange: true
     default: false
     }
   }
@@ -119,6 +121,8 @@ struct RequestDock: View {
       DockScroll { ProjectSettingsDock(entry: entry, agentName: agentName) }
     case .mcpChange(let entry):
       DockScroll { McpChangeDock(entry: entry, host: answerer.host) }
+    case .extensionChange(let entry):
+      DockScroll { ExtensionChangeDock(entry: entry, host: answerer.host) }
     case .botChange(let entry):
       DockScroll { BotChangeDock(entry: entry, host: answerer.host) }
     case .botTargetAccess(let entry):
@@ -128,7 +132,7 @@ struct RequestDock: View {
       RequestAsk(request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts)
     case .routineChange(let entry):
       DockScroll { RoutineChangeDock(entry: entry, host: answerer.host) }
-    case .memory(let entry) where entry.layer == .global:
+    case .memory(let entry) where entry.layer == .global && !whole:
       HStack {
         Text("Global memory always asks")
           .font(Typography.scaled(11, .medium, relativeTo: .caption2))
@@ -140,7 +144,11 @@ struct RequestDock: View {
       }
       .padding(.top, 2)
     default:
-      EmptyView()
+      if whole {
+        DockScroll {
+          RequestAsk(request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts)
+        }
+      }
     }
   }
 

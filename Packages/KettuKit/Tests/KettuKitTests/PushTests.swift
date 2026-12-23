@@ -727,4 +727,31 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     follows.remove(.session(hostId: "mac", sessionId: "c"))
     #expect(follows.list.count == 2)
   }
+
+  /// What a followed card shows already does not run a second time on the card that shows by itself.
+  @Test func aCardCoversItsOwnSessionsOnly() throws {
+    func session(_ id: String, _ more: [String: JSONValue] = [:]) throws -> SessionSummary {
+      let json: [String: JSONValue] = [
+        "id": .string(id), "agentId": "claude-code", "projectPath": "/code/habits", "scratch": false, "title": "Work",
+        "status": "running", "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 1,
+        "origin": "user", "missing": false,
+      ]
+      return try JSONValue.object(json.merging(more) { $1 }).decode(as: SessionSummary.self)
+    }
+    let own = try session("a")
+    let child = try session("b", ["parentId": "a"])
+    let bot: JSONValue = ["botId": "dev", "role": "main", "homeHostId": "mac"]
+    let chat = try session("c", ["origin": "bot_main", "bot": bot])
+
+    let followed = Follow.Subject.session(hostId: "mac", sessionId: "a")
+    #expect(followed.covers(own, on: "mac") && followed.covers(child, on: "mac"))
+    #expect(!followed.covers(chat, on: "mac") && !followed.covers(own, on: "box"))
+
+    let project = Follow.Subject.project(hostId: "mac", path: "/code/habits")
+    #expect(project.covers(own, on: "mac") && !project.covers(own, on: "box") && !project.covers(chat, on: "mac"))
+
+    // A Bot's work on another computer is still that Bot's.
+    let dev = Follow.Subject.bot(hostId: "mac", botId: "dev")
+    #expect(dev.covers(chat, on: "mac") && dev.covers(chat, on: "box") && !dev.covers(own, on: "mac"))
+  }
 }

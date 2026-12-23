@@ -44,19 +44,40 @@ struct FormFootnoteMark<Content: View>: View {
   }
 }
 
-/// The bar of a page with no title: nothing at rest, and the hard edge a titled bar gets once the page
-/// is scrolled, so rows do not run into its buttons.
-private struct HeroTopEdge: ViewModifier {
+/// The bar of a page that opens with its own mark and name: nothing at rest, and the hard edge a
+/// titled bar gets once the page is scrolled, so rows do not run into its buttons. The mark and the
+/// name come into the bar once the page's own are under it.
+private struct HeroTopEdge<Mark: View>: ViewModifier {
+  let name: Text
+  let mark: Mark
   @State private var scrolled = false
+  @State private var passed = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func body(content: Content) -> some View {
     content
-      .onScrollGeometryChange(for: Bool.self) {
-        $0.contentOffset.y + $0.contentInsets.top > 6
+      .onScrollGeometryChange(for: [Bool].self) {
+        let y = $0.contentOffset.y + $0.contentInsets.top
+        return [y > 6, y > 44]
       } action: { _, now in
-        scrolled = now
+        scrolled = now[0]
+        passed = now[1]
       }
       .kettuScrollEdgeTop(hard: scrolled)
+      .toolbar {
+        ToolbarItem(placement: .principal) {
+          HStack(spacing: 7) {
+            mark.frame(width: 24, height: 24)
+            name.font(Typography.scaled(17, .semibold, relativeTo: .headline)).foregroundStyle(Palette.ink)
+              .lineLimit(1)
+          }
+          .opacity(passed ? 1 : 0)
+          .offset(y: passed || reduceMotion ? 0 : 8)
+          .animation(.easeOut(duration: 0.2), value: passed)
+          .accessibilityElement(children: .combine)
+          .accessibilityHidden(!passed)
+        }
+      }
   }
 }
 
@@ -100,8 +121,8 @@ extension View {
   }
 
   /// A page that opens on a `PageHero` under the bar, with no title of its own.
-  func heroPage(density: FormDensity = .regular, wideIcons: Bool = false) -> some View {
-    formPage(Text(verbatim: ""), density: density, wideIcons: wideIcons).modifier(HeroTopEdge())
+  func heroPage<Mark: View>(_ name: Text, @ViewBuilder mark: () -> Mark) -> some View {
+    formPage(Text(verbatim: "")).modifier(HeroTopEdge(name: name, mark: mark()))
   }
 
   /// A `Form` drawn as the kit's groups on the gray ground.

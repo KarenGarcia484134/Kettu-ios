@@ -3,10 +3,10 @@ import KettuKit
 import SwiftUI
 import os
 
-/// What the user follows on the Lock Screen and in the Dynamic Island. Work that runs shows there
-/// only when it is followed; each gets a Live Activity of its own, `Follows.most` at once. The app
-/// keeps them current while it runs. A host sends nothing for them, so one the app could not
-/// reach for long says so.
+/// What the user follows on the Lock Screen and in the Dynamic Island, beside the one card that shows
+/// by itself: each gets a Live Activity of its own, `Follows.most` at once. The app keeps them
+/// current while it runs. A host sends nothing for them, so one the app could not reach for long
+/// says so.
 @Observable
 final class Following {
   static let shared = Following()
@@ -34,6 +34,11 @@ final class Following {
     NotificationsModel.shared.liveActivity && ActivityAuthorizationInfo().areActivitiesEnabled
   }
 
+  /// What has a card of its own, a finished one that is still up too.
+  var carded: [Follow.Subject] {
+    Card.activities.filter { $0.activityState != .dismissed }.map(\.attributes.subject)
+  }
+
   func toggle(_ subject: Follow.Subject) {
     if follows.contains(subject) {
       stop(subject)
@@ -44,6 +49,7 @@ final class Following {
       keep()
       refresh(waiting)
     }
+    NotificationsModel.shared.syncLiveActivitiesNow(force: true)
   }
 
   func stop(_ subject: Follow.Subject) {

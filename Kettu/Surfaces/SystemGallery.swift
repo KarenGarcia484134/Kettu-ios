@@ -182,6 +182,16 @@
           "body": "cargo bench --workspace", "activityKind": "execute",
           "turnStartedAt": .double(now - 46_000), "project": "notes-api",
         ]) { _, b in b }
+      case "running-plan":
+        return session.merging([
+          "kind": "running", "turnStartedAt": .double(now - 72_000), "project": "habit-tracker",
+          "plan": ["done": 2, "total": 5, "current": "Run the test suite"],
+        ]) { _, b in b }
+      case "running-long":
+        return session.merging([
+          "kind": "running", "turnStartedAt": .double(now - 4_329_000), "project": "habit-tracker",
+          "body": "pnpm test streak",
+        ]) { _, b in b }
       case "running-privacy":
         return [
           "kind": "running", "sessionId": "gallery-session", "turnStartedAt": .double(now - 72_000),
@@ -202,6 +212,11 @@
         return [
           "kind": "limit", "agentId": "claude-code", "planLabel": "Claude Max", "label": "5-hour",
           "pausedSessions": 2, "resetsAt": .double(now + 98 * 60_000), "dismissKey": "gallery-limit",
+        ]
+      case "limit-soon":
+        return [
+          "kind": "limit", "agentId": "claude-code", "planLabel": "Claude Max", "label": "5-hour",
+          "pausedSessions": 2, "resetsAt": .double(now + 24 * 60_000), "dismissKey": "gallery-limit",
         ]
       default: return nil
       }

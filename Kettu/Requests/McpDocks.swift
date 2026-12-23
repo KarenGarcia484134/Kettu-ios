@@ -191,7 +191,9 @@ struct McpChangeDock: View {
         DockFacts {
           DockFact(label: Text("Name")) { mono(server.name, size: 13.5) }
           DockFact(label: server.remote ? Text("Address") : Text("Command")) { mono(server.target, size: 13.5) }
-          DockFact(label: Text("Runs")) { runs(server).lineLimit(2) }
+          DockFact(label: Text(LocalizedStringResource("What it runs", defaultValue: "Runs"))) {
+            runs(server).lineLimit(2)
+          }
           if server.remote {
             DockFact(label: Text("Sign-in")) { signIn(server) }
           }

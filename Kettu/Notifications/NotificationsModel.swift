@@ -41,13 +41,13 @@ final class NotificationsModel {
     }
   }
 
-  /// Whether running work shows by itself. Off unless the user asks for it: without it only a
-  /// request, an error, a finished turn or a reached limit starts a Live Activity, and running work
-  /// shows once it is followed. Synced to hosts' `liveActivityProgress`.
+  /// Whether running work, finished turns and reached limits show by themselves, as they do unless
+  /// the user turns it off: without it only requests and errors do, from the app and from the hosts,
+  /// which get it as `liveActivityProgress`. Agents that ask for nothing would then never show.
   var liveActivityProgress: Bool {
     get {
       access(keyPath: \.liveActivityProgress)
-      return UserDefaults.standard.object(forKey: Self.liveActivityProgressKey) as? Bool ?? false
+      return UserDefaults.standard.object(forKey: Self.liveActivityProgressKey) as? Bool ?? true
     }
     set {
       withMutation(keyPath: \.liveActivityProgress) {
@@ -578,6 +578,7 @@ final class NotificationsModel {
         focusedSession: app.focusedSession,
         showDetails: showDetails,
         includeProgress: liveActivityProgress,
+        carded: Following.shared.carded,
         requireFaceIDToAllow: requireFaceID,
         dismissed: dismissed)
       : nil

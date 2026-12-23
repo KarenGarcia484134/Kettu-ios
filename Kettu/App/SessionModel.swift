@@ -2164,6 +2164,18 @@ final class SessionModel {
     }
   }
 
+  /// Answers an agent's card that installs or switches an extension.
+  func answerExtensionChange(_ entryId: String, _ decision: ExtensionChangeEntry.Decision) async {
+    if decision == .confirm, !(await AppLock.mayAllow()) { return }
+    do {
+      try await host.client.answerExtensionChange(id, entryId: entryId, decision: decision)
+    } catch let error as HostRequestError where error.code == "not_found" || error.answeredAlready {
+      // Answered already, here or on another device; the entry's update shows the answer.
+    } catch {
+      fail(error)
+    }
+  }
+
   /// Confirms or declines a Bot creation, update, deletion, or role-edit card.
   func answerBotChange(_ entryId: String, decision: BotChangeEntry.Decision, keepSessions: Bool? = nil) async {
     if decision == .confirm, !(await AppLock.mayAllow()) { return }

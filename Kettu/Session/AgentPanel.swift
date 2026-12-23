@@ -140,21 +140,7 @@ struct AgentPanel: View {
         hint = nil
       }
     } label: {
-      mark()
-        .frame(width: 42, height: 42)
-        .background {
-          if viewed == to {
-            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.07))
-          }
-        }
-        .frame(width: 54, height: 44)
-        .overlay(alignment: .leading) {
-          if using {
-            UnevenRoundedRectangle(bottomTrailingRadius: 2, topTrailingRadius: 2).fill(Palette.control)
-              .frame(width: 3, height: 18)
-          }
-        }
-        .contentShape(Rectangle())
+      RailSlot(looked: viewed == to, using: using, mark: mark)
     }
     .buttonStyle(.plain)
     .accessibilityLabel(Text(verbatim: label))
@@ -171,17 +157,8 @@ struct AgentPanel: View {
       host.requiresOfficialSignIn(item)
       || (host.isOfficialDisabled(for: item.id) && !host.hasUsableBoundProvider(for: item.id))
     return AgentMark(item.id, size: 21)
-      .overlay(alignment: .bottomTrailing) {
-        if shared, let color = item.color { ring(AgentDot.color(color)).offset(x: 3, y: 2) }
-      }
-      .overlay(alignment: .topTrailing) {
-        if warns { ring(Palette.attDot).offset(x: 4, y: -3) }
-      }
-  }
-
-  private func ring(_ color: Color) -> some View {
-    Circle().fill(color).frame(width: 7, height: 7).background(
-      Circle().fill(Palette.panel).frame(width: 10, height: 10))
+      .railDot(shared ? item.color.map(AgentDot.color) : nil, at: .bottomTrailing, x: 3, y: 2)
+      .railDot(warns ? Palette.attDot : nil, at: .topTrailing, x: 4, y: -3)
   }
 
   // MARK: An agent

@@ -18,6 +18,21 @@ public struct Follow: Codable, Hashable, Sendable, Identifiable {
       case .bot(let hostId, _), .project(let hostId, _), .session(let hostId, _), .task(let hostId, _): hostId
       }
     }
+
+    /// Whether the card of what is followed shows this session's work already: it is the session, or
+    /// the session works for the followed Bot, project or workflow task.
+    public func covers(_ session: SessionSummary, on host: String) -> Bool {
+      switch self {
+      case .bot(let hostId, let botId):
+        session.bot.map { $0.botId == botId && ($0.homeHostId ?? host) == hostId } ?? false
+      case .project(let hostId, let path):
+        hostId == host && session.projectPath == path && !session.scratch && !session.isBotMain
+      case .session(let hostId, let sessionId):
+        hostId == host && (session.id == sessionId || session.parentId == sessionId)
+      case .task(let hostId, let taskId):
+        hostId == host && session.task?.taskId == taskId
+      }
+    }
   }
 
   public var subject: Subject

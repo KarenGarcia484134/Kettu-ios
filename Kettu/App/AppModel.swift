@@ -114,7 +114,11 @@ final class AppModel {
   /// Which parents on Home are folded, as the user left them.
   let folds = HomeFolds()
   /// The iPad's layout, where every page is pushed on the detail column.
-  var regular = false
+  private(set) var regular = false
+  /// You stands in the list's place beside the page, which its rows open.
+  var youInList = false
+  /// Counts each time You is asked for there, so a list put aside comes back for it.
+  private(set) var youAsks = 0
   /// True when `SplitMain` is wide enough (`>= 820pt`) to dock two columns and present sessions
   /// via `selection` beside the sidebar rather than pushing `.session` onto `paths[.home]`.
   var usesSplitSelection = false
@@ -844,7 +848,7 @@ final class AppModel {
 
   /// Opens a page: over the one in front, or in its place when it is opened from the list beside it.
   func open(_ route: AppRoute) {
-    if regular && listActs {
+    if regular && (listActs || route == .settings) {
       openInPlace(route)
       return
     }
@@ -866,6 +870,11 @@ final class AppModel {
   /// front.
   func openInPlace(_ route: AppRoute) {
     guard regular else { return open(route) }
+    if route == .settings {
+      youInList = true
+      youAsks += 1
+      return
+    }
     pendingExternalBackfill = nil
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     if usesSplitSelection, case .session(let ref) = route {
@@ -928,10 +937,25 @@ final class AppModel {
   func adaptNavigation(toRegular nextRegular: Bool) {
     guard regular != nextRegular else { return }
     regular = nextRegular
+    moveYou()
     if !nextRegular {
       // Regular -> Compact (folding): move the selected session onto the shared compact
       // NavigationStack so TabsMain opens on the exact same screen.
       adaptSplitSelection(enabled: false)
+    }
+  }
+
+  /// Moves You between the shared stack and the list, with the page it opened: under that page on a
+  /// compact width, in the list beside it on a regular one.
+  private func moveYou() {
+    let path = paths[stack] ?? []
+    if regular {
+      guard path.first == .settings else { return }
+      paths[stack] = Array(path.dropFirst())
+      youInList = true
+    } else if youInList {
+      youInList = false
+      if selection == nil, path.first?.isUnderYou ?? true { paths[stack] = [.settings] + path }
     }
   }
 

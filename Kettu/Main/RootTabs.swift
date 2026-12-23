@@ -22,22 +22,22 @@ struct RootTabs: View {
   var body: some View {
     TabView(selection: $tab) {
       Tab(value: Choice.section(.home)) {
-        root { HomeView() }
+        root(.home) { HomeView() }
       } label: {
         TabIcon.view(.home, "Home", scheme: scheme)
       }
       Tab(value: Choice.section(.library)) {
-        root { LibraryView() }
+        root(.library) { LibraryView() }
       } label: {
         TabIcon.view(.library, "Library", mark: app.tabMark(.library), scheme: scheme)
       }
       Tab(value: Choice.section(.routines)) {
-        root { RoutinesView(root: true) }
+        root(.routines) { RoutinesView(root: true) }
       } label: {
         TabIcon.view(.routines, "Routines", mark: app.tabMark(.routines), scheme: scheme)
       }
       Tab(value: Choice.section(.computers)) {
-        root { ComputersTab() }
+        root(.computers) { ComputersTab() }
       } label: {
         TabIcon.view(.laptop, "Computers", scheme: scheme)
       }
@@ -77,14 +77,15 @@ struct RootTabs: View {
   /// the request bar accessory directly, avoiding an unused bottom `safeAreaInset` wrapper on
   /// iOS 26.1+ tab root lists.
   @ViewBuilder
-  private func root<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+  private func root<Content: View>(_ section: AppSection, @ViewBuilder _ content: () -> Content) -> some View {
+    let page = content().tint(Palette.control).measuresTabBar(section)
     if barless {
-      content().tint(Palette.control).requestBarInset(true)
+      page.requestBarInset(true)
         .toolbar(.hidden, for: .tabBar)
     } else if RequestBarPlace.inTabBar {
-      content().tint(Palette.control)
+      page
     } else {
-      content().tint(Palette.control).requestBarInset(true)
+      page.requestBarInset(true)
     }
   }
 
@@ -140,7 +141,10 @@ struct SideTabs: View {
   private func tab(_ section: AppSection, @ViewBuilder label: () -> some View) -> some View {
     let isChosen = app.section == section
     return Button {
-      withAnimation(.snappy(duration: 0.26)) { app.section = section }
+      withAnimation(.snappy(duration: 0.26)) {
+        app.section = section
+        app.youInList = false
+      }
     } label: {
       label()
         .frame(width: Self.width, height: Self.width)

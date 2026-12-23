@@ -210,9 +210,10 @@ extension AppModel {
           Logger.appGroup.error("Could not write the sessions widget's snapshot: \(error.localizedDescription)")
         }
       }
-      // Reuse fetched PendingAsks to update the global Live Activity with zero extra RPCs.
-      NotificationsModel.shared.syncLiveActivities(asks: asks)
+      // Reuse fetched PendingAsks to update the global Live Activity with zero extra RPCs. What is
+      // followed goes first, as the global one leaves it out.
       Following.shared.refresh(waitingRows)
+      NotificationsModel.shared.syncLiveActivities(asks: asks)
       lastNeedsCount = needsCount
       await nextChange {
         for host in hosts {

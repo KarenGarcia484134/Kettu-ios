@@ -40,8 +40,6 @@ struct YouView: View {
   /// What this device keeps that its computers hold too, once measured.
   @State private var stored: Int64?
   @State private var themes = ThemeStore.shared
-  /// The page shown beside this one, which stays marked.
-  @State private var opened: AppRoute?
 
   var body: some View {
     let account = app.account.account
@@ -64,7 +62,17 @@ struct YouView: View {
         Text("Help")
       }
     }
-    .heroPage()
+    .formPage(Text(verbatim: ""))
+    .shrinkingHead(
+      account.map { Text(verbatim: $0.profile.displayName) } ?? Text("Kettu without an account"), look: .you
+    ) {
+      if let account {
+        AccountAvatar(name: account.profile.displayName, url: account.profile.avatarURL, size: 76)
+      } else {
+        Image(.appIconPreviewKettu).resizable().frame(width: 76, height: 76)
+          .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+      }
+    }
     .animation(.easeInOut(duration: 0.3), value: app.star.shown(app))
     .task(id: app.hosts.filter(\.state.isConnected).map(\.id)) { await app.star.refresh(app) }
     .task { await app.account.refresh() }
@@ -86,10 +94,9 @@ struct YouView: View {
       Button {
         open(.you(.account))
       } label: {
-        YouHead(
-          name: Text(verbatim: account.profile.displayName),
-          line: account.profile.name == nil ? nil : Text(verbatim: account.profile.email)
-        ) { AccountAvatar(name: account.profile.displayName, url: account.profile.avatarURL, size: 76) }
+        head(
+          Text(verbatim: account.profile.displayName),
+          account.profile.name == nil ? nil : Text(verbatim: account.profile.email))
       }
       .buttonStyle(.plain)
       .formBareRow()
@@ -99,13 +106,25 @@ struct YouView: View {
     }
   }
 
+  /// The picture and the name lie over the page, which shrinks them into the bar.
+  private func head(_ name: Text, _ line: Text?) -> some View {
+    VStack(spacing: 2) {
+      ShrinkingHeadRoom(name: name, look: .you)
+      line?
+        .font(Typography.scaled(15, relativeTo: .subheadline))
+        .foregroundStyle(Palette.ink3)
+        .multilineTextAlignment(.center)
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.horizontal, 24)
+    .padding(.bottom, 6)
+    .contentShape(Rectangle())
+    .accessibilityElement(children: .combine)
+  }
+
   @ViewBuilder private var signedOut: some View {
     Section {
-      YouHead(name: Text("Kettu without an account"), line: Text("Works with the computers you pair")) {
-        Image(.appIconPreviewKettu).resizable().frame(width: 76, height: 76)
-          .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-      }
-      .formBareRow()
+      head(Text("Kettu without an account"), Text("Works with the computers you pair")).formBareRow()
     }
     Section {
       SetRow(Text("Find your computers by themselves"), lead: .icon(.link)) {}
@@ -172,20 +191,20 @@ struct YouView: View {
 
   private func open(_ route: AppRoute) {
     if let onOpenRoute {
-      opened = route
       onOpenRoute(route)
     } else {
       app.open(route)
     }
   }
 
-  /// Beside its page a row is a plain button that stays marked, since nothing is pushed over it.
+  /// Beside its page a row is a plain button, marked while its page shows, since nothing is pushed
+  /// over it.
   @ViewBuilder private func row(_ route: AppRoute, _ title: Text, _ icon: ImageResource, _ value: Text? = nil)
     -> some View
   {
     let content = SetRow(title, lead: .icon(icon), value: value)
     if onOpenRoute != nil {
-      let on = opened == route
+      let on = app.selection == nil && app.paths[.home]?.first == route
       Button {
         open(route)
       } label: {

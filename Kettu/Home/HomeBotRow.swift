@@ -146,7 +146,9 @@ struct HomeBotRow: View {
       avatar: bot.avatar, size: HomeSize.face,
       status: state == .waits ? .needsYou : state == .runs ? .running : state == .paused ? .paused : .idle,
       unread: bot.unread, isPrivate: bot.isPrivate, offline: host.isOffline, host: host, botId: bot.id,
-      fallbackName: bot.name, showStatusDot: false)
+      fallbackName: bot.name, showStatusDot: false
+    )
+    .faceRow(FaceFlight.key(host, bot.id))
   }
 
   private func word(_ state: HomeBotLine.State) -> Text? {

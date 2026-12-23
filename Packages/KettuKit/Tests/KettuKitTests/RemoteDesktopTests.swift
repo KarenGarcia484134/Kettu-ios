@@ -286,6 +286,18 @@ private final class RemoteDesktopStubChannel: HostChannel {
       notice == .notice(viewerId: "v-1", code: .uipiBlocked, rawCode: "uipi_blocked", message: "Elevated window active")
     )
 
+    // A cleared notice takes away only the one it belongs to, and says nothing itself.
+    typealias Code = RemoteDesktopNoticeCode
+    #expect(Code.uipiBlocked.effect(on: nil, message: "") == .show)
+    #expect(Code.uipiCleared.effect(on: .uipiBlocked, message: "") == .clear)
+    #expect(Code.uipiCleared.effect(on: .permissionLost, message: "") == .keep)
+    #expect(Code.uipiCleared.effect(on: nil, message: "") == .keep)
+    #expect(Code.screenSaverCleared.effect(on: .screenSaverProtected, message: "") == .clear)
+    #expect(Code.screenSaverCleared.effect(on: .uipiBlocked, message: "") == .keep)
+    #expect(Code(rawValue: "screen_saver_active") == .screenSaverActive)
+    #expect(Code.unknown.effect(on: .uipiBlocked, message: "") == .keep)
+    #expect(Code.unknown.effect(on: nil, message: "Something new") == .show)
+
     let closed = try RemoteDesktopEvent(json: [
       "type": "remoteDesktop.closed",
       "viewerId": "v-1",

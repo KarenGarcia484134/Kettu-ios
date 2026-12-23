@@ -16,7 +16,8 @@ enum LiveActivityPicker {
   private static let limitSessionMaxAge: TimeInterval = 30 * 60
 
   /// Aggregates across all live paired hosts and returns the single global winning draft, or nil
-  /// when no host has actionable content to display.
+  /// when no host has actionable content to display. `carded` is what has a card of its own because
+  /// the user follows it; it still counts, but is not shown running here a second time.
   @MainActor
   static func pickGlobal(
     hosts: [HostModel],
@@ -26,6 +27,7 @@ enum LiveActivityPicker {
     focusedSession: SessionRef? = nil,
     showDetails: Bool,
     includeProgress: Bool,
+    carded: [Follow.Subject] = [],
     requireFaceIDToAllow: Bool,
     dismissed: LocalActivitySnapshot,
     now: Date = .now
@@ -64,6 +66,7 @@ enum LiveActivityPicker {
           focusedSessionId: hostFocusedId,
           showDetails: showDetails,
           includeProgress: includeProgress,
+          carded: carded,
           requireFaceIDToAllow: requireFaceIDToAllow,
           dismissed: dismissed,
           globalWaitingCount: totalWaiting,
@@ -89,6 +92,13 @@ enum LiveActivityPicker {
     return best
   }
 
+  /// The project a session belongs to, or nothing for a Bot's own chat and a session without one,
+  /// whose folder is only where it runs.
+  @MainActor
+  private static func projectName(of session: SessionSummary, on host: HostModel) -> String {
+    session.origin == .botMain || session.scratch ? "" : host.projectName(session.projectPath)
+  }
+
   @MainActor
   private static func pickForHost(
     host: HostModel,
@@ -98,6 +108,7 @@ enum LiveActivityPicker {
     focusedSessionId: String?,
     showDetails: Bool,
     includeProgress: Bool,
+    carded: [Follow.Subject],
     requireFaceIDToAllow: Bool,
     dismissed: LocalActivitySnapshot,
     globalWaitingCount: Int,
@@ -133,7 +144,7 @@ enum LiveActivityPicker {
           fields["agentId"] = .string(latest.agentId)
           let since = asks.askedAt(host, latest.id) ?? latest.updatedAt
           fields["since"] = .double(since)
-          let project = latest.origin == .botMain || latest.scratch ? "" : host.projectName(latest.projectPath)
+          let project = projectName(of: latest, on: host)
           if !project.isEmpty {
             fields["project"] = .string(project)
             fields["repo"] = .bool(host.isRepository(latest.projectPath) == true)
@@ -256,7 +267,7 @@ enum LiveActivityPicker {
           if let code = latest.lastTurn?.exitCode {
             fields["exitCode"] = .int(code)
           }
-          let project = host.projectName(latest.projectPath)
+          let project = projectName(of: latest, on: host)
           if !project.isEmpty {
             fields["project"] = .string(project)
             fields["repo"] = .bool(host.isRepository(latest.projectPath) == true)
@@ -285,11 +296,14 @@ enum LiveActivityPicker {
       }
     }
 
+    // "Only what needs you" stops after requests and errors, as the hosts do.
+    guard includeProgress else { return nil }
+
     // P3: running session (prefer focused session or its running child, then top-level session).
-    // Without `includeProgress` running work shows only once it is followed.
-    let running = includeProgress ? visible.filter { $0.status.isRunning } : []
+    let running = visible.filter { $0.status.isRunning }
+    let uncarded = running.filter { summary in !carded.contains { $0.covers(summary, on: host.id) } }
     if let picked = LiveActivitySessionPicker.pickRunning(
-      running, focusedSessionId: focusedSessionId, id: \.id, parentId: \.parentId,
+      uncarded, focusedSessionId: focusedSessionId, id: \.id, parentId: \.parentId,
       timestamp: { $0.turnStartedAt ?? $0.updatedAt })
     {
       let active = picked.session
@@ -303,7 +317,7 @@ enum LiveActivityPicker {
       if showDetails {
         fields["agentId"] = .string(active.agentId)
         fields["title"] = .string(active.shownTitle)
-        let project = host.projectName(active.projectPath)
+        let project = projectName(of: active, on: host)
         if !project.isEmpty {
           fields["project"] = .string(project)
           fields["repo"] = .bool(host.isRepository(active.projectPath) == true)
@@ -352,7 +366,8 @@ enum LiveActivityPicker {
         guard summary.attention == .unread,
           let last = summary.lastTurn,
           last.reason != .failed && last.reason != .limit && last.reason != .cancelled,
-          (nowMs - last.endedAt) <= endedMaxAge * 1000
+          (nowMs - last.endedAt) <= endedMaxAge * 1000,
+          !carded.contains(.session(hostId: host.id, sessionId: summary.id))
         else { return false }
         let key = "ended:\(host.id):\(summary.id):\(Int(last.endedAt))"
         return !dismissed.isDismissed(key, now: now)
@@ -384,7 +399,7 @@ enum LiveActivityPicker {
             fields["body"] = .string(
               changed == 1 ? String(localized: "1 file changed") : String(localized: "\(changed) files changed"))
           }
-          let project = host.projectName(latest.projectPath)
+          let project = projectName(of: latest, on: host)
           if !project.isEmpty {
             fields["project"] = .string(project)
             fields["repo"] = .bool(host.isRepository(latest.projectPath) == true)

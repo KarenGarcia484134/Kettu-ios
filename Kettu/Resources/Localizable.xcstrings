@@ -3911,6 +3911,16 @@
         }
       }
     },
+    "%@ wants to change extensions on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 想在 %2$@ 上更改扩展"
+          }
+        }
+      }
+    },
     "%@ wants to change Kettu's settings on %@": {
       "localizations": {
         "zh-Hans": {
@@ -3977,6 +3987,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ 想删除 %2$@ 上的一个定时任务"
+          }
+        }
+      }
+    },
+    "%@ wants to install an extension on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 想在 %2$@ 上安装扩展"
           }
         }
       }
@@ -6560,6 +6580,16 @@
         }
       }
     },
+    "%lld more working": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另有 %lld 个执行中"
+          }
+        }
+      }
+    },
     "%lld more; type more to narrow it down.": {
       "localizations": {
         "zh-Hans": {
@@ -9032,12 +9062,42 @@
         }
       }
     },
+    "^[%lld extension](inflect: true)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个扩展"
+          }
+        }
+      }
+    },
     "^[%lld override](inflect: true)": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "已覆盖 %lld 层"
+          }
+        }
+      }
+    },
+    "^[%lld skill](inflect: true)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个 Skill"
+          }
+        }
+      }
+    },
+    "^[%lld workflow](inflect: true)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个工作流"
           }
         }
       }
@@ -9088,6 +9148,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Kettu 插件在你用的每个智能体上都能用。可以用 + 从 GitHub 加入插件。"
+          }
+        }
+      }
+    },
+    "A script in a sandbox": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沙盒里的脚本"
           }
         }
       }
@@ -16196,6 +16266,16 @@
         }
       }
     },
+    "Brings": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含"
+          }
+        }
+      }
+    },
     "Browse files": {
       "localizations": {
         "zh-Hans": {
@@ -16502,6 +16582,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "绕过审批"
+          }
+        }
+      }
+    },
+    "Change extensions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改扩展"
+          }
+        }
+      }
+    },
+    "Changed %@ to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已把 %1$@ 改为 %2$@"
           }
         }
       }
@@ -23676,6 +23776,26 @@
         }
       }
     },
+    "Didn’t change %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有更改 %@"
+          }
+        }
+      }
+    },
+    "Didn’t install %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有安装 %@"
+          }
+        }
+      }
+    },
     "DM": {
       "shouldTranslate": false
     },
@@ -28540,6 +28660,16 @@
         }
       }
     },
+    "Extension request": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扩展请求"
+          }
+        }
+      }
+    },
     "External sign-in": {
       "localizations": {
         "zh-Hans": {
@@ -33366,6 +33496,16 @@
         }
       }
     },
+    "Install %@ on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %2$@ 上安装 %1$@"
+          }
+        }
+      }
+    },
     "Install %@?": {
       "localizations": {
         "zh-Hans": {
@@ -33436,12 +33576,32 @@
         }
       }
     },
+    "Install plugin": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装插件"
+          }
+        }
+      }
+    },
     "Install Telegram, Feishu, or GitHub from Marketplace": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "前往市场安装 Telegram、飞书或 GitHub 插件"
+          }
+        }
+      }
+    },
+    "Install theme": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装主题"
           }
         }
       }
@@ -33722,6 +33882,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "已安装“%@”并已切换。"
+          }
+        }
+      }
+    },
+    "Installed %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装 %@"
           }
         }
       }
@@ -35000,6 +35170,16 @@
         }
       }
     },
+    "Its hooks do not run in Kettu.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它的 hooks 不会在 Kettu 里运行。"
+          }
+        }
+      }
+    },
     "Its key moves into the keychain": {
       "localizations": {
         "zh-Hans": {
@@ -35040,6 +35220,16 @@
         }
       }
     },
+    "Its MCP servers run with your own permissions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它的 MCP 服务器会以你自己的权限运行。"
+          }
+        }
+      }
+    },
     "Its own %lld servers": {
       "localizations": {
         "en": {
@@ -35074,6 +35264,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "独立目录与全新分支"
+          }
+        }
+      }
+    },
+    "Its own program": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自带的程序"
           }
         }
       }
@@ -35164,6 +35364,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "它自己的程序"
+          }
+        }
+      }
+    },
+    "Its program runs outside the sandbox, with your own permissions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它自带的程序在沙盒之外运行，拥有你自己的权限。"
           }
         }
       }
@@ -41652,6 +41862,16 @@
         }
       }
     },
+    "No usage": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有用量"
+          }
+        }
+      }
+    },
     "No Workflows installed yet. Browse Discover or add a shared workflow.": {
       "localizations": {
         "zh-Hans": {
@@ -43372,6 +43592,16 @@
         }
       }
     },
+    "Nobody reviewed it. Look at the source before you install it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它没有经过审核，安装前请先看看来源。"
+          }
+        }
+      }
+    },
     "Node.js is too old": {
       "localizations": {
         "zh-Hans": {
@@ -43770,6 +44000,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "在 PATH 中未找到"
+          }
+        }
+      }
+    },
+    "Not from the Marketplace": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不是来自市场"
           }
         }
       }
@@ -44730,6 +44970,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "你发布的里没有和“%@”匹配的。"
+          }
+        }
+      }
+    },
+    "Nothing, only content": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不运行，只有内容"
           }
         }
       }
@@ -54716,16 +54966,6 @@
         }
       }
     },
-    "Requests that wait, on the Lock Screen": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在锁屏上显示等你的请求"
-          }
-        }
-      }
-    },
     "Require Face ID to open Kettu": {
       "localizations": {
         "zh-Hans": {
@@ -64022,6 +64262,16 @@
         }
       }
     },
+    "Switched to the theme %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已换用主题 %@"
+          }
+        }
+      }
+    },
     "Switches to %@ on next turn.": {
       "localizations": {
         "zh-Hans": {
@@ -65364,6 +65614,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "总览，以及和同一 Kettu 账号下的电脑配对"
+          }
+        }
+      }
+    },
+    "The screen saver on %@ is on and asks for a sign-in there, so Kettu can’t close it. The picture appears by itself once someone signs in.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 正在运行屏幕保护程序，退出它需要在那边登录，所以 Kettu 关不掉它。有人登录后，画面会自动出现。"
+          }
+        }
+      }
+    },
+    "The screen saver on %@ is on and Kettu couldn’t close it. The picture appears by itself when it ends.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 正在运行屏幕保护程序，Kettu 没能关掉它。它结束后，画面会自动出现。"
+          }
+        }
+      }
+    },
+    "The screen saver on %@ is on. This device only watches, so Kettu leaves it on. Turn off Only watch to close it, or wait: the picture appears by itself when it ends.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 正在运行屏幕保护程序。这台设备只是观看，所以 Kettu 不会关掉它。关闭“仅观看”即可让它退出，也可以等它结束，画面会自动出现。"
           }
         }
       }
@@ -69846,6 +70126,16 @@
         }
       }
     },
+    "Took %@ off again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已撤销安装 %@"
+          }
+        }
+      }
+    },
     "Tool %@": {
       "localizations": {
         "zh-Hans": {
@@ -70782,6 +71072,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "接管后才能输入"
+          }
+        }
+      }
+    },
+    "Undid the change to %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已撤销对 %@ 的更改"
           }
         }
       }
@@ -72276,6 +72576,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "跟随 Bot 默认配置"
+          }
+        }
+      }
+    },
+    "Use it now": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即使用"
           }
         }
       }
@@ -74532,6 +74842,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "如果退回，%@ 要改什么"
+          }
+        }
+      }
+    },
+    "What it runs": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行方式"
           }
         }
       }
@@ -91532,12 +91858,12 @@
         }
       }
     },
-    "Open a folder on": {
+    "Open a folder…": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "打开文件夹，位于"
+            "value": "打开文件夹…"
           }
         }
       }
@@ -94020,16 +94346,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "搜索对话"
-          }
-        }
-      }
-    },
-    "Search projects or folders": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索项目或文件夹"
           }
         }
       }
@@ -103540,6 +103856,16 @@
         }
       }
     },
+    "What runs and what needs you, on the Lock Screen": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在锁屏上显示正在跑的和等你处理的"
+          }
+        }
+      }
+    },
     "What should I say?": {
       "localizations": {
         "zh-Hans": {
@@ -103884,6 +104210,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "有自己的文件夹和分支"
+          }
+        }
+      }
+    },
+    "Its projects show here once it is connected.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连上以后，这里会列出它的项目。"
           }
         }
       }

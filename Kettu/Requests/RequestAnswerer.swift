@@ -104,6 +104,10 @@ struct RequestAnswerer {
     send(allows: decision == .confirm) { try await $0.answerMcpChange($1, entryId: entryId, decision: decision) }
   }
 
+  func extensionChange(_ entryId: String, _ decision: ExtensionChangeEntry.Decision) {
+    send(allows: decision == .confirm) { try await $0.answerExtensionChange($1, entryId: entryId, decision: decision) }
+  }
+
   func botChange(_ entryId: String, decision: BotChangeEntry.Decision, keepSessions: Bool? = nil) {
     send(allows: decision == .confirm) {
       try await $0.answerBotChange($1, entryId: entryId, decision: decision, keepSessions: keepSessions)

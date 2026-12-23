@@ -6,11 +6,16 @@ import SwiftUI
 @MainActor @Observable
 final class BotHeaderState {
   private(set) var tight = false
+  /// How much lower the header ends when it is not drawn in.
+  var lift: CGFloat = 0
   @ObservationIgnored private var away = false
+  @ObservationIgnored private var atTop = false
   @ObservationIgnored private var typing = false
 
-  func setAway(_ next: Bool) {
+  /// `atTop` is where the thread begins: nothing lies under the header there, so it has all its room.
+  func setAway(_ next: Bool, atTop: Bool) {
     away = next
+    self.atTop = atTop
     settle()
   }
 
@@ -20,9 +25,40 @@ final class BotHeaderState {
   }
 
   private func settle() {
-    let next = away || typing
+    let next = (away || typing) && !atTop
     if tight != next { tight = next }
   }
+
+  static func motion(calm: Bool) -> Animation {
+    calm ? .easeOut(duration: 0.15) : .spring(duration: 0.38, bounce: 0.24)
+  }
+}
+
+extension EnvironmentValues {
+  /// The header over a Bot's chat, for what floats under it.
+  @Entry var botHeader: BotHeaderState?
+}
+
+/// Keeps what floats at the top of a Bot's chat right under the header: it moves up when the header
+/// is drawn in. The modifier alone reads the header, so the thread is not drawn again for it.
+private struct UnderBotHeader: ViewModifier {
+  /// Grows up to the header rather than moving there.
+  let grows: Bool
+  @Environment(\.botHeader) private var header
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  func body(content: Content) -> some View {
+    let tight = header?.tight ?? false
+    let lift = tight ? header?.lift ?? 0 : 0
+    content
+      .padding(.top, grows ? -lift : 0)
+      .offset(y: grows ? 0 : -lift)
+      .animation(BotHeaderState.motion(calm: reduceMotion), value: tight)
+  }
+}
+
+extension View {
+  func underBotHeader(grows: Bool = false) -> some View { modifier(UnderBotHeader(grows: grows)) }
 }
 
 /// The top of a Bot's chat (`.bhd`): its picture, moving with what it does, over its name and one
@@ -65,8 +101,9 @@ struct BotChatHeader: View {
           face(tight)
         }
         .offset(y: -barHeight)
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.38, bounce: 0.24), value: tight)
+        .animation(BotHeaderState.motion(calm: reduceMotion), value: tight)
       }
+      .onChange(of: tallHeight - tightHeight, initial: true) { _, less in state.lift = less - 1 }
   }
 
   /// The page's own colour behind the header, up over the status bar, thinning out at its end.
@@ -83,14 +120,15 @@ struct BotChatHeader: View {
   }
 
   private func face(_ tight: Bool) -> some View {
-    Button(action: open) {
+    let picture = BotAvatarView(
+      avatar: bot.avatar, size: Self.picture, status: bot.status, unread: bot.unread, isPrivate: bot.isPrivate,
+      offline: !host.state.isConnected, host: host, botId: bot.id, fallbackName: bot.name, ground: Palette.app,
+      showStatusDot: false)
+    return Button(action: open) {
       VStack(spacing: 0) {
-        BotAvatarView(
-          avatar: bot.avatar, size: Self.picture, status: bot.status, unread: bot.unread, isPrivate: bot.isPrivate,
-          offline: !host.state.isConnected, host: host, botId: bot.id, fallbackName: bot.name, ground: Palette.app,
-          showStatusDot: false
-        )
-        .scaleEffect(tight ? 0.5 : 1, anchor: .top)
+        picture
+          .faceHead(FaceFlight.key(host, bot.id), picture)
+          .scaleEffect(tight ? 0.5 : 1, anchor: .top)
         HStack(spacing: 1) {
           Text(verbatim: bot.name)
             .font(Typography.scaled(17.5, .semibold, relativeTo: .headline))

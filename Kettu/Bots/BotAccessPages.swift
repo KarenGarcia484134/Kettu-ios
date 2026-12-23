@@ -215,111 +215,269 @@ private struct BotPlaceAsk: View {
 
 // MARK: - Adding
 
-/// Adding places a Bot may touch: every computer's projects, the whole computer, or a folder that
-/// is no project, and what the new ones allow.
+/// Adding places a Bot may touch, laid out like New session's project drawer: the computers down the
+/// left with how much is picked on each, and beside them the projects of the one looked at. The
+/// whole computer stays under them, and a folder that is no project is named at the top. What the
+/// new ones allow is at the bottom, for the picks on every computer.
 struct BotAddPlacesDrawer: View {
   let host: HostModel
-  /// The Bot's name, as the title says who gets them.
+  /// The Bot's name, as the head says who gets them.
   let name: String
   let existing: [BotGrant]
   let add: ([BotGrant]) -> Void
 
+  /// What stands at the top beside the column.
+  private enum Head { case computer, search, folder }
+
   @Environment(AppModel.self) private var app
   @Environment(\.putAway) private var putAway
+  /// The computer looked at, by its target's id; the Bot's own when nil.
+  @State private var place: String?
+  @State private var head = Head.computer
   @State private var query = ""
   @State private var level = BotGrantLevel.commands
   @State private var picked: [BotGrant] = []
-  /// The computer whose folder is being named, by its target's id.
-  @State private var folderFor: String?
   @State private var folder = ""
   @State private var checking = false
   @State private var folderError: String?
+  @FocusState private var typing: Bool
+  @ScaledMetric(relativeTo: .callout) private var height: CGFloat = 584
 
   private var targets: [BotHostTarget] {
     host.botTargets.isEmpty ? BotDisplay.allDiscoveredTargets(for: host, app: app) : host.botTargets
   }
 
-  private func projects(of target: BotHostTarget) -> [BotHostProject] {
-    let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !words.isEmpty else { return target.projects }
-    return target.projects.filter {
-      $0.name.localizedCaseInsensitiveContains(words) || $0.path.localizedCaseInsensitiveContains(words)
-    }
-  }
-
   var body: some View {
+    let targets = targets
+    let viewed = targets.first { $0.id == place } ?? targets.first(where: \.isSelf) ?? targets.first
+    let several = targets.count > 1
+    let inset: CGFloat = several ? 13 : 20
     VStack(spacing: 0) {
-      DrawerBar(title: Text("Add for \(name)"))
-      SearchField(prompt: Text("Search projects or folders"), text: $query, raised: true)
-        .padding(.horizontal, 16)
-      Form {
-        ForEach(targets) { target in
-          let projects = projects(of: target)
-          if query.isEmpty || !projects.isEmpty {
-            Section {
-              ForEach(projects, id: \.path) { project in
-                row(
-                  Text(verbatim: project.name), note: BotDisplay.compactPath(project.path),
-                  grant: .project(
-                    hostId: target.hostId, hostName: target.name, path: project.path, name: project.name, level: level))
+      HStack(spacing: 0) {
+        if several {
+          ComputerRail(start: viewed?.id) {
+            ForEach(targets) { target in
+              ComputerSlot(
+                info: BotPlaces.info(target, app: app), name: target.name,
+                looked: head != .search && target.id == viewed?.id,
+                away: away(target) ? String(localized: "Offline") : nil, count: picks(on: target).count
+              ) {
+                show(.computer) { place = target.id }
               }
-              ForEach(folders(of: target)) { grant in
-                row(Text(verbatim: grant.displayName), note: BotPlaces.path(grant), grant: grant)
-              }
-              if query.isEmpty {
-                row(
-                  Text("Whole computer"), note: String(localized: "Including projects added later"),
-                  grant: .computer(hostId: target.hostId, hostName: target.name, level: level))
-                folderRow(target)
-              }
-            } header: {
-              ComputerHeader(
-                info: BotPlaces.info(target, app: app), name: target.name, offline: !target.online && !target.isSelf)
+              .id(target.id)
             }
           }
+          Rectangle().fill(Palette.line).frame(width: 0.5)
         }
+        VStack(spacing: 0) {
+          if head == .search {
+            results(targets, several: several, inset: inset)
+          } else if let viewed {
+            page(viewed, inset: inset)
+          }
+        }
+        .padding(.top, 15)
+        .frame(maxWidth: .infinity)
       }
-      .deskForm()
+      .frame(maxHeight: .infinity)
+      bar
     }
-    .kettuAnchoredBottomBar { bar }
-    .drawerHeight(.full)
+    .drawerHeight(.half(height), fill: Palette.panel)
+    .sensoryFeedback(.selection, trigger: place)
     .task { await host.refreshBotTargets() }
   }
 
-  private var bar: some View {
-    HStack(spacing: 10) {
-      Text("New ones get").font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
-        .lineLimit(1)
-      BotAccessSwitch(level: level) { next in
-        level = next
-        picked = picked.map { $0.withLevel(next) }
-      }
-      Spacer(minLength: 0)
-      Button {
-        add(picked)
-        putAway()
-      } label: {
-        Text(picked.isEmpty ? "Add" : "Add \(picked.count)").monospacedDigit()
-      }
-      .buttonStyle(.primary)
-      .disabled(picked.isEmpty)
+  private func show(_ next: Head, _ change: () -> Void = {}) {
+    withAnimation(.snappy(duration: 0.24)) {
+      change()
+      head = next
+      query = ""
+      folder = ""
+      folderError = nil
     }
-    .padding(.leading, 16)
-    .padding(.trailing, 8)
-    .padding(.vertical, 8)
-    .kettuGlass(in: Capsule(), fallback: .tray)
-    .padding(.horizontal, 16)
-    .padding(.bottom, 8)
+    typing = next != .computer
   }
 
-  /// The folders named by hand for this computer.
-  private func folders(of target: BotHostTarget) -> [BotGrant] {
-    picked.filter { if case .folder(let hostId, _, _, _, _) = $0 { hostId == target.hostId } else { false } }
+  private func away(_ target: BotHostTarget) -> Bool { !target.online && !target.isSelf }
+
+  private func picks(on target: BotHostTarget) -> [BotGrant] {
+    picked.filter { $0.isPlace(on: target.hostId) }
   }
 
-  private func row(_ title: Text, note: String, grant: BotGrant) -> some View {
+  // MARK: A computer
+
+  @ViewBuilder private func page(_ target: BotHostTarget, inset: CGFloat) -> some View {
+    let folders = picks(on: target).filter { if case .folder = $0 { true } else { false } }
+    if head == .folder { folderBar(target, inset: inset) } else { title(target, inset: inset) }
+    if target.projects.isEmpty, folders.isEmpty {
+      Text(away(target) ? "Its projects show here once it is connected." : "No projects yet")
+        .font(Typography.facts).foregroundStyle(Palette.ink3).multilineTextAlignment(.center)
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      ScrollView {
+        LazyVStack(spacing: 0) {
+          ForEach(folders) { grant in
+            row(Text(verbatim: grant.displayName), note: BotPlaces.path(grant), grant: grant, inset: inset)
+          }
+          projects(target.projects, on: target, inset: inset)
+        }
+        .padding(.bottom, 6)
+      }
+      .scrollIndicators(.hidden)
+      .scrollBounceBehavior(.basedOnSize)
+      .scrollDismissesKeyboard(.immediately)
+      // Each computer's list starts at its top.
+      .id(target.id)
+    }
+    row(
+      Text("Whole computer"), note: String(localized: "Including projects added later"),
+      grant: .computer(hostId: target.hostId, hostName: target.name, level: level), inset: inset
+    )
+    .overlay(alignment: .top) { Rectangle().fill(Palette.line).frame(height: 0.5) }
+  }
+
+  private func title(_ target: BotHostTarget, inset: CGFloat) -> some View {
+    HStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: target.name).font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink)
+        HStack(spacing: 4) {
+          Text("Add for \(name)")
+          if away(target) {
+            Text(verbatim: "·")
+            Text("Offline").layoutPriority(1)
+          }
+        }
+        .font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.ink3)
+      }
+      .lineLimit(1)
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isHeader)
+      Spacer(minLength: 4)
+      HStack(spacing: 0) {
+        Button {
+          show(.search)
+        } label: {
+          DrawerHeadIcon(.search)
+        }
+        .accessibilityLabel("Search projects")
+        Button {
+          show(.folder)
+        } label: {
+          DrawerHeadIcon(.folderAdd)
+        }
+        .accessibilityLabel("Choose a folder that isn’t a project…")
+      }
+      .buttonStyle(.plain)
+      .padding(.trailing, -9)
+    }
+    .frame(minHeight: 44)
+    .padding(.horizontal, inset)
+    .padding(.bottom, 4)
+  }
+
+  /// Names a folder that is no project, which its computer checks before it is picked.
+  private func folderBar(_ target: BotHostTarget, inset: CGFloat) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 0) {
+        TextField("Folder path", text: $folder, prompt: Text(verbatim: "~/notes").foregroundStyle(Palette.faint))
+          .font(Typography.mono(14, relativeTo: .callout))
+          .foregroundStyle(Palette.ink)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .submitLabel(.done)
+          .focused($typing)
+          .onSubmit { check(target) }
+          .padding(.horizontal, 11)
+          .frame(minHeight: 38)
+          .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        Button(checking ? "Checking…" : "Choose") { check(target) }
+          .buttonStyle(.secondary(.small))
+          .disabled(checking || folder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          .fixedSize()
+          .padding(.leading, 8)
+        close
+      }
+      .frame(minHeight: 44)
+      if let folderError {
+        Text(verbatim: folderError).font(Typography.facts).foregroundStyle(Palette.danger).padding(.trailing, 9)
+      }
+    }
+    .padding(.leading, inset - 1)
+    .padding(.trailing, inset - 9)
+    .padding(.bottom, 4)
+  }
+
+  private var close: some View {
+    Button {
+      show(.computer)
+    } label: {
+      DrawerHeadIcon(.close)
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(head == .search ? Text("Close search") : Text("Cancel"))
+  }
+
+  // MARK: Search
+
+  /// Every computer's projects that match, under each computer's name.
+  @ViewBuilder private func results(_ targets: [BotHostTarget], several: Bool, inset: CGFloat) -> some View {
+    let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let groups = targets.map { target in
+      (
+        target: target,
+        projects: target.projects.filter {
+          wanted.isEmpty || $0.name.localizedCaseInsensitiveContains(wanted)
+            || $0.path.localizedCaseInsensitiveContains(wanted)
+        }
+      )
+    }.filter { !$0.projects.isEmpty }
+    HStack(spacing: 0) {
+      SearchField(prompt: Text("Search projects"), text: $query).focused($typing)
+      close
+    }
+    .frame(minHeight: 44)
+    .padding(.leading, inset - 1)
+    .padding(.trailing, inset - 9)
+    .padding(.bottom, 4)
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 0) {
+        if groups.isEmpty {
+          Text("No projects match").font(Typography.facts).foregroundStyle(Palette.ink3)
+            .frame(maxWidth: .infinity).padding(.vertical, 24)
+        }
+        ForEach(groups, id: \.target.id) { group in
+          if several {
+            ComputerGroupHead(info: BotPlaces.info(group.target, app: app), name: group.target.name)
+              .padding(.horizontal, inset)
+          }
+          projects(group.projects, on: group.target, inset: inset)
+        }
+      }
+      .padding(.bottom, 6)
+    }
+    .scrollIndicators(.hidden)
+    .scrollDismissesKeyboard(.immediately)
+  }
+
+  // MARK: Places
+
+  private func projects(_ projects: [BotHostProject], on target: BotHostTarget, inset: CGFloat) -> some View {
+    // By the grant, since the same path can be a project on several computers.
+    let grants = projects.map { project in
+      BotGrant.project(
+        hostId: target.hostId, hostName: target.name, path: project.path, name: project.name, level: level)
+    }
+    return ForEach(grants) { grant in
+      row(Text(verbatim: grant.displayName), note: BotPlaces.path(grant), grant: grant, inset: inset)
+    }
+  }
+
+  private func row(_ title: Text, note: String, grant: BotGrant, inset: CGFloat) -> some View {
     let already = existing.contains { $0.id == grant.id }
     let on = already || picked.contains { $0.id == grant.id }
+    let whole = if case .computer = grant { true } else { false }
     return Button {
       if let index = picked.firstIndex(where: { $0.id == grant.id }) {
         picked.remove(at: index)
@@ -327,51 +485,93 @@ struct BotAddPlacesDrawer: View {
         picked.append(grant)
       }
     } label: {
-      HStack(spacing: 12) {
-        BotPlaceMark(grant: grant, host: host)
-        BotRowText(title, note: Text(verbatim: note)).frame(maxWidth: .infinity, alignment: .leading)
+      HStack(spacing: 10) {
+        mark(grant).frame(width: 22)
+        VStack(alignment: .leading, spacing: 0) {
+          title.font(Typography.scaled(16, .medium, relativeTo: .callout)).foregroundStyle(Palette.ink)
+          // A path keeps its end on one line; the words under the whole computer may wrap.
+          Text(verbatim: note).font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.ink3)
+            .lineLimit(whole ? 2 : 1)
+            .truncationMode(whole ? .tail : .middle)
+        }
+        .lineLimit(1)
+        .multilineTextAlignment(.leading)
+        Spacer(minLength: 6)
         BotPickMark(on: on)
       }
+      .padding(.horizontal, inset)
+      .padding(.vertical, 6)
+      .frame(minHeight: 50)
+      .opacity(already ? 0.5 : 1)
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(RowPressStyle())
     .disabled(already)
-    .opacity(already ? 0.5 : 1)
     .accessibilityAddTraits(on ? .isSelected : [])
   }
 
-  @ViewBuilder private func folderRow(_ target: BotHostTarget) -> some View {
-    if folderFor == target.id {
-      VStack(alignment: .leading, spacing: 6) {
-        HStack(spacing: 10) {
-          TextField("Folder path", text: $folder, prompt: Text(verbatim: "~/notes"))
-            .font(Typography.mono(14, relativeTo: .callout))
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .onSubmit { check(target) }
-          Button(checking ? "Checking…" : "Choose") { check(target) }
-            .buttonStyle(.secondary(.small))
-            .disabled(checking || folder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-        if let folderError { Text(verbatim: folderError).font(Typography.facts).foregroundStyle(Palette.danger) }
-      }
-    } else {
-      Button {
-        folder = ""
-        folderError = nil
-        folderFor = target.id
-      } label: {
-        ChevronRow {
-          Label("Choose a folder that isn’t a project…", image: .folderOpen).foregroundStyle(Palette.ink)
-        }
-      }
-      .buttonStyle(.plain)
+  @ViewBuilder private func mark(_ grant: BotGrant) -> some View {
+    switch grant {
+    case .project(let id, _, let path, _, _):
+      let project = (id.flatMap { app.host($0) } ?? host).project(path)
+      ProjectIconMark(icon: project?.icon, size: 22, fallback: .folder(repo: project?.isRepository ?? false))
+    case .folder: Image(icon: .folderOpen).font(Typography.icon(20)).foregroundStyle(Palette.ink2)
+    default: Image(icon: .computer).font(Typography.icon(20)).foregroundStyle(Palette.ink2)
     }
+  }
+
+  // MARK: The bottom
+
+  private var bar: some View {
+    // The words go over the switch where they do not fit beside it, since they say what it is for.
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 10) {
+        newOnesGet
+        levelSwitch
+        Spacer(minLength: 0)
+        addButton
+      }
+      VStack(alignment: .leading, spacing: 4) {
+        newOnesGet
+        HStack(spacing: 10) {
+          levelSwitch
+          Spacer(minLength: 0)
+          addButton
+        }
+      }
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 8)
+    .overlay(alignment: .top) { Rectangle().fill(Palette.line).frame(height: 0.5) }
+  }
+
+  private var newOnesGet: some View {
+    Text("New ones get").font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
+      .lineLimit(1)
+  }
+
+  private var levelSwitch: some View {
+    BotAccessSwitch(level: level) { next in
+      level = next
+      picked = picked.map { $0.withLevel(next) }
+    }
+  }
+
+  private var addButton: some View {
+    Button {
+      add(picked)
+      putAway()
+    } label: {
+      Text(picked.isEmpty ? "Add" : "Add \(picked.count)").monospacedDigit()
+    }
+    .buttonStyle(.primary)
+    .disabled(picked.isEmpty)
+    .fixedSize()
   }
 
   private func check(_ target: BotHostTarget) {
     let path = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !path.isEmpty else { return }
+    guard !path.isEmpty, !checking else { return }
     checking = true
     folderError = nil
     Task {
@@ -382,13 +582,23 @@ struct BotAddPlacesDrawer: View {
           let grant = BotGrant.folder(
             hostId: target.hostId, hostName: target.name, path: path, name: name, level: level)
           if !picked.contains(where: { $0.id == grant.id }) { picked.append(grant) }
-          folderFor = nil
+          if head == .folder { show(.computer) }
         case .denied(_, let reason):
           folderError = reason.isEmpty ? String(localized: "This folder can't be added.") : reason
         }
       } catch {
         folderError = host.words(for: error)
       }
+    }
+  }
+}
+
+extension BotGrant {
+  /// A project, a folder or the whole of the computer with this id, nil for the Bot's own.
+  fileprivate func isPlace(on id: String?) -> Bool {
+    switch self {
+    case .project(let hostId, _, _, _, _), .folder(let hostId, _, _, _, _), .computer(let hostId, _, _): hostId == id
+    case .ssh, .mcpTool: false
     }
   }
 }

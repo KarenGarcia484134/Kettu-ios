@@ -504,7 +504,9 @@ struct HarnessPage: View {
         ContentUnavailableView("This harness is gone", image: .help)
       }
     }
-    .heroPage()
+    .heroPage(Text(verbatim: harness.map { $0.harnessName ?? $0.name } ?? "")) {
+      if let harness { AgentMark(harness.id, size: 21) }
+    }
     .confirmation($confirm)
     .failureAlert($failure, title: failureTitle)
     .drawer(isPresented: $uninstalling) {

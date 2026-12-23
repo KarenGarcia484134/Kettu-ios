@@ -10,7 +10,7 @@ struct UsageBoard {
     /// compare with.
     var change: Double?
     /// The range in at most 60 bars.
-    var spark: [Double]
+    var spark: [SparkBar]
   }
 
   struct Trend {
@@ -161,7 +161,8 @@ struct UsageBoard {
       let was = compared.flatMap { each.value($0, scope) } ?? 0
       figures[each] = Figure(
         value: value, change: was > 0 ? value.map { $0 / was - 1 } : nil,
-        spark: Self.squeezed(found.filter { $0.from <= now }.map(\.total)))
+        spark: Self.squeezed(
+          found.filter { $0.from <= now }.map { SparkBar(from: $0.from, to: $0.to, value: $0.total) }))
     }
     self.figures = figures
 
@@ -265,11 +266,12 @@ struct UsageBoard {
   }
 
   /// At most 60 bars, three days to one beyond that.
-  private static func squeezed(_ values: [Double]) -> [Double] {
-    guard values.count > 60 else { return values }
-    let size = Int((Double(values.count) / 60).rounded(.up)) < 3 ? 3 : Int((Double(values.count) / 60).rounded(.up))
-    return stride(from: values.count, to: 0, by: -size).reversed().map { end in
-      values[max(0, end - size)..<end].reduce(0, +)
+  private static func squeezed(_ bars: [SparkBar]) -> [SparkBar] {
+    guard bars.count > 60 else { return bars }
+    let size = max(3, Int((Double(bars.count) / 60).rounded(.up)))
+    return stride(from: bars.count, to: 0, by: -size).reversed().map { end in
+      let part = bars[max(0, end - size)..<end]
+      return SparkBar(from: part[part.startIndex].from, to: bars[end - 1].to, value: part.reduce(0) { $0 + $1.value })
     }
   }
 
@@ -314,12 +316,20 @@ struct UsageBoard {
   }
 }
 
+/// One of a card's small bars: a stretch of time and its amount.
+struct SparkBar: Hashable {
+  var from: Double
+  var to: Double
+  var value: Double
+  var cost: Double?
+}
+
 /// The statistics tile: today and the last 30 days of every agent, whatever the filters.
 struct UsageTile {
   var today: Int
   var month: Int
   var cost: Double?
-  var spark: [Double]
+  var spark: [SparkBar]
 
   init(_ page: UsagePage, now: Double) {
     let today = page.calendar.day(of: now)
@@ -329,12 +339,23 @@ struct UsageTile {
     month = days.reduce(0) { $0 + $1.total }
     let costs = days.compactMap(\.parts.cost).filter(\.isFinite)
     cost = costs.isEmpty ? nil : costs.reduce(0, +)
-    spark = days.map { Double($0.total) }
+    spark = days.map {
+      SparkBar(
+        from: $0.day, to: page.calendar.add(days: 1, to: $0.day), value: Double($0.total),
+        cost: $0.parts.cost.flatMap { $0.isFinite ? $0 : nil })
+    }
   }
 }
 
 /// The statistics' own words.
 enum UsageWords {
+  /// What stretch of time a bar is: "14:00 – 15:00", "Thu, Dec 17", "Dec 7 – Dec 13".
+  static func bar(_ bar: SparkBar, _ calendar: UsageCalendar) -> String {
+    if bar.to - bar.from < 20 * 3_600_000 { return "\(UsageFormat.clock(bar.from)) – \(UsageFormat.clock(bar.to))" }
+    if bar.to <= calendar.add(days: 1, to: bar.from) { return UsageFormat.weekdayDay(bar.from) }
+    return span(DayRange(from: bar.from, to: bar.to), calendar)
+  }
+
   static func part(_ index: Int) -> String {
     switch index {
     case 0: String(localized: "Cache read")

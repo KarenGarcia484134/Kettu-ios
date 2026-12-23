@@ -43,6 +43,35 @@ struct PermissionCard: View {
   }
 }
 
+/// A request the dock asks right now, kept to one line in the thread: that it waits, and what for.
+/// Details opens its card in place.
+struct DockedAskLine<Card: View>: View {
+  let request: OpenRequest
+  let model: SessionModel
+  @ViewBuilder let card: Card
+  @State private var open = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Button {
+        withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+      } label: {
+        DoneLine(
+          mark: .quiet(request.icon), answer: String(localized: "Needs you"),
+          subjectText: request.headline(computer: model.host.displayName, folder: model.folder, mono: 12.5)
+        ) {
+          DoneLineToggle(title: open ? Text("Hide") : Text("Details"), open: open)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityValue(open ? Text("Expanded") : Text("Collapsed"))
+      if open { card.transition(.opacity) }
+    }
+    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+  }
+}
+
 extension View {
   /// Waiting request cards share the unified clean neutral surface without colored border rings or
   /// side stripes; attention is signaled quietly inside card headers and the dock.

@@ -778,9 +778,7 @@ struct ComposerArea: View {
             .padding(.trailing, 3)
             .fixedSize()
             .layoutPriority(ComposerTrayPlaceLayout.iconPriority)
-          Text(verbatim: model.host.displayName)
-            .lineLimit(1)
-            .truncationMode(.tail)
+          TrayPlaceName(name: model.host.displayName)
             .layoutPriority(ComposerTrayPlaceLayout.hostNamePriority)
         }
         .frame(minHeight: 34, alignment: .leading)
@@ -824,9 +822,7 @@ struct ComposerArea: View {
               .padding(.trailing, 3)
               .fixedSize()
               .layoutPriority(ComposerTrayPlaceLayout.iconPriority)
-            Text(verbatim: model.host.displayName)
-              .lineLimit(1)
-              .truncationMode(.tail)
+            TrayPlaceName(name: model.host.displayName)
               .layoutPriority(ComposerTrayPlaceLayout.hostNamePriority)
           }
           .layoutPriority(ComposerTrayPlaceLayout.hostNamePriority)
@@ -1499,5 +1495,20 @@ private struct ComposerBalancedPlaceRow: Layout {
       anchor: .leading,
       proposal: ProposedViewSize(width: w1, height: bounds.height)
     )
+  }
+}
+
+/// The computer's name after its mark in the tray. Where not even a few letters fit, the mark stands
+/// alone rather than before a bare "…".
+private struct TrayPlaceName: View {
+  let name: String
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      Text(verbatim: name).lineLimit(1).fixedSize()
+      Text(verbatim: name).lineLimit(1).truncationMode(.tail)
+        .frame(minWidth: 46, idealWidth: 46, maxWidth: .infinity, alignment: .leading)
+      Color.clear.frame(width: 0, height: 1)
+    }
   }
 }

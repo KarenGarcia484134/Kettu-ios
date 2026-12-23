@@ -9,14 +9,21 @@ struct UsageTiles: View {
   let quota: QuotaBoard
   let displayMode: PlanLimitDisplayMode
   @Environment(\.dynamicTypeSize) private var typeSize
+  /// The day and the account a finger reads.
+  @State private var day: Int?
+  @State private var account: String?
+  @State private var width: CGFloat = 0
+  @State private var ringPlaces = RingPlaces()
 
   var body: some View {
-    let layout =
-      typeSize.isAccessibilitySize
-      ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
-    layout {
-      card(.stats, icon: .chartLine, name: "Usage statistics") { stats }
-      card(.quota, icon: .speed, name: "Plan quota") { plans }
+    // Side by side as long as their words fit: without the icons in a narrow window, and one
+    // under the other where the text is large for the width.
+    ViewThatFits(in: .horizontal) {
+      if !typeSize.isAccessibilitySize {
+        HStack(alignment: .top, spacing: 8) { cards(icons: true, wraps: false) }.usageRoom(300)
+        HStack(alignment: .top, spacing: 8) { cards(icons: false, wraps: true) }.usageRoom(240)
+      }
+      VStack(spacing: 8) { cards(icons: true, wraps: true) }
     }
     .fixedSize(horizontal: false, vertical: true)
     .padding(.top, 8)
@@ -24,19 +31,37 @@ struct UsageTiles: View {
     .sensoryFeedback(.selection, trigger: part)
   }
 
+  @ViewBuilder private func cards(icons: Bool, wraps: Bool) -> some View {
+    card(.stats, icon: icons ? .chartLine : nil, name: "Usage statistics") { stats }
+      .onGeometryChange(for: CGFloat.self) {
+        $0.size.width
+      } action: {
+        width = $0
+      }
+      .usageReading($day, count: tile.map { $0.month > 0 ? $0.spark.count : 0 } ?? 0, width: width)
+      .environment(\.tileWraps, wraps)
+    card(.quota, icon: icons ? .speed : nil, name: "Plan quota") { plans }
+      .coordinateSpace(.named(RingPlaces.space))
+      .modifier(UsageReader(read: $account) { ringPlaces.nearest($0.x) })
+      .environment(\.tileWraps, wraps)
+  }
+
   private func card<Content: View>(
-    _ its: UsagePart, icon: ImageResource, name: LocalizedStringKey, @ViewBuilder content: () -> Content
+    _ its: UsagePart, icon: ImageResource?, name: LocalizedStringKey, @ViewBuilder content: () -> Content
   ) -> some View {
     let on = part == its
     let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
     return Button {
-      part = its
+      // Lifting the finger that read a bar is not a tap on the card.
+      if day == nil, account == nil { part = its }
     } label: {
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 6) {
-          Image(icon: icon).font(Typography.icon(16)).foregroundStyle(on ? Palette.ink : Palette.faint)
+          if let icon {
+            Image(icon: icon).font(Typography.icon(16)).foregroundStyle(on ? Palette.ink : Palette.faint)
+          }
           Text(name).font(Typography.scaled(13.5, relativeTo: .footnote)).tracking(-0.14)
-            .foregroundStyle(on ? Palette.ink : Palette.ink3).lineLimit(1).minimumScaleFactor(0.8)
+            .foregroundStyle(on ? Palette.ink : Palette.ink3).modifier(TileFit(least: 0.8))
         }
         .frame(minHeight: 18)
         content()
@@ -55,10 +80,23 @@ struct UsageTiles: View {
   // MARK: Statistics
 
   @ViewBuilder private var stats: some View {
-    if let tile, tile.month > 0 || tile.today > 0 {
+    if let tile, let day, tile.spark.indices.contains(day) {
+      let bar = tile.spark[day]
       HStack(spacing: 8) {
-        number(UsageFormat.figure(Double(tile.today)))
-        Text("today’s\ntokens").modifier(TileWords())
+        number(UsageFormat.figure(bar.value))
+        Text(verbatim: UsageFormat.dayInTwo(bar.from)).modifier(TileWords())
+      }
+      .frame(minHeight: 34)
+      .padding(.top, 8)
+      (bar.value > 0 ? Text(verbatim: bar.cost.map(UsageFormat.usd) ?? " ") : Text("No usage")).modifier(TileFoot())
+      Spacer(minLength: 8)
+      UsageSpark(values: tile.spark.map(\.value), read: day)
+    } else if let tile, tile.month > 0 || tile.today > 0 {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) { today(tile, words: String(localized: "today’s\ntokens")) }
+        VStack(alignment: .leading, spacing: 0) {
+          today(tile, words: String(localized: "today’s\ntokens").replacing("\n", with: " "))
+        }
       }
       .frame(minHeight: 34)
       .padding(.top, 8)
@@ -72,7 +110,7 @@ struct UsageTiles: View {
       }
       .modifier(TileFoot())
       Spacer(minLength: 8)
-      UsageSpark(values: tile.spark)
+      UsageSpark(values: tile.spark.map(\.value))
     } else {
       (reading ? Text("Reading the logs…") : Text("No usage yet"))
         .font(Typography.scaled(15.5, relativeTo: .callout)).foregroundStyle(Palette.ink2)
@@ -82,6 +120,11 @@ struct UsageTiles: View {
       Spacer(minLength: 8)
       UsageSpark(values: Array(repeating: 0, count: 30), current: false)
     }
+  }
+
+  @ViewBuilder private func today(_ tile: UsageTile, words: String) -> some View {
+    number(UsageFormat.figure(Double(tile.today)))
+    Text(verbatim: words).modifier(TileWords())
   }
 
   /// A number whose unit is small: "105M". A script that puts more than a letter there keeps one
@@ -98,6 +141,33 @@ struct UsageTiles: View {
   // MARK: Plan quota
 
   @ViewBuilder private var plans: some View {
+    if let account, let ring = quota.rings.first(where: { $0.id == account }) {
+      reading(ring)
+    } else {
+      summary
+    }
+    Spacer(minLength: 8)
+    rings
+  }
+
+  /// The account under the finger: its tightest window, and what comes next for it.
+  @ViewBuilder private func reading(_ ring: QuotaBoard.Ring) -> some View {
+    let window = ring.rings.max { $0.percent < $1.percent }
+    let color = window?.tone == .bad ? Palette.usageBad : window?.tone == .warn ? Palette.usageWarn : Palette.ink
+    HStack(spacing: 8) {
+      number(percent(ring), color: color)
+      Text(
+        verbatim: [ring.name, window.map { QuotaWindowRow.name($0.limit) }].compactMap(\.self).joined(separator: "\n")
+      )
+      .modifier(TileWords())
+    }
+    .fixedSize(horizontal: false, vertical: true)
+    .frame(minHeight: 34)
+    .padding(.top, 8)
+    Text(verbatim: window.map { QuotaWindowRow.status($0, now: quota.now) } ?? " ").modifier(TileFoot())
+  }
+
+  @ViewBuilder private var summary: some View {
     Group {
       switch quota.summary {
       case .none:
@@ -119,6 +189,7 @@ struct UsageTiles: View {
           .foregroundStyle(Palette.ink).lineLimit(1)
       }
     }
+    .fixedSize(horizontal: false, vertical: true)
     .frame(minHeight: 34)
     .padding(.top, 8)
     Group {
@@ -136,13 +207,11 @@ struct UsageTiles: View {
       }
     }
     .modifier(TileFoot())
-    Spacer(minLength: 8)
-    rings
   }
 
   private var rings: some View {
     ViewThatFits(in: .horizontal) {
-      ForEach([8, 6, 4, 3], id: \.self) { count in
+      ForEach([8, 6, 4, 3, 2], id: \.self) { count in
         if quota.rings.count > count {
           ringRow(Array(quota.rings.prefix(count - 1)), more: quota.rings.count - count + 1)
         } else {
@@ -163,11 +232,16 @@ struct UsageTiles: View {
           Text(verbatim: percent(ring)).font(Typography.scaled(11, relativeTo: .caption2)).monospacedDigit()
             .foregroundStyle(Palette.ink3).lineLimit(1).fixedSize()
         }
-        .opacity(ring.state == .failed ? 0.45 : 1)
+        .opacity(account != nil && account != ring.id ? 0.32 : ring.state == .failed ? 0.45 : 1)
+        .onGeometryChange(for: CGFloat.self) {
+          $0.frame(in: .named(RingPlaces.space)).midX
+        } action: {
+          ringPlaces.all[ring.id] = $0
+        }
+        .onDisappear { ringPlaces.all[ring.id] = nil }
       }
       if more > 0 {
-        Text(verbatim: "+\(more)").font(Typography.scaled(12, .medium, relativeTo: .caption))
-          .foregroundStyle(Palette.ink3).frame(width: 34, height: 34)
+        RingsMore(count: more)
       }
     }
     .accessibilityHidden(true)
@@ -180,18 +254,56 @@ struct UsageTiles: View {
   }
 }
 
+/// Where the shown rings are in their tile, for the finger that reads them.
+private final class RingPlaces {
+  static let space = "quota tile"
+  var all: [String: CGFloat] = [:]
+  nonisolated init() {}
+
+  func nearest(_ x: CGFloat) -> String? { all.min { abs($0.value - x) < abs($1.value - x) }?.key }
+}
+
+extension EnvironmentValues {
+  /// A tile's words take another line rather than shrink.
+  @Entry fileprivate var tileWraps = false
+}
+
+/// One line of a tile: a little smaller where it is just too long, or on to a second line.
+private struct TileFit: ViewModifier {
+  let least: CGFloat
+  @Environment(\.tileWraps) private var wraps
+
+  func body(content: Content) -> some View {
+    content.lineLimit(wraps ? nil : 1).minimumScaleFactor(wraps ? 1 : least)
+      .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: wraps)
+  }
+}
+
+/// How many rings had no room. It takes a ring's width, or only its own in a narrow tile.
+private struct RingsMore: View {
+  let count: Int
+  @Environment(\.tileWraps) private var wraps
+
+  var body: some View {
+    Text(verbatim: "+\(count)").font(Typography.scaled(12, .medium, relativeTo: .caption))
+      .foregroundStyle(Palette.ink3).fixedSize().frame(minWidth: wraps ? 0 : 34, minHeight: 34)
+  }
+}
+
 /// The two gray lines beside a tile's number.
 private struct TileWords: ViewModifier {
+  @Environment(\.tileWraps) private var wraps
+
   func body(content: Content) -> some View {
-    content.font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(2).lineSpacing(-1)
-      .minimumScaleFactor(0.8).multilineTextAlignment(.leading)
+    content.font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(wraps ? nil : 2).lineSpacing(-1)
+      .minimumScaleFactor(wraps ? 1 : 0.8).multilineTextAlignment(.leading)
   }
 }
 
 private struct TileFoot: ViewModifier {
   func body(content: Content) -> some View {
     content.font(Typography.scaled(12.5, relativeTo: .caption)).tracking(-0.12).monospacedDigit()
-      .foregroundStyle(Palette.ink3).lineLimit(1).minimumScaleFactor(0.75).padding(.top, 4)
+      .foregroundStyle(Palette.ink3).modifier(TileFit(least: 0.75)).padding(.top, 4)
   }
 }
 

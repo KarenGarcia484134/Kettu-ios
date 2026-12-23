@@ -495,6 +495,15 @@ final class RemoteDesktopStream {
     notice = nil
   }
 
+  /// Shows what the host says, or takes away what is over.
+  private func take(_ code: RemoteDesktopNoticeCode, _ rawCode: String, _ message: String) {
+    switch code.effect(on: notice?.code, message: message) {
+    case .show: notice = Notice(code: code, rawCode: rawCode, message: message)
+    case .clear: notice = nil
+    case .keep: break
+    }
+  }
+
   // MARK: - Input Injection
 
   /// Marks the start of a continuous trackpad drag gesture so delayed host cursor echoes do not
@@ -872,7 +881,7 @@ final class RemoteDesktopStream {
       if nextMode == .control { touchLocked = false }
 
     case .notice(let code, let rawCode, let message):
-      notice = Notice(code: code, rawCode: rawCode, message: message)
+      take(code, rawCode, message)
 
     case .sessionStats(let stats):
       sessionStats = stats
@@ -1111,7 +1120,7 @@ final class RemoteDesktopStream {
 
     case .notice(let eventViewerId, let code, let rawCode, let message):
       guard eventViewerId == viewerId else { return }
-      notice = Notice(code: code, rawCode: rawCode, message: message)
+      take(code, rawCode, message)
 
     case .stats(let eventViewerId, let stats):
       guard eventViewerId == viewerId else { return }

@@ -105,6 +105,13 @@ extension OpenRequest {
         main("confirm", act) { answerer.mcpChange(e.id, .confirm) },
         decline("decline", Text("Don’t")) { answerer.mcpChange(e.id, .decline) },
       ]
+    case .extensionChange(let e):
+      return [
+        main("confirm", e.action == .install ? Text("Install") : Text("Change")) {
+          answerer.extensionChange(e.id, .confirm)
+        },
+        decline("decline", Text("Don’t")) { answerer.extensionChange(e.id, .decline) },
+      ]
     case .botChange(let e):
       let act: Text =
         switch e.action {
@@ -298,6 +305,7 @@ extension OpenRequest {
     case .device: .phone
     case .projectMcp(let e): e.whole ? .folder : .mcp
     case .mcpChange: .mcp
+    case .extensionChange(let e): e.icon
     case .botChange: .bot
     case .botTargetAccess(let e): e.requestedProjectPath == nil ? .computer : .folder
     case .botSshAccess: .server
@@ -382,6 +390,10 @@ extension OpenRequest {
       let titles = Set(e.items.map(\.title))
       let what = titles.count == 1 ? titles.first ?? "" : String(localized: "\(e.items.count) MCP server switches")
       return e.turnsOn ? Text("Turn on \(bold(what))") : Text("Turn off \(bold(what))")
+    case .extensionChange(let e):
+      if let install = e.install { return Text("Install \(bold(install.title)) on \(computer)") }
+      let what = e.items.count == 1 ? e.items[0].title : String(counted: "^[\(e.items.count) extension](inflect: true)")
+      return Text("Change \(bold(what)) on \(computer)")
     case .botChange(let e):
       switch e.action {
       case .create: return Text("Create Bot \(bold(e.bot.name))")

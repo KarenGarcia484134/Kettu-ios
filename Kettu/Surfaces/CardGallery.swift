@@ -193,7 +193,8 @@
       case "lock": lock
       case "live": live(["push", "bot", "question", "destructive"])
       case "live-more": live(["face", "error", "ended", "feedback", "limit"])
-      case "live-rest": live(["bot-ended", "running", "hidden", "paused", "review"])
+      case "live-rest": live(["bot-ended", "hidden", "paused", "review"])
+      case "live-running": live(["running", "running-plain", "running-many", "running-bot", "running-hidden"])
       case "siri":
         snippet {
           BotSnippetView(
@@ -345,7 +346,10 @@
 
     @ViewBuilder private var islands: some View {
       ForEach(
-        ["one", "one-bot", "push", "running", "running-plain", "ended", "bot-ended", "error", "limit", "paused"],
+        [
+          "one", "one-bot", "push", "running", "running-plain", "running-many", "running-bot", "ended", "bot-ended",
+          "error", "limit", "paused",
+        ],
         id: \.self
       ) { state in
         if let shown = CardFixtures.live(state) {
@@ -353,25 +357,30 @@
             compact {
               IslandWho(shown: shown)
             } _: {
-              IslandHow(shown: shown)
+              IslandHow(shown: shown, counts: true)
             }
             onDark { IslandMinimal(shown: shown) }.foregroundStyle(.white).frame(width: 37, height: 37).background(
               .black, in: Circle())
-            onDark { IslandHow(shown: shown) }.foregroundStyle(.white).frame(width: 64, height: 37).background(.black)
+            onDark { IslandHow(shown: shown, counts: true) }.foregroundStyle(.white).frame(width: 64, height: 37)
+              .background(.black)
           }
         }
       }
       ForEach(CardFixtures.follows, id: \.0.name) { what, state in
-        compact {
-          FollowWho(what: what, state: state)
-        } _: {
-          FollowHow(state: state, isSession: what.isSession)
+        HStack(spacing: 14) {
+          compact {
+            FollowWho(what: what, state: state)
+          } _: {
+            FollowHow(state: state, isSession: what.isSession)
+          }
+          onDark { FollowMinimal(what: what, state: state) }.foregroundStyle(.white).frame(width: 37, height: 37)
+            .background(.black, in: Circle())
         }
       }
     }
 
     @ViewBuilder private var openIslands: some View {
-      ForEach(["push", "bot", "question", "running", "bot-ended"], id: \.self) { state in
+      ForEach(["push", "bot", "question", "running", "running-many", "running-bot", "bot-ended"], id: \.self) { state in
         if let shown = CardFixtures.live(state) {
           opened {
             IslandCorner(shown: shown, trailing: false)
@@ -568,6 +577,19 @@
           "plan": ["done": 2, "total": 5, "current": "Run the test suite"],
         ])
       case "running-plain": add(["kind": "running", "turnStartedAt": .double(now - 728_000)])
+      case "running-many":
+        add([
+          "kind": "running", "title": "JSON flag for habits report", "turnStartedAt": .double(now - 728_000),
+          "body": "pnpm test streak", "runningCount": 4,
+        ])
+      case "running-bot":
+        add([
+          "kind": "running", "sessionId": "bot", "turnStartedAt": .double(now - 728_000), "project": .null,
+          "body": "Reading the failing run",
+        ])
+      case "running-hidden":
+        json = json.filter { ["v", "host", "hostName", "at", "tag", "sessionId"].contains($0.key) };
+        add(["kind": "running", "runningCount": 2, "redacted": true])
       case "ended", "bot-ended":
         add([
           "kind": "turn-ended", "title": "JSON flag for habits report", "body": "The report prints JSON now",

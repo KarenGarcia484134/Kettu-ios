@@ -97,6 +97,11 @@ nonisolated enum UsageFormat {
       : date.formatted(.dateTime.year().month(.abbreviated).day())
   }
 
+  /// The weekday over the day: "Wed", "Oct 21".
+  static func dayInTwo(_ at: Double) -> String {
+    "\(date(at).formatted(.dateTime.weekday(.abbreviated)))\n\(day(at))"
+  }
+
   /// "Wed, Oct 21", with the year when it is not this one.
   static func weekdayDay(_ at: Double) -> String {
     let date = date(at)

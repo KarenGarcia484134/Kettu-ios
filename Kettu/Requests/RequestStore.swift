@@ -15,8 +15,6 @@ final class RequestStore {
   let routines = RoutinesStore()
   /// The drawer that answers them is open.
   var sheet = false
-  /// How much room the bar takes at the bottom of a tab root, for what sits above it there.
-  var barHeight: CGFloat = 0
 
   /// Every waiting request, newest first: below Home's parents that need the user, waiting Bot
   /// sessions, and routines' runs that wait, on `hosts` or every computer.
@@ -80,12 +78,6 @@ final class RequestStore {
       if seen.insert(ref).inserted { sessions.append(source) }
     }
     return sessions
-  }
-
-  /// Takes the bar's measured room, ignoring the fractions a redraw jitters by.
-  func room(_ height: CGFloat) {
-    let height = GeometrySafety.nonNegativeFinite(height)
-    if abs(height - barHeight) > 0.5 { barHeight = height }
   }
 
   /// The tasks that wait for the user, whose views say what for.

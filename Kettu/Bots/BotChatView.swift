@@ -38,6 +38,8 @@ struct BotChatView: View {
   @State private var selectedWaitingId: String?
   @State private var messageInstead = false
   @State private var firstDraft = ""
+  /// The chat `firstDraft` and `firstAttachments` were written for, which they are kept under.
+  @State private var firstDraftTarget: BotFirstMessageTarget?
   @State private var firstAttachments: DraftAttachments?
   @State private var firstChoosingPhotos = false
   @State private var firstTakingPhoto = false
@@ -241,11 +243,14 @@ struct BotChatView: View {
             )
             .id("\(host.id)/\(sessionId)")
             .onAppear { applyQuoteIfNeeded(sessionId: sessionId) }
-            .onScrollGeometryChange(for: Bool.self) { scroll in
+            .onScrollGeometryChange(for: [Bool].self) { scroll in
               // Up from the end by more than a glance; a thread that fits is always at its end.
-              scroll.contentSize.height + scroll.contentInsets.bottom - scroll.visibleRect.maxY > 120
-            } action: { _, away in
-              header.setAway(away)
+              [
+                scroll.contentSize.height + scroll.contentInsets.bottom - scroll.visibleRect.maxY > 120,
+                scroll.contentOffset.y + scroll.contentInsets.top < 24,
+              ]
+            } action: { _, now in
+              header.setAway(now[0], atTop: now[1])
             }
           } else {
             emptyChatView(bot)
@@ -255,9 +260,10 @@ struct BotChatView: View {
           VStack(spacing: 0) {
             BotChatHeader(bot: bot, host: host, line: headline(bot), state: header, open: headerCtx.onOpenAbout)
               .zIndex(1)
-            if bot.paused, host.state.isConnected { pausedBar(bot) }
+            if bot.paused, host.state.isConnected { pausedBar(bot).underBotHeader() }
           }
         }
+        .environment(\.botHeader, header)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
           header.setTyping(true)
         }
@@ -326,9 +332,9 @@ struct BotChatView: View {
       await asks.refresh(askSources)
     }
     .onAppear {
-      ensureFirstAttachments()
+      if firstDraftTarget == nil { restoreFirstDraft(for: currentFirstMessageTarget) }
       if let draftQuote, !didApplyQuote, resolvedSessionId == nil {
-        firstDraft = draftQuote
+        firstDraft = firstDraft.isEmpty ? draftQuote : "\(draftQuote)\n\n\(firstDraft)"
         let endOffset = (draftQuote as NSString).length
         firstCaret = endOffset
         firstMoveCaret = endOffset
@@ -339,8 +345,6 @@ struct BotChatView: View {
     .onChange(of: host.id, initial: true) { oldId, newId in
       if oldId != newId {
         switchToChat(chatId)
-      } else {
-        ensureFirstAttachments()
       }
     }
     .onChange(of: resolvedSessionId, initial: true) { _, sid in
@@ -372,7 +376,9 @@ struct BotChatView: View {
     }
     .onChange(of: currentFirstMessageTarget) { _, next in
       firstSendState.syncTarget(to: next)
+      moveFirstDraft(to: next)
     }
+    .modifier(FirstDraftKeeper(text: firstDraft, attachments: activeFirstAttachments, keep: keepFirstDraft))
     .attachmentPickers(
       activeFirstAttachments, photos: $firstChoosingPhotos, camera: $firstTakingPhoto, files: $firstChoosingFiles
     )
@@ -387,10 +393,52 @@ struct BotChatView: View {
     }
   }
 
-  private func ensureFirstAttachments() {
-    if firstAttachments?.host !== host {
-      firstAttachments = DraftAttachments(host: host, kept: false)
+  /// Where an empty chat's draft is kept on this device, until its first message goes.
+  private static func draftKey(_ target: BotFirstMessageTarget) -> String {
+    "bot-chat/\(target.botId)/\(target.chatId)"
+  }
+
+  private func keepFirstDraft() {
+    guard let target = firstDraftTarget else { return }
+    app.draftStore.save(
+      SessionDraft(text: firstDraft, items: firstAttachments?.saved.items ?? []),
+      for: Self.draftKey(target), on: target.hostId)
+  }
+
+  /// Puts what was written for an empty chat and not sent back in its box.
+  private func restoreFirstDraft(for target: BotFirstMessageTarget) {
+    let saved = app.draftStore.draft(Self.draftKey(target), on: target.hostId)
+    let attachments = DraftAttachments(host: host, kept: true)
+    if let saved { attachments.restore(saved) }
+    firstDraftTarget = target
+    firstDraft = saved?.text ?? ""
+    firstAttachments = attachments
+    firstCaret = (firstDraft as NSString).length
+    firstMoveCaret = saved == nil ? nil : firstCaret
+  }
+
+  /// The computer may only now have said which chat this is. What was written goes along, unless
+  /// that chat has a draft of its own.
+  private func moveFirstDraft(to target: BotFirstMessageTarget) {
+    guard let current = firstDraftTarget, current != target else { return }
+    guard current.hostId == target.hostId, current.botId == target.botId,
+      app.draftStore.draft(Self.draftKey(target), on: target.hostId) == nil
+    else {
+      restoreFirstDraft(for: target)
+      return
     }
+    app.draftStore.remove(Self.draftKey(current), on: current.hostId)
+    firstDraftTarget = target
+    keepFirstDraft()
+  }
+
+  /// Drops the draft of a deleted chat, with the attachments its computer holds for it.
+  private func dropFirstDraft(for target: BotFirstMessageTarget) {
+    let key = Self.draftKey(target)
+    let records = app.draftStore.draft(key, on: target.hostId)?.items.map(\.attachment.id) ?? []
+    app.draftStore.remove(key, on: target.hostId)
+    if firstDraftTarget == target { firstDraftTarget = nil }
+    if !records.isEmpty { host.removeAttachments(records) }
   }
 
   private func resolvedTarget(for nextChatId: String, allowDefaultFallback: Bool) -> BotFirstMessageTarget {
@@ -412,19 +460,14 @@ struct BotChatView: View {
     currentChatId = nextChatId
     let nextSeenPopulated = bot?.chat(id: nextChatId)?.sessionId?.isEmpty == false ? nextChatId : nil
     seenPopulatedChatId = nextSeenPopulated
-    firstSendState.switchTarget(
-      to: resolvedTarget(for: nextChatId, allowDefaultFallback: nextSeenPopulated == nextChatId)
-    )
-    firstDraft = ""
-    firstCaret = 0
-    firstMoveCaret = nil
+    let target = resolvedTarget(for: nextChatId, allowDefaultFallback: nextSeenPopulated == nextChatId)
+    firstSendState.switchTarget(to: target)
+    restoreFirstDraft(for: target)
     firstFocused = false
     firstSlashHighlighted = 0
     firstSlashPopover = SlashPopoverState()
     firstCompletedSlash = nil
     pendingModel = nil
-    firstAttachments?.removeAll()
-    firstAttachments = DraftAttachments(host: host, kept: false)
     firstKeyboard.reconcileNow()
   }
 
@@ -581,6 +624,7 @@ struct BotChatView: View {
     Task {
       do {
         let updated = try await host.deleteBotChat(botId: bot.id, chatId: target.id)
+        dropFirstDraft(for: BotFirstMessageTarget(hostId: host.id, botId: bot.id, chatId: target.id))
         switchToChat(updated.defaultChat?.id ?? "main")
         let nextDefault = wasDefault ? updated.defaultChat : nil
         let message: String =
@@ -1253,25 +1297,45 @@ struct BotChatView: View {
         firstSendState.completeSend(token, sessionId: result.sessionId)
       } catch {
         let errorMessage = requestHost.words(for: error)
-        if firstSendState.failSend(token, message: errorMessage) {
-          if includeAttachments && firstDraft.isEmpty {
+        let shown = firstSendState.failSend(token, message: errorMessage)
+        guard includeAttachments else { return }
+        // Kept first, since the chat may have been left while the message was on its way.
+        let key = Self.draftKey(target)
+        let free = app.draftStore.draft(key, on: target.hostId) == nil
+        if free {
+          app.draftStore.save(
+            SessionDraft(text: previousDraft, items: taken.saved.items), for: key, on: target.hostId)
+        }
+        if shown {
+          if firstDraft.isEmpty {
             firstDraft = previousDraft
             let restoredEnd = (previousDraft as NSString).length
             firstCaret = restoredEnd
             firstMoveCaret = restoredEnd
           }
-          if shouldTakeAttachments {
-            if attachments === activeFirstAttachments {
-              attachments?.putBack(taken)
-            } else if !taken.records.isEmpty {
-              requestHost.removeAttachments(taken.records)
-            }
-          }
-        } else if !taken.records.isEmpty {
-          requestHost.removeAttachments(taken.records)
+          if attachments === activeFirstAttachments { attachments?.putBack(taken) }
+        } else if !free {
+          if !taken.records.isEmpty { requestHost.removeAttachments(taken.records) }
+        } else if firstDraftTarget == target {
+          restoreFirstDraft(for: target)
         }
       }
     }
+  }
+}
+
+/// Keeps an empty chat's draft as it changes, and asks the computer whether it still holds the
+/// attachments of one put back.
+private struct FirstDraftKeeper: ViewModifier {
+  let text: String
+  let attachments: DraftAttachments?
+  let keep: () -> Void
+
+  func body(content: Content) -> some View {
+    content
+      .onChange(of: text) { keep() }
+      .onChange(of: attachments?.saved.items) { keep() }
+      .task(id: attachments.map(ObjectIdentifier.init)) { await attachments?.confirmRestored() }
   }
 }
 

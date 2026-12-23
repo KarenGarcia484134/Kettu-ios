@@ -30,6 +30,7 @@ enum ConversationItem: Identifiable, Equatable {
   case projectMcp(ProjectMcpEntry)
   /// An agent's card that adds or switches a library MCP server, then its line.
   case mcpChange(McpChangeEntry)
+  case extensionChange(ExtensionChangeEntry)
   /// Bot dispatch card, @Bot handoff row, and Bot self-management confirmation card.
   case botDispatch(BotDispatchEntry)
   case botHandoff(BotHandoffEntry)
@@ -102,6 +103,7 @@ enum ConversationItem: Identifiable, Equatable {
     case .deviceAccess(let e): e.id
     case .projectMcp(let e): e.id
     case .mcpChange(let e): e.id
+    case .extensionChange(let e): e.id
     case .botDispatch(let e): e.id
     case .botHandoff(let e): e.id
     case .botChange(let e): e.id
@@ -221,6 +223,7 @@ enum ConversationItem: Identifiable, Equatable {
       case .taskDelivery(let e): items.append(.taskDelivery(e))
       case .pluginDenial(let e): items.append(.pluginDenial(e))
       case .mcpChange(let e): items.append(.mcpChange(e))
+      case .extensionChange(let e): items.append(.extensionChange(e))
       case .botDispatch(let e): items.append(.botDispatch(e))
       case .botHandoff(let e): items.append(.botHandoff(e))
       case .botChange(let e): items.append(.botChange(e))

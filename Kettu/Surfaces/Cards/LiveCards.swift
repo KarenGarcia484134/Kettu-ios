@@ -108,6 +108,22 @@ struct LiveShown {
 
   var platform: String? { localPlatform ?? host?.platform }
 
+  /// How many sessions run, when it is more than the one it names.
+  var manyRunning: Int? {
+    guard effectiveKind == .running, let count = shown.facts.runningCount, count > 1 else { return nil }
+    return count
+  }
+
+  /// How a Bot looks whose session it is.
+  var mood: BotMood {
+    switch effectiveKind {
+    case .requests, .error: .needs
+    case .running: .working
+    case .ended: .done
+    default: .idle
+    }
+  }
+
   /// What it asks, in words: the agent's, the question, or what kind of thing it wants to do.
   var heading: String {
     if let ask = shown.facts.ask { return ask }
@@ -308,9 +324,32 @@ struct LiveCard: View {
         StillDots()
       }
     } else {
-      LiveHead(agentId: facts.agentId, title: shown.shown.title) { LiveClock(since: facts.turnStartedAt) }
-      PlanLine(line: facts.plan?.current ?? shown.shown.text, done: facts.plan?.done, total: facts.plan?.total)
-      place.padding(.top, 9)
+      if let bot {
+        LiveWho(
+          title: Text(verbatim: bot.face.name),
+          line: (facts.plan?.current ?? shown.shown.text).map { Text(verbatim: $0) } ?? Text("Working")
+        ) {
+          FaceView(key: bot.key, mood: .working, size: 58)
+        } end: {
+          LiveClock(since: facts.turnStartedAt, size: 13).foregroundStyle(inks.third)
+        }
+      } else {
+        LiveHead(agentId: facts.agentId, title: shown.shown.title) { LiveClock(since: facts.turnStartedAt) }
+        PlanLine(line: facts.plan?.current ?? shown.shown.text, done: facts.plan?.done, total: facts.plan?.total)
+      }
+      HStack(spacing: 10) {
+        place
+        if let many = shown.manyRunning {
+          Spacer(minLength: 0)
+          HStack(spacing: 5) {
+            StillDots(size: 12)
+            Text("\(many - 1) more working")
+          }
+          .liveNote()
+          .fixedSize()
+        }
+      }
+      .padding(.top, bot == nil ? 9 : 5)
     }
   }
 
@@ -479,15 +518,18 @@ private struct PlanLine: View {
   let line: String?
   let done: Int?
   let total: Int?
+  /// Under a title that is larger, as in the opened island.
+  var isNote = false
   @Environment(\.inks) private var inks
 
   var body: some View {
     HStack(spacing: 8) {
-      (line.map { Text(verbatim: $0) } ?? Text("Working")).liveTitle().lineLimit(1)
+      let words = line.map { Text(verbatim: $0) } ?? Text("Working")
+      if isNote { words.liveNote().lineLimit(1) } else { words.liveTitle().lineLimit(1) }
       Spacer(minLength: 0)
       if let done, let total { Text("\(min(done + 1, total)) of \(total)").liveNote() }
     }
-    .padding(.top, 7)
+    .padding(.top, isNote ? 1 : 7)
     if let done, let total, total <= 20 {
       HStack(spacing: 4) {
         ForEach(0..<total, id: \.self) { index in
@@ -585,23 +627,16 @@ struct IslandWho: View {
   var body: some View {
     if shown.effectiveKind == .limit {
       ShareRing(share: 1, color: Palette.limitBad, size: size, width: 2.6)
-    } else if !opened && (shown.shown.count ?? 1) > 1 || shown.isHidden || shown.effectiveKind == .paused {
+    } else if !opened && (shown.shown.count ?? 1) > 1 || shown.manyRunning != nil || shown.isHidden
+      || shown.effectiveKind == .paused
+    {
       FoxMark(size: size)
     } else if let id = shown.shown.sessionId, let bot = faces.index.face(forSession: id) {
-      FaceView(key: bot.key, mood: mood, size: size * 1.5, badge: false).padding(-size * 0.16)
+      FaceView(key: bot.key, mood: shown.mood, size: size * 1.5, badge: false).padding(-size * 0.16)
     } else if let agent = shown.shown.facts.agentId {
       AgentIcon(agentId: agent, size: size * 0.9)
     } else {
       FoxMark(size: size)
-    }
-  }
-
-  private var mood: BotMood {
-    switch shown.effectiveKind {
-    case .requests, .error: .needs
-    case .running: .working
-    case .ended: .done
-    default: .idle
     }
   }
 }
@@ -609,6 +644,8 @@ struct IslandWho: View {
 /// How it goes, on the right. One short thing: an upright island is only 40 points wide.
 struct IslandHow: View {
   let shown: LiveShown
+  /// There is room for a session without a plan to count its time.
+  var counts = false
   @Environment(\.inks) private var inks
 
   var body: some View {
@@ -621,10 +658,14 @@ struct IslandHow: View {
           WaitMark()
         }
       case .running:
-        if let plan = shown.shown.facts.plan {
+        if let many = shown.manyRunning {
+          IslandCount(count: many) { StillDots(size: 14) }
+        } else if let plan = shown.shown.facts.plan {
           IslandCount(text: "\(min(plan.done + 1, plan.total))/\(plan.total)") {
             PlanRing(done: plan.done, total: plan.total)
           }
+        } else if counts, let since = shown.shown.facts.turnStartedAt {
+          IslandClock(since: since)
         } else {
           StillDots(size: 14)
         }
@@ -637,10 +678,16 @@ struct IslandHow: View {
       case .limit:
         if let at = shown.shown.facts.resetsAt, at > .now {
           if at.timeIntervalSinceNow < 3600 {
-            Text(timerInterval: Date.now...at, countsDown: true, showsHours: false).monospacedDigit()
-              .multilineTextAlignment(.trailing).frame(maxWidth: 44, alignment: .trailing)
+            IslandWidth { isNarrow in
+              if isNarrow {
+                Text(verbatim: "\(Int((at.timeIntervalSinceNow / 60).rounded(.up)))m").monospacedDigit().fixedSize()
+              } else {
+                Text(timerInterval: Date.now...at, countsDown: true, showsHours: false).monospacedDigit()
+                  .multilineTextAlignment(.trailing).frame(maxWidth: 44, alignment: .trailing)
+              }
+            }
           } else {
-            Text(verbatim: LiveTime.brief(until: at)).monospacedDigit()
+            Text(verbatim: LiveTime.brief(until: at)).monospacedDigit().fixedSize()
           }
         } else {
           Image(icon: .timer).font(.system(size: 16, weight: .semibold))
@@ -659,6 +706,36 @@ extension LiveTime {
   static func brief(until date: Date) -> String {
     let hours = max(1, Int((date.timeIntervalSinceNow / 3600).rounded()))
     return hours < 48 ? "\(hours)h" : "\(hours / 24)d"
+  }
+}
+
+/// Tells its content whether the closed island is narrow, as the upright one of iPhone Duo, which
+/// has room for about 35 points: four digits of a clock are cut off there.
+struct IslandWidth<Content: View>: View {
+  @ViewBuilder let content: (_ isNarrow: Bool) -> Content
+
+  var body: some View {
+    if #available(iOS 27.0, *) { Reader(content: content) } else { content(false) }
+  }
+
+  @available(iOS 27.0, *)
+  private struct Reader: View {
+    let content: (Bool) -> Content
+    @Environment(\.isDynamicIslandLimitedInWidth) private var isNarrow
+
+    var body: some View { content(isNarrow) }
+  }
+}
+
+/// How long one session has worked, or that it works where a clock has no room.
+private struct IslandClock: View {
+  let since: Date
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    IslandWidth { isNarrow in
+      if isNarrow { StillDots(size: 14) } else { LiveClock(since: since).foregroundStyle(inks.hot) }
+    }
   }
 }
 
@@ -682,12 +759,14 @@ struct IslandCount<Mark: View>: View {
 
   var body: some View {
     // The island asks for the least width first, so nothing here may give way to fit it.
-    HStack(spacing: 5) {
-      if markLast { number }
-      mark
-      if !markLast { number }
+    IslandWidth { isNarrow in
+      HStack(spacing: 5) {
+        if markLast { number }
+        if !isNarrow || text.count == 1 { mark }
+        if !markLast { number }
+      }
+      .fixedSize()
     }
-    .fixedSize()
   }
 
   private var number: some View {
@@ -712,6 +791,10 @@ struct IslandMinimal: View {
       }
     } else if shown.effectiveKind == .limit {
       ShareRing(share: 1, color: Palette.limitBad, size: 20, width: 2.6)
+    } else if shown.manyRunning != nil {
+      StillDots(size: 16)
+    } else if shown.effectiveKind == .running, let plan = shown.shown.facts.plan {
+      PlanRing(done: plan.done, total: plan.total, size: 20)
     } else {
       IslandHow(shown: shown)
     }
@@ -730,14 +813,22 @@ struct IslandCorner: View {
       if trailing {
         switch shown.effectiveKind {
         case .requests: NeedCount(count: shown.shown.count ?? 1)
-        case .running: LiveClock(since: shown.shown.facts.turnStartedAt, size: 13)
+        case .running:
+          if let many = shown.manyRunning {
+            Text("\(many) working")
+          } else {
+            LiveClock(since: shown.shown.facts.turnStartedAt, size: 13)
+          }
         case .ended:
           Image(icon: .check).font(.system(size: 15, weight: .bold)).foregroundStyle(inks.done)
           Text("Done").foregroundStyle(inks.done)
         default: IslandHow(shown: shown)
         }
+      } else if shown.manyRunning != nil {
+        FoxMark(size: 21)
+        Text(verbatim: "Kettu")
       } else if let id = shown.shown.sessionId, let bot = faces.index.face(forSession: id) {
-        FaceView(key: bot.key, mood: shown.effectiveKind == .ended ? .done : .needs, size: 40, badge: false)
+        FaceView(key: bot.key, mood: shown.mood, size: 40, badge: false)
           .padding(EdgeInsets(top: -6, leading: -5, bottom: -6, trailing: -2))
         Text(verbatim: bot.face.name)
       } else {
@@ -800,8 +891,18 @@ struct IslandBody: View {
           LiveAnswers.Buttons(shown: shown, height: 36).padding(.top, 9)
         }
       case .running:
-        Text(verbatim: shown.shown.title ?? "Kettu").liveTitle().lineLimit(1)
-        PlanLine(line: facts.plan?.current ?? shown.shown.text, done: facts.plan?.done, total: facts.plan?.total)
+        // A Bot is named above it, and what it does says more than the name of its chat.
+        let isNamed =
+          shown.manyRunning == nil && shown.shown.sessionId.flatMap { faces.index.face(forSession: $0) } != nil
+        if !isNamed {
+          HStack(spacing: 7) {
+            if shown.manyRunning != nil, let agent = facts.agentId { AgentIcon(agentId: agent, size: 18) }
+            Text(verbatim: shown.shown.title ?? "Kettu").liveTitle().lineLimit(1)
+          }
+        }
+        PlanLine(
+          line: facts.plan?.current ?? shown.shown.text, done: facts.plan?.done, total: facts.plan?.total,
+          isNote: !isNamed)
       case .ended:
         let bot = shown.shown.sessionId.flatMap { faces.index.face(forSession: $0) }
         (shown.shown.text ?? shown.shown.title).map { Text(verbatim: $0) }?.font(.system(size: 15))
@@ -1038,7 +1139,7 @@ struct FollowHow: View {
         } else if state.count > 1 {
           IslandCount(count: state.count) { StillDots(size: 14) }
         } else if isSession, let since = state.since {
-          LiveClock(since: since).foregroundStyle(inks.hot)
+          IslandClock(since: since)
         } else {
           StillDots(size: 14)
         }
@@ -1051,6 +1152,30 @@ struct FollowHow: View {
     .font(.system(size: 14, weight: .semibold))
     .monospacedDigit()
     .dynamicTypeSize(.large)
+  }
+}
+
+/// The whole of it when another app shares the island: a face or a state, never a number beside it.
+struct FollowMinimal: View {
+  let what: FollowAttributes
+  let state: FollowState
+
+  var body: some View {
+    if case .bot = what.subject {
+      FollowWho(what: what, state: state)
+    } else if state.phase == .working {
+      if let steps = state.steps, !steps.isEmpty {
+        StepsRing(states: steps, size: 20)
+      } else if let done = state.done, let total = state.total, total > 0 {
+        PlanRing(done: done, total: total, size: 20)
+      } else {
+        StillDots(size: 16)
+      }
+    } else if state.phase == .needsYou {
+      WaitMark()
+    } else {
+      FollowHow(state: state)
+    }
   }
 }
 

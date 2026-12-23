@@ -5,10 +5,10 @@
   /// New session on made-up computers, in a Debug build launched with `-KettuGallery new`: two
   /// online, one busy, and one away, with agents of every kind the picker draws, models with their
   /// efforts, roles, commands and workflows. `new-one` has a single computer, `new-off` one that is
-  /// away and `new-none` one without an agent.
+  /// away, `new-none` one without an agent and `new-many` five, three of them Macs, with many projects.
   enum NewSessionGallery {
     private static var page: String? { UserDefaults.standard.string(forKey: "KettuGallery") }
-    static var isOn: Bool { ["new", "new-one", "new-off", "new-none"].contains(page ?? "") }
+    static var isOn: Bool { ["new", "new-one", "new-off", "new-none", "new-many"].contains(page ?? "") }
 
     @MainActor static func stage(_ app: AppModel) {
       app.account.showGallery(YouGallery.account(), clients: YouGallery.clients(.now))
@@ -30,6 +30,7 @@
         channel: NewSessionChannel(
           answers: answers, cpu: 34, memory: (24.5, "plenty"), away: page == "new-off", workflows: flows))
       if page == "new-one" || page == "new-off" { return [mac] }
+      if page == "new-many" { return many(answers, now) }
       var box = answers
       box["sessions.list"] = []
       box["projects.list"] = projects(["kettu-cloud", "relay-node", "website"], now)
@@ -44,6 +45,38 @@
         info: HostInfo(id: "gallery-studio", name: "Studio PC", kind: .desktop, system: "Windows", version: "0.2.3"),
         channel: NewSessionChannel(answers: box, cpu: 0, memory: (0, "plenty"), away: true))
       return [mac, server, studio]
+    }
+
+    /// Several Macs, whose marks are the same, one computer short of memory and one away.
+    @MainActor private static func many(_ base: [String: JSONValue], _ now: Double) -> [HostModel] {
+      func host(
+        _ id: String, _ name: String, _ kind: HostInfo.Kind, _ system: String, _ names: [String], cpu: Double,
+        memory: (Double, String), away: Bool = false
+      ) -> HostModel {
+        var answers = base
+        answers["projects.list"] = projects(names, now)
+        if id != "gallery-macbook" { answers["sessions.list"] = [] }
+        return HostModel(
+          info: HostInfo(id: id, name: name, kind: kind, system: system, version: "0.2.4"),
+          channel: NewSessionChannel(answers: answers, cpu: cpu, memory: memory, away: away))
+      }
+      return [
+        host(
+          "gallery-macbook", "MacBook Pro", .laptop, "macOS",
+          [
+            "habit-tracker", "kettu-ios", "habits-web", "notes-sync", "resume", "recipes", "photo-sorter",
+            "weather-widget", "budget", "reading-list", "garden-plan", "music-tools",
+          ], cpu: 24, memory: (13.7, "plenty")),
+        host(
+          "gallery-mini", "Mac mini", .desktop, "macOS", ["kettu-ios", "habit-tracker", "website"], cpu: 21,
+          memory: (18, "plenty")),
+        host("gallery-studio-mac", "Sam’s Mac Studio", .desktop, "macOS", [], cpu: 6, memory: (6, "plenty")),
+        host(
+          "gallery-box", "build-box", .server, "Linux", ["kettu-cloud", "relay-node", "website"], cpu: 91,
+          memory: (33.5, "tight")),
+        host(
+          "gallery-studio", "Studio PC", .desktop, "Windows", ["website"], cpu: 0, memory: (0, "plenty"), away: true),
+      ]
     }
 
     private static func projects(_ names: [String], _ now: Double) -> JSONValue {

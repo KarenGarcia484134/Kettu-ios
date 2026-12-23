@@ -348,6 +348,7 @@ struct QuotaBoard {
   struct Ring: Identifiable {
     var id: String
     var agentId: String?
+    var name: String
     var rings: [QuotaWindow]
     var state: PlanCard.State
   }
@@ -390,12 +391,12 @@ struct QuotaBoard {
       !source.card.limits.isEmpty && shared.ring.contains(QuotaSources.key(source.hostId, source.card.sourceKey))
     }
     rings =
-      cards.map { Ring(id: $0.id, agentId: $0.card.agentId, rings: $0.rings, state: $0.card.state) }
+      cards.map { Ring(id: $0.id, agentId: $0.card.agentId, name: $0.name, rings: $0.rings, state: $0.card.state) }
       + counted.map { source in
         let limits = source.card.limits
         let own = limits.quotaRings(now: now)
         return Ring(
-          id: source.id, agentId: nil,
+          id: source.id, agentId: nil, name: source.card.title,
           rings: own.isEmpty ? limits.filter { $0.usedPercent != nil }.map { QuotaWindow($0, now: now) } : own,
           state: .ready)
       }

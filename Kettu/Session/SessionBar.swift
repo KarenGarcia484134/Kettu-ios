@@ -320,11 +320,11 @@ struct SessionBackButton: View {
     count > 99 ? "99+" : count.formatted()
   }
 
-  /// 按位数微调右上角水平偏移（已计入 2pt 切口外环尺寸），避免压住返回箭头。
-  private var badgeOffsetX: CGFloat {
-    if count > 99 { return 12 }
-    if count >= 10 { return 9 }
-    return 6
+  /// 角标左边的位置（已计入 2pt 切口外环尺寸），按位数定。左边和底边固定，字号变大时角标往右上长，不压住返回箭头。
+  private var badgeLeading: CGFloat {
+    if count > 99 { return 20 }
+    if count >= 10 { return 24 }
+    return 27
   }
 
   var body: some View {
@@ -334,7 +334,7 @@ struct SessionBackButton: View {
         .offset(x: -1)
         .frame(width: 44, height: 44)
     }
-    .overlay(alignment: .topTrailing) {
+    .overlay(alignment: .topLeading) {
       if count > 0 {
         Text(verbatim: badgeText)
           .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2))
@@ -348,7 +348,9 @@ struct SessionBackButton: View {
           .padding(2)
           .background(Palette.app, in: Capsule())
           .shadow(color: Palette.attDot.opacity(0.24), radius: 2, y: 1)
-          .offset(x: badgeOffsetX, y: -4)
+          .fixedSize()
+          .frame(width: 0, height: 19, alignment: .bottomLeading)
+          .offset(x: badgeLeading)
           .allowsHitTesting(false)
           .accessibilityHidden(true)
       }

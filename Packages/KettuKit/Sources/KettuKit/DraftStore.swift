@@ -143,8 +143,8 @@ public final class DraftStore: Sendable {
     }
   }
 
-  /// Keeps the draft in place of the one saved; an empty one removes it. With `immediate`,
-  /// dispatches the write right away instead of coalescing behind `delay`.
+  /// Keeps the draft in place of the one saved; an empty one removes it right away. With
+  /// `immediate`, dispatches the write right away instead of coalescing behind `delay`.
   public func save(_ draft: SessionDraft, for sessionId: String, on hostId: String, immediate: Bool = false) {
     put(draft.isEmpty ? nil : draft, in: draftFile(sessionId, on: hostId), hostId: hostId, immediate: immediate)
   }
@@ -182,6 +182,8 @@ public final class DraftStore: Sendable {
   }
 
   private func put(_ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false) {
+    // A draft that went must not wait: an app closed before the write would open with it again.
+    let immediate = immediate || draft == nil
     let schedule = state.withLock { state -> Bool in
       state.pending[file] = Pending(
         hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: draft)

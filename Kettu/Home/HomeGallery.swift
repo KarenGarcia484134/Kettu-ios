@@ -443,7 +443,8 @@
     /// What answering a request sends, each taken as done.
     private static let answerMethods = [
       "permissions.respond", "settings.answerChange", "surfaces.answerAccess", "devices.answerAccess",
-      "sessions.answerProjectMcp", "market.answerMcpChange", "bots.answerChange", "routines.answerChange",
+      "sessions.answerProjectMcp", "market.answerMcpChange", "market.answerExtensionChange", "bots.answerChange",
+      "routines.answerChange",
       "sessions.answerProjectHooks", "sessions.answerMemory", "control.answerAsk", "computer.answerApp",
       "browser.answerOrigin", "computer.declineSetup",
     ]

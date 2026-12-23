@@ -2231,6 +2231,16 @@
         }
       }
     },
+    "%lld more working": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另有 %lld 个执行中"
+          }
+        }
+      }
+    },
     "%lld working": {
       "localizations": {
         "zh-Hans": {

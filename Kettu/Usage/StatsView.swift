@@ -412,6 +412,9 @@ struct UsageFigureGrid: View {
   let choose: (UsageMetric) -> Void
   @Environment(\.dynamicTypeSize) private var typeSize
   @ScaledMetric(relativeTo: .title2) private var savedHeight: CGFloat = 24
+  /// The bar a finger reads on each card.
+  @State private var read: [UsageMetric: Int] = [:]
+  @State private var width: CGFloat = 0
 
   var body: some View {
     let columns = Array(
@@ -427,17 +430,27 @@ struct UsageFigureGrid: View {
   private func figure(_ its: UsageMetric) -> some View {
     let on = its == metric
     let figure = board.figures[its]
+    let bars = figure?.spark ?? []
+    let bar = read[its].flatMap { bars.indices.contains($0) ? bars[$0] : nil }
+    let kind = its.kind(board.ask.scope)
     return Button {
-      choose(its)
+      // Lifting the finger that read a bar is not a tap on the card.
+      if bar == nil { choose(its) }
     } label: {
       UsageFigureBox(icon: icon(its), name: name(its), on: on, change: figure?.change) {
-        value(figure?.value.map { UsageWords.value($0, its.kind(board.ask.scope)) } ?? "–")
+        value((bar?.value ?? figure?.value).map { UsageWords.value($0, kind) } ?? "–")
         Spacer(minLength: 6)
-        UsageSpark(values: figure?.spark ?? [], current: board.current, height: 34)
-        line(its).modifier(FigureLine())
+        UsageSpark(values: bars.map(\.value), current: board.current, height: 34, read: read[its])
+        (bar.map { Text(verbatim: UsageWords.bar($0, board.calendar)) } ?? line(its)).modifier(FigureLine())
       }
     }
     .buttonStyle(.plain)
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.width
+    } action: {
+      width = $0
+    }
+    .usageReading(Binding(get: { read[its] }, set: { read[its] = $0 }), count: bars.count, width: width)
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
   }

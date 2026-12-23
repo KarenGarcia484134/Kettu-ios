@@ -130,6 +130,14 @@ enum AppRoute: Hashable {
   case you(YouPage)
   case language
 
+  /// A page a row of You opens.
+  var isUnderYou: Bool {
+    switch self {
+    case .you, .language, .phoneReport: true
+    default: false
+    }
+  }
+
   /// 转换为供 KettuKit 导航规划器检查的抽象路由节点。
   var externalRoute: ExternalNavRoute {
     switch self {
@@ -152,6 +160,7 @@ struct MainView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var hasSyncedSizeClass = false
+  @State private var bars = BottomBars()
 
   private static let workbenchGridBuilder = TabletWorkbenchGridBuilder { session, onSelect in
     AnyView(TabletSessionWorkbenchGrid(session: session, onSelectPanel: onSelect))
@@ -170,14 +179,14 @@ struct MainView: View {
         TabsMain()
       }
     }
+    .measuresWindowBottom(bars)
     .overlay(alignment: .bottom) {
       if CrashReports.shared.notice && app.toast == nil
         && (app.paths[.home]?.isEmpty ?? true)
       {
         CrashNotice()
           .padding(.horizontal, 16)
-          .padding(.bottom, sizeClass == .regular ? 24 : 64)
-          .aboveRequestBar()
+          .aboveTabBar(otherwise: 24)
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
@@ -185,13 +194,13 @@ struct MainView: View {
     .overlay(alignment: .bottom) {
       if let toast = app.toast {
         ToastView(toast: toast) { app.toast = nil }
-          .padding(.bottom, 96)
-          .aboveRequestBar()
+          .aboveTabBar(otherwise: 96)
           .transition(.move(edge: .bottom).combined(with: .opacity))
           .id(toast.id)
       }
     }
     .animation(.snappy, value: app.toast?.id)
+    .environment(bars)
     .popHost()
     .drawer(isPresented: $requests.sheet) { NeedDrawer() }
     .modifier(RequestReads())
@@ -214,7 +223,7 @@ struct MainView: View {
         OrientationLock.refreshSupportedOrientations()
       } else {
         hasSyncedSizeClass = true
-        if app.regular != isRegular { app.regular = isRegular }
+        app.adaptNavigation(toRegular: isRegular)
         if !isRegular { app.adaptSplitSelection(enabled: false) }
       }
     }

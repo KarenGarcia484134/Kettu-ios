@@ -717,6 +717,12 @@ struct BotWorkRequestCard: View {
           PlanApprovalCard(tool: tool, model: model)
         }
       }
+    } else if case .answered(_, _, let details) = entry.permissionResult, details?.questions?.isEmpty == false {
+      // What was asked and answered stays readable in the record.
+      VStack(alignment: .leading, spacing: 6) {
+        escalatedSourceHeader
+        AnsweredLine(tool: entry.syntheticToolEntry, thisDevice: model.host.deviceName)
+      }
     } else {
       permissionSummaryCard
     }

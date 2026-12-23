@@ -469,6 +469,8 @@ final class ReplyTextCoordinator: NSObject, UITextViewDelegate, NSTextLayoutMana
   var sideChat: SideChatPassage?
   var openURL: OpenURLAction?
   var threadRefs: ThreadRefDirectory?
+  /// When a link was last opened, and by what, so one tap never opens it twice.
+  fileprivate var opened: (at: CFTimeInterval, byTextView: Bool) = (0, true)
 
   init(onReply: ((String) -> Void)?) { self.onReply = onReply }
 
@@ -506,7 +508,11 @@ final class ReplyTextCoordinator: NSObject, UITextViewDelegate, NSTextLayoutMana
     guard opens(url) else { return nil }
     // Through the reply's own action, which opens a pull request in its sheet.
     guard let openURL else { return defaultAction }
-    return UIAction { _ in openURL(url) }
+    return UIAction { [weak self] _ in
+      guard let self, opened.byTextView || CACurrentMediaTime() - opened.at > 0.8 else { return }
+      opened = (CACurrentMediaTime(), true)
+      openURL(url)
+    }
   }
 
   func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu)
@@ -556,18 +562,32 @@ final class ReplyTextCoordinator: NSObject, UITextViewDelegate, NSTextLayoutMana
   }
 }
 
+extension ReplyTextView: UIGestureRecognizerDelegate {
+  /// Only the touch the text view was laid over for, and only on a link.
+  func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    abs(touch.timestamp - laidOverAt) < 0.001 && link(at: touch.location(in: self)) != nil
+  }
+
+  func gestureRecognizer(
+    _ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+  ) -> Bool { true }
+}
+
 /// A reply's text drawn straight from TextKit 2, one layer per paragraph, which costs a fraction of
 /// a text view in a scrolling thread. A text view with the same text is laid over it once a finger
 /// lands on it, before the touch is delivered, so selecting, the edit menu and links work as in any
 /// text view; only one such text view is kept in the app at a time.
 final class ReplyTextView: UIView {
   private let content = NSTextContentStorage()
+  private let storage = NSTextStorage()
   private let layout = PlainLinkLayout()
   private let ink = PlainLayer()
   private let coordinator: ReplyTextCoordinator
   private var sizes: [CGFloat: CGSize] = [:]
   private var lines: [CGFloat: (first: CGFloat, last: CGFloat)] = [:]
   private var laidWidth: CGFloat = -1
+  /// The text changed since it was laid out at `laidWidth`.
+  private var stale = false
   /// The width and text the paragraph layers were placed for.
   private var placedWidth: CGFloat = -1
   private var placedText: NSAttributedString?
@@ -575,16 +595,25 @@ final class ReplyTextView: UIView {
   private var redrawsAll = false
   private var overlay: UITextView?
   private static weak var overlaid: ReplyTextView?
+  /// The touch that laid the text view over this one.
+  private var laidOverAt: TimeInterval = -1
 
   private(set) var text = NSAttributedString()
 
   func setText(_ newValue: NSAttributedString, invalidateSize: Bool) {
     guard !newValue.isEqual(to: text) else { return }
+    // Only what changed is put in again, with all that follows it. A reply that streams in grows at
+    // its end, and laying out the whole of it for every few words made it come in jumps.
+    let same = Self.sameParagraphs(text, newValue)
+    content.performEditingTransaction {
+      storage.replaceCharacters(
+        in: NSRange(location: same, length: storage.length - same),
+        with: newValue.attributedSubstring(from: NSRange(location: same, length: newValue.length - same)))
+    }
     text = newValue
-    content.attributedString = newValue
     sizes = [:]
     lines = [:]
-    laidWidth = -1
+    stale = true
     placedText = nil
     setNeedsLayout()
     if invalidateSize {
@@ -602,9 +631,26 @@ final class ReplyTextView: UIView {
     }
   }
 
+  /// How far two texts are the same, back to the start of the paragraph where they part.
+  private static func sameParagraphs(_ old: NSAttributedString, _ new: NSAttributedString) -> Int {
+    let shared = (old.string as NSString).commonPrefix(with: new.string, options: .literal) as NSString
+    var same = 0
+    while same < shared.length {
+      var (inOld, inNew) = (NSRange(), NSRange())
+      let had = old.attributes(at: same, effectiveRange: &inOld) as NSDictionary
+      guard had.isEqual(to: new.attributes(at: same, effectiveRange: &inNew)) else { break }
+      same = min(NSMaxRange(inOld), NSMaxRange(inNew), shared.length)
+    }
+    guard same < new.length else {
+      return (new.string as NSString).paragraphRange(for: NSRange(location: max(same - 1, 0), length: 0)).location
+    }
+    return (new.string as NSString).paragraphRange(for: NSRange(location: same, length: 0)).location
+  }
+
   init(coordinator: ReplyTextCoordinator) {
     self.coordinator = coordinator
     super.init(frame: .zero)
+    content.textStorage = storage
     let container = NSTextContainer(size: .zero)
     container.lineFragmentPadding = 0
     layout.textContainer = container
@@ -615,6 +661,10 @@ final class ReplyTextView: UIView {
     // Inline code's box reaches past the text at the start of a line.
     clipsToBounds = false
     layer.addSublayer(ink)
+    let tap = UITapGestureRecognizer(target: self, action: #selector(firstTap))
+    tap.cancelsTouchesInView = false
+    tap.delegate = self
+    addGestureRecognizer(tap)
     isAccessibilityElement = true
     accessibilityTraits = .staticText
     registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]) {
@@ -710,10 +760,13 @@ final class ReplyTextView: UIView {
   }
 
   private func lay(_ width: CGFloat) {
-    guard width.isFinite, width > 0, width != laidWidth, let container = layout.textContainer else { return }
+    guard width.isFinite, width > 0, width != laidWidth || stale, let container = layout.textContainer else { return }
+    if width != laidWidth {
+      container.size = CGSize(width: width, height: 0)
+      layout.invalidateLayout(for: layout.documentRange)
+    }
     laidWidth = width
-    container.size = CGSize(width: width, height: 0)
-    layout.invalidateLayout(for: layout.documentRange)
+    stale = false
     layout.ensureLayout(for: layout.documentRange)
   }
 
@@ -792,8 +845,39 @@ final class ReplyTextView: UIView {
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     guard isUserInteractionEnabled, !isHidden, alpha > 0.01, self.point(inside: point, with: event) else { return nil }
     guard event?.type == .touches || overlay != nil else { return self }
+    if overlay == nil { laidOverAt = event?.timestamp ?? -1 }
     let view = overlay ?? layOver()
     return view.hitTest(convert(point, to: view), with: event) ?? self
+  }
+
+  /// The link drawn at `point`.
+  private func link(at point: CGPoint) -> URL? {
+    lay(bounds.width)
+    guard let fragment = layout.textLayoutFragment(for: point) else { return nil }
+    let frame = fragment.layoutFragmentFrame
+    let inside = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
+    guard let line = fragment.textLineFragments.first(where: { $0.typographicBounds.contains(inside) }) else {
+      return nil
+    }
+    let bounds = line.typographicBounds
+    let index = line.characterIndex(for: CGPoint(x: inside.x - bounds.minX, y: inside.y - bounds.minY))
+    guard index >= 0, index < line.attributedString.length else { return nil }
+    let value = line.attributedString.attribute(.link, at: index, effectiveRange: nil)
+    return (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
+  }
+
+  /// The text view laid over for a touch does not see that touch as a tap on its link, so the first
+  /// tap is opened from here, unless the text view did see it.
+  @objc private func firstTap(_ tap: UITapGestureRecognizer) {
+    guard let url = link(at: tap.location(in: self)), coordinator.opens(url), let openURL = coordinator.openURL else {
+      return
+    }
+    let now = CACurrentMediaTime()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [coordinator] in
+      guard coordinator.opened.at < now - 0.3 else { return }
+      coordinator.opened = (CACurrentMediaTime(), false)
+      openURL(url)
+    }
   }
 
   override func didMoveToWindow() {

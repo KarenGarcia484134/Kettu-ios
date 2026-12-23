@@ -246,6 +246,9 @@ public struct InboxRequestRow: Equatable, Sendable {
     case .mcpChange(let e) where e.outcome == nil:
       return InboxRequestRow(
         entryId: e.id, kind: .other, askedAt: askedAt?[e.id] ?? fallbackAskedAt, isBatchEligible: false)
+    case .extensionChange(let e) where e.outcome == nil:
+      return InboxRequestRow(
+        entryId: e.id, kind: .other, askedAt: askedAt?[e.id] ?? fallbackAskedAt, isBatchEligible: false)
     case .botChange(let e) where e.outcome == nil:
       return InboxRequestRow(
         entryId: e.id, kind: .other, askedAt: askedAt?[e.id] ?? fallbackAskedAt, isBatchEligible: false)

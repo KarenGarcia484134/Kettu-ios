@@ -40,24 +40,38 @@ struct QuotaView: View {
   // MARK: Tools
 
   private var tools: some View {
-    HStack(spacing: 8) {
-      Segmented(selection: $displayMode, options: PlanLimitDisplayMode.allCases, height: 34) { Text($0.shortLabel) }
-        .frame(width: 148)
-        .accessibilityLabel(Text("Plan limit display"))
-      Spacer(minLength: 0)
-      PopButton {
-        QuotaSort.allCases.map { each in
-          .row(Self.name(each), icon: Self.icon(each), on: each == sort) { sort = each }
-        }
-      } label: {
-        UsagePick(icon: .sort, text: Text(verbatim: Self.name(sort)))
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 8) {
+        shares.frame(width: 148)
+        Spacer(minLength: 0)
+        order
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel(Text("Order"))
-      .accessibilityValue(Text(verbatim: Self.name(sort)))
-      .accessibilityIdentifier("quota-sort")
+      .usageRoom(280)
+      VStack(alignment: .leading, spacing: 4) {
+        shares
+        order
+      }
     }
     .padding(.bottom, 12)
+  }
+
+  private var shares: some View {
+    Segmented(selection: $displayMode, options: PlanLimitDisplayMode.allCases, height: 34) { Text($0.shortLabel) }
+      .accessibilityLabel(Text("Plan limit display"))
+  }
+
+  private var order: some View {
+    PopButton {
+      QuotaSort.allCases.map { each in
+        .row(Self.name(each), icon: Self.icon(each), on: each == sort) { sort = each }
+      }
+    } label: {
+      UsagePick(icon: .sort, text: Text(verbatim: Self.name(sort)))
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(Text("Order"))
+    .accessibilityValue(Text(verbatim: Self.name(sort)))
+    .accessibilityIdentifier("quota-sort")
   }
 
   static func name(_ sort: QuotaSort) -> String {
@@ -388,9 +402,17 @@ private struct QuotaHead<Mark: View>: View {
   @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      row
-      if typeSize.isAccessibilitySize, !trail.isEmpty { place }
+    ViewThatFits(in: .horizontal) {
+      if !typeSize.isAccessibilitySize {
+        row(placed: true)
+        row(placed: true).usageRoom(300)
+      }
+      VStack(alignment: .leading, spacing: 2) {
+        row(placed: false)
+        if typeSize.isAccessibilitySize, let tier { KindTag(Text(verbatim: tier)) }
+        if !trail.isEmpty { place }
+      }
+      .padding(.vertical, 9)
     }
     .frame(minHeight: 50)
     .contentShape(Rectangle())
@@ -401,16 +423,16 @@ private struct QuotaHead<Mark: View>: View {
       .foregroundStyle(Palette.ink3).lineLimit(1)
   }
 
-  private var row: some View {
+  private func row(placed: Bool) -> some View {
     HStack(spacing: 9) {
       mark
       Text(verbatim: name).font(Typography.scaled(16, .semibold, relativeTo: .callout)).tracking(-0.32)
-        .foregroundStyle(Palette.ink).lineLimit(1).layoutPriority(1)
-      if let tier {
-        KindTag(Text(verbatim: tier))
+        .foregroundStyle(Palette.ink).lineLimit(placed ? 1 : nil).multilineTextAlignment(.leading).layoutPriority(1)
+      if let tier, !typeSize.isAccessibilitySize {
+        KindTag(Text(verbatim: tier)).layoutPriority(placed ? 0 : 2)
       }
       Spacer(minLength: 0)
-      if !typeSize.isAccessibilitySize { place }
+      if placed { place }
       if let icon {
         Image(icon: icon).font(Typography.icon(icon == .drag ? 18 : 15, .medium)).foregroundStyle(Palette.faint)
           .padding(.leading, -4)
@@ -550,9 +572,13 @@ private struct QuotaLine<Trail: View>: View {
   let note: Text?
   var bare = false
   @ViewBuilder var trail: Trail
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    HStack(spacing: 12) {
+    let layout =
+      typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+    layout {
       VStack(alignment: .leading, spacing: 0) {
         title.font(Typography.scaled(15, .medium, relativeTo: .subheadline)).tracking(-0.22)
           .foregroundStyle(Palette.ink)
@@ -590,7 +616,7 @@ private struct QuotaButton: View {
 
 /// A window: its length, what it does next and its share over a bar as wide as the card, with
 /// where its time stands marked on it. A tap says when it resets and where it heads.
-private struct QuotaWindowRow: View {
+struct QuotaWindowRow: View {
   let window: QuotaWindow
   let scope: String?
   let now: Double
@@ -640,25 +666,27 @@ private struct QuotaWindowRow: View {
     let name = Text(verbatim: Self.name(window.limit))
     let percent = Text(verbatim: "\(share)%").fontWeight(idle ? .regular : .semibold)
       .foregroundStyle(idle ? Palette.faint : Palette.ink)
-    Group {
-      if typeSize.isAccessibilitySize {
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(alignment: .firstTextBaseline) {
-            name
-            Spacer(minLength: 8)
-            percent
-          }
-          status
-        }
-      } else {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-          name.lineLimit(1).layoutPriority(1)
-          Spacer(minLength: 8)
-          status.lineLimit(1).minimumScaleFactor(0.75)
-          percent.lineLimit(1).fixedSize().frame(minWidth: 53, alignment: .trailing)
-        }
-        .frame(minHeight: 22)
+    let line = HStack(alignment: .firstTextBaseline, spacing: 0) {
+      name.lineLimit(1).layoutPriority(1)
+      Spacer(minLength: 8)
+      status.lineLimit(1).minimumScaleFactor(0.75)
+      percent.lineLimit(1).fixedSize().padding(.leading, 6).frame(minWidth: 53, alignment: .trailing)
+    }
+    .frame(minHeight: 22)
+    ViewThatFits(in: .horizontal) {
+      if !typeSize.isAccessibilitySize {
+        line
+        line.usageRoom(300)
       }
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .firstTextBaseline) {
+          name
+          Spacer(minLength: 8)
+          percent.fixedSize()
+        }
+        status
+      }
+      .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
     }
     .font(Typography.scaled(15, relativeTo: .subheadline)).tracking(-0.22).monospacedDigit()
     .foregroundStyle(Palette.ink)
@@ -676,27 +704,31 @@ private struct QuotaWindowRow: View {
   }
 
   private var details: some View {
-    let layout =
-      typeSize.isAccessibilitySize
-      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 0))
-    return layout {
-      if let passed = window.passed {
-        detail(
-          left ? Text("Window left") : Text("Window elapsed"), "\(Int(((left ? 1 - passed : passed) * 100).rounded()))%"
-        )
-        Spacer(minLength: 7)
+    ViewThatFits(in: .horizontal) {
+      if !typeSize.isAccessibilitySize {
+        HStack(alignment: .top, spacing: 0) { facts }.lineLimit(1).minimumScaleFactor(0.75).usageRoom(278)
       }
-      if let pace {
-        detail(Text("At this pace"), pace, ink: window.runsOutAt == nil ? Palette.ink : statusInk)
-        Spacer(minLength: 7)
-      }
-      if let resetsAt = window.resetsAt, resetsAt > now {
-        detail(Text("Resets"), Self.moment(resetsAt, now: now))
-      }
+      VStack(alignment: .leading, spacing: 8) { facts }.multilineTextAlignment(.leading)
     }
     .padding(.horizontal, 11).padding(.vertical, 9)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+  }
+
+  @ViewBuilder private var facts: some View {
+    if let passed = window.passed {
+      detail(
+        left ? Text("Window left") : Text("Window elapsed"), "\(Int(((left ? 1 - passed : passed) * 100).rounded()))%"
+      )
+      Spacer(minLength: 7)
+    }
+    if let pace {
+      detail(Text("At this pace"), pace, ink: window.runsOutAt == nil ? Palette.ink : statusInk)
+      Spacer(minLength: 7)
+    }
+    if let resetsAt = window.resetsAt, resetsAt > now {
+      detail(Text("Resets"), Self.moment(resetsAt, now: now))
+    }
   }
 
   private func detail(_ name: Text, _ value: String, ink: Color = Palette.ink) -> some View {
@@ -705,7 +737,6 @@ private struct QuotaWindowRow: View {
       Text(verbatim: value).font(Typography.scaled(13, .medium, relativeTo: .footnote)).tracking(-0.2)
         .foregroundStyle(ink).monospacedDigit()
     }
-    .lineLimit(1).minimumScaleFactor(0.75)
   }
 
   private var pace: String? {

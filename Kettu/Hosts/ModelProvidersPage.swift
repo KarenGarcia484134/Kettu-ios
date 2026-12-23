@@ -310,7 +310,7 @@ struct ModelProviderDetailPage: View {
       connection
       if let parts = provider.balance?.parts, parts.count > 1 { balance(parts) }
     }
-    .heroPage()
+    .heroPage(Text(verbatim: provider.name)) { ProviderMark(provider: provider) }
     .disabled(!host.state.isConnected)
     .toolbar { ToolbarItem(placement: .topBarTrailing) { SetMore { menu } } }
     .confirmation($confirm)

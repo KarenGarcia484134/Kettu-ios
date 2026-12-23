@@ -225,6 +225,19 @@ struct RequestAsk: View {
           }
         }
       }
+    case .extensionChange(let e):
+      AskRows {
+        if let install = e.install { target(install.title, install.sourceLabel) }
+        ForEach(Array(e.items.enumerated()), id: \.offset) { _, item in
+          HStack(spacing: 8) {
+            Text(verbatim: item.title).fontWeight(.medium).foregroundStyle(Palette.ink).lineLimit(1)
+            Spacer(minLength: 6)
+            item.kind.name.foregroundStyle(Palette.ink3).lineLimit(1)
+            Image(icon: .arrowRight).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
+            item.to.text.fontWeight(.medium).foregroundStyle(Palette.ink).lineLimit(1)
+          }
+        }
+      }
     case .botChange(let e):
       if !e.bot.description.isEmpty { AskFact(icon: .bot, text: Text(verbatim: e.bot.description), lines: 3) }
       if e.action == .delete { AskFact(icon: .alert, text: Text("It can’t be undone")) }

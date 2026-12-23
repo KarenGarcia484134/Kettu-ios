@@ -15,7 +15,6 @@ struct BotAboutView: View {
   @State private var routinesOn: Int?
   @State private var dispatching = false
   @State private var turnedAway = false
-  @State private var scrolled = false
 
   private var bot: BotView? { host.bot(botId) }
   private var online: Bool { host.state.isConnected }
@@ -62,29 +61,18 @@ struct BotAboutView: View {
       }
     }
     .formPage(Text(verbatim: ""))
-    // The picture stands under the bar; once it is gone, the bar covers what scrolls and says whose
-    // page this is.
-    .kettuScrollEdgeTopHidden(!scrolled)
-    .onScrollGeometryChange(for: Bool.self) {
-      $0.contentOffset.y + $0.contentInsets.top > 96
-    } action: {
-      scrolled = $1
-    }
     .contentMargins(.top, 0, for: .scrollContent)
+    .shrinkingHead(Text(verbatim: bot.name), note: bot.handle.isEmpty ? nil : Text(verbatim: "@\(bot.handle)")) {
+      BotAvatarView(
+        avatar: bot.avatar, size: 76, status: bot.status, unread: bot.unread, isPrivate: bot.isPrivate,
+        offline: !online, host: host, botId: bot.id, fallbackName: bot.name, ground: Palette.desk, showStatusDot: false)
+    }
     .refreshable { await read() }
     .toolbar {
       if let close {
         ToolbarItem(placement: .topBarLeading) {
           Button(action: close) { Image(icon: .close) }.accessibilityLabel("Close")
         }
-      }
-      ToolbarItem(placement: .principal) {
-        Text(verbatim: bot.name)
-          .font(Typography.scaled(17, .semibold, relativeTo: .headline))
-          .foregroundStyle(Palette.ink)
-          .opacity(scrolled ? 1 : 0)
-          .animation(.easeOut(duration: 0.18), value: scrolled)
-          .accessibilityHidden(!scrolled)
       }
       ToolbarItem(placement: .topBarTrailing) {
         PopButton(items: { menu(bot) }) { Image(icon: .more) }.accessibilityLabel("More")
@@ -98,20 +86,7 @@ struct BotAboutView: View {
     let state = BotDisplay.stateLine(for: bot, on: host, computers: 1)
     let role = BotDisplay.roleFirstSentence(for: bot)
     return VStack(spacing: 0) {
-      BotAvatarView(
-        avatar: bot.avatar, size: 76, status: bot.status, unread: bot.unread, isPrivate: bot.isPrivate,
-        offline: !online, host: host, botId: bot.id, fallbackName: bot.name, ground: Palette.desk, showStatusDot: false)
-      HStack(alignment: .firstTextBaseline, spacing: 6) {
-        Text(verbatim: bot.name).font(Typography.scaled(23, .semibold, relativeTo: .title2)).tracking(-0.5)
-          .foregroundStyle(Palette.ink)
-        if !bot.handle.isEmpty {
-          Text(verbatim: "@\(bot.handle)").font(Typography.scaled(16, relativeTo: .callout))
-            .foregroundStyle(Palette.faint)
-        }
-      }
-      .lineLimit(1)
-      .padding(.top, 10)
-      .accessibilityAddTraits(.isHeader)
+      ShrinkingHeadRoom(name: Text(verbatim: bot.name))
       HStack(spacing: 6) {
         if online {
           if state.working { DotMatrix(phase: .chase, size: 11, tint: Palette.fox) }
