@@ -2,8 +2,8 @@ import KettuKit
 import SwiftUI
 
 /// One waiting request in the dock at the bottom of a session: what is asked on one line, the
-/// question's choices or the plan's modes when it has them, and its answers, the main one a bar
-/// across and the others under it. It knows nothing of the session's screen, so Home's cards can
+/// question's choices or the plan's modes when it has them, and its answers as every request has
+/// them: what stops it on the left, what lets it happen on the right, wider ones under them. It knows nothing of the session's screen, so Home's cards can
 /// show the same request with the same answers.
 struct RequestDock: View {
   let request: OpenRequest
@@ -83,16 +83,8 @@ struct RequestDock: View {
     }
   }
 
-  private var isDestructivePermission: Bool {
-    if case .permission(let tool) = request { return tool.effectivePermissionRisk == .destructive }
-    return false
-  }
-
   @ViewBuilder private var trail: some View {
     HStack(spacing: 8) {
-      if isDestructivePermission {
-        Pill("Destructive", tone: .bad)
-      }
       if let page, page.count > 1 {
         pager
       } else if let expiresAt = request.expiresAt {
@@ -130,81 +122,10 @@ struct RequestDock: View {
     case .botChange(let entry):
       DockScroll { BotChangeDock(entry: entry, host: answerer.host) }
     case .botTargetAccess(let entry):
-      DockScroll {
-        let allowedLevels = BotGrantLevel.upTo(entry.requestedLevel)
-        let chosenLevel = drafts.botTargetLevel(for: entry)
-        VStack(alignment: .leading, spacing: 6) {
-          HStack {
-            Text(verbatim: entry.requestedProjectName ?? entry.hostName)
-              .font(Typography.scaled(14, .semibold, relativeTo: .callout))
-            Spacer()
-            if entry.registerProjectOnly {
-              BotMiniTag("Register project")
-            } else if allowedLevels.count > 1 {
-              Menu {
-                ForEach(allowedLevels, id: \.self) { lvl in
-                  Button {
-                    drafts.botTargetLevels[entry.id] = lvl
-                  } label: {
-                    if chosenLevel == lvl {
-                      Label(BotV2Labels.grantLevelTitle(lvl), image: .check)
-                    } else {
-                      Text(verbatim: BotV2Labels.grantLevelTitle(lvl))
-                    }
-                  }
-                }
-              } label: {
-                HStack(spacing: 4) {
-                  Text(verbatim: BotV2Labels.grantLevelTitle(chosenLevel))
-                    .font(Typography.scaled(12, .medium, relativeTo: .caption))
-                    .foregroundStyle(Palette.ink)
-                  Image(icon: .chevronDown).font(Typography.icon(10, .semibold)).foregroundStyle(Palette.ink3)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Palette.subtle, in: Capsule())
-              }
-              .menuOrder(.fixed)
-            } else {
-              BotGrantLevelPill(level: entry.requestedLevel, compact: true)
-            }
-          }
-          if !entry.reason.isEmpty {
-            Text(verbatim: entry.reason)
-              .font(Typography.scaled(13, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink2)
-          }
-        }
-        .padding(.vertical, 4)
-      }
-    case .botSshAccess(let entry):
-      DockScroll {
-        VStack(alignment: .leading, spacing: 6) {
-          HStack {
-            Text(verbatim: entry.alias.isEmpty ? entry.endpoint : entry.alias)
-              .font(Typography.scaled(14, .semibold, relativeTo: .callout))
-            if entry.production {
-              Text("Production")
-                .font(Typography.scaled(10.5, .bold, relativeTo: .caption2))
-                .foregroundStyle(Palette.danger)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Palette.dangerTint, in: Capsule())
-            }
-            Spacer()
-            BotSshLevelPill(level: entry.level)
-          }
-          Text(verbatim: entry.endpoint)
-            .font(Typography.mono(12, relativeTo: .caption))
-            .foregroundStyle(Palette.ink3)
-          if !entry.reason.isEmpty {
-            Text(verbatim: entry.reason)
-              .font(Typography.scaled(13, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink2)
-          }
-        }
-        .padding(.vertical, 4)
-      }
+      RequestAsk(
+        request: .botTargetAccess(entry), host: answerer.host, computer: computer, folder: folder, drafts: drafts)
+    case .botSshAccess:
+      RequestAsk(request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts)
     case .routineChange(let entry):
       DockScroll { RoutineChangeDock(entry: entry, host: answerer.host) }
     case .memory(let entry) where entry.layer == .global:
@@ -226,86 +147,26 @@ struct RequestDock: View {
   private var icon: ImageResource { request.icon }
 
   /// What is asked, short enough for one line.
-  private var headline: Text { request.headline(computer: computer, folder: folder, mono: 14.5) }
+  private var headline: Text { request.short ?? request.headline(computer: computer, folder: folder, mono: 14.5) }
 
-  /// The main answer across, the others under it, and any option of another kind on a row of its
-  /// own, so no name is cut.
-  @ViewBuilder private var actions: some View {
-    let answers = resolvedAnswers
-    let main = answers.first { $0.role == .main }
-    let others = answers.filter { $0.role == .decline || $0.role == .more }
-    let extras = answers.filter { $0.role == .extra }
-    VStack(spacing: 8) {
-      DockActions {
-        if let main { answer(main, kind: .primary) }
-      } others: {
-        ForEach(others) { answer($0) }
-      }
-      if !extras.isEmpty {
-        HStack(spacing: 8) {
-          ForEach(extras) { answer($0) }
-        }
-      }
-    }
+  private var actions: some View {
+    RequestAnswers(
+      answers: request.answers(answerer, drafts: drafts), askedEveryTime: request.asksEveryTime
+    ) { answered += 1 }
   }
+}
 
-  /// Resolves dock answers, honoring any downgraded Bot target access level picked in `drafts`.
-  private var resolvedAnswers: [RequestAnswer] {
-    if case .botTargetAccess(let e) = request, !e.registerProjectOnly {
-      let chosenLevel = drafts.botTargetLevel(for: e)
-      let mode: BotHostProjectMode = e.requestedProjectPath == nil ? .allProjects : .selectedProjects
-      let paths: [String]? = e.requestedProjectPath.map { [$0] }
-      var items: [RequestAnswer] = [
-        RequestAnswer(id: "once", title: Text("Just this once"), icon: .check, role: .main) {
-          answerer.botTargetAccess(
-            e.id, decision: .allowOnce, projectMode: mode, projectPaths: paths, level: chosenLevel)
-        },
-        RequestAnswer(id: "decline", title: Text("Deny"), icon: .close, role: .decline, tint: Palette.dangerStrong) {
-          answerer.botTargetAccess(e.id, decision: .decline)
-        },
-        RequestAnswer(
-          id: "perm",
-          title: e.requestedFolder == true ? Text("Add folder to grants") : Text("Add to grants"),
-          icon: .checkDouble, role: .more, tint: Palette.ok
-        ) {
-          answerer.botTargetAccess(
-            e.id, decision: .allowPermanent, projectMode: mode, projectPaths: paths, level: chosenLevel)
-        },
-      ]
-      if e.canPromoteLocalFolderToProject {
-        items.append(
-          RequestAnswer(
-            id: "promote", title: Text("Add as project & allow"), icon: .folderAdd, role: .extra,
-            tint: Palette.primaryInk
-          ) {
-            answerer.botTargetAccess(
-              e.id, decision: .allowPermanent, projectMode: mode, projectPaths: paths, level: chosenLevel,
-              registerProject: true)
-          })
-      }
-      return items
-    }
-    return request.answers(answerer)
-  }
-
-  private func answer(_ item: RequestAnswer, kind: KettuButtonStyle.Kind = .secondary) -> some View {
-    let resolvedKind: KettuButtonStyle.Kind =
-      item.outlineDanger ? .destructiveOutline : item.destructive ? .danger : kind
-    return Button {
-      answered += 1
-      item.action()
-    } label: {
-      Label {
-        item.title
-      } icon: {
-        Image(icon: item.icon).foregroundStyle(item.tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.tint))
-      }
-    }
-    .buttonStyle(.dock(resolvedKind))
-    .tint(
-      resolvedKind == .primary
-        ? Palette.primaryInk
-        : (resolvedKind == .danger || resolvedKind == .destructiveOutline) ? Palette.danger : Palette.ink)
+extension OpenRequest {
+  /// A command by its name alone, `git push` or `rm -rf`, where the card in the thread shows all
+  /// of it.
+  fileprivate var short: Text? {
+    guard case .permission(let tool) = self, tool.toolKind == .execute, let command = tool.rawInput else { return nil }
+    let words = command.split(whereSeparator: \.isWhitespace)
+    guard words.count > 1, let first = words.first else { return nil }
+    let isPart = words[1].allSatisfy { $0.isLetter || $0 == "-" }
+    let name = isPart ? "\(first) \(words[1])" : String(first)
+    return Text(
+      "Run \(Text(verbatim: name).font(Typography.mono(14.5, relativeTo: .subheadline)).foregroundStyle(Palette.ink))")
   }
 }
 
@@ -510,46 +371,30 @@ private struct QuestionDock<Pager: View>: View {
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
       }
     } actions: {
-      DockActions(steps: true) {
+      AnswerRow {
+        if draft.isLast && draft.current > 0 {
+          Button("Back") { go(draft.current - 1) }
+            .buttonStyle(AnswerCapsule(tone: .plain))
+        } else {
+          Button("Skip") {
+            draft.skip()
+            if draft.isLast { submit() } else { next() }
+          }
+          .buttonStyle(AnswerCapsule(tone: .plain))
+        }
         Button {
           if draft.isLast { submit() } else { next() }
         } label: {
-          if draft.isLast {
-            let count = draft.givenCount
-            if count == 0 {
-              Text("Submit")
-            } else {
-              Text("Submit \(count) answers")
-            }
+          if !draft.isLast {
+            Text("Next")
+          } else if draft.givenCount > 1 {
+            Text("Submit \(draft.givenCount) answers")
           } else {
-            HStack(spacing: 6) {
-              Text("Next")
-              Image(icon: .arrowRight)
-            }
+            Text("Answer")
           }
         }
-        .buttonStyle(.dock(.primary))
+        .buttonStyle(AnswerCapsule(tone: .blue))
         .disabled(draft.isLast && draft.givenCount == 0)
-      } others: {
-        if draft.isLast && draft.current > 0 {
-          Button {
-            go(draft.current - 1)
-          } label: {
-            HStack(spacing: 6) {
-              Image(icon: .arrowLeft)
-              Text("Back")
-            }
-          }
-          .buttonStyle(.dock(.ghost))
-        } else {
-          Button {
-            draft.skip()
-            if draft.isLast { submit() } else { next() }
-          } label: {
-            Text("Skip")
-          }
-          .buttonStyle(.dock(.ghost))
-        }
       }
     }
     .sensoryFeedback(.selection, trigger: picked)
@@ -717,39 +562,20 @@ private struct PlanDock<Pager: View>: View {
       }
     } actions: {
       if writing {
-        Button(action: sendFeedback) {
-          Label {
-            Text("Send feedback")
-          } icon: {
-            Image(icon: .send)
-          }
-        }
-        .buttonStyle(.dock(.primary))
-        .disabled(note.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        Button(action: sendFeedback) { AnswerTitle(title: Text("Send feedback"), icon: .send) }
+          .buttonStyle(AnswerCapsule(tone: .blue))
+          .disabled(note.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       } else {
-        DockActions {
-          Button(action: approve) {
-            Label {
-              Text("Start building")
-            } icon: {
-              Image(icon: .check)
-            }
-          }
-          .buttonStyle(.dock(.primary))
-          .disabled(chosen == nil)
-        } others: {
+        AnswerRow {
           if noteOption != nil {
-            Button {
+            Button("Keep planning…") {
               withAnimation(.easeOut(duration: 0.2)) { writing = true }
-            } label: {
-              Label {
-                Text("Keep planning…")
-              } icon: {
-                Image(icon: .edit)
-              }
             }
-            .buttonStyle(.dock(.secondary))
+            .buttonStyle(AnswerCapsule(tone: .plain))
           }
+          Button(action: approve) { AnswerTitle(title: Text("Start building"), icon: .check) }
+            .buttonStyle(AnswerCapsule(tone: .allow))
+            .disabled(chosen == nil)
         }
       }
     }

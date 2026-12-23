@@ -181,7 +181,7 @@ final class ArtifactsModel {
       if failedCount == 1, let firstError {
         actionError = firstError
       } else {
-        actionError = String(localized: "Couldn't delete ^[\(failedCount) artifact](inflect: true).")
+        actionError = String(counted: "Couldn't delete ^[\(failedCount) artifact](inflect: true).")
       }
     }
     return deleted

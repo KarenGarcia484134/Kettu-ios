@@ -1234,7 +1234,7 @@ final class SessionModel {
       do {
         let content = try await host.client.rewind(id, entryId: entryId, draft: draftSnapshot)
         let payload = Rewind.extractDraftPayload(from: content)
-        draft = Rewind.prependMessage(payload.text, to: draft)
+        draft = Rewind.prependMessage(SessionMentionDraft.draft(from: payload.text), to: draft)
         attachments.prependRestored(attachments: payload.attachments, surfaces: payload.surfaces)
         replyingInstead = false
         focusComposer = true
@@ -1269,7 +1269,7 @@ final class SessionModel {
         let returned = try await host.client.putBack(id)
         let payload = Rewind.extractDraftPayload(from: returned)
         let nextDraft = Rewind.reconcilePutBackDraft(
-          restored: payload.text,
+          restored: SessionMentionDraft.draft(from: payload.text),
           draftAtStart: snapshot.text,
           currentDraft: draft
         )
@@ -1297,7 +1297,7 @@ final class SessionModel {
 
   private func currentDraftContent() -> [UserContent] {
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    let message = Self.commentedMessage(comments, text)
+    let message = Self.commentedMessage(comments, host.namingSessions(in: text))
     return (message.isEmpty ? [] : [.text(message)]) + attachments.content
   }
 
@@ -1361,7 +1361,7 @@ final class SessionModel {
       let taken = take()
       let refs = taken.attachments.content
       let commented = taken.comments
-      let message = Self.commentedMessage(commented, rawText)
+      let message = Self.commentedMessage(commented, host.namingSessions(in: rawText))
       let content: [UserContent] = (message.isEmpty ? [] : [.text(message)]) + refs
       let marker = PassageComment.queuedMarker(commented, text: rawText)
       let hold = suggestionState.beginSend(current: session.suggestion)
@@ -1424,7 +1424,7 @@ final class SessionModel {
       if host.state.isConnected { sendHeld() }
       return
     }
-    let message = Self.commentedMessage(commented, text)
+    let message = Self.commentedMessage(commented, host.namingSessions(in: text))
     let content: [UserContent] = (message.isEmpty ? [] : [.text(message)]) + refs
     if let agent = switchingTo, !forceQueue, !session.isActivelyRunning, !session.isWaitingBackground {
       let options = switchOptions
@@ -1637,7 +1637,7 @@ final class SessionModel {
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard canSend else { return nil }
     let taken = take(attachmentDisposition: attachmentDisposition)
-    let message = Self.commentedMessage(taken.comments, text)
+    let message = Self.commentedMessage(taken.comments, host.namingSessions(in: text))
     let content: [UserContent] = (message.isEmpty ? [] : [.text(message)]) + taken.attachments.content
     let marker = PassageComment.queuedMarker(taken.comments, text: text)
     return (taken, text, content, marker)
@@ -1695,7 +1695,7 @@ final class SessionModel {
         guard let self else { throw CancellationError() }
         let afterEntryId = self.thread?.order.last { !PendingOptimisticSend.isOptimistic(id: $0) }
         let content: [UserContent] =
-          (message.message.isEmpty ? [] : [.text(message.message)]) + message.taken.content
+          (message.message.isEmpty ? [] : [.text(host.namingSessions(in: message.message))]) + message.taken.content
         // Through the queue, which sends at once when no turn runs and keeps their order.
         let queuedId = try await self.host.client.queue(self.id, content: content, comments: message.marker)
         if let queuedId {
@@ -2040,7 +2040,8 @@ final class SessionModel {
       switch outcome {
       case .restored(let payload, let localSnapshot):
         self.optimisticQueue.markRemoved(hostId: item.id)
-        let nextDraft = QueuedPromptEdit.mergeDraft(restored: payload.text, into: self.draft)
+        let nextDraft = QueuedPromptEdit.mergeDraft(
+          restored: SessionMentionDraft.draft(from: payload.text), into: self.draft)
         let mentions = QueuedPromptEdit.resolvedAttachmentMentions(
           for: payload.attachments,
           localSnapshot: localSnapshot,

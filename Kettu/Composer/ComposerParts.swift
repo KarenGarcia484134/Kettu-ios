@@ -315,7 +315,7 @@ struct ModelChipLabel: View {
         Text("\(Text(verbatim: $0).fontWeight(.medium).foregroundStyle(Palette.ink)) \u{00B7} \(withProvider)")
       } ?? withProvider
     HStack(spacing: 6) {
-      OnlineMark(agentId: agentId, size: 16, online: online)
+      AgentMark(agentId, size: 16).opacity(online ? 1 : 0.45)
       if let speed, speed.isSelect, providerName == nil {
         ViewThatFits(in: .horizontal) {
           selectRow(modelName: modelName, speed: speed, effortName: effortName, ultra: ultra, compact: false)
@@ -414,10 +414,6 @@ enum ComposerOptions {
 
   static func activeSpeed(_ options: [ConfigOption]) -> ActiveSpeed? {
     options.activeSpeed
-  }
-
-  static func fastOn(_ options: [ConfigOption]) -> Bool {
-    options.activeSpeed != nil
   }
 
   /// The model button's VoiceOver label, naming the active provider, speed tier, and effort level while shown.

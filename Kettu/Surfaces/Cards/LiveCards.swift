@@ -1,0 +1,1101 @@
+import ActivityKit
+import AppIntents
+import KettuKit
+import SwiftUI
+import WidgetKit
+import os
+
+/// A Live Activity's state, opened, with where a tap on it goes.
+struct LiveShown {
+  private static let logger = Logger(subsystem: "sh.kettu.ios.widgets", category: "live-activity")
+
+  var shown: LiveActivityShown
+  var url: URL?
+  var host: PushHosts.Host?
+  var localPlatform: String?
+  var isStale: Bool
+
+  init(_ state: WaitingRequestsAttributes.ContentState, isStale: Bool = false) {
+    self.isStale = isStale
+    if let marker = LocalActivitySnapshot.parseStateMarker(state.sealed) {
+      let matched = AppGroup.container.flatMap {
+        AppGroupFile.liveActivity(in: $0).read()?.entry(hostId: marker.hostId, token: marker.token)
+      }
+      let content = matched.flatMap { PushContent(localJSON: $0.payload) }
+      if content == nil {
+        Self.logger.info("Local Live Activity token missing from snapshot; rendering sync-paused state")
+      }
+      shown = LiveActivityShown(content)
+      host = nil
+      localPlatform = matched?.platform
+      url = Self.link(shown, appId: matched?.appHostId, isStale: isStale)
+      return
+    }
+    let content = Self.open(state.sealed)
+    shown = LiveActivityShown(content)
+    host = content.flatMap { content in
+      AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read()?.host(content.host) }
+    }
+    localPlatform = nil
+    url = Self.link(shown, appId: host?.appId, isStale: isStale)
+  }
+
+  init(shown: LiveActivityShown, host: PushHosts.Host? = nil, isStale: Bool = false) {
+    self.shown = shown
+    self.host = host
+    self.localPlatform = nil
+    self.isStale = isStale
+    url = Self.link(shown, appId: host?.appId, isStale: isStale)
+  }
+
+  private static func open(_ sealed: String) -> PushContent? {
+    #if DEBUG
+      if sealed.hasPrefix("gallery:"), let data = Data(base64Encoded: String(sealed.dropFirst(8))),
+        let json = try? JSONDecoder().decode(JSONValue.self, from: data)
+      {
+        return PushContent.unsealed(json)
+      }
+    #endif
+    return PushOpener.sharedForLiveActivity()?.open(sealed)
+  }
+
+  /// Where a tap goes: the usage page for a limit, the session for what is about one, else Home.
+  private static func link(_ shown: LiveActivityShown, appId: String?, isStale: Bool) -> URL? {
+    if isStale || shown.kind == .unavailable || shown.kind == .paused {
+      return URL(string: "kettu://home")
+    }
+    guard let appId else { return URL(string: "kettu://home") }
+    var link = URLComponents()
+    link.scheme = "kettu"
+    if shown.kind == .limit {
+      link.host = "usage"
+      link.queryItems = [URLQueryItem(name: "host", value: appId)]
+    } else if let sessionId = shown.sessionId {
+      link.host = "session"
+      link.queryItems = [URLQueryItem(name: "host", value: appId), URLQueryItem(name: "id", value: sessionId)]
+    } else {
+      link.host = "home"
+    }
+    return link.url
+  }
+
+  /// What to draw: a state that is out of date, empty or cannot be opened says that the computer
+  /// went quiet, so nothing blank ever stays up.
+  var effectiveKind: LiveActivityShown.Kind {
+    if isStale {
+      return .paused
+    }
+    switch shown.kind {
+    case .requests:
+      guard let count = shown.count, count > 0 else { return .paused }
+      return .requests
+    case .unavailable, .paused:
+      return .paused
+    case .error, .running, .ended, .limit, .feedback:
+      return shown.kind
+    }
+  }
+
+  /// Whether the state says only that something waits: the user keeps details off the Lock Screen.
+  var isHidden: Bool {
+    if shown.facts.redacted { return true }
+    switch effectiveKind {
+    case .requests: return shown.text == nil && shown.title == nil
+    case .running, .error, .ended: return shown.title == nil && shown.text == nil && shown.facts.agentId == nil
+    case .limit, .feedback, .paused, .unavailable: return false
+    }
+  }
+
+  var platform: String? { localPlatform ?? host?.platform }
+
+  /// What it asks, in words: the agent's, the question, or what kind of thing it wants to do.
+  var heading: String {
+    if let ask = shown.facts.ask { return ask }
+    guard let text = shown.text else { return shown.title ?? String(localized: "Waiting for you") }
+    switch shown.facts.actionKind {
+    case "question", "review": return text
+    case "edit": return String(localized: "Change a file")
+    case "execute": return String(localized: "Run a command")
+    default: return text
+    }
+  }
+
+  /// The line under the heading is a command or a file, not the agent's words.
+  var isCode: Bool { ["execute", "edit"].contains(shown.facts.actionKind) }
+
+  /// A question whose answers take the room the folder and the computer have elsewhere.
+  var hasOptions: Bool { shown.facts.quickOptions?.target == .question && shown.answer != nil }
+
+  /// The command or the file under the heading.
+  var command: String? {
+    guard let text = shown.text, text != heading else { return nil }
+    for lead in ["Run ", "Edit "] where text.hasPrefix(lead) { return String(text.dropFirst(lead.count)) }
+    return text
+  }
+
+  var isDestructive: Bool { shown.facts.risk == .destructive }
+
+  /// What to know before allowing.
+  var caution: String? {
+    isDestructive ? String(localized: "This can't be undone") : shown.facts.caution
+  }
+}
+
+// MARK: Lock Screen
+
+/// A card on the Lock Screen: who it is about, what it asks or says, and at most two buttons. The
+/// system cuts it at 160 points.
+struct LiveCard: View {
+  let shown: LiveShown
+  @Environment(\.inks) private var inks
+  @Environment(\.faces) private var faces
+
+  /// The Bot whose session it is.
+  private var bot: (key: String, face: BotFace)? { shown.shown.sessionId.flatMap { faces.index.face(forSession: $0) } }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      switch shown.effectiveKind {
+      case .requests: request
+      case .error: failed
+      case .running: running
+      case .ended: ended
+      case .limit: limit
+      case .feedback: answered
+      case .paused, .unavailable: quiet
+      }
+    }
+    .foregroundStyle(inks.ink)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .dynamicTypeSize(.large)
+  }
+
+  @ViewBuilder private var request: some View {
+    let facts = shown.shown.facts
+    let count = shown.shown.count ?? 1
+    if shown.isHidden {
+      LiveWho(title: Text("\(count) need you"), line: Text("Unlock to see them")) {
+        FoxMark(size: 38)
+      } end: {
+        WaitMark()
+      }
+    } else if let bot {
+      LiveWho(
+        title: Text(verbatim: shown.heading),
+        line: shown.command.map { Text(verbatim: $0) } ?? Text(verbatim: bot.face.name)
+      ) {
+        FaceView(key: bot.key, mood: .needs, size: 58)
+      } end: {
+        NeedCount(count: count)
+      }
+      place.padding(.top, 5)
+      LiveAnswers.Buttons(shown: shown).padding(.top, 10)
+    } else {
+      // With nothing said about the request the title stands below, so the agent's name stands here.
+      LiveHead(
+        agentId: facts.agentId,
+        title: shown.heading == shown.shown.title ? facts.agentId.map(LiveNames.agent) : shown.shown.title
+      ) {
+        NeedCount(count: count)
+      }
+      Text(verbatim: shown.heading).liveTitle().lineLimit(
+        facts.actionKind == "question" && facts.quickOptions == nil ? 2 : 1
+      )
+      .padding(.top, 7)
+      if let command = shown.command {
+        HStack(spacing: 8) {
+          CodeLine(text: command, isCode: shown.isCode)
+          CardLineCounts(added: facts.diffAdded, removed: facts.diffRemoved)
+        }
+        .padding(.top, 1)
+      }
+      if let caution = shown.caution {
+        Text(verbatim: caution).font(.system(size: 13, weight: .medium)).lineLimit(1)
+          .foregroundStyle(shown.isDestructive ? inks.danger : inks.caution)
+          .padding(.top, 1)
+      } else if !shown.hasOptions {
+        place.padding(.top, 3)
+      }
+      LiveAnswers.Buttons(shown: shown).padding(.top, 10)
+    }
+  }
+
+  private var place: some View {
+    HStack(spacing: 10) {
+      if let project = shown.shown.facts.projectName {
+        FolderName(name: project, repo: shown.shown.facts.projectIsRepo)
+      }
+      if let computer = shown.shown.hostName { ComputerName(name: computer, platform: shown.platform) }
+    }
+  }
+
+  @ViewBuilder private var answered: some View {
+    let denied = shown.shown.feedbackTone == "deny"
+    HStack(spacing: 8) {
+      Image(icon: denied ? .close : .checkCircle).font(.system(size: 17, weight: .semibold))
+      Text(verbatim: shown.shown.title ?? "").font(.system(size: 14, weight: .semibold))
+      Spacer(minLength: 0)
+      if let pill = shown.shown.facts.feedbackPill {
+        Text(verbatim: pill).font(.system(size: 13)).foregroundStyle(inks.third)
+      }
+    }
+    .foregroundStyle(denied ? inks.danger : inks.allowInk)
+    .frame(height: 20)
+    if let text = shown.shown.text {
+      Text(verbatim: text).font(.system(size: 13, design: .monospaced)).tracking(-0.25).foregroundStyle(inks.second)
+        .lineLimit(1).padding(.top, 7)
+    }
+    if let note = shown.shown.facts.feedbackSubnote {
+      Text(verbatim: note).liveNote().padding(.top, 3)
+    }
+  }
+
+  @ViewBuilder private var failed: some View {
+    LiveHead(agentId: shown.shown.facts.agentId, title: shown.shown.title ?? String(localized: "A session")) {
+      Image(icon: .alert).font(.system(size: 16, weight: .medium)).foregroundStyle(inks.danger)
+    }
+    (shown.shown.text.map { Text("It stopped: \($0)") } ?? Text("It stopped")).liveTitle().lineLimit(2).padding(.top, 7)
+    place.padding(.top, 3)
+    HStack(spacing: 8) {
+      Button(intent: DismissActivityIntent(dismissKey: shown.shown.facts.dismissKey)) {
+        CardButtonLabel("Close", role: .plain)
+      }
+      .buttonStyle(.plain)
+      if let url = shown.url { Link(destination: url) { CardButtonLabel("Open", role: .open) } }
+    }
+    .padding(.top, 10)
+  }
+
+  @ViewBuilder private var ended: some View {
+    let facts = shown.shown.facts
+    if let bot {
+      LiveWho(
+        title: Text("\(bot.face.name) is done"), line: shown.shown.text.map { Text(verbatim: $0) }, lines: 2
+      ) {
+        FaceView(key: bot.key, mood: .done, size: 58)
+      } end: {
+        EmptyView()
+      }
+      BotDoneLinks(shown: shown, bot: bot.key).padding(.top, 9)
+    } else {
+      HStack(spacing: 8) {
+        Image(icon: .checkCircle).font(.system(size: 17, weight: .semibold)).foregroundStyle(inks.done)
+        Text(verbatim: shown.shown.title ?? String(localized: "A session")).font(.system(size: 14, weight: .medium))
+          .foregroundStyle(inks.second).lineLimit(1)
+        Spacer(minLength: 0)
+        if let worked = facts.worked {
+          Text(verbatim: LiveTime.length(worked)).font(.system(size: 14, weight: .medium)).foregroundStyle(inks.second)
+        }
+      }
+      .frame(height: 20)
+      (shown.shown.text.map { Text(verbatim: $0) } ?? Text("Done")).liveTitle().lineLimit(2).padding(.top, 7)
+      HStack(spacing: 8) {
+        if let project = facts.projectName { FolderName(name: project, repo: facts.projectIsRepo) }
+        if let files = facts.changedFiles { Text("\(files) files") }
+        if let number = facts.pullRequest { PullRequestMark(number: number) }
+      }
+      .liveNote()
+      .padding(.top, 3)
+    }
+  }
+
+  @ViewBuilder private var running: some View {
+    let facts = shown.shown.facts
+    if shown.isHidden {
+      LiveWho(title: Text("\(facts.runningCount ?? 1) working"), line: nil) {
+        FoxMark(size: 38)
+      } end: {
+        StillDots()
+      }
+    } else {
+      LiveHead(agentId: facts.agentId, title: shown.shown.title) { LiveClock(since: facts.turnStartedAt) }
+      PlanLine(line: facts.plan?.current ?? shown.shown.text, done: facts.plan?.done, total: facts.plan?.total)
+      place.padding(.top, 9)
+    }
+  }
+
+  @ViewBuilder private var limit: some View {
+    let facts = shown.shown.facts
+    HStack(spacing: 12) {
+      ZStack {
+        ShareRing(share: 1, color: Palette.limitBad, size: 46, width: 4.5)
+        if let agent = facts.agentId { AgentIcon(agentId: agent, size: 18) }
+      }
+      VStack(alignment: .leading, spacing: 1) {
+        Text("\(facts.planLabel ?? shown.shown.title ?? "") is used up").liveTitle().lineLimit(1)
+        HStack(spacing: 4) {
+          if let window = facts.window { Text(verbatim: window) }
+          if let waiting = facts.pausedSessions {
+            if facts.window != nil { Text(verbatim: "·") }
+            Text("\(waiting) sessions wait")
+          }
+        }
+        .liveNote()
+      }
+      Spacer(minLength: 0)
+      if let at = facts.resetsAt, at > .now {
+        Text(timerInterval: Date.now...at, countsDown: true, showsHours: at.timeIntervalSinceNow > 3600)
+          .font(.system(size: 20, weight: .semibold)).monospacedDigit().multilineTextAlignment(.trailing)
+          .frame(maxWidth: 92, alignment: .trailing)
+      }
+    }
+  }
+
+  private var quiet: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      LiveWho(
+        title: Text("\(shown.shown.hostName ?? String(localized: "Your computer")) went quiet"),
+        line: Text("Nothing heard for half an hour")
+      ) {
+        Image(icon: .wifiOff).font(.system(size: 26)).foregroundStyle(inks.third).padding(.horizontal, 4)
+      } end: {
+        EmptyView()
+      }
+      HStack(spacing: 8) {
+        Button(intent: DismissActivityIntent()) { CardButtonLabel("Close", role: .plain) }.buttonStyle(.plain)
+        Link(destination: CardLink.home) { CardButtonLabel("Open Kettu", role: .open) }
+      }
+    }
+  }
+}
+
+enum LiveTime {
+  /// "45s", "18 min", "1h 12m".
+  static func length(_ seconds: TimeInterval) -> String {
+    let units: Set<Duration.UnitsFormatStyle.Unit> =
+      seconds < 60 ? [.seconds] : seconds < 3600 ? [.minutes] : [.hours, .minutes]
+    return Duration.seconds(seconds.rounded()).formatted(.units(allowed: units, width: .narrow))
+  }
+}
+
+extension View {
+  fileprivate func liveTitle() -> some View { font(.system(size: 16.5, weight: .semibold)).tracking(-0.33) }
+  fileprivate func liveNote() -> some View { modifier(LiveNote()) }
+}
+
+private struct LiveNote: ViewModifier {
+  @Environment(\.inks) private var inks
+  func body(content: Content) -> some View { content.font(.system(size: 13)).foregroundStyle(inks.third) }
+}
+
+private struct CodeLine: View {
+  let text: String
+  let isCode: Bool
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    Text(verbatim: text)
+      .font(.system(size: 13, design: isCode ? .monospaced : .default))
+      .tracking(isCode ? -0.25 : 0)
+      .foregroundStyle(inks.second)
+      .lineLimit(1)
+  }
+}
+
+/// The first line: the agent's mark, the session, and a count or a time.
+private struct LiveHead<End: View>: View {
+  let agentId: String?
+  let title: String?
+  @ViewBuilder var end: End
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    HStack(spacing: 8) {
+      if let agentId { AgentIcon(agentId: agentId, size: 18) } else { FoxMark(size: 20) }
+      Text(verbatim: title ?? "Kettu").font(.system(size: 14, weight: .medium)).lineLimit(1)
+      Spacer(minLength: 0)
+      end
+    }
+    .foregroundStyle(inks.second)
+    .frame(height: 20)
+  }
+}
+
+/// A picture with two lines beside it.
+private struct LiveWho<Lead: View, End: View>: View {
+  let title: Text
+  let line: Text?
+  var lines = 1
+  @ViewBuilder var lead: Lead
+  @ViewBuilder var end: End
+
+  var body: some View {
+    HStack(spacing: 10) {
+      lead
+      VStack(alignment: .leading, spacing: 1) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          title.liveTitle().lineLimit(1)
+          Spacer(minLength: 0)
+          end
+        }
+        line?.liveNote().lineLimit(lines)
+      }
+    }
+  }
+}
+
+/// What to do with what a Bot finished: read its pull request, or write back.
+private struct BotDoneLinks: View {
+  let shown: LiveShown
+  let bot: String
+  var height: CGFloat = 38
+
+  var body: some View {
+    HStack(spacing: 8) {
+      if let url = shown.url {
+        Link(destination: url) {
+          if let number = shown.shown.facts.pullRequest {
+            CardButtonLabel("Open #\(String(number))", icon: .pr, role: .plain, height: height)
+          } else {
+            CardButtonLabel("Open", role: .plain, height: height)
+          }
+        }
+      }
+      if let url = CardLink.write(toBot: bot) {
+        Link(destination: url) { CardButtonLabel("Reply", role: .plain, height: height) }
+      }
+    }
+  }
+}
+
+/// The running clock, which counts by itself.
+struct LiveClock: View {
+  let since: Date?
+  var size: CGFloat = 14
+
+  var body: some View {
+    if let since {
+      Text(timerInterval: since...since.addingTimeInterval(8 * 3600), countsDown: false)
+        .font(.system(size: size, weight: .medium)).monospacedDigit().multilineTextAlignment(.trailing)
+        .frame(maxWidth: size * 4, alignment: .trailing)
+    } else {
+      StillDots()
+    }
+  }
+}
+
+/// The step at work with its place in the plan, and the plan as bars.
+private struct PlanLine: View {
+  let line: String?
+  let done: Int?
+  let total: Int?
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    HStack(spacing: 8) {
+      (line.map { Text(verbatim: $0) } ?? Text("Working")).liveTitle().lineLimit(1)
+      Spacer(minLength: 0)
+      if let done, let total { Text("\(min(done + 1, total)) of \(total)").liveNote() }
+    }
+    .padding(.top, 7)
+    if let done, let total, total <= 20 {
+      HStack(spacing: 4) {
+        ForEach(0..<total, id: \.self) { index in
+          Capsule()
+            .fill(index < done ? inks.unread : index == done ? inks.unread.opacity(0.55) : Color.white.opacity(0.18))
+        }
+      }
+      .frame(height: 5)
+      .padding(.top, 10)
+      .accessibilityHidden(true)
+    }
+  }
+}
+
+private struct CardLineCounts: View {
+  let added: Int?
+  let removed: Int?
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    HStack(spacing: 6) {
+      if let added { Text(verbatim: "+\(added)").foregroundStyle(inks.added) }
+      if let removed { Text(verbatim: "−\(removed)").foregroundStyle(inks.removed) }
+    }
+    .font(.system(size: 13, design: .monospaced))
+    .fixedSize()
+  }
+}
+
+extension LiveAnswers {
+  /// How a request is answered from the Lock Screen or the island: in place, or in the app when it
+  /// cannot be undone or the app asks for Face ID first.
+  struct Buttons: View {
+    let shown: LiveShown
+    var height: CGFloat = 38
+
+    var body: some View {
+      let facts = shown.shown.facts
+      if let answer = shown.shown.answer {
+        if let quick = facts.quickOptions, quick.target == .question, quick.questionCount == 1, !quick.multiSelect,
+          let url = shown.url
+        {
+          OptionButtons(
+            options: quick.items.map { .init(id: $0.id, name: $0.label) },
+            more: max(0, quick.total - quick.items.count),
+            notice: answer, url: url, height: height - 4)
+        } else {
+          HStack(spacing: 8) {
+            if answer.deny != nil {
+              Button(intent: DenyRequestIntent(answer)) {
+                CardButtonLabel("Deny", icon: .close, role: .deny, height: height)
+              }
+            }
+            if answer.allow != nil {
+              Button(intent: AllowRequestIntent(answer)) {
+                CardButtonLabel("Allow once", icon: .check, role: .allow, height: height)
+              }
+            } else if let url = shown.url {
+              Link(destination: url) {
+                if facts.requireFaceIDToAllow {
+                  CardButtonLabel("Allow once", icon: .face, role: .allow, height: height)
+                } else {
+                  open
+                }
+              }
+            }
+          }
+          .buttonStyle(.plain)
+        }
+      } else if let url = shown.url {
+        Link(destination: url) { open }
+      }
+    }
+
+    private var open: CardButtonLabel {
+      switch shown.shown.facts.actionKind {
+      case "question": CardButtonLabel("Answer in Kettu", role: .open, height: height)
+      case "review": CardButtonLabel("Review", role: .open, height: height)
+      default: CardButtonLabel("Open", role: .plain, height: height)
+      }
+    }
+  }
+}
+
+// MARK: Dynamic Island
+
+/// Who it is about, on the left of the island.
+struct IslandWho: View {
+  let shown: LiveShown
+  var size: CGFloat = 22
+  /// The opened island is about its first request; closed, several at once are the fox's.
+  var opened = false
+  @Environment(\.faces) private var faces
+
+  var body: some View {
+    if shown.effectiveKind == .limit {
+      ShareRing(share: 1, color: Palette.limitBad, size: size, width: 2.6)
+    } else if !opened && (shown.shown.count ?? 1) > 1 || shown.isHidden || shown.effectiveKind == .paused {
+      FoxMark(size: size)
+    } else if let id = shown.shown.sessionId, let bot = faces.index.face(forSession: id) {
+      FaceView(key: bot.key, mood: mood, size: size * 1.5, badge: false).padding(-size * 0.16)
+    } else if let agent = shown.shown.facts.agentId {
+      AgentIcon(agentId: agent, size: size * 0.9)
+    } else {
+      FoxMark(size: size)
+    }
+  }
+
+  private var mood: BotMood {
+    switch shown.effectiveKind {
+    case .requests, .error: .needs
+    case .running: .working
+    case .ended: .done
+    default: .idle
+    }
+  }
+}
+
+/// How it goes, on the right. One short thing: an upright island is only 40 points wide.
+struct IslandHow: View {
+  let shown: LiveShown
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    Group {
+      switch shown.effectiveKind {
+      case .requests:
+        if let count = shown.shown.count, count > 1 {
+          IslandCount(count: count) { WaitMark() }.foregroundStyle(inks.hot)
+        } else {
+          WaitMark()
+        }
+      case .running:
+        if let plan = shown.shown.facts.plan {
+          IslandCount(text: "\(min(plan.done + 1, plan.total))/\(plan.total)") {
+            PlanRing(done: plan.done, total: plan.total)
+          }
+        } else {
+          StillDots(size: 14)
+        }
+      case .ended: Image(icon: .check).font(.system(size: 17, weight: .bold)).foregroundStyle(inks.done)
+      case .error: Image(icon: .alert).font(.system(size: 16, weight: .semibold)).foregroundStyle(inks.danger)
+      case .feedback:
+        let denied = shown.shown.feedbackTone == "deny"
+        Image(icon: denied ? .close : .check).font(.system(size: 17, weight: .bold))
+          .foregroundStyle(denied ? inks.danger : inks.done)
+      case .limit:
+        if let at = shown.shown.facts.resetsAt, at > .now {
+          if at.timeIntervalSinceNow < 3600 {
+            Text(timerInterval: Date.now...at, countsDown: true, showsHours: false).monospacedDigit()
+              .multilineTextAlignment(.trailing).frame(maxWidth: 44, alignment: .trailing)
+          } else {
+            Text(verbatim: LiveTime.brief(until: at)).monospacedDigit()
+          }
+        } else {
+          Image(icon: .timer).font(.system(size: 16, weight: .semibold))
+        }
+      case .paused, .unavailable:
+        Image(icon: .wifiOff).font(.system(size: 15, weight: .medium)).foregroundStyle(inks.third)
+      }
+    }
+    .font(.system(size: 14, weight: .semibold))
+    .dynamicTypeSize(.large)
+  }
+}
+
+extension LiveTime {
+  /// An hour or more in a few characters: "3h", "2d". Less than that counts down by itself.
+  static func brief(until date: Date) -> String {
+    let hours = max(1, Int((date.timeIntervalSinceNow / 3600).rounded()))
+    return hours < 48 ? "\(hours)h" : "\(hours / 24)d"
+  }
+}
+
+/// A mark and a number where there is room for both, the number alone where there is not.
+struct IslandCount<Mark: View>: View {
+  let text: String
+  private let markLast: Bool
+  @ViewBuilder let mark: Mark
+
+  init(count: Int, @ViewBuilder mark: () -> Mark) {
+    text = "\(count)"
+    markLast = false
+    self.mark = mark()
+  }
+
+  init(text: String, @ViewBuilder mark: () -> Mark) {
+    self.text = text
+    markLast = true
+    self.mark = mark()
+  }
+
+  var body: some View {
+    // The island asks for the least width first, so nothing here may give way to fit it.
+    HStack(spacing: 5) {
+      if markLast { number }
+      mark
+      if !markLast { number }
+    }
+    .fixedSize()
+  }
+
+  private var number: some View {
+    Text(verbatim: text).font(.system(size: 14, weight: .semibold)).monospacedDigit().fixedSize()
+  }
+}
+
+/// The whole of it when another app shares the island: a face or a state, never both.
+struct IslandMinimal: View {
+  let shown: LiveShown
+  @Environment(\.faces) private var faces
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    if shown.effectiveKind == .requests {
+      if let count = shown.shown.count, count > 1 {
+        Text(count, format: .number).font(.system(size: 14, weight: .semibold)).foregroundStyle(inks.hot)
+      } else if let id = shown.shown.sessionId, let bot = faces.index.face(forSession: id) {
+        FaceView(key: bot.key, mood: .needs, size: 32, badge: false)
+      } else {
+        WaitMark()
+      }
+    } else if shown.effectiveKind == .limit {
+      ShareRing(share: 1, color: Palette.limitBad, size: 20, width: 2.6)
+    } else {
+      IslandHow(shown: shown)
+    }
+  }
+}
+
+/// The opened island's two corners.
+struct IslandCorner: View {
+  let shown: LiveShown
+  let trailing: Bool
+  @Environment(\.faces) private var faces
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    HStack(spacing: 7) {
+      if trailing {
+        switch shown.effectiveKind {
+        case .requests: NeedCount(count: shown.shown.count ?? 1)
+        case .running: LiveClock(since: shown.shown.facts.turnStartedAt, size: 13)
+        case .ended:
+          Image(icon: .check).font(.system(size: 15, weight: .bold)).foregroundStyle(inks.done)
+          Text("Done").foregroundStyle(inks.done)
+        default: IslandHow(shown: shown)
+        }
+      } else if let id = shown.shown.sessionId, let bot = faces.index.face(forSession: id) {
+        FaceView(key: bot.key, mood: shown.effectiveKind == .ended ? .done : .needs, size: 40, badge: false)
+          .padding(EdgeInsets(top: -6, leading: -5, bottom: -6, trailing: -2))
+        Text(verbatim: bot.face.name)
+      } else {
+        IslandWho(shown: shown, size: 21, opened: true)
+        Text(verbatim: shown.shown.facts.agentId.map(LiveNames.agent) ?? "Kettu")
+      }
+    }
+    .font(.system(size: 14, weight: .semibold))
+    .lineLimit(1)
+    .foregroundStyle(inks.ink)
+    .frame(height: 28)
+    .dynamicTypeSize(.large)
+  }
+}
+
+enum LiveNames {
+  /// An agent's short name, where there is no room for its account.
+  static func agent(_ id: String) -> String {
+    switch AgentMark.harness(id) {
+    case "claude-code": "Claude"
+    case "codex": "Codex"
+    case "antigravity": "Antigravity"
+    case let other:
+      other.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+    }
+  }
+}
+
+/// What the opened island says under its corners.
+struct IslandBody: View {
+  let shown: LiveShown
+  @Environment(\.faces) private var faces
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    let facts = shown.shown.facts
+    VStack(alignment: .leading, spacing: 0) {
+      switch shown.effectiveKind {
+      case .requests:
+        if shown.isHidden {
+          Text("\(shown.shown.count ?? 1) need you").liveTitle()
+          Text("Unlock to see them").liveNote()
+        } else {
+          Text(verbatim: shown.heading).liveTitle().lineLimit(1)
+          if let command = shown.command {
+            CodeLine(text: command, isCode: shown.isCode)
+          }
+          if !shown.hasOptions {
+            HStack(spacing: 8) {
+              if let project = facts.projectName { FolderName(name: project, repo: facts.projectIsRepo) }
+              if let caution = shown.caution {
+                Text(verbatim: caution).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                  .foregroundStyle(shown.isDestructive ? inks.danger : inks.caution)
+              } else if let computer = shown.shown.hostName {
+                ComputerName(name: computer, platform: shown.platform)
+              }
+            }
+            .padding(.top, 2)
+          }
+          LiveAnswers.Buttons(shown: shown, height: 36).padding(.top, 9)
+        }
+      case .running:
+        Text(verbatim: shown.shown.title ?? "Kettu").liveTitle().lineLimit(1)
+        PlanLine(line: facts.plan?.current ?? shown.shown.text, done: facts.plan?.done, total: facts.plan?.total)
+      case .ended:
+        let bot = shown.shown.sessionId.flatMap { faces.index.face(forSession: $0) }
+        (shown.shown.text ?? shown.shown.title).map { Text(verbatim: $0) }?.font(.system(size: 15))
+          .lineLimit(bot == nil ? 3 : 2)
+        if let bot { BotDoneLinks(shown: shown, bot: bot.key, height: 36).padding(.top, 9) }
+      case .error:
+        (shown.shown.text.map { Text("It stopped: \($0)") } ?? Text("It stopped")).liveTitle().lineLimit(2)
+        if let url = shown.url {
+          Link(destination: url) { CardButtonLabel("Open", role: .plain, height: 36) }.padding(.top, 9)
+        }
+      case .limit:
+        Text("\(facts.planLabel ?? shown.shown.title ?? "") is used up").liveTitle().lineLimit(1)
+        if let at = facts.resetsAt {
+          Text("Back at \(PlanLimit.moment(at.timeIntervalSince1970 * 1000, now: .now))").liveNote()
+        }
+      case .feedback:
+        Text(verbatim: shown.shown.title ?? "").liveTitle().lineLimit(1)
+        if let text = shown.shown.text { Text(verbatim: text).liveNote().lineLimit(1) }
+      case .paused, .unavailable:
+        Text("\(shown.shown.hostName ?? String(localized: "Your computer")) went quiet").liveTitle().lineLimit(1)
+        Text("Nothing heard for half an hour").liveNote()
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .foregroundStyle(inks.ink)
+    .dynamicTypeSize(.large)
+  }
+}
+
+// MARK: Following
+
+/// A followed Bot, project or session on the Lock Screen.
+struct FollowCard: View {
+  let what: FollowAttributes
+  let state: FollowState
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      switch what.subject {
+      case .bot(let hostId, let botId): bot(BotCard.key(hostId: hostId, botId: botId))
+      case .project: project
+      case .session, .task: session
+      }
+    }
+    .foregroundStyle(inks.ink)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .dynamicTypeSize(.large)
+  }
+
+  @ViewBuilder private func bot(_ key: String) -> some View {
+    LiveWho(
+      title: state.phase == .done ? Text("\(what.name) is done") : Text(verbatim: what.name), line: words, lines: 2
+    ) {
+      FaceView(key: key, mood: state.mood, size: 58)
+    } end: {
+      if state.phase == .working { LiveClock(since: state.since, size: 13).foregroundStyle(inks.third) }
+      if state.phase == .needsYou { WaitMark() }
+    }
+    if state.phase != .done { FollowLines(lines: Array(state.lines.prefix(2))).padding(.top, 4) }
+  }
+
+  @ViewBuilder private var project: some View {
+    HStack(spacing: 9) {
+      CardFolder(size: 26, repo: what.isRepo == true)
+      Text(verbatim: what.name).liveTitle().lineLimit(1)
+      Spacer(minLength: 0)
+      switch state.phase {
+      case .done: Image(icon: .checkCircle).font(.system(size: 18, weight: .semibold)).foregroundStyle(inks.done)
+      case .needsYou: NeedCount(count: max(1, state.count))
+      case .working: Text("\(state.count) working").liveNote()
+      default: EmptyView()
+      }
+    }
+    .frame(height: 28)
+    if state.phase == .done || state.lines.isEmpty {
+      words?.font(.system(size: 14)).foregroundStyle(inks.second).lineLimit(2).padding(.top, 2)
+    } else {
+      FollowLines(lines: state.lines).padding(.top, 2)
+    }
+  }
+
+  @ViewBuilder private var session: some View {
+    HStack(spacing: 8) {
+      switch state.phase {
+      case .done: Image(icon: .checkCircle).font(.system(size: 17, weight: .semibold)).foregroundStyle(inks.done)
+      default:
+        if let steps = state.steps {
+          StepsRing(states: steps, size: 18)
+        } else {
+          AgentIcon(agentId: what.agentId, size: 18)
+        }
+      }
+      Text(verbatim: what.name).font(.system(size: 14, weight: .medium)).lineLimit(1)
+      Spacer(minLength: 0)
+      switch state.phase {
+      case .working: LiveClock(since: state.since)
+      case .needsYou: WaitMark()
+      case .failed: Image(icon: .alert).font(.system(size: 16, weight: .medium)).foregroundStyle(inks.danger)
+      default: EmptyView()
+      }
+    }
+    .foregroundStyle(inks.second)
+    .frame(height: 20)
+    if state.phase == .working {
+      PlanLine(line: state.line, done: state.done, total: state.total)
+    } else {
+      words?.liveTitle().lineLimit(2).padding(.top, 7)
+    }
+    HStack(spacing: 8) {
+      if let project = what.projectName { FolderName(name: project, repo: what.isRepo == true) }
+      if state.phase == .done {
+        if let files = state.files, files > 0 { Text("\(files) files").liveNote() }
+        CardLineCounts(added: state.added, removed: state.removed)
+        if let number = state.pullRequest { PullRequestMark(number: number) }
+      } else if let computer = what.hostName {
+        ComputerName(name: computer, platform: what.platform)
+      }
+    }
+    .padding(.top, state.phase == .working && state.total != nil ? 9 : 4)
+  }
+
+  private var words: Text? { state.words(for: what) }
+}
+
+extension FollowState {
+  var mood: BotMood {
+    switch phase {
+    case .working: .working
+    case .needsYou, .failed: .needs
+    case .done: .done
+    case .resting, .quiet: .idle
+    }
+  }
+
+  func words(for what: FollowAttributes) -> Text? {
+    if phase == .quiet { return Text("Nothing heard for half an hour") }
+    if let line, !line.isEmpty { return Text(verbatim: line) }
+    switch phase {
+    case .working: return count > 1 ? Text("Working on \(count)") : Text("Working")
+    case .needsYou: return Text("Needs you")
+    case .done: return Text("Done")
+    case .failed: return Text("It stopped")
+    case .resting: return Text("Nothing running")
+    case .quiet: return nil
+    }
+  }
+}
+
+private struct FollowLines: View {
+  let lines: [FollowState.Line]
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    VStack(spacing: 0) {
+      ForEach(lines) { line in
+        HStack(spacing: 9) {
+          Group {
+            if let key = line.faceKey {
+              FaceView(key: key, mood: line.waits ? .needs : .working, size: 28, badge: false).padding(-5)
+            } else if let steps = line.steps {
+              StepsRing(states: steps, size: 18)
+            } else {
+              AgentIcon(agentId: line.agentId, size: 18)
+            }
+          }
+          .frame(width: 20)
+          Text(verbatim: line.title).font(.system(size: 15, weight: .medium)).tracking(-0.2).lineLimit(1)
+          Spacer(minLength: 0)
+          HStack(spacing: 6) {
+            if line.waits {
+              WaitMark()
+            } else if let steps = line.steps, !steps.isEmpty {
+              Text(verbatim: "\(min(steps.count { $0 == .done } + 1, steps.count))/\(steps.count)")
+            } else if let done = line.done, let total = line.total, total > 0 {
+              Text(verbatim: "\(done)/\(total)")
+              PlanRing(done: done, total: total, size: 16)
+            } else {
+              if let detail = line.detail { Text(verbatim: detail).lineLimit(1) }
+              StillDots(size: 12)
+            }
+          }
+          .font(.system(size: 13.5))
+          .monospacedDigit()
+          .foregroundStyle(inks.second)
+        }
+        .frame(height: 30)
+      }
+    }
+  }
+}
+
+struct FollowWho: View {
+  let what: FollowAttributes
+  let state: FollowState
+  var size: CGFloat = 22
+
+  var body: some View {
+    switch what.subject {
+    case .bot(let hostId, let botId):
+      FaceView(key: BotCard.key(hostId: hostId, botId: botId), mood: state.mood, size: size * 1.5, badge: false)
+        .padding(-size * 0.16)
+    case .project: CardFolder(size: size, repo: what.isRepo == true)
+    case .session, .task:
+      if let steps = state.steps {
+        StepsRing(states: steps, size: size * 0.9)
+      } else {
+        AgentIcon(agentId: what.agentId, size: size * 0.9)
+      }
+    }
+  }
+}
+
+struct FollowHow: View {
+  let state: FollowState
+  /// One session without a plan counts its time.
+  var isSession = false
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    Group {
+      switch state.phase {
+      case .needsYou:
+        if state.count > 1 {
+          IslandCount(count: state.count) { WaitMark() }.foregroundStyle(inks.hot)
+        } else {
+          WaitMark()
+        }
+      case .working:
+        if let steps = state.steps, !steps.isEmpty {
+          Text(verbatim: "\(min(steps.count { $0 == .done } + 1, steps.count))/\(steps.count)")
+        } else if let done = state.done, let total = state.total, total > 0 {
+          IslandCount(text: "\(min(done + 1, total))/\(total)") { PlanRing(done: done, total: total) }
+        } else if state.count > 1 {
+          IslandCount(count: state.count) { StillDots(size: 14) }
+        } else if isSession, let since = state.since {
+          LiveClock(since: since).foregroundStyle(inks.hot)
+        } else {
+          StillDots(size: 14)
+        }
+      case .done: Image(icon: .check).font(.system(size: 17, weight: .bold)).foregroundStyle(inks.done)
+      case .failed: Image(icon: .alert).font(.system(size: 16, weight: .semibold)).foregroundStyle(inks.danger)
+      case .resting: Image(icon: .pause).font(.system(size: 14, weight: .semibold)).foregroundStyle(inks.third)
+      case .quiet: Image(icon: .wifiOff).font(.system(size: 15, weight: .medium)).foregroundStyle(inks.third)
+      }
+    }
+    .font(.system(size: 14, weight: .semibold))
+    .monospacedDigit()
+    .dynamicTypeSize(.large)
+  }
+}
+
+struct FollowIslandBody: View {
+  let what: FollowAttributes
+  let state: FollowState
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      switch what.subject {
+      case .session, .task:
+        Text(verbatim: what.name).liveTitle().lineLimit(1)
+        if state.phase == .working {
+          HStack {
+            state.words(for: what).liveNote().lineLimit(1)
+            Spacer(minLength: 0)
+            if let done = state.done, let total = state.total { Text("\(min(done + 1, total)) of \(total)").liveNote() }
+          }
+        } else {
+          state.words(for: what).liveNote().lineLimit(2)
+        }
+      default:
+        if state.lines.isEmpty || state.phase == .done {
+          state.words(for: what).font(.system(size: 15)).lineLimit(3)
+        } else {
+          FollowLines(lines: state.lines)
+        }
+      }
+    }
+    .foregroundStyle(inks.ink)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .dynamicTypeSize(.large)
+  }
+}
+
+extension FollowAttributes {
+  var isSession: Bool { if case .session = subject { true } else { false } }
+
+  var url: URL {
+    switch subject {
+    case .bot(let hostId, let botId): CardLink.bot(hostId: hostId, botId: botId)
+    case .project(let hostId, let path): CardLink.project(hostId: hostId, path: path)
+    case .session(let hostId, let id): CardLink.make("session", ["host": hostId, "id": id])
+    case .task(let hostId, let id): CardLink.make("task", ["host": hostId, "id": id])
+    }
+  }
+}

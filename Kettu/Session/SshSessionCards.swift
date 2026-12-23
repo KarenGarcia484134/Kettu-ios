@@ -439,32 +439,28 @@ struct SshAccessCard: View {
         }
 
         VStack(spacing: 8) {
-          Button {
-            answer(.allow)
-          } label: {
-            Label("Allow access", image: .check)
-          }
-          .buttonStyle(.primary(.regular, fill: true))
-          .disabled(disabled)
-
           HStack(spacing: 8) {
             Button {
               answer(.deny)
             } label: {
               Label("Deny", image: .close)
             }
-            .buttonStyle(.quiet(.regular, fill: true))
-            .disabled(disabled)
-
-            if entry.requestedLevel == .exec {
-              Button("Allow read-only") {
-                answer(.allowReadOnly)
-              }
-              .buttonStyle(.secondary(.regular, fill: true))
-              .disabled(disabled)
+            .buttonStyle(RequestButtonStyle(kind: .deny, fill: true))
+            Button {
+              answer(.allow)
+            } label: {
+              Label("Allow access", image: .check)
             }
+            .buttonStyle(RequestButtonStyle(kind: .allow, fill: true))
+          }
+          if entry.requestedLevel == .exec {
+            Button("Allow read-only") {
+              answer(.allowReadOnly)
+            }
+            .buttonStyle(.secondary(.regular, fill: true))
           }
         }
+        .disabled(disabled)
       }
     }
     .failureAlert($failure)
@@ -765,7 +761,7 @@ struct SshExecApprovalCard: View {
           } label: {
             Label("Cancel", image: .close)
           }
-          .buttonStyle(.quiet(.regular, fill: true))
+          .buttonStyle(RequestButtonStyle(kind: .deny, fill: true))
           .disabled(disabled)
 
           Button {
@@ -774,12 +770,10 @@ struct SshExecApprovalCard: View {
             Label {
               Text(verbatim: primaryTitle)
             } icon: {
-              Image(icon: entry.isHighRisk ? .alert : .check)
+              Image(icon: .check)
             }
           }
-          .buttonStyle(
-            KettuButtonStyle(kind: entry.isHighRisk ? .danger : .primary, size: .regular, fill: true)
-          )
+          .buttonStyle(RequestButtonStyle(kind: entry.isHighRisk ? .allowOutline : .allow, fill: true))
           .disabled(disabled)
         }
       }
@@ -986,15 +980,15 @@ struct SshCanaryReviewCard: View {
             } label: {
               Label("Abort rollout", image: .close)
             }
-            .buttonStyle(.primary(.regular, fill: true))
+            .buttonStyle(RequestButtonStyle(kind: .deny, fill: true))
             .disabled(disabled)
 
             Button {
               answer(.continue)
             } label: {
-              Label("Continue anyway (\(remainingCount))", image: .alert)
+              Label("Continue anyway (\(remainingCount))", image: .check)
             }
-            .buttonStyle(.danger(.regular, fill: true))
+            .buttonStyle(RequestButtonStyle(kind: .allowOutline, fill: true))
             .disabled(disabled)
           }
         } else {
@@ -1004,7 +998,7 @@ struct SshCanaryReviewCard: View {
             } label: {
               Label("Abort (\(remainingCount) skipped)", image: .close)
             }
-            .buttonStyle(.quiet(.regular, fill: true))
+            .buttonStyle(RequestButtonStyle(kind: .deny, fill: true))
             .disabled(disabled)
 
             Button {
@@ -1012,7 +1006,7 @@ struct SshCanaryReviewCard: View {
             } label: {
               Label("Continue on remaining \(remainingCount)", image: .check)
             }
-            .buttonStyle(.primary(.regular, fill: true))
+            .buttonStyle(RequestButtonStyle(kind: .allow, fill: true))
             .disabled(disabled)
           }
         }
@@ -1381,26 +1375,22 @@ struct SshAccessDock<Trail: View>: View {
         .padding(.vertical, 2)
       }
     } actions: {
-      DockActions {
-        Button {
-          submit(.allow)
-        } label: {
-          Label("Allow access", image: .check)
-        }
-        .buttonStyle(.dock(.primary))
-        .tint(Palette.primaryInk)
-      } others: {
-        Button {
-          submit(.deny)
-        } label: {
-          Label {
-            Text("Deny")
-          } icon: {
-            Image(icon: .close).foregroundStyle(Palette.dangerStrong)
+      VStack(spacing: 8) {
+        DockActions(steps: true) {
+          Button {
+            submit(.allow)
+          } label: {
+            Label("Allow access", image: .check)
           }
+          .buttonStyle(.dock(.allow))
+        } others: {
+          Button {
+            submit(.deny)
+          } label: {
+            Label("Deny", image: .close)
+          }
+          .buttonStyle(.dock(.deny))
         }
-        .buttonStyle(.dock(.secondary))
-        .tint(Palette.ink)
 
         if entry.requestedLevel == .exec {
           Button {
@@ -1499,31 +1489,24 @@ struct SshExecDock<Trail: View>: View {
         .padding(.vertical, 2)
       }
     } actions: {
-      let primaryKind: KettuButtonStyle.Kind = entry.isHighRisk ? .danger : .primary
-      DockActions {
+      DockActions(steps: true) {
         Button {
           submit(.run)
         } label: {
           Label {
             Text(verbatim: primaryTitle)
           } icon: {
-            Image(icon: entry.isHighRisk ? .alert : .check)
+            Image(icon: .check)
           }
         }
-        .buttonStyle(.dock(primaryKind))
-        .tint(entry.isHighRisk ? Palette.danger : Palette.primaryInk)
+        .buttonStyle(.dock(entry.isHighRisk ? .allowOutline : .allow))
       } others: {
         Button {
           submit(.deny)
         } label: {
-          Label {
-            Text("Cancel")
-          } icon: {
-            Image(icon: .close).foregroundStyle(Palette.dangerStrong)
-          }
+          Label("Cancel", image: .close)
         }
-        .buttonStyle(.dock(.secondary))
-        .tint(Palette.ink)
+        .buttonStyle(.dock(.deny))
       }
     }
   }
@@ -1615,16 +1598,14 @@ struct SshRolloutDock<Trail: View>: View {
           } label: {
             Label("Abort rollout", image: .stopCircle)
           }
-          .buttonStyle(.dock(.primary))
-          .tint(Palette.primaryInk)
+          .buttonStyle(.dock(.deny))
         } others: {
           Button {
             submit(.continue)
           } label: {
             Label("Continue anyway (^[\(remainingCount) server](inflect: true))", image: .play)
           }
-          .buttonStyle(.dock(.danger))
-          .tint(Palette.danger)
+          .buttonStyle(.dock(.allowOutline))
         }
       } else {
         DockActions {
@@ -1633,20 +1614,14 @@ struct SshRolloutDock<Trail: View>: View {
           } label: {
             Label("Continue on remaining \(remainingCount)", image: .check)
           }
-          .buttonStyle(.dock(.primary))
-          .tint(Palette.primaryInk)
+          .buttonStyle(.dock(.allow))
         } others: {
           Button {
             submit(.stop)
           } label: {
-            Label {
-              Text("Abort (\(remainingCount) skipped)")
-            } icon: {
-              Image(icon: .close).foregroundStyle(Palette.dangerStrong)
-            }
+            Label("Abort (\(remainingCount) skipped)", image: .close)
           }
-          .buttonStyle(.dock(.secondary))
-          .tint(Palette.ink)
+          .buttonStyle(.dock(.deny))
         }
       }
     }

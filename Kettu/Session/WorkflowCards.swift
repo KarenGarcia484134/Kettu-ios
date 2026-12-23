@@ -211,7 +211,7 @@ private struct SuggestionPending: View {
       if model.status?.isRunning != true { WaitingLine() }
     }
     .task { await library.follow() }
-    .sheet(item: $picking) { choice in
+    .drawer(item: $picking) { choice in
       if let workflow { pickSheet(choice, workflow: workflow) }
     }
     .accessibilityElement(children: .contain)
@@ -509,12 +509,12 @@ struct WorkflowCreatedCard: View {
             approve(entry)
           } label: {
             if approving {
-              ProgressView().tint(Palette.onFill)
+              ProgressView().tint(Palette.allowInk)
             } else {
               AnswerLabel(title: Text("Approve"), icon: .check)
             }
           }
-          .buttonStyle(RequestButtonStyle(primary: true, fill: true))
+          .buttonStyle(RequestButtonStyle(kind: .allow, fill: true))
           .disabled(approving || !host.state.isConnected)
         }
         .padding(10)

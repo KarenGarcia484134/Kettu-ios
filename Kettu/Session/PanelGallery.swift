@@ -10,13 +10,17 @@
   /// `-KettuPanelState you` or `asks` puts the agent's terminal in that state, `device` has the agent
   /// use the device instead, and `-KettuPanelSeed <picture file>` shows that picture on the device's
   /// screen. `-KettuPanelThread <count>` gives the main session that many turns, for the message
-  /// outline, and `-KettuPanelThread bench` the session benches' thread. None of it is in a Release
+  /// outline, `-KettuPanelThread done`, `running`, `queue`, `stopped`, `failed` or `mentions` that
+  /// thread of `SessionGallery`'s, and `-KettuPanelThread bench` the session benches' thread. None of it is in a Release
   /// build.
   enum PanelGallery {
     static var isOn: Bool { UserDefaults.standard.string(forKey: "KettuGallery") == "panel" || SessionBench.isOn }
     /// The channel the gallery's computer answers on, which the streaming bench sends batches down.
     private(set) static weak var channel: PanelChannel?
     private static var state: String { UserDefaults.standard.string(forKey: "KettuPanelState") ?? "agent" }
+
+    /// The answer to the main session's opening, for galleries that open others like it.
+    static func snapshot() -> JSONValue? { channel?.answers["sessions.open#g-panel-main"] }
 
     static func hosts() -> [HostModel] {
       var answers = ComputersGallery.answers()
@@ -32,6 +36,18 @@
       let turns = UserDefaults.standard.integer(forKey: "KettuPanelThread")
       let bench =
         SessionBench.opensThread || UserDefaults.standard.string(forKey: "KettuPanelThread") == "bench"
+      if let kind = UserDefaults.standard.string(forKey: "KettuPanelThread").flatMap(SessionGallery.Kind.init),
+        let snapshot = answers["sessions.open#g-panel-main"]
+      {
+        answers["sessions.open#g-panel-main"] = SessionGallery.open(snapshot, kind: kind, now: now)
+        if case .object(var status)? = answers["git.status"], case .object(var changes)? = status["changes"] {
+          changes.merge(["unstaged": 2, "untracked": 1, "insertions": 41, "deletions": 9]) { _, new in new }
+          status["changes"] = .object(changes)
+          answers["git.status"] = .object(status)
+        }
+        answers["git.changes"] = SessionGallery.changes
+        answers["git.fileDiff"] = SessionGallery.diff
+      }
       if turns > 0 || bench, case .object(var open) = answers["sessions.open#g-panel-main"] {
         open["entries"] = bench ? BenchThread.entries(now) : longThread(turns, now)
         answers["sessions.open#g-panel-main"] = .object(open)

@@ -1,178 +1,46 @@
 import KettuKit
 import SwiftUI
 
-/// A permission request in the thread: who asks for what, the command or the file, the agent's
-/// reason beside a bar, then the answers: Deny, Always allow and the ink Allow once.
+/// A permission request in the thread: who asks, then what it asks for as every request shows it.
+/// The dock under the thread answers it; without a dock, its answers are here.
 struct PermissionCard: View {
   let tool: ToolEntry
   let model: SessionModel
   @State private var answered = 0
-  @State private var fullDiff = false
+  @State private var drafts = RequestDrafts()
   @Environment(\.answersInDock) private var answersInDock
   @Environment(\.requestAnswerer) private var envAnswerer
 
   private var connected: Bool { model.host.state.isConnected }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      VStack(alignment: .leading, spacing: 9) {
-        RequestHeading(
-          agentId: model.agentId ?? "",
-          text: Text(
-            "\(Text(verbatim: model.agentName).fontWeight(.semibold)) wants to \(Text(tool.wantsWhat).fontWeight(.semibold))"
-          )
-        ) {
-          switch risk {
-          case .destructive:
-            Pill("Destructive", tone: .bad)
-          case .risky:
-            Text("Risky").font(.caption.weight(.semibold)).foregroundStyle(Palette.dangerStrong)
-          case .safe:
-            EmptyView()
-          }
-        }
-        if let diff = firstDiff {
-          HStack(spacing: 7) {
-            Image(icon: tool.kindIcon).font(Typography.icon(15)).foregroundStyle(.secondary)
-            Text(verbatim: subject)
-              .font(Typography.mono(13.5, relativeTo: .footnote).weight(.medium))
-              .foregroundStyle(Palette.ink)
-              .lineLimit(1)
-              .truncationMode(.head)
-            let counts = tool.diffCounts
-            LineCounts(added: counts.added, removed: counts.removed, size: 13)
-          }
-          CompactDiff(diff: diff, inset: 10)
-            .frame(maxHeight: 190, alignment: .top)
-            .clipped()
-            .background(Palette.card)
-            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
-          Button("Show full diff") { fullDiff = true }
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(Palette.control)
-            .buttonStyle(.plain)
-        } else {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(icon: tool.kindIcon).font(Typography.icon(15)).accessibilityHidden(true)
-              .foregroundStyle(.secondary)
-            Text(verbatim: subject)
-              .font(Typography.mono(14, relativeTo: .footnote))
-              .foregroundStyle(Palette.ink)
-              .lineLimit(4)
-            Spacer(minLength: 0)
-          }
-          .padding(.horizontal, 12)
-          .padding(.vertical, 10)
-          .background(Palette.codeBlock, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-          .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
-        }
-        if let reason = tool.description, !reason.isEmpty {
-          Text(reason)
-            .threadFont(13.5, relativeTo: .footnote)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, 10)
-            .overlay(alignment: .leading) { Rectangle().fill(Palette.line).frame(width: 2) }
-        }
+    let request = OpenRequest.permission(tool)
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(spacing: 8) {
+        AgentMark(model.agentId ?? "", size: 18)
+        Text("\(Text(verbatim: model.agentName).fontWeight(.semibold)) asks to")
+          .threadFont(16, relativeTo: .callout)
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
       }
-      .padding(12)
+      .accessibilityElement(children: .combine)
+      RequestAsk(
+        request: request, host: model.host, computer: model.host.displayName, folder: model.folder, drafts: drafts)
       if !answersInDock {
-        CardRule()
-        AnswerButtons(answers: answers) { item in
-          guard let requestId = tool.permission?.requestId,
-            let option = tool.permission?.options.first(where: { $0.id == item.id })
-          else { return }
-          answered += 1
-          if let envAnswerer {
-            envAnswerer.permission(requestId, option)
-          } else {
-            model.answer(requestId: requestId, optionId: option.id, allows: option.kind.allows)
-          }
-        }
+        RequestAnswers(
+          answers: request.answers(envAnswerer ?? model.answerer), askedEveryTime: request.asksEveryTime
+        ) { answered += 1 }
         // A saved copy shown offline can't answer; the request may be gone by now.
         .disabled(!connected)
-        .padding(10)
       }
     }
+    .padding(12)
     .requestCard()
     .waitingCard(answersInDock)
     .sensoryFeedback(.success, trigger: answered)
-    .sheet(isPresented: $fullDiff) {
-      VStack(spacing: 0) {
-        SheetHeader(title: Text(verbatim: FilePath.name(subject)), note: Text(verbatim: subject))
-        ScrollView {
-          VStack(alignment: .leading, spacing: 14) {
-            ForEach(Array(edits.enumerated()), id: \.offset) { _, edit in
-              CompactDiff(
-                oldText: edit.oldText, newText: edit.newText,
-                oldStart: edit.oldStart, newStart: edit.newStart, inset: 12)
-            }
-          }
-          .padding(.vertical, 8)
-        }
-      }
-      .kettuSheet()
-    }
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Permission request")
   }
-
-  private var edits: [FileChange.Edit] {
-    tool.content.flatMap { content -> [FileChange.Edit] in
-      guard case .diff(let diff) = content else { return [] }
-      return diff.segments.map {
-        FileChange.Edit(oldText: $0.oldText, newText: $0.newText, oldStart: $0.oldStart, newStart: $0.newStart)
-      }
-    }
-  }
-
-  private var firstDiff: ToolDiff? {
-    for item in tool.content {
-      if case .diff(let diff) = item { return diff }
-    }
-    return nil
-  }
-
-  private var risk: PermissionRisk { tool.effectivePermissionRisk }
-
-  /// The agent's options as the three answers; options of other kinds each get their own.
-  /// Destructive permissions drop Always allow and style Allow once as an outlined danger action.
-  private var answers: [AnswerButtons.Answer] {
-    let destructive = risk == .destructive
-    let options = tool.permission?.options ?? []
-    let deny = options.first { !$0.kind.allows }
-    let once = options.first { $0.kind == .allowOnce }
-    let always = destructive ? nil : options.first { $0.kind == .allowAlways }
-    func localizedAllowLabel(_ option: PendingPermission.Option, fallback: String) -> String {
-      if option.id == kettuAllowBotMcpOptionId { return String(localized: "Always allow for this Bot") }
-      if option.id == kettuAllowSessionOptionId { return String(localized: "Always allow in this session") }
-      return fallback
-    }
-    var answers: [AnswerButtons.Answer] = []
-    if let deny { answers.append(.init(id: deny.id, title: String(localized: "Deny"), look: .deny)) }
-    let shown = Set([deny?.id, once?.id, always?.id].compactMap(\.self))
-    for option in options where !shown.contains(option.id) {
-      if destructive && option.kind == .allowAlways { continue }
-      let title = localizedAllowLabel(option, fallback: option.name)
-      answers.append(.init(id: option.id, title: title, look: option.kind.allows ? .always : .deny))
-    }
-    if let always {
-      answers.append(
-        .init(
-          id: always.id, title: localizedAllowLabel(always, fallback: String(localized: "Always allow")), look: .always
-        ))
-    }
-    if let once {
-      answers.append(
-        .init(id: once.id, title: String(localized: "Allow once"), look: destructive ? .destructiveAllow : .allow))
-    }
-    return answers
-  }
-
-  /// What the request is about: the command as typed, or the file, named within the project.
-  private var subject: String { PermissionSubject.of(tool, folder: model.folder) }
-
 }
 
 extension View {
@@ -184,19 +52,6 @@ extension View {
 }
 
 extension ToolEntry {
-  /// What a permission request asks to do, after "wants to".
-  var wantsWhat: LocalizedStringKey {
-    switch toolKind {
-    case .execute: "run a command"
-    case .edit: "edit a file"
-    case .delete: "delete a file"
-    case .move: "move a file"
-    case .read: "read a file"
-    case .fetch: "fetch a page"
-    case .search: "search"
-    default: "use a tool"
-    }
-  }
 
   /// A waiting card's heading.
   var permissionTitle: LocalizedStringKey {

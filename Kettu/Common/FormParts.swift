@@ -44,6 +44,22 @@ struct FormFootnoteMark<Content: View>: View {
   }
 }
 
+/// The bar of a page with no title: nothing at rest, and the hard edge a titled bar gets once the page
+/// is scrolled, so rows do not run into its buttons.
+private struct HeroTopEdge: ViewModifier {
+  @State private var scrolled = false
+
+  func body(content: Content) -> some View {
+    content
+      .onScrollGeometryChange(for: Bool.self) {
+        $0.contentOffset.y + $0.contentInsets.top > 6
+      } action: { _, now in
+        scrolled = now
+      }
+      .kettuScrollEdgeTop(hard: scrolled)
+  }
+}
+
 extension View {
   /// A page under Settings: its title small in the bar, on the gray ground.
   func formPage(_ title: Text, density: FormDensity = .regular, wideIcons: Bool = false) -> some View {
@@ -85,7 +101,7 @@ extension View {
 
   /// A page that opens on a `PageHero` under the bar, with no title of its own.
   func heroPage(density: FormDensity = .regular, wideIcons: Bool = false) -> some View {
-    formPage(Text(verbatim: ""), density: density, wideIcons: wideIcons)
+    formPage(Text(verbatim: ""), density: density, wideIcons: wideIcons).modifier(HeroTopEdge())
   }
 
   /// A `Form` drawn as the kit's groups on the gray ground.

@@ -549,7 +549,10 @@ final class DraftAttachments {
   private func addImage(_ id: UUID, _ data: Data, name: String) async {
     do {
       let prepared = try await Task.detached(priority: .userInitiated) { try AttachmentImage.prepare(data) }.value
-      update(id) { $0.thumb = DraftAttachment.image(dataURL: prepared.thumb) }
+      update(id) {
+        $0.thumb = DraftAttachment.image(dataURL: prepared.thumb)
+        $0.picture = prepared.bytes
+      }
       guard let host else { return }
       let record = try await host.client.addAttachment(
         bytes: prepared.bytes, mimeType: prepared.mimeType, name: name, thumb: prepared.thumb)
@@ -616,6 +619,8 @@ struct DraftAttachment: Identifiable {
   var name: String
   var kind: Kind
   var thumb: UIImage?
+  /// The picture as it goes to the host, for a look at it before it is sent.
+  var picture: Data?
   var status = Status.adding
   /// The word an `@` mention wrote for it in the text, such as `@report.ts`.
   var mention: String?

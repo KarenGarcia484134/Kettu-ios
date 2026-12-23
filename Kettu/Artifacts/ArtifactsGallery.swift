@@ -62,7 +62,9 @@
           "title": .string(title), "status": "closed", "attention": "none", "permissionCount": 0,
           "createdAt": .double(now - (ago + 60) * 60_000), "updatedAt": .double(now - ago * 60_000),
           "parentId": nil, "origin": "user", "routine": nil, "task": nil, "description": nil, "missing": false,
-          "branch": nil, "pr": nil, "prs": [], "cache": nil, "model": nil, "pinnedAt": nil, "archivedAt": nil,
+          "branch": nil, "pr": nil, "prs": [], "cache": nil, "model": nil, "pinnedAt": nil,
+          // The whole app's demo has sessions of its own on Home.
+          "archivedAt": DemoGallery.isOn ? .double(now - ago * 60_000) : nil,
           "plan": nil, "turnStartedAt": nil, "activity": nil, "phase": nil, "lastTurn": nil,
         ]
       }

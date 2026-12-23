@@ -140,6 +140,40 @@ extension NotificationsModel {
     }
   }
 
+  /// Sends what was typed under a Bot's notification to that chat, behind a turn still running.
+  func reply(_ notice: PushNotice, text: String) async {
+    let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let sessionId = notice.sessionId, !text.isEmpty else { return }
+    let background = UIApplication.shared.beginBackgroundTask(withName: "Reply to a Bot")
+    defer { UIApplication.shared.endBackgroundTask(background) }
+    do {
+      try await BackgroundResponder.withHostClient(
+        signingHostId: notice.host, app: app, timeout: Self.answerLimit
+      ) { client, _ in
+        _ = try await client.queue(sessionId, content: [.text(text)])
+      }
+      await removeDelivered(tag: notice.tag)
+    } catch {
+      Logger.notifications.error("Could not send a reply to a Bot: \(error.localizedDescription)")
+      await couldNotAnswer(
+        notice, title: String(localized: "Your reply wasn't sent"),
+        because: String(localized: "\(notice.hostName) didn't get it. You wrote: \(text)"))
+    }
+  }
+
+  /// Lets a Bot's notifications arrive silently for an hour. The phone does this by itself.
+  func quietBot(_ notice: PushNotice) {
+    guard let key = notice.botKey, let container = AppGroup.container else { return }
+    let file = AppGroupFile.quietBots(in: container)
+    var quiet = file.read() ?? QuietBots()
+    quiet.quiet(key)
+    do {
+      try file.write(quiet)
+    } catch {
+      Logger.notifications.error("Could not mute a Bot: \(error.localizedDescription)")
+    }
+  }
+
   /// Mutes a session from a Lock Screen notification action without waiting for a SwiftUI scene.
   func muteFromNotification(_ notice: PushNotice) async {
     guard let sessionId = notice.sessionId else { return }
@@ -201,8 +235,7 @@ extension NotificationsModel {
   ) async {
     await removeDelivered(tag: notice.tag)
     await removeDelivered(host: notice.host, sessionId: sessionId, kind: .permission)
-    WidgetCenter.shared.reloadTimelines(ofKind: "sessions")
-    WidgetCenter.shared.reloadTimelines(ofKind: "overview")
+    for kind in AppModel.sessionWidgets { WidgetCenter.shared.reloadTimelines(ofKind: kind) }
     ControlCenter.shared.reloadControls(ofKind: "sh.kettu.ios.control.requests")
 
     let elapsed = ContinuousClock.now - feedbackShownAt
@@ -219,9 +252,11 @@ extension NotificationsModel {
     }
   }
 
-  private func couldNotAnswer(_ notice: PushNotice, because text: String) async {
+  private func couldNotAnswer(
+    _ notice: PushNotice, title: String = String(localized: "Your answer wasn't sent"), because text: String
+  ) async {
     let content = UNMutableNotificationContent()
-    content.title = String(localized: "Your answer wasn't sent")
+    content.title = title
     content.body = text
     content.sound = .default
     content.threadIdentifier = "\(notice.host):\(notice.sessionId ?? "")"

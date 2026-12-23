@@ -54,12 +54,10 @@ final class PendingAsks {
   private var times: [SessionRef: Double] = [:]
   /// Workflow suggestions waiting in each session.
   private var allSuggestions: [SessionRef: [KettuKit.WorkflowSuggestion]] = [:]
-  /// Last agent message per session, populated from `sessions.requests` or `sessions.outputs`.
-  private var lastMessages: [SessionRef: String] = [:]
+
   /// What each waiting session was last read at, so only the sessions that changed since are read
   /// again, coming back to Home or Overview too.
   @ObservationIgnored private var readKeys: [SessionRef: String] = [:]
-  @ObservationIgnored private var messageReadKeys: [SessionRef: String] = [:]
   /// How many sessions' requests are read at once.
   private static let parallelReads = 4
   /// What a card hid as it was answered, until the requests are read again, to put back if the
@@ -118,29 +116,6 @@ final class PendingAsks {
     return list.last
   }
 
-  /// The session's last agent message if already in memory or fetched from the host.
-  func lastAgentMessage(_ host: HostModel, _ sessionId: String) -> String? {
-    if let live = host.lastAgentMessage(in: sessionId) { return live }
-    return lastMessages[SessionRef(hostId: host.id, sessionId: sessionId)]
-  }
-
-  /// Fetches and caches the session's last agent message via `sessions.outputs` when not yet known.
-  func loadLastAgentMessage(for host: HostModel, sessionId: String, changedAt: Double) async {
-    guard host.state.isConnected else { return }
-    if host.lastAgentMessage(in: sessionId) != nil { return }
-    let ref = SessionRef(hostId: host.id, sessionId: sessionId)
-    let key = "\(changedAt)/\(host.state.isConnected)"
-    guard messageReadKeys[ref] != key else { return }
-    messageReadKeys[ref] = key
-    guard let outputs = try? await host.client.sessionOutputs(sessionId) else {
-      messageReadKeys[ref] = nil
-      return
-    }
-    let text = outputs.reply?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let next = (text?.isEmpty == false) ? text : nil
-    if lastMessages[ref] != next { lastMessages[ref] = next }
-  }
-
   /// Changes whenever a waiting session or its host does, so the requests are read again.
   func key(_ sources: [AskSource]) -> String {
     sources.map { "\($0.host.id)/\($0.sessionId)/\(Self.key($0))" }.joined(separator: ",")
@@ -194,12 +169,6 @@ final class PendingAsks {
     if times[ref] != read?.askedAt { times[ref] = read?.askedAt }
     let nextSuggestions = read?.suggestions.isEmpty == false ? read?.suggestions : nil
     if allSuggestions[ref] != nextSuggestions { allSuggestions[ref] = nextSuggestions }
-    if let message = read?.lastAgentMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-      if lastMessages[ref] != message { lastMessages[ref] = message }
-    } else if read == nil {
-      lastMessages[ref] = nil
-      messageReadKeys[ref] = nil
-    }
     readKeys[ref] = key
     if hidden[ref] != nil { hidden[ref] = nil }
     if hiddenEntries[ref] != nil { hiddenEntries[ref] = nil }
@@ -300,8 +269,7 @@ final class PendingAsks {
     entries: [ThreadEntry],
     entryTimes: [String: Double],
     askedAt: Double?,
-    suggestions: [KettuKit.WorkflowSuggestion],
-    lastAgentMessage: String?
+    suggestions: [KettuKit.WorkflowSuggestion]
   )
 
   /// The session's entries that wait for an answer, when each began to wait and any waiting
@@ -314,22 +282,12 @@ final class PendingAsks {
       let entryTimes = read.askedAt ?? [:]
       var times: [Double] = entries.compactMap { entry in entryTimes[entry.id] }
       times += suggestions.map(\.createdAt)
-      return (entries, entryTimes, times.max(), suggestions, read.lastAgentMessage)
+      return (entries, entryTimes, times.max(), suggestions)
     }
     guard let snapshot = try? await host.client.snapshot(sessionId),
       let thread = try? await ThreadState.reading(snapshot)
     else { return nil }
-    var lastReply: String?
-    for entry in thread.entries.reversed() {
-      if case .agent(let message) = entry {
-        let trimmed = message.markdown.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-          lastReply = trimmed
-          break
-        }
-      }
-    }
-    return (thread.entries, [:], nil, [], lastReply)
+    return (thread.entries, [:], nil, [])
   }
 }
 

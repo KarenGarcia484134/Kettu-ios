@@ -39,7 +39,6 @@
     static func stage(_ app: AppModel) {
       let ref = SessionRef(hostId: hostId, sessionId: coordId)
       let swarmKey = "\(hostId)\n\(swarmId)"
-      app.homeProjectStyle = .tree
       app.folds.set(key: homeProjectFoldKey(hostId: hostId, projectPath: projectPath), open: true)
 
       switch stageName {

@@ -133,6 +133,11 @@ enum LiveActivityPicker {
           fields["agentId"] = .string(latest.agentId)
           let since = asks.askedAt(host, latest.id) ?? latest.updatedAt
           fields["since"] = .double(since)
+          let project = latest.origin == .botMain || latest.scratch ? "" : host.projectName(latest.projectPath)
+          if !project.isEmpty {
+            fields["project"] = .string(project)
+            fields["repo"] = .bool(host.isRepository(latest.projectPath) == true)
+          }
 
           if let ask = asks.ask(host, latest.id) {
             if let line = requestLine(ask, folder: latest.folder) {
@@ -140,6 +145,9 @@ enum LiveActivityPicker {
             }
             switch ask {
             case .permission(let tool):
+              let words = RequestSummary(tool, folder: latest.folder)
+              if let text = words.ask { fields["ask"] = .string(text) }
+              if let caution = words.caution { fields["caution"] = .string(caution) }
               fields["actionKind"] = .string(actionKind(for: tool.toolKind))
               let diff = diffCounts(in: tool.content)
               if let added = diff.added { fields["diffAdded"] = .int(added) }
@@ -189,11 +197,32 @@ enum LiveActivityPicker {
         } else {
           fields["redacted"] = .bool(true)
         }
+        let isQuestion = fields["actionKind"]?.stringValue == "question"
+        let alertTitle =
+          showDetails
+          ? latest.shownTitle
+          : (isQuestion ? String(localized: "Agent question") : String(localized: "Needs approval"))
+        let alertBody =
+          showDetails
+          ? (fields["body"]?.stringValue
+            ?? (isQuestion
+              ? String(localized: "A question is waiting for your choice")
+              : String(localized: "A request is waiting for your confirmation")))
+          : hostName
+        let soundState = LiveActivitySoundState(
+          kind: .waiting,
+          host: signingId,
+          sessionId: latest.id,
+          agentId: latest.agentId,
+          requestId: fields["requestId"]?.stringValue,
+          waitingCount: max(hostCount, globalWaitingCount),
+          dismissKey: nil,
+          scenario: .approval)
         return makeDraft(
           priority: 1, sortTimestamp: latest.updatedAt, isFocused: picked.isFocused,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
           fields: fields, nowMs: nowMs, staleDate: now.addingTimeInterval(activeStaleHorizon),
-          dismissKey: nil)
+          dismissKey: nil, soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
       }
     }
 
@@ -228,23 +257,37 @@ enum LiveActivityPicker {
             fields["exitCode"] = .int(code)
           }
           let project = host.projectName(latest.projectPath)
-          if !project.isEmpty { fields["project"] = .string(project) }
+          if !project.isEmpty {
+            fields["project"] = .string(project)
+            fields["repo"] = .bool(host.isRepository(latest.projectPath) == true)
+          }
         } else {
           fields["redacted"] = .bool(true)
         }
         let stale = Date(timeIntervalSince1970: (endedAt / 1000) + errorMaxAge)
+        let alertTitle = showDetails ? latest.shownTitle : String(localized: "Session error")
+        let alertBody =
+          showDetails
+          ? (fields["body"]?.stringValue ?? String(localized: "A session stopped with an error"))
+          : hostName
+        let soundState = LiveActivitySoundState(
+          kind: .error,
+          host: signingId,
+          sessionId: latest.id,
+          agentId: latest.agentId,
+          dismissKey: dismissKey,
+          scenario: .error)
         return makeDraft(
           priority: 2, sortTimestamp: endedAt, isFocused: picked.isFocused,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
-          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey)
+          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey,
+          soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
       }
     }
 
-    // D4: when the user selected "Needs you only", stop after waiting + error.
-    guard includeProgress else { return nil }
-
-    // P3: running session (prefer focused session or its running child, then top-level session)
-    let running = visible.filter { $0.status.isRunning }
+    // P3: running session (prefer focused session or its running child, then top-level session).
+    // Without `includeProgress` running work shows only once it is followed.
+    let running = includeProgress ? visible.filter { $0.status.isRunning } : []
     if let picked = LiveActivitySessionPicker.pickRunning(
       running, focusedSessionId: focusedSessionId, id: \.id, parentId: \.parentId,
       timestamp: { $0.turnStartedAt ?? $0.updatedAt })
@@ -261,7 +304,10 @@ enum LiveActivityPicker {
         fields["agentId"] = .string(active.agentId)
         fields["title"] = .string(active.shownTitle)
         let project = host.projectName(active.projectPath)
-        if !project.isEmpty { fields["project"] = .string(project) }
+        if !project.isEmpty {
+          fields["project"] = .string(project)
+          fields["repo"] = .bool(host.isRepository(active.projectPath) == true)
+        }
         if let phase = active.phase, !phase.isEmpty {
           fields["phase"] = .string(phase)
         }
@@ -287,11 +333,17 @@ enum LiveActivityPicker {
       } else {
         fields["redacted"] = .bool(true)
       }
+      let soundState = LiveActivitySoundState(
+        kind: .running,
+        host: signingId,
+        sessionId: active.id,
+        agentId: active.agentId,
+        scenario: nil)
       return makeDraft(
         priority: 3, sortTimestamp: started, isFocused: picked.isFocused,
         hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
         fields: fields, nowMs: nowMs, staleDate: now.addingTimeInterval(activeStaleHorizon),
-        dismissKey: nil)
+        dismissKey: nil, soundState: soundState, alertTitle: "", alertBody: "")
     }
 
     // P4: recently finished unread turn within the 2-minute window (outranks plan limits)
@@ -325,6 +377,7 @@ enum LiveActivityPicker {
           if let changed = last.changedFiles, changed > 0 {
             fields["changedFiles"] = .int(changed)
           }
+          if let number = latest.openPullRequest { fields["pullRequest"] = .int(number) }
           if let summary = last.summary, !summary.isEmpty {
             fields["body"] = .string(summary)
           } else if let changed = last.changedFiles, changed > 0 {
@@ -332,15 +385,37 @@ enum LiveActivityPicker {
               changed == 1 ? String(localized: "1 file changed") : String(localized: "\(changed) files changed"))
           }
           let project = host.projectName(latest.projectPath)
-          if !project.isEmpty { fields["project"] = .string(project) }
+          if !project.isEmpty {
+            fields["project"] = .string(project)
+            fields["repo"] = .bool(host.isRepository(latest.projectPath) == true)
+          }
         } else {
           fields["redacted"] = .bool(true)
         }
         let stale = Date(timeIntervalSince1970: (last.endedAt / 1000) + endedMaxAge)
+        let scenario =
+          KettuNotificationSoundScenario.scenario(
+            for: .turnEnded,
+            sessionOrigin: latest.origin,
+            hasParentSession: latest.parentId != nil) ?? .turnEnded
+        fields["soundScenario"] = .string(scenario.rawValue)
+        let alertTitle = showDetails ? latest.shownTitle : String(localized: "Turn finished")
+        let alertBody =
+          showDetails
+          ? (fields["body"]?.stringValue ?? String(localized: "Turn finished"))
+          : hostName
+        let soundState = LiveActivitySoundState(
+          kind: .ended,
+          host: signingId,
+          sessionId: latest.id,
+          agentId: latest.agentId,
+          dismissKey: dismissKey,
+          scenario: scenario)
         return makeDraft(
           priority: 4, sortTimestamp: last.endedAt, isFocused: picked.isFocused,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
-          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey)
+          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey,
+          soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
       }
     }
 
@@ -377,10 +452,22 @@ enum LiveActivityPicker {
         let capDate = Date(timeIntervalSince1970: (pausedAt / 1000) + limitSessionMaxAge)
         let resetsDate = paused.lastTurn?.limit?.resetsAt.map { Date(timeIntervalSince1970: $0 / 1000) }
         let stale = resetsDate.map { min(capDate, $0) } ?? capDate
+        let alertTitle = String(localized: "Plan limit")
+        let alertBody =
+          showDetails
+          ? (fields["label"]?.stringValue ?? String(localized: "A subscription limit needs attention"))
+          : hostName
+        let soundState = LiveActivitySoundState(
+          kind: .limit,
+          host: signingId,
+          agentId: paused.agentId,
+          dismissKey: dismissKey,
+          scenario: .error)
         return makeDraft(
           priority: 5, sortTimestamp: pausedAt, isFocused: false,
           hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
-          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey)
+          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey,
+          soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
       }
     }
 
@@ -390,7 +477,8 @@ enum LiveActivityPicker {
   private static func makeDraft(
     priority: Int, sortTimestamp: Double, isFocused: Bool,
     hostId: String, signingId: String, hostName: String, platform: String?,
-    fields: [String: JSONValue], nowMs: Double, staleDate: Date?, dismissKey: String?
+    fields: [String: JSONValue], nowMs: Double, staleDate: Date?, dismissKey: String?,
+    soundState: LiveActivitySoundState, alertTitle: String, alertBody: String
   ) -> LocalActivityDraft {
     var fingerprint = fields
     fingerprint["host"] = .string(signingId)
@@ -416,7 +504,8 @@ enum LiveActivityPicker {
       priority: priority, sortTimestamp: sortTimestamp, isFocused: isFocused,
       appHostId: hostId, platform: platform, fingerprint: .object(fingerprint),
       urgentFingerprint: .object(urgent), isRunning: isRunning,
-      payload: .object(payload), staleDate: staleDate, dismissKey: dismissKey)
+      payload: .object(payload), staleDate: staleDate, dismissKey: dismissKey,
+      soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
   }
 
   /// Aligns local inline-approval eligibility with desktop `allowOnceOption` so buttons never

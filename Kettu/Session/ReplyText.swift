@@ -207,6 +207,14 @@ struct ReplyAttributes {
       let string = String(text[run.range].characters)
       var attributes = base
       let intent = run.inlinePresentationIntent ?? []
+      if let part = run[ThreadRefAttribute.self] {
+        attributes[.font] = styled(intent)
+        if strike || intent.contains(.strikethrough) {
+          attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        }
+        out.append(threadRef(part, string, link: run.link, attributes: attributes))
+        continue
+      }
       if strike || intent.contains(.strikethrough) {
         attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
       }
@@ -365,7 +373,7 @@ struct ReplyAttributes {
     return symbol(.doc, FileReference.color, tag: "doc")
   }
 
-  private func symbol(_ icon: ImageResource, _ color: Color, tag: String) -> NSAttributedString {
+  func symbol(_ icon: ImageResource, _ color: Color, tag: String) -> NSAttributedString {
     let pt = (font.pointSize * 0.92).rounded()
     let dark = traits.userInterfaceStyle == .dark
     let key = "sym:\(tag):\(pt):\(dark ? 1 : 0)"
@@ -422,6 +430,7 @@ private struct ReplyTextBridge: UIViewRepresentable {
 
   func makeUIView(context: Context) -> ReplyTextView {
     let view = ReplyTextView(coordinator: context.coordinator)
+    context.coordinator.threadRefs = context.environment.threadRefs
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     view.setContentHuggingPriority(.defaultLow, for: .horizontal)
     view.setText(text, invalidateSize: false)
@@ -433,6 +442,7 @@ private struct ReplyTextBridge: UIViewRepresentable {
     context.coordinator.onReply = onReply
     context.coordinator.sideChat = context.environment.sideChatPassage
     context.coordinator.openURL = context.environment.openURL
+    context.coordinator.threadRefs = context.environment.threadRefs
     view.setText(text, invalidateSize: true)
     drawn.view = view
   }
@@ -458,6 +468,7 @@ final class ReplyTextCoordinator: NSObject, UITextViewDelegate, NSTextLayoutMana
   var onReply: ((String) -> Void)?
   var sideChat: SideChatPassage?
   var openURL: OpenURLAction?
+  var threadRefs: ThreadRefDirectory?
 
   init(onReply: ((String) -> Void)?) { self.onReply = onReply }
 
@@ -492,7 +503,7 @@ final class ReplyTextCoordinator: NSObject, UITextViewDelegate, NSTextLayoutMana
 
   func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
     guard case .link(let url) = textItem.content else { return defaultAction }
-    guard ReplyTextView.opens(url) else { return nil }
+    guard opens(url) else { return nil }
     // Through the reply's own action, which opens a pull request in its sheet.
     guard let openURL else { return defaultAction }
     return UIAction { _ in openURL(url) }
@@ -502,7 +513,8 @@ final class ReplyTextCoordinator: NSObject, UITextViewDelegate, NSTextLayoutMana
     -> UITextItem.MenuConfiguration?
   {
     guard case .link(let url) = textItem.content else { return .init(menu: defaultMenu) }
-    guard ReplyTextView.opens(url) else { return nil }
+    if let card = threadRefs?.card(url) { return referenceMenu(card, url, in: textView.window) }
+    guard opens(url) else { return nil }
     if LocalFileLink.isLocalURL(url) {
       var actions: [UIMenuElement] = []
       if let openURL {
@@ -520,6 +532,27 @@ final class ReplyTextCoordinator: NSObject, UITextViewDelegate, NSTextLayoutMana
       return actions.isEmpty ? nil : .init(menu: UIMenu(children: actions))
     }
     return .init(menu: defaultMenu)
+  }
+
+  /// A link this reply opens: a web, mail or file link, or a session or request the device lists.
+  func opens(_ url: URL) -> Bool {
+    ReplyTextView.opens(url) || threadRefs != nil && ThreadRefs.parse(link: url.absoluteString) != nil
+  }
+
+  private func referenceMenu(_ card: ThreadRefCard, _ url: URL, in window: UIWindow?) -> UITextItem.MenuConfiguration {
+    let copy = { (title: String, icon: ImageResource, text: String) in
+      UIAction(title: title, image: UIImage(resource: icon)) { _ in UIPasteboard.general.string = text }
+    }
+    var actions = [
+      copy(String(localized: "Copy ID"), .copy, card.id), copy(String(localized: "Copy link"), .link, card.link),
+    ]
+    if let openURL {
+      actions.insert(
+        UIAction(title: String(localized: "Open"), image: UIImage(resource: .external)) { _ in openURL(url) }, at: 0)
+    }
+    return .init(
+      preview: .view(card.preview(width: min((window?.bounds.width ?? 375) - 48, 340))), menu: UIMenu(children: actions)
+    )
   }
 }
 
@@ -812,7 +845,9 @@ final class ReplyTextView: UIView {
   private func linkActions() -> [UIAccessibilityCustomAction]? {
     var actions: [UIAccessibilityCustomAction] = []
     text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-      guard let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:)), Self.opens(url) else { return }
+      guard let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:)), coordinator.opens(url) else {
+        return
+      }
       let name = Self.spokenText(in: text, range: range)
       actions.append(
         UIAccessibilityCustomAction(name: name.isEmpty ? url.absoluteString : name) { [weak self] _ in

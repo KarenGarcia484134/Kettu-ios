@@ -20,14 +20,16 @@ extension AppModel {
     async let usage: Void = keepUsage(AppGroupFile.usage(in: container))
     async let choices: Void = keepShareChoices(AppGroupFile.shareChoices(in: container))
     async let sessions: Void = keepSessions(AppGroupFile.sessions(in: container))
-    _ = await (usage, choices, sessions)
+    async let faces: Void = keepFaces(in: container)
+    async let spend: Void = keepSpend(AppGroupFile.usage(in: container))
+    _ = await (usage, choices, sessions, faces, spend)
   }
 
-  private nonisolated static func readFile<T: Codable & Sendable>(_ file: AppGroupFile<T>) async -> T? {
+  nonisolated static func readFile<T: Codable & Sendable>(_ file: AppGroupFile<T>) async -> T? {
     await Task.detached(priority: .utility) { file.read() }.value
   }
 
-  private nonisolated static func writeFile<T: Codable & Sendable>(_ value: T, to file: AppGroupFile<T>) async throws {
+  nonisolated static func writeFile<T: Codable & Sendable>(_ value: T, to file: AppGroupFile<T>) async throws {
     try await Task.detached(priority: .utility) { try file.write(value) }.value
   }
 
@@ -35,6 +37,7 @@ extension AppModel {
     var written = await Self.readFile(file)
     while !Task.isCancelled {
       var snapshot = UsageSnapshot(hosts: usageReadings, previous: written)
+      snapshot.spend = await Self.readFile(file)?.spend
       snapshot.hostNames = Dictionary(hosts.map { ($0.id, $0.displayName) }, uniquingKeysWith: { a, _ in a })
       snapshot.hostSystems = Dictionary(
         hosts.compactMap { host in host.info.system.map { (host.id, $0) } }, uniquingKeysWith: { a, _ in a })
@@ -57,7 +60,8 @@ extension AppModel {
   private func keepShareChoices(_ file: AppGroupFile<ShareChoices>) async {
     var written = await Self.readFile(file)
     while !Task.isCancelled {
-      let choices = ShareChoices(hosts: shareLists, previous: written)
+      var choices = ShareChoices(hosts: shareLists, previous: written)
+      choices.bots = shareBots
       if choices != written {
         do {
           try await Self.writeFile(choices, to: file)
@@ -66,7 +70,10 @@ extension AppModel {
           Logger.appGroup.error("Could not write the share choices: \(error.localizedDescription)")
         }
       }
-      await nextChange { _ = shareLists }
+      await nextChange {
+        _ = shareLists
+        _ = shareBots
+      }
       // 适当拉长合并间隔，避免活跃输出期间高频序列化与落盘抢占前台。
       try? await Task.sleep(for: .seconds(3))
     }
@@ -178,25 +185,34 @@ extension AppModel {
         return SessionsSnapshot.Row(
           item, asks: asks, signingHostId: signingIds[item.host.id], requireFaceIDToAllow: requireFaceIDToAllow)
       }
-      let snapshot = SessionsSnapshot(
+      var snapshot = SessionsSnapshot(
         needs: needsCount, running: runningCount,
         rows: waitingRows + nodes.filter { $0.running && !$0.needsYou }.map(SessionsSnapshot.Row.init) + runningBotRows,
         onlineHosts: onlineHosts,
         finishedToday: finishedToday > 0 ? finishedToday : nil,
-        syncedAt: Date.now.timeIntervalSince1970 * 1000,
+        syncedAt: written?.syncedAt,
         hostNames: hostNames)
+      addCards(to: &snapshot, waiting: waitingRows, hosts: activeHosts)
+      // The time alone is no reason to draw every widget again.
       if snapshot != written {
+        snapshot.syncedAt = Date.now.timeIntervalSince1970 * 1000
         do {
           try await Self.writeFile(snapshot, to: file)
+          // Siri knows the Bots and the projects by name.
+          let names = { (snapshot: SessionsSnapshot?) in
+            (snapshot?.bots ?? []).map(\.name) + (snapshot?.projects ?? []).map(\.name).sorted()
+          }
+          if names(snapshot) != names(written) { KettuAppShortcuts.updateAppShortcutParameters() }
           written = snapshot
-          WidgetCenter.shared.reloadTimelines(ofKind: "sessions")
-          WidgetCenter.shared.reloadTimelines(ofKind: "overview")
+          for kind in Self.sessionWidgets { WidgetCenter.shared.reloadTimelines(ofKind: kind) }
+          ControlCenter.shared.reloadAllControls()
         } catch {
           Logger.appGroup.error("Could not write the sessions widget's snapshot: \(error.localizedDescription)")
         }
       }
       // Reuse fetched PendingAsks to update the global Live Activity with zero extra RPCs.
       NotificationsModel.shared.syncLiveActivities(asks: asks)
+      Following.shared.refresh(waitingRows)
       lastNeedsCount = needsCount
       await nextChange {
         for host in hosts {
@@ -266,19 +282,19 @@ extension AppModel {
       }
   }
 
-  private func resolvedBot(for summary: SessionSummary, on host: HostModel) -> BotView? {
+  func resolvedBot(for summary: SessionSummary, on host: HostModel) -> BotView? {
     guard let ref = summary.bot else { return nil }
     let homeId = ref.homeHostId ?? host.id
     return self.host(homeId)?.bot(ref.botId) ?? host.bot(ref.botId)
   }
 
-  private func botDisplayName(for summary: SessionSummary, on host: HostModel) -> String? {
+  func botDisplayName(for summary: SessionSummary, on host: HostModel) -> String? {
     let candidate = resolvedBot(for: summary, on: host)?.name ?? summary.bot?.botName
     let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines)
     return (trimmed?.isEmpty == false) ? trimmed : nil
   }
 
-  private func botSessionTitle(for summary: SessionSummary, on host: HostModel, botName: String?) -> String {
+  func botSessionTitle(for summary: SessionSummary, on host: HostModel, botName: String?) -> String {
     let bot = resolvedBot(for: summary, on: host)
     let chat = summary.origin == .botMain ? bot?.chat(forSessionId: summary.id) : nil
     let sessionTitle: String? =
@@ -352,14 +368,21 @@ extension AppModel {
       return (host.info, (host.projects, sessions, ShareChoices.Agent.offered(host.agents)), offline)
     }
   }
+
+  /// The Bots a share can go to, the latest used first.
+  private var shareBots: [ShareChoices.Bot] {
+    hosts.filter { !$0.wasRemoved }.flatMap { host in host.bots.map { (host, $0) } }
+      .sorted { ($0.1.lastActivityAt ?? $0.1.createdAt) > ($1.1.lastActivityAt ?? $1.1.createdAt) }
+      .map { ShareChoices.Bot(hostId: $0.id, botId: $1.id, name: $1.name) }
+  }
 }
 
 extension Logger {
-  static let appGroup = Logger(subsystem: "sh.kettu.ios", category: "app-group")
+  nonisolated static let appGroup = Logger(subsystem: "sh.kettu.ios", category: "app-group")
 }
 
 extension SessionsSnapshot.Row {
-  /// Home 中等待用户处理的请求条目，附带电脑归属、命令标记以及桌面小组件安全内联审批字段。
+  /// A request that waits for the user, with what a widget needs to show and answer it.
   fileprivate init(
     _ item: NeedItem, asks: PendingAsks, signingHostId: String?, requireFaceIDToAllow: Bool,
     titleOverride: String? = nil, isBot: Bool? = nil, botName: String? = nil
@@ -368,57 +391,23 @@ extension SessionsSnapshot.Row {
     let platform = item.host.info.system
     switch item.kind {
     case .session(let summary):
-      let ask = asks.ask(item.host, summary.id, entryId: item.entryId)
-      var isCommand = false
-      var isQuestion = false
-      var optionsCount: Int?
-      var requestId: String?
-      var allowOptionId: String?
-      var denyOptionId: String?
-      var line = ask?.widgetLine(folder: summary.projectPath)
-
-      if let ask {
-        switch ask {
-        case .permission(let tool):
-          isCommand = tool.toolKind == .execute
-          // Never expose inline Allow on widgets for destructive or file-delete requests.
-          if !requireFaceIDToAllow, let perm = tool.permission,
-            tool.effectivePermissionRisk != .destructive, tool.toolKind != .delete,
-            Self.fitsInlineApproval(tool)
-          {
-            if let allow = perm.options.first(where: { $0.kind == .allowOnce })
-              ?? perm.options.first(where: { $0.kind.allows })
-            {
-              requestId = perm.requestId
-              allowOptionId = allow.id
-              denyOptionId =
-                (perm.options.first(where: { $0.kind == .rejectOnce })
-                ?? perm.options.first(where: { !$0.kind.allows }))?.id
-            }
-          }
-        case .questions(let tool):
-          isQuestion = true
-          if let first = tool.permission?.questions?.first {
-            if !first.question.isEmpty { line = first.question }
-            optionsCount = first.options.count
-          }
-        default:
-          break
-        }
-      }
-
       self.init(
         hostId: item.host.id, itemId: summary.id, title: titleOverride ?? item.title, agentId: summary.agentId,
-        waits: true, line: line, since: item.askedAt, hostName: hostName, platform: platform, isCommand: isCommand,
-        signingHostId: signingHostId, requestId: requestId, allowOptionId: allowOptionId,
-        denyOptionId: denyOptionId, isQuestion: isQuestion ? true : nil, optionsCount: optionsCount,
+        waits: true, since: item.askedAt, hostName: hostName, platform: platform, signingHostId: signingHostId,
         isBot: isBot, botName: botName)
+      place(summary, on: item.host)
+      if let ask = asks.ask(item.host, summary.id, entryId: item.entryId) {
+        take(ask, folder: summary.projectPath, requireFaceIDToAllow: requireFaceIDToAllow)
+      }
     case .task(let task):
       let step = task.steps.first { $0.state == .needsYou }
       self.init(
         hostId: item.host.id, itemId: task.id, isTask: true, title: task.title, steps: task.steps.map(\.state),
         waits: true, line: step.map { String(localized: "\($0.name) is waiting for you") }, since: item.askedAt,
         hostName: hostName, platform: platform)
+      projectPath = task.projectPath
+      projectName = item.host.projectName(task.projectPath)
+      projectIsRepo = item.host.isRepository(task.projectPath)
     case .run(let need):
       self.init(
         hostId: item.host.id, itemId: need.sessionId, title: item.title, waits: true, since: item.askedAt,
@@ -426,16 +415,63 @@ extension SessionsSnapshot.Row {
     }
   }
 
-  /// 判断权限请求是否适合在桌面小组件里直接展示「允许一次」：单行短命令或文件编辑/删除/移动。
+  /// The project a session belongs to; a Bot's own chat has none.
+  func placed(_ summary: SessionSummary, on host: HostModel) -> Self {
+    var row = self
+    row.place(summary, on: host)
+    return row
+  }
+
+  private mutating func place(_ summary: SessionSummary, on host: HostModel) {
+    if !summary.scratch, summary.origin != .botMain, !summary.projectPath.isEmpty {
+      projectPath = summary.projectPath
+      projectName = host.projectName(summary.projectPath)
+      projectIsRepo = host.isRepository(summary.projectPath)
+    }
+    if let bot = summary.bot { faceKey = BotCard.key(hostId: bot.homeHostId ?? host.id, botId: bot.botId) }
+  }
+
+  /// What a request asks, and the answers a tap can give. One that cannot be undone, or that Face
+  /// ID guards, is only opened from here.
+  private mutating func take(_ request: OpenRequest, folder: String?, requireFaceIDToAllow: Bool) {
+    switch request {
+    case .permission(let tool):
+      let words = RequestSummary(tool, folder: folder)
+      ask = words.ask
+      line = words.line
+      isCommand = tool.toolKind == .execute
+      caution = words.caution
+      destructive = words.destructive ? true : nil
+      guard !words.destructive, !requireFaceIDToAllow, let permission = tool.permission, Self.fitsInlineApproval(tool),
+        let allow = permission.options.first(where: { $0.kind == .allowOnce })
+          ?? permission.options.first(where: { $0.kind.allows })
+      else { return }
+      requestId = permission.requestId
+      allowOptionId = allow.id
+      denyOptionId =
+        (permission.options.first { $0.kind == .rejectOnce } ?? permission.options.first { !$0.kind.allows })?.id
+    case .questions(let tool):
+      isQuestion = true
+      guard let questions = tool.permission?.questions, let first = questions.first else { return }
+      if !first.question.isEmpty { line = first.question }
+      optionsCount = first.options.count
+      guard questions.count == 1, !first.multiSelect, first.options.count > 1 else { return }
+      requestId = tool.permission?.requestId
+      options = first.options.prefix(Self.mostOptions).enumerated().map {
+        Option(id: String($0.offset), name: $0.element.label)
+      }
+    default: break
+    }
+  }
+
+  /// Whether a card can show all of what it would allow: a short command on one line, or a file.
   private static func fitsInlineApproval(_ tool: ToolEntry) -> Bool {
     switch tool.toolKind {
     case .execute:
       let raw = (tool.rawInput ?? tool.title).trimmingCharacters(in: .whitespacesAndNewlines)
       return !raw.isEmpty && !raw.contains("\n") && raw.count <= 100
-    case .edit, .delete, .move:
-      return true
-    default:
-      return false
+    case .delete: return false
+    default: return true
     }
   }
 
@@ -456,7 +492,7 @@ extension SessionsSnapshot.Row {
   }
 
   /// Running session row for either a Home user session or an active Bot session.
-  fileprivate init(
+  init(
     running summary: SessionSummary, on host: HostModel, title: String? = nil,
     isBot: Bool? = nil, botName: String? = nil
   ) {
@@ -473,10 +509,11 @@ extension SessionsSnapshot.Row {
       hostName: host.displayName, platform: host.info.system, isCommand: isCommand ? true : nil,
       planDone: summary.plan?.done, planTotal: summary.plan?.total,
       isBot: isBot, botName: botName)
+    place(summary, on: host)
   }
 
   /// 正在运行中的会话或任务条目，携带计划步数与电脑归属供进度环展示。
-  fileprivate init(_ node: HomeNode) {
+  init(_ node: HomeNode) {
     switch node.kind {
     case .session(let summary):
       self.init(running: summary, on: node.host)
@@ -486,25 +523,45 @@ extension SessionsSnapshot.Row {
         hostId: node.host.id, itemId: task.id, isTask: true, title: task.title, steps: task.steps.map(\.state),
         waits: false, line: step?.name, since: step?.startedAt ?? task.updatedAt,
         hostName: node.host.displayName, platform: node.host.info.system)
+      projectPath = task.projectPath
+      projectName = node.host.projectName(task.projectPath)
+      projectIsRepo = node.host.isRepository(task.projectPath)
     }
   }
 }
 
-extension OpenRequest {
-  /// What a request asks in one plain line, for a widget: a permission's command or file as the
-  /// dock words it; nil for the rest, which the widget says only waits.
-  fileprivate func widgetLine(folder: String?) -> String? {
-    guard case .permission(let tool) = self else { return nil }
+/// A permission request in the few words a card has room for.
+struct RequestSummary {
+  /// The agent's own words for it, or what kind of change it is; nil for a bare command.
+  var ask: String?
+  /// The command or the file.
+  var line: String?
+  var caution: String?
+  var destructive = false
+
+  init(_ tool: ToolEntry, folder: String?) {
     let subject = PermissionSubject.of(tool, folder: folder)
-    if tool.toolKind != .execute ? tool.locations.isEmpty : tool.rawInput == nil { return tool.title }
+    let title = tool.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    line = subject.split(whereSeparator: \.isNewline).first.map(String.init)
     switch tool.toolKind {
-    case .execute: return String(localized: "Run \(subject)")
-    case .edit: return String(localized: "Edit \(subject)")
-    case .delete: return String(localized: "Delete \(subject)")
-    case .move: return String(localized: "Move \(subject)")
-    case .read: return String(localized: "Read file \(subject)")
-    case .fetch: return String(localized: "Fetch \(subject)")
-    default: return tool.title
+    case .execute:
+      let command = tool.rawInput?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      // Some agents name a command with the command itself.
+      if !title.isEmpty, !command.isEmpty, title != command, !title.contains(command.prefix(24)) { ask = title }
+    case .edit: ask = String(localized: "Change a file")
+    case .delete: ask = String(localized: "Delete a file")
+    case .move: ask = String(localized: "Move a file")
+    case .read: ask = String(localized: "Read a file")
+    case .fetch: ask = String(localized: "Open a web page")
+    default: ask = title.isEmpty ? nil : title
+    }
+    destructive = tool.effectivePermissionRisk == .destructive || tool.toolKind == .delete
+    if destructive {
+      caution = String(localized: "This can't be undone")
+    } else if tool.toolKind == .execute, let command = tool.rawInput,
+      command.range(of: #"\bgit\s+push\b"#, options: .regularExpression) != nil
+    {
+      caution = String(localized: "Everyone in the repository will see it")
     }
   }
 }

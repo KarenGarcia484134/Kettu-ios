@@ -479,7 +479,7 @@ struct DevicePicker: View {
 
 }
 
-/// The device's hardware keys in a sheet over the foot of the page, the device live above it.
+/// The device's hardware keys in a drawer over the foot of the page, the device live above it.
 struct DeviceKeysPanel: View {
   let device: MobileDevice
   let press: (MobileDeviceButton) -> Void
@@ -512,9 +512,9 @@ struct DeviceKeysPanel: View {
     }
     .padding(.horizontal, 8)
     .padding(.top, 26)
-    .frame(maxHeight: .infinity, alignment: .top)
-    .presentationDetents([.height(buttons.count > 6 ? 230 : 140)])
-    .presentationDragIndicator(.visible)
+    .padding(.bottom, 20)
+    .frame(maxWidth: .infinity)
+    .drawerHeight(.fit)
     .accessibilityElement(children: .contain)
     .accessibilityLabel(Text(verbatim: "\(device.name) · \(device.kindName)"))
   }
@@ -546,11 +546,6 @@ struct PlatformMark: View {
 
 extension MobileDevice {
   var icon: ImageResource { kind == .physical ? .phone : .devices }
-
-  /// The kind in a word, after the name on its tab.
-  var tabNote: String {
-    kind == .physical ? String(localized: "Phone") : kindName
-  }
 
   var kindName: String {
     switch kind {

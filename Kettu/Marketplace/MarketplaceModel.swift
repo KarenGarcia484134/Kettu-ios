@@ -58,7 +58,7 @@ enum MarketSpace: Hashable, CaseIterable {
 
 /// Type filter pills on Discover.
 enum DiscoverFilter: Hashable, CaseIterable {
-  case all, plugins, skills, mcp, workflows, themes
+  case all, plugins, mcp, skills, workflows, themes
 
   var name: String {
     switch self {
@@ -82,30 +82,6 @@ enum DiscoverFilter: Hashable, CaseIterable {
     case .all: nil
     }
   }
-}
-
-/// Type filter pills on Installed.
-enum InstalledFilter: Hashable, CaseIterable {
-  case overview, plugins, skills, mcp, workflows, themes
-
-  var name: String {
-    switch self {
-    case .overview: String(localized: "All")
-    case .plugins: String(localized: "Plugins")
-    case .skills: String(localized: "Skills")
-    case .mcp: String(localized: "MCP servers")
-    case .workflows: String(localized: "Workflows")
-    case .themes: String(localized: "Themes")
-    }
-  }
-}
-
-/// Attention summary item for Installed.
-struct InstalledAttention: Identifiable, Hashable {
-  let id: String
-  let filter: InstalledFilter
-  let label: String
-  let count: Int
 }
 
 /// Deep-link entry target for Marketplace routes across the app.
@@ -143,30 +119,6 @@ enum MarketTab: Hashable, CaseIterable {
     case .mcp: .mcp
     case .themes: .themes
     default: .all
-    }
-  }
-
-  /// Initial Installed filter when landing on Installed.
-  var defaultInstalledFilter: InstalledFilter {
-    switch self {
-    case .mcp: .mcp
-    case .plugins: .plugins
-    case .skills: .skills
-    case .workflows: .workflows
-    case .themes, .installedThemes: .themes
-    default: .overview
-    }
-  }
-
-  /// The kind of Kettu Marketplace listings the tab lists; nil for every kind.
-  var communityKind: String? {
-    switch self {
-    case .plugins: "agent-plugin"
-    case .skills: "skill"
-    case .mcp: "mcp-server"
-    case .workflows: "workflow"
-    case .themes, .installedThemes: "theme"
-    default: nil
     }
   }
 }
@@ -226,46 +178,21 @@ final class MarketplaceModel {
   var space: MarketSpace = .discover
   /// Discover type filter pill.
   var discoverFilter: DiscoverFilter = .all
-  /// Installed type filter pill.
-  var installedFilter: InstalledFilter = .overview
   /// Cached `SKILL.md` and file lists read from the host, keyed by skill id or path.
   var skillFilesCache: [String: SkillFilesResult] = [:]
   /// Upstream skill update statuses checked on this host, keyed by installed skill id.
   private(set) var skillUpdates: [String: SkillUpdateInfo] = [:]
 
-  /// Compatibility adapter for legacy callers reading or writing `tab`.
-  var tab: MarketTab {
-    get {
-      switch space {
-      case .installed:
-        switch installedFilter {
-        case .mcp: .mcp
-        case .themes: .installedThemes
-        default: .installed
-        }
-      case .discover:
-        switch discoverFilter {
-        case .all: .all
-        case .plugins: .plugins
-        case .skills: .skills
-        case .mcp: .mcp
-        case .workflows: .workflows
-        case .themes: .themes
-        }
-      }
-    }
-    set { apply(newValue) }
-  }
-
   /// Applies an external route tab to the two-segment layout and sub-filter.
   func apply(_ routeTab: MarketTab) {
     space = routeTab.defaultSpace
-    if space == .discover {
-      discoverFilter = routeTab.defaultDiscoverFilter
-    } else if space == .installed {
-      installedFilter = routeTab.defaultInstalledFilter
-    }
+    if space == .discover { discoverFilter = routeTab.defaultDiscoverFilter }
   }
+
+  /// What is installed has been read at least once.
+  private(set) var keptRead = false
+  @ObservationIgnored private var followers = 0
+  @ObservationIgnored private var following: Task<Void, Never>?
 
   // The Kettu Marketplace and Published, read with the computer's own Kettu account.
 
@@ -307,22 +234,84 @@ final class MarketplaceModel {
     async let k: Void = ThemeStore.shared.refresh(from: host)
     _ = await (a, b, c, d, e, f, g, h, i, j, k)
     Task { await checkSkillUpdates() }
-    for await event in host.events() {
-      if let change = MarketConnectionChange(event: event) {
-        connections[change.serverId] = change.connection
-        finishConnect(change)
-        continue
+    for await event in host.events() { await take(event) }
+  }
+
+  /// Takes what the host says changed.
+  private func take(_ event: JSONValue) async {
+    if let change = MarketConnectionChange(event: event) {
+      connections[change.serverId] = change.connection
+      finishConnect(change)
+      return
+    }
+    switch event["type"]?.stringValue {
+    case "market.keysChanged": await loadKeys()
+    case "market.publishedChanged": await loadAccount()
+    case "settings.changed":
+      if let settings = try? (event["settings"]?["marketplace"] ?? .null).decode(as: MarketSettings.self) {
+        kept = settings
       }
-      switch event["type"]?.stringValue {
-      case "market.keysChanged": await loadKeys()
-      case "market.publishedChanged": await loadAccount()
-      case "settings.changed":
-        if let settings = try? (event["settings"]?["marketplace"] ?? .null).decode(as: MarketSettings.self) {
-          kept = settings
-        }
+    default: break
+    }
+  }
+
+  // MARK: What is installed, for the pages that show every computer's
+
+  /// The computer's model, the same one for every page, so a sign-in or an install under way shows
+  /// wherever the item does.
+  static func of(_ host: HostModel) -> MarketplaceModel {
+    if let model = models.object(forKey: host) { return model }
+    let model = MarketplaceModel(host: host)
+    models.setObject(model, forKey: host)
+    return model
+  }
+
+  private static let models = NSMapTable<HostModel, MarketplaceModel>.weakToStrongObjects()
+
+  /// Keeps what the computer has installed current while the calling page shows, without its catalog.
+  func followInstalled() async {
+    async let a: Void = followKept()
+    async let b: Void = kettuPlugins.follow()
+    async let c: Void = WorkflowLibrary.of(host).follow()
+    _ = await (a, b, c)
+  }
+
+  private func followKept() async {
+    followers += 1
+    if following == nil {
+      following = Task { [weak self] in await self?.runKept() }
+    }
+    // Held until the page goes, which cancels this task.
+    while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+    followers -= 1
+    if followers == 0 {
+      following?.cancel()
+      following = nil
+    }
+  }
+
+  private func runKept() async {
+    let updates = host.updates()
+    await readKept()
+    for await update in updates {
+      switch update {
+      case .connected, .foreground: await readKept()
+      case .event(let event): await take(event)
       default: break
       }
     }
+  }
+
+  private func readKept() async {
+    guard host.state.isConnected else { return }
+    async let a: Void = loadKept()
+    async let b: Void = loadConnections()
+    async let c: Void = loadCommunityInstalled()
+    async let d: Void = McpLibrary.of(host).loadChecks()
+    async let e: Void = McpLibrary.of(host).loadToolChanges()
+    _ = await (a, b, c, d, e)
+    keptRead = true
+    await checkSkillUpdates()
   }
 
   func refresh() async {
@@ -434,9 +423,6 @@ final class MarketplaceModel {
   /// Pi starts with fixed arguments, so Kettu has nowhere to hand it a skills folder.
   static func takesSkills(_ agentId: String) -> Bool { AgentMark.harness(agentId) != "pi" }
 
-  /// Top-level segments shown in the segmented control.
-  var spaces: [MarketSpace] { MarketSpace.allCases }
-
   /// Number of items on Your page that need attention (drafts or refused/held versions).
   var youNeedsAttentionCount: Int {
     guard let published, published.account != nil else { return 0 }
@@ -475,78 +461,6 @@ final class MarketplaceModel {
     guard let read = try? await host.client.skillFiles(id: id, kind: kind, path: path) else { return nil }
     skillFilesCache[cacheKey] = read
     return read
-  }
-
-  /// How many things Kettu and the agents keep, as the Installed tab counts them.
-  var installedCount: Int {
-    (kept?.mcp.count ?? 0) + (kept?.skills.count ?? 0) + kettuPlugins.installed.count
-      + WorkflowLibrary.of(host).entries.count
-  }
-
-  /// 汇总 Installed 空间需要关注的待办项（插件待配置/权限更新/异常、MCP 需登录/工具变更/新发现、Workflow 待审批）。
-  var installedAttention: [InstalledAttention] {
-    var items: [InstalledAttention] = []
-    let needsSetup = kettuPlugins.installed.count { $0.state == .needsSetup }
-    if needsSetup > 0 {
-      items.append(
-        InstalledAttention(
-          id: "plugin-setup", filter: .plugins,
-          label: String(localized: "^[\(needsSetup) plugin](inflect: true) need setup"),
-          count: needsSetup))
-    }
-    let heldPlugins = kettuPlugins.installed.count { $0.held != nil }
-    if heldPlugins > 0 {
-      items.append(
-        InstalledAttention(
-          id: "plugin-held", filter: .plugins,
-          label: String(localized: "^[\(heldPlugins) plugin update](inflect: true) waiting"),
-          count: heldPlugins))
-    }
-    let errorPlugins = kettuPlugins.installed.count { $0.state == .error }
-    if errorPlugins > 0 {
-      items.append(
-        InstalledAttention(
-          id: "plugin-error", filter: .plugins,
-          label: String(localized: "^[\(errorPlugins) plugin](inflect: true) stopped"),
-          count: errorPlugins))
-    }
-    let mcpLib = McpLibrary.of(host)
-    let mcpIssues =
-      (kept?.mcp ?? []).count { server in
-        if mcpLib.toolChanges[server.id] != nil { return true }
-        switch mcpLib.state(of: server, connection: connections[server.id]) {
-        case .needsSignIn?, .error?: return true
-        default: return false
-        }
-      } + (mcpLib.discovery?.notice != nil ? mcpLib.fresh.count : 0)
-    if mcpIssues > 0 {
-      items.append(
-        InstalledAttention(
-          id: "mcp-issues", filter: .mcp,
-          label: String(localized: "^[\(mcpIssues) MCP server](inflect: true) need attention"),
-          count: mcpIssues))
-    }
-    let pendingWorkflows = WorkflowLibrary.of(host).entries.count { $0.block?.waits == true }
-    if pendingWorkflows > 0 {
-      items.append(
-        InstalledAttention(
-          id: "workflow-approval", filter: .workflows,
-          label: String(localized: "^[\(pendingWorkflows) Workflow](inflect: true) need approval"),
-          count: pendingWorkflows))
-    }
-    if ThemeStore.shared.brokenActiveTheme != nil {
-      items.append(
-        InstalledAttention(
-          id: "theme-broken", filter: .themes,
-          label: String(localized: "Active theme couldn't load"),
-          count: 1))
-    }
-    return items
-  }
-
-  /// Installed 顶层分段红点/数字角标总数。
-  var installedAttentionCount: Int {
-    installedAttention.reduce(0) { $0 + $1.count }
   }
 
   /// 判断 Kettu 内置 Skill 当前是否处于启用状态。
@@ -682,7 +596,7 @@ final class MarketplaceModel {
     await checkSkillUpdates()
     await loadCommunityInstalled(refresh: true)
     if updatedCount > 0 {
-      show(String(localized: "Updated ^[\(updatedCount) item](inflect: true)."))
+      show(String(counted: "Updated ^[\(updatedCount) item](inflect: true)."))
     }
   }
 
@@ -823,7 +737,7 @@ final class MarketplaceModel {
 
   /// Opens the install sheet for an OAuth server so the user confirms agents and computer first.
   func connect(_ server: CatalogServer) -> MarketSheet? {
-    .install(server)
+    .install(.server(server))
   }
 
   /// The servers added here that still wait for their sign-in on the computer.

@@ -482,35 +482,17 @@ struct SwarmLanesView: View {
 
       HStack(spacing: 8) {
         Spacer(minLength: 0)
-        Button {
+        Button("Reject") {
           openedTaskId = nil
           onReject(task)
-        } label: {
-          Text("Reject")
-            .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-            .foregroundStyle(Palette.ink)
-            .padding(.horizontal, 12)
-            .frame(height: 30)
-            .background(Palette.card, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-              RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Palette.line, lineWidth: 0.75)
-            )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KettuButtonStyle(kind: .deny, size: .small))
 
-        Button {
+        Button("Approve") {
           openedTaskId = nil
           onApprove(task)
-        } label: {
-          Text("Approve")
-            .font(Typography.scaled(13, .medium, relativeTo: .footnote))
-            .foregroundStyle(Palette.onFill)
-            .padding(.horizontal, 12)
-            .frame(height: 30)
-            .background(Palette.inkFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KettuButtonStyle(kind: .allow, size: .small))
       }
       .padding(.top, 6)
     }

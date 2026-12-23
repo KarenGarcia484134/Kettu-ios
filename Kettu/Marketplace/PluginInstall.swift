@@ -150,9 +150,21 @@ struct PluginConsentSheet: View {
   @State private var busy = false
   @State private var done = false
   @State private var failure: String?
+  /// The other computers that get it too.
+  @State private var also: Set<String> = []
+  @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
 
   private var host: HostModel { model.host }
+
+  /// The other computers it can go to at once: online, without it. A folder is on this one alone.
+  private var others: [HostModel] {
+    if case .local = source { return [] }
+    return app.hosts.filter { other in
+      other.id != host.id && other.state.isConnected
+        && !MarketplaceModel.of(other).kettuPlugins.installed.contains { $0.source == source }
+    }
+  }
 
   private var name: String {
     if case .ready(let plan) = phase { return plan.contents.shownTitle(locale: WorkflowLocale.code) }
@@ -232,7 +244,7 @@ struct PluginConsentSheet: View {
       MarketRow(
         tile: MarketTile(
           art: .kettuPlugin(
-            name: contents.name, title: contents.shownTitle(locale: WorkflowLocale.code), icon: contents.icon),
+            name: contents.name, icon: contents.icon),
           size: .list),
         title: contents.shownTitle(locale: WorkflowLocale.code), tight: true
       ) {
@@ -256,6 +268,27 @@ struct PluginConsentSheet: View {
       }
     }
     PluginHolds(contents: contents)
+    if !replaces, !others.isEmpty {
+      Section {
+        ForEach(others) { other in
+          Toggle(
+            isOn: Binding(
+              get: { also.contains(other.id) },
+              set: { if $0 { also.insert(other.id) } else { also.remove(other.id) } })
+          ) {
+            HStack(spacing: 10) {
+              HostIcon(other.info, size: 19)
+              Text(verbatim: other.displayName)
+            }
+          }
+          .disabled(busy)
+        }
+      } header: {
+        Text("Install on these too")
+      } footer: {
+        Text("Each computer gets it only if it reads the same version with the same permissions.")
+      }
+    }
     Section {
       if contents.hooks {
         Label {
@@ -316,11 +349,32 @@ struct PluginConsentSheet: View {
     failure = nil
     defer { busy = false }
     do {
+      let others = others.filter { also.contains($0.id) }
       try await model.installPlan(plan)
       done = true
+      for other in others { await Self.install(plan, on: .of(other)) }
       dismiss()
     } catch {
       failure = error.localizedDescription
+    }
+  }
+
+  /// Installs on another computer what was agreed to here, and nothing else: that computer reads
+  /// the package itself, and one that differs is put back.
+  private static func install(_ plan: PluginPlan, on model: MarketplaceModel) async {
+    let host = model.host
+    do {
+      let own = try await host.client.inspectPlugin(plan.source)
+      guard own.blocked == nil, own.replaces == nil, own.contents == plan.contents else {
+        try? await host.client.discardPlugin(token: own.token)
+        model.show(
+          own.blocked ?? String(localized: "\(host.displayName) reads another version. Install it from there."),
+          ok: false)
+        return
+      }
+      try await model.installPlan(own)
+    } catch {
+      model.show("\(host.displayName): \(error.localizedDescription)", ok: false)
     }
   }
 }
@@ -470,7 +524,7 @@ struct AddPluginSheet: View {
   /// Asks for a sheet to follow this one once it closes.
   let follow: (MarketSheet) -> Void
   @State private var url = ""
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.putAway) private var putAway
 
   private var link: String { url.trimmingCharacters(in: .whitespaces) }
 
@@ -498,7 +552,7 @@ struct AddPluginSheet: View {
       SheetButton(title: Text("Continue"), busy: false) {
         let source = PluginSource.github(url: link)
         let title = link.split(separator: "/").last.map(String.init) ?? link
-        dismiss()
+        putAway()
         follow(.pluginInstall(source, title: title))
       }
       .disabled(!isGithubAddress(link))

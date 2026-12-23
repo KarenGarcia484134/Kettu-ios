@@ -371,7 +371,8 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
   }
 
   private static func baseFont() -> UIFont {
-    Typography.scale(.monospacedSystemFont(ofSize: 12, weight: .regular), like: .footnote, maximumPointSize: 24)
+    Typography.scale(
+      .monospacedSystemFont(ofSize: TerminalTextSize.current, weight: .regular), like: .footnote, maximumPointSize: 24)
   }
 
   /// Applies normal, bold, italic, and bold-italic variants with Symbols Nerd Font Mono cascaded onto

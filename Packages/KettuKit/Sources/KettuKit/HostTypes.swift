@@ -80,6 +80,10 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var cache: PromptCache? = nil
   /// Lightweight Swarm summary for Coordinator sessions; nil on non-Swarm sessions and older hosts.
   public var swarm: SwarmBadgeSummary? = nil
+  /// The work it left running in the background; nil from older hosts, and all zero for none.
+  public var stillRunning: StillRunning? = nil
+  /// Set when a restart, an update or a crash cut its running turn off; nil once cleared.
+  public var interrupted: SessionInterruption? = nil
 
   /// The folder it works in: its worktree's when it has one, else its project's, which it stays
   /// grouped and named by.
@@ -279,8 +283,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
   public var name: String
   /// True when `name` is a user-defined display name rather than the folder basename.
   public var customName: Bool?
-  /// Custom sidebar icon (built-in icon with optional preset color, or emoji); nil uses the
-  /// default folder icon.
+  /// Custom sidebar icon (built-in icon with optional preset color, emoji, or cached custom image);
+  /// nil uses the default folder icon.
   public var icon: ProjectIcon?
   /// Every source folder, `path` first, when the project has more than one.
   public var folders: [String]?
@@ -449,6 +453,23 @@ public struct PlanLimit: Codable, Hashable, Sendable {
   /// The models a group window counts, by the names the agent reports; nil for whole-plan windows
   /// or older hosts that do not send it.
   public var models: [String]?
+  /// What the window counts when it is money, credits or requests rather than a share of the plan.
+  public var amount: Amount?
+  /// The window is used up and extra usage or credits let requests through.
+  public var extraUsage: Bool?
+
+  public struct Amount: Codable, Hashable, Sendable {
+    public var used: Double
+    public var total: Double
+    /// A currency code, or what is counted, such as credits.
+    public var unit: String
+
+    public init(used: Double, total: Double, unit: String) {
+      self.used = used
+      self.total = total
+      self.unit = unit
+    }
+  }
 
   public init(
     window: String,
@@ -457,7 +478,9 @@ public struct PlanLimit: Codable, Hashable, Sendable {
     resetsAt: Double?,
     state: State,
     observedAt: Double,
-    models: [String]? = nil
+    models: [String]? = nil,
+    amount: Amount? = nil,
+    extraUsage: Bool? = nil
   ) {
     self.window = window
     self.label = label
@@ -466,6 +489,8 @@ public struct PlanLimit: Codable, Hashable, Sendable {
     self.state = state
     self.observedAt = observedAt
     self.models = models
+    self.amount = amount
+    self.extraUsage = extraUsage
   }
 }
 
@@ -699,6 +724,8 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
   public var resets: PlanResets?
   /// Why the last read of the reset credits fell short: `sign-in-expired`, `details` or `failed`.
   public var resetsError: String?
+  /// Why the last read of the plan limits failed; the limits stay as they were last read.
+  public var limitsError: String?
   /// The harness's program as its page names it, and whether Kettu looks for the user's own on
   /// PATH first; nil for a harness that runs none of its own, and from hosts before 0.1.16.
   public var program: Program?
@@ -711,6 +738,21 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
   /// How Kettu's own install follows the versions it is given; nil for the other harnesses and
   /// from hosts before 0.1.9.
   public var automatic: Automatic?
+  /// The ways the agent offers to sign in.
+  public var authMethods: [AuthMethod]?
+  /// The account's sign-in was refused and has to be made again.
+  public var credentialExpired: Bool?
+
+  public struct AuthMethod: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var description: String?
+    /// `agent` signs in by itself, `terminal` by a command, `env` by variables.
+    public var type: String?
+    public var command: String?
+    /// The sign-in page may open on another device than the host.
+    public var delegated: Bool?
+  }
 
   public struct Program: Codable, Hashable, Sendable {
     public var command: String

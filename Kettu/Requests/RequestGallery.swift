@@ -48,8 +48,9 @@
           if name == "states" {
             states
           } else if name == "viewers" {
-            ViewersMenu(
-              host: host, viewers: [SessionViewer(kind: "host")], worktree: ("feat/report-json", 2)
+            ViewersDrawer(
+              host: host, viewers: [SessionViewer(kind: "host")], worktree: ("feat/report-json", 2), openChanges: {},
+              openPR: { _ in }
             )
             .padding(.top, 40)
           } else if name == "cache-expired" {
@@ -93,7 +94,7 @@
           .padding(.bottom, 4)
         }
       }
-      .sheet(
+      .drawer(
         isPresented: Binding(
           get: { pages[page % pages.count].0 == "side-chat-other" }, set: { if !$0 { page += 1 } })
       ) {

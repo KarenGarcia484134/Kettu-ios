@@ -184,7 +184,9 @@ struct SheetGridData {
       lookup[CellAt(row: cell.row, col: cell.col)] = cell
     }
     cellsByAt = lookup
-    firstPopulatedCell = resolved.first { !$0.value.isEmpty || $0.formula != nil }.map { CellAt(row: $0.row, col: $0.col) }
+    firstPopulatedCell = resolved.first { !$0.value.isEmpty || $0.formula != nil }.map {
+      CellAt(row: $0.row, col: $0.col)
+    }
 
     let range = Workbook.usedRange(of: resolved, merges: sheet.merges)
     let rawRows = (range?.r2 ?? 0) + 1
@@ -465,7 +467,9 @@ struct SheetMiniPreview: View {
                 .foregroundStyle(fill != nil ? Color(hex: 0x1B1E23) : Palette.ink)
                 .lineLimit(1)
                 .padding(.horizontal, 3)
-                .frame(maxWidth: .infinity, minHeight: 13, alignment: cell?.value.isNumeric == true ? .trailing : .leading)
+                .frame(
+                  maxWidth: .infinity, minHeight: 13, alignment: cell?.value.isNumeric == true ? .trailing : .leading
+                )
                 .background(fill ?? Palette.card)
                 .overlay(alignment: .trailing) { Rectangle().fill(Palette.lineSubtle).frame(width: 0.5) }
             }

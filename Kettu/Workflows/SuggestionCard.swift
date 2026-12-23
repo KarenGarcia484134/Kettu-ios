@@ -134,7 +134,7 @@ struct SuggestionCard: View {
         EmptyView()
       }
     }
-    .sheet(isPresented: $details) {
+    .drawer(isPresented: $details) {
       SuggestionDetails(card: card, model: model, cards: cards)
     }
   }
@@ -614,17 +614,20 @@ private struct SuggestionDetails: View {
   let model: SessionModel
   let cards: SuggestionCards
   @State private var file = false
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.putAway) private var putAway
 
   private var agent: String { model.host.harnessName(card.agentId) }
 
   var body: some View {
-    FittedSheet {
-      SheetHeader(
-        title: Text("Details"),
-        note: Text(verbatim: "\(SuggestionText.name(card)) · \(SuggestionText.steps(card))"))
-    } content: {
+    VStack(spacing: 0) {
+      DrawerBar(title: Text("Details"))
       VStack(alignment: .leading, spacing: 0) {
+        Text(verbatim: "\(SuggestionText.name(card)) · \(SuggestionText.steps(card))")
+          .font(Typography.scaled(16, .semibold, relativeTo: .callout))
+          .foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 4)
+          .padding(.bottom, 4)
         Text(verbatim: SuggestionText.source(card, agent: agent))
           .font(Typography.scaled(14.5, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink2)
@@ -671,7 +674,7 @@ private struct SuggestionDetails: View {
         link(icon: .sourceCode, Text("View workflow file")) { file = true }
         if card.purpose == .start && card.answer.isWaiting {
           link(icon: .flow, Text("Another way")) {
-            dismiss()
+            putAway()
             Task {
               do {
                 try await cards.answer(card, .another, session: model.session)
@@ -686,6 +689,7 @@ private struct SuggestionDetails: View {
       .padding(.horizontal, 16)
       .padding(.bottom, 16)
     }
+    .drawerHeight(.fit, fill: Palette.card)
     .sheet(isPresented: $file) { SuggestionFileSheet(host: model.host, card: card) }
   }
 

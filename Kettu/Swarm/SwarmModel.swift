@@ -544,21 +544,6 @@ extension HostModel {
     let swarmId = snapshot?.swarmId ?? coordinator.id
     return "\(id)\n\(swarmId)"
   }
-
-  /// Direct sub-agents of `summary` that are NOT already rendered as Swarm member rows.
-  @MainActor
-  func nonSwarmSubagents(of summary: SessionSummary, from subagents: [SessionSummary]) -> [SessionSummary] {
-    let members = swarmSidebarMembers(for: summary)
-    guard !members.isEmpty else { return subagents }
-    let memberSessionIds = Set(members.compactMap(\.sessionId))
-    let memberNames = Set(members.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
-    return subagents.filter { sub in
-      if memberSessionIds.contains(sub.id) { return false }
-      var title = sub.title?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-      while title.hasPrefix("@") { title.removeFirst() }
-      return !memberNames.contains(title)
-    }
-  }
 }
 
 extension AppModel {

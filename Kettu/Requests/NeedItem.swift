@@ -160,18 +160,6 @@ extension NeedItem {
     }
   }
 
-  /// Semantic category of this waiting request for Inbox filtering and destructive styling.
-  func inboxKind(_ asks: PendingAsks) -> InboxRequestRowKind {
-    guard let ask = ask(asks) else { return .other }
-    switch ask {
-    case .permission(let tool): return .permission(tool.effectivePermissionRisk)
-    case .decision: return .decision
-    case .questions: return .question
-    case .plan: return .plan
-    default: return .other
-    }
-  }
-
   /// Non-nil only for connected, unflagged permissions eligible for Inbox batch actions.
   func batchPermission(_ asks: PendingAsks) -> (sessionId: String, entryId: String, tool: ToolEntry)? {
     guard host.state.isConnected, let sessionId, case .permission(let tool)? = ask(asks),

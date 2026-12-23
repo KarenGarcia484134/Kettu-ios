@@ -19,14 +19,14 @@ struct TabletSplitLayoutTests {
     #expect(TabletSplitLayout.columnMode(forContainerWidth: .nan) == .threeColumns)
     #expect(TabletSplitLayout.columnMode(forContainerWidth: .infinity) == .threeColumns)
 
-    // Narrow regular (unfolded iPhone Duo portrait 669 pt, iPad mini portrait 744 pt, 819.5 pt).
+    // Narrow regular (open iPhone Duo upright 669 pt, iPad mini 744 pt and iPad 11" 834 pt upright).
     #expect(TabletSplitLayout.columnMode(forContainerWidth: 669) == .singleColumn)
     #expect(TabletSplitLayout.columnMode(forContainerWidth: 744) == .singleColumn)
-    #expect(TabletSplitLayout.columnMode(forContainerWidth: 819.5) == .singleColumn)
+    #expect(TabletSplitLayout.columnMode(forContainerWidth: 834) == .singleColumn)
 
-    // Medium regular (iPad 10.9"/11" portrait 820/834 pt, unfolded iPhone Duo landscape 880/951 pt, iPad 13" portrait 1024 pt).
-    #expect(TabletSplitLayout.columnMode(forContainerWidth: 820) == .twoColumns)
-    #expect(TabletSplitLayout.columnMode(forContainerWidth: 834) == .twoColumns)
+    // Medium regular (open iPhone Duo on its side 867 pt beside its bar, iPad 13" upright 1024 pt).
+    #expect(TabletSplitLayout.columnMode(forContainerWidth: 850) == .twoColumns)
+    #expect(TabletSplitLayout.columnMode(forContainerWidth: 867) == .twoColumns)
     #expect(TabletSplitLayout.columnMode(forContainerWidth: 951) == .twoColumns)
     #expect(TabletSplitLayout.columnMode(forContainerWidth: 1099.5) == .twoColumns)
 
@@ -36,21 +36,16 @@ struct TabletSplitLayoutTests {
     #expect(TabletSplitLayout.columnMode(forContainerWidth: 1366) == .threeColumns)
   }
 
-  @Test("Preserves column widths across breakpoints for Sidebar, You mode, and Workbench")
+  @Test("With two columns the Workbench is as wide as the list whose place it takes")
   func resolvesColumnWidthsAcrossBreakpoints() {
-    #expect(TabletSplitLayout.sidebarWidth(containerWidth: 951, showingYou: false) == 304)
-    #expect(TabletSplitLayout.sidebarWidth(containerWidth: 951, showingYou: true) == 320)
-    #expect(TabletSplitLayout.sidebarWidth(containerWidth: 1059.5, showingYou: false) == 304)
-    #expect(TabletSplitLayout.sidebarWidth(containerWidth: 1060, showingYou: false) == 320)
-    #expect(TabletSplitLayout.sidebarWidth(containerWidth: 1060, showingYou: true) == 360)
-    #expect(TabletSplitLayout.sidebarWidth(containerWidth: 0, showingYou: false) == 320)
-
-    #expect(TabletSplitLayout.workbenchWidth(containerWidth: 834) == 360)
-    #expect(TabletSplitLayout.workbenchWidth(containerWidth: 951) == 360)
-    #expect(TabletSplitLayout.workbenchWidth(containerWidth: 1099.5) == 360)
-    #expect(TabletSplitLayout.workbenchWidth(containerWidth: 1100) == 402)
+    #expect(TabletSplitLayout.sidebarWidth(containerWidth: 867) == 320)
+    #expect(TabletSplitLayout.workbenchWidth(containerWidth: 867) == 320)
+    #expect(TabletSplitLayout.sidebarWidth(containerWidth: 1099.5) == 320)
+    #expect(TabletSplitLayout.workbenchWidth(containerWidth: 1099.5) == 320)
+    #expect(TabletSplitLayout.sidebarWidth(containerWidth: 1194) == 340)
+    #expect(TabletSplitLayout.workbenchWidth(containerWidth: 1194) == 382)
     #expect(TabletSplitLayout.workbenchWidth(containerWidth: 1366) == 402)
-    #expect(TabletSplitLayout.workbenchWidth(containerWidth: 0) == 402)
+    #expect(TabletSplitLayout.workbenchWidth(containerWidth: 669) == 360)
   }
 
   @Test("Keeps detailSizeClass stable across Workbench and Artifacts toggles on Duo and iPad widths")
@@ -67,7 +62,6 @@ struct TabletSplitLayoutTests {
         let plan = TabletSplitLayout.resolve(
           TabletSplitLayout.Input(
             containerWidth: width,
-            showingYou: false,
             sidebarOpenWide: true,
             sidebarOpenCompact: false,
             hasColumn3Context: true,
@@ -113,15 +107,15 @@ struct TabletSplitLayoutTests {
 
   @Test("Resolves two-column sidebar yielding, three-column docking, floating overlays, and full-screen artifacts")
   func resolvesColumnVisibilityAndLayoutIdentity() {
-    // Unfolded iPhone Duo landscape (951 pt): opening Workbench docks Column 3 and yields Sidebar.
+    // Unfolded iPhone Duo landscape (951 pt): the Workbench slides in as the list slides out.
     let duoClosed = TabletSplitLayout.resolve(
       .init(containerWidth: 951, sidebarOpenWide: true, hasColumn3Context: true, workbenchOpen: false)
     )
     #expect(duoClosed.showsDockedSidebar == true)
     #expect(duoClosed.showsDockedColumn3 == false)
     #expect(duoClosed.showsFloatingColumn3 == false)
-    #expect(duoClosed.detailColumnWidth == 951 - 304.5)
-    #expect(duoClosed.shouldAnimateColumn3Transition == false)
+    #expect(duoClosed.detailColumnWidth == 951 - 320.5)
+    #expect(duoClosed.shouldAnimateColumn3Transition == true)
     #expect(duoClosed.shouldAnimateSidebarTransition == false)
 
     let duoOpen = TabletSplitLayout.resolve(
@@ -130,8 +124,9 @@ struct TabletSplitLayoutTests {
     #expect(duoOpen.showsDockedSidebar == false)
     #expect(duoOpen.showsDockedColumn3 == true)
     #expect(duoOpen.showsFloatingColumn3 == false)
-    #expect(duoOpen.detailColumnWidth == 951 - 360.5)
-    #expect(duoOpen.detailLayoutIdentity != duoClosed.detailLayoutIdentity)
+    #expect(duoOpen.detailColumnWidth == 951 - 320.5)
+    #expect(duoOpen.slidesSidebarOut == true)
+    #expect(duoOpen.detailLayoutIdentity == duoClosed.detailLayoutIdentity)
 
     // Unfolded iPhone Duo portrait (669 pt): floating overlay & drawer never alter detailLayoutIdentity.
     let portraitClosed = TabletSplitLayout.resolve(
@@ -155,7 +150,8 @@ struct TabletSplitLayoutTests {
     )
     #expect(ipadThree.showsDockedSidebar == true)
     #expect(ipadThree.showsDockedColumn3 == true)
-    #expect(ipadThree.detailColumnWidth == 1194 - 320.5 - 402.5)
+    #expect(ipadThree.slidesSidebarOut == false)
+    #expect(ipadThree.detailColumnWidth == 1194 - 340.5 - 382.5)
 
     // Artifact full-screen hides both sidebar and Column 3.
     let artifactFS = TabletSplitLayout.resolve(
@@ -173,26 +169,24 @@ struct TabletSplitLayoutTests {
     #expect(artifactFS.detailColumnWidth == 1194)
   }
 
-  @Test("Coordinates sidebar toggle, edge swipe, and openYou without animating docked column swaps")
+  @Test("Coordinates the sidebar button and the edge swipe with the Workbench")
   func coordinatesSidebarTransitions() {
-    // 2-column mode with Workbench docked: sidebar toggle dismisses Workbench and opens Sidebar without animation.
+    // 2-column mode with Workbench docked: the sidebar button slides the Workbench out and the list back in.
     let swap = TabletSplitLayout.toggleSidebar(
       containerWidth: 951,
       sidebarOpenWide: true,
       sidebarOpenCompact: false,
-      showingYou: false,
       showsDockedColumn3: true
     )
     #expect(swap.sidebarOpenWide == true)
     #expect(swap.dismissWorkbench == true)
-    #expect(swap.animate == false)
+    #expect(swap.animate == true)
 
     // 3-column mode: sidebar toggle flips sidebarOpenWide without dismissing Workbench or animating.
     let wideToggle = TabletSplitLayout.toggleSidebar(
       containerWidth: 1194,
       sidebarOpenWide: true,
       sidebarOpenCompact: false,
-      showingYou: false,
       showsDockedColumn3: true
     )
     #expect(wideToggle.sidebarOpenWide == false)
@@ -204,7 +198,6 @@ struct TabletSplitLayoutTests {
       containerWidth: 669,
       sidebarOpenWide: true,
       sidebarOpenCompact: false,
-      showingYou: false,
       showsDockedColumn3: false
     )
     #expect(drawerToggle.sidebarOpenCompact == true)
@@ -212,37 +205,14 @@ struct TabletSplitLayoutTests {
 
     // Edge swipe in 2-column mode yields docked Workbench without animation.
     let swipe2 = TabletSplitLayout.openSidebarFromEdgeSwipe(
-      containerWidth: 834,
-      sidebarOpenWide: false,
-      sidebarOpenCompact: false,
-      showingYou: false,
-      showsDockedColumn3: true
-    )
-    #expect(swipe2.sidebarOpenWide == true)
-    #expect(swipe2.dismissWorkbench == true)
-    #expect(swipe2.animate == false)
-
-    // openYou shortcut in 2-column mode opens You sidebar, yields Workbench, non-animated; in 1-column animates drawer.
-    let you2 = TabletSplitLayout.openYouSidebar(
       containerWidth: 951,
       sidebarOpenWide: false,
       sidebarOpenCompact: false,
       showsDockedColumn3: true
     )
-    #expect(you2.showingYou == true)
-    #expect(you2.sidebarOpenWide == true)
-    #expect(you2.dismissWorkbench == true)
-    #expect(you2.animate == false)
-
-    let you1 = TabletSplitLayout.openYouSidebar(
-      containerWidth: 669,
-      sidebarOpenWide: true,
-      sidebarOpenCompact: false,
-      showsDockedColumn3: false
-    )
-    #expect(you1.showingYou == true)
-    #expect(you1.sidebarOpenCompact == true)
-    #expect(you1.animate == true)
+    #expect(swipe2.sidebarOpenWide == true)
+    #expect(swipe2.dismissWorkbench == true)
+    #expect(swipe2.animate == false)
   }
 
   @Test(

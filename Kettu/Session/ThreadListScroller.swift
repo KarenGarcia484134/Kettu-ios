@@ -23,6 +23,8 @@ final class ThreadListScroller {
   }
 
   private static let maxRetries = 8
+  /// A thread that just opened may be drawn before its list is there.
+  private static let maxLandingRetries = 40
   private static let retryInterval = Duration.milliseconds(16)
   /// 首段跳底动画等待分片（6 × 60ms = 360ms），既覆盖系统动画时长，也能在用户触屏时快速让位。
   private static let animationWaitSteps = 6
@@ -155,7 +157,8 @@ final class ThreadListScroller {
     // 始终先跳出当前 SwiftUI UpdateCycle / 布局回合，再读取 UICollectionView 状态或触发滚动。
     await Task.yield()
 
-    for attempt in 0...Self.maxRetries {
+    let retries = pendingRequest?.settle == true ? Self.maxLandingRetries : Self.maxRetries
+    for attempt in 0...retries {
       guard !Task.isCancelled,
         generation == requestGeneration,
         let request = pendingRequest,
@@ -172,7 +175,7 @@ final class ThreadListScroller {
         return
       }
 
-      let remainingRetries = Self.maxRetries - attempt
+      let remainingRetries = retries - attempt
       guard let collectionView = resolveLiveCollectionView() else {
         if remainingRetries > 0 {
           try? await Task.sleep(for: Self.retryInterval)
@@ -364,20 +367,21 @@ final class ThreadListScroller {
       self.collectionView = matched
       return matched
     }
-    if localRoot !== window,
-      let matched = findMatchingCollectionView(in: window, window: window, probeFrame: probeFrame)
-    {
-      self.collectionView = matched
-      return matched
-    }
+    // Never the whole window: during a push or a pop the page under this one has a list of the same
+    // frame, and scrolling that one leaves this thread at its top.
     return nil
   }
 
+  /// The page the probe is on. A SwiftUI page's own view does not lead to its controller, so the
+  /// nearest one may be the navigation controller, which holds the page under this one too.
   private func searchRoot(for probe: UIView, in window: UIWindow) -> UIView {
     var current = probe.superview
     while let view = current {
-      if view.next is UIViewController {
-        return view
+      if var controller = view.next as? UIViewController {
+        while let page = controller.children.first(where: { $0.viewIfLoaded.map(probe.isDescendant(of:)) == true }) {
+          controller = page
+        }
+        return controller.viewIfLoaded ?? view
       }
       current = view.superview
     }

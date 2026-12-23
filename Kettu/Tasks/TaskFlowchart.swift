@@ -503,7 +503,16 @@ private struct TaskFlowNode: View {
 
   var body: some View {
     if let facts = TaskStepFacts(view, stepId) {
-      if let session = facts.round?.sessionId {
+      if let round = facts.round, round.isNoteOnlyReview {
+        // A note-only round has no document to open, so its review is answered in the dock.
+        Button {
+          actions.openReview(round.id)
+        } label: {
+          card(facts)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(Text("Opens the answer"))
+      } else if let session = facts.round?.sessionId {
         Button {
           actions.openSession(session)
         } label: {

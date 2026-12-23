@@ -850,7 +850,7 @@ private final class StubChannel: HostChannel {
           ]
         ],
         "failed": [],
-      ],
+      ]
     ])
     let client = HostClient(channel: channel)
 

@@ -2,7 +2,7 @@ import KettuKit
 import SwiftUI
 
 /// One artifact as a library card (`.art`): the title, a line with its agent's mark, its kind and
-/// version and when, ending with a lock or a globe while it is shared, then a panel where its page
+/// when, ending with a lock or a globe while it is shared, then a panel where its page
 /// lies as a sheet over a glow in the kind's color. One an agent is writing now carries a Writing tag.
 struct ArtifactCard: View {
   let host: HostModel
@@ -11,8 +11,6 @@ struct ArtifactCard: View {
   var access: ShareAccess?
   /// When the line says, where it is not the latest version's: when it was opened here.
   var time: Double?
-  /// The computer it is on, named where several are shown together.
-  var hostName: String?
   /// A tag on its panel, such as This session in a session's panel; Writing wins over it.
   var tag: LocalizedStringResource?
   /// 是否处于批量多选模式。
@@ -34,13 +32,7 @@ struct ArtifactCard: View {
         .padding(.trailing, selecting && selectable ? 26 : 0)
       HStack(spacing: 5) {
         if let agentId { AgentMark(agentId, size: 13) }
-        Text(verbatim: "\(artifact.kind.shortName) · v\(artifact.version)")
-        Text(verbatim: "·").foregroundStyle(Palette.faint)
-        Text(verbatim: ArtifactTime.card(time ?? artifact.updatedAt))
-        if let hostName {
-          Text(verbatim: "·").foregroundStyle(Palette.faint)
-          Text(verbatim: hostName)
-        }
+        Text(verbatim: "\(artifact.kind.shortName) · \(ArtifactTime.card(time ?? artifact.updatedAt))")
         Spacer(minLength: 0)
         switch access {
         case .code: Image(icon: .lock).font(Typography.icon(13))
@@ -84,17 +76,8 @@ struct ArtifactCard: View {
     } else if let tag {
       parts.insert(String(localized: tag), at: 0)
     }
-    if let hostName { parts.append(hostName) }
     if let access { parts.append(String(localized: "shared \(access.word)")) }
     return parts.joined(separator: ", ")
-  }
-}
-
-extension ArtifactCard {
-  /// A canvas by its pages, anything else by its version.
-  static func amount(_ artifact: ArtifactSummary) -> String {
-    artifact.kind == .canvas && artifact.pages >= 2
-      ? String(localized: "\(artifact.pages) pages") : "v\(artifact.version)"
   }
 }
 
@@ -158,7 +141,7 @@ struct ArtifactCardPanel: View {
           sheet(width: 104, height: 120).padding(.top, 16)
         }
       }
-      .frame(width: width, height: Self.height)
+      .frame(width: width, height: Self.height, alignment: .top)
     }
     .frame(height: Self.height)
     .background(Palette.subtle)
@@ -197,75 +180,6 @@ struct ArtifactWritingTag: View {
     .padding(.trailing, 7)
     .frame(height: 20)
     .raised(.card, in: Capsule())
-  }
-}
-
-/// A card's inset panel with the artifact's page lying in it.
-struct ArtifactPanel: View {
-  let host: HostModel
-  let artifact: ArtifactSummary
-  /// The room around the page.
-  var inset: CGFloat = 12
-  /// The page's width over its height; nil has it fill the panel's own frame.
-  var aspect: CGFloat? = 16.0 / 10
-
-  var body: some View {
-    ArtifactPanelShell(
-      kind: artifact.kind, glow: artifact.deletedAt == nil,
-      writing: !artifact.editing.isEmpty && artifact.deletedAt == nil, inset: inset, aspect: aspect
-    ) {
-      ArtifactThumbnail(host: host, artifact: artifact)
-    }
-  }
-}
-
-/// The panel itself: the tray, the glow coming up from its lower half, the page lying flat on it
-/// with room all around, and the Writing tag.
-struct ArtifactPanelShell<Content: View>: View {
-  let kind: ArtifactKind
-  var glow = true
-  var writing = false
-  var inset: CGFloat = 12
-  var aspect: CGFloat? = 16.0 / 10
-  @ViewBuilder var content: Content
-
-  var body: some View {
-    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-    let page = RoundedRectangle(cornerRadius: 6, style: .continuous)
-    Group {
-      if let aspect {
-        Palette.artifactPage.aspectRatio(aspect, contentMode: .fit)
-      } else {
-        Palette.artifactPage.frame(maxWidth: .infinity, maxHeight: .infinity)
-      }
-    }
-    .overlay { content }
-    .clipShape(page)
-    .shadow(color: .black.opacity(0.1), radius: 5, y: 3)
-    .shadow(color: .black.opacity(0.06), radius: 0.5, y: 0.5)
-    .padding(inset)
-    .background {
-      ZStack {
-        Palette.artifactPanel
-        if glow { ArtifactGlow(kind: kind) }
-      }
-    }
-    .clipShape(shape)
-    .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))
-    .overlay(alignment: .topLeading) {
-      if writing {
-        HStack(spacing: 5) {
-          DotMatrix(phase: .write, size: 9)
-          Text("Writing").font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.att)
-        }
-        .padding(.leading, 6)
-        .padding(.trailing, 8)
-        .frame(height: 20)
-        .background(Palette.card, in: Capsule())
-        .overlay(Capsule().strokeBorder(Palette.line, lineWidth: 0.5))
-        .padding(6)
-      }
-    }
   }
 }
 

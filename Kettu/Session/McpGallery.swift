@@ -48,7 +48,7 @@
         }
       }
       .background(Palette.app.ignoresSafeArea())
-      .sheet(isPresented: sheetShown) {
+      .drawer(isPresented: sheetShown) {
         if name == "review" {
           McpToolReviewSheet(host: host, serverId: "github", title: "GitHub", changes: Self.githubChanges)
         } else {

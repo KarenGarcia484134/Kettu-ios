@@ -15,6 +15,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public static let questionReplyCategory = "question.reply"
   /// 常规会话事件分类（回合完成 / 报错 / Routine 完成）：打开 + 静音此会话。
   public static let sessionCategory = "session.mute"
+  /// What a Bot said or finished: write back, open, or keep it quiet for an hour.
+  public static let botCategory = "bot.message"
   /// 套餐额度告警分类：直达用量页。
   public static let planLimitCategory = "plan.limit"
 
@@ -25,6 +27,8 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public static let muteAction = "mute"
   public static let questionOptionPrefix = "question."
   public static let questionReplyAction = "question.reply"
+  public static let botReplyAction = "bot.reply"
+  public static let quietAction = "bot.quiet"
 
   private static let key = "kettu"
 
@@ -52,12 +56,16 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public var allowsTextReply: Bool?
   /// Optional notification sound scenario override carried from the host (such as `bot` or `subtask`).
   public var soundScenario: KettuNotificationSoundScenario?
+  /// Optional plan limit level (`"warning"`, `"reached"`, or `"reset"`) carried on `.planLimit` notices.
+  public var limitLevel: String?
+  /// The Bot whose chat or job it is, as `BotCard.key` names it.
+  public var botKey: String?
 
   public init(
     host: String, hostName: String, tag: String, kind: Kind, sessionId: String? = nil, agentId: String? = nil,
     requestId: String? = nil, deviceId: String? = nil, allow: String? = nil, deny: String? = nil,
     quickOptionIds: [String]? = nil, allowsTextReply: Bool? = nil,
-    soundScenario: KettuNotificationSoundScenario? = nil
+    soundScenario: KettuNotificationSoundScenario? = nil, limitLevel: String? = nil
   ) {
     self.host = host
     self.hostName = hostName
@@ -72,6 +80,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     self.quickOptionIds = quickOptionIds
     self.allowsTextReply = allowsTextReply
     self.soundScenario = soundScenario
+    self.limitLevel = limitLevel
   }
 
   /// The notice of a notification's content; nil for content no notification shows.
@@ -136,7 +145,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
       host: content.host, hostName: content.hostName, tag: content.tag, kind: kind, sessionId: content.sessionId,
       agentId: agentId, requestId: requestId, deviceId: deviceId, allow: allowId,
       deny: denyId, quickOptionIds: quickOptionIds, allowsTextReply: allowsTextReply,
-      soundScenario: content.facts.soundScenario)
+      soundScenario: content.facts.soundScenario, limitLevel: content.facts.limitLevel)
   }
 
   /// The category whose actions answer or manage the notification, nil when none apply.
@@ -156,7 +165,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
       }
       return deny != nil ? Self.denyOnlyCategory : nil
     case .turnEnded, .error, .routineEnded:
-      return sessionId != nil ? Self.sessionCategory : nil
+      return sessionId == nil ? nil : botKey == nil ? Self.sessionCategory : Self.botCategory
     case .planLimit:
       return Self.planLimitCategory
     case .routinePaused, .deviceRequest, .deviceJoined:
@@ -258,6 +267,25 @@ public struct PushPresentation: Hashable, Sendable {
     self.interruptionLevel = level
     self.relevanceScore = Self.relevance(for: level)
     self.notice = notice
+  }
+
+  /// Says whose session it is, by what the app last kept: a Bot's carries the Bot's name, and one
+  /// in a project carries the project, whose notifications stack together. Nothing is added to a
+  /// notification that keeps its details to itself.
+  public mutating func tellWhose(_ faces: BotFaces, content: PushContent) {
+    guard content.title != nil, content.body != nil, let sessionId = notice.sessionId else { return }
+    if let (key, face) = faces.face(forSession: sessionId) {
+      notice.botKey = key
+      category = notice.category ?? ""
+      let chat = title
+      title = face.name
+      subtitle = [notice.kind == .error ? t("Error") : "", chat == face.name ? "" : chat].filter { !$0.isEmpty }
+        .joined(separator: " · ")
+      threadIdentifier = "\(content.host):bot:\(key)"
+    } else if let project = faces.projects?[sessionId], !project.isEmpty {
+      subtitle = notice.kind == .error ? "\(t("Error")) · \(project)" : project
+      threadIdentifier = "\(content.host):project:\(project)"
+    }
   }
 
   /// 构建原生副标题：`[状态/关键指标, 电脑名, 智能体名]`，彻底避免长标题截断电脑名。

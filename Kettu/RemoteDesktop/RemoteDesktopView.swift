@@ -2,7 +2,8 @@ import KettuKit
 import SwiftUI
 import UIKit
 
-/// Full-screen native VideoToolbox Remote Desktop viewer for a paired desktop host.
+/// A computer's screen, full screen: its picture, its name with how fast it comes over the top,
+/// and what the fingers do under it.
 struct RemoteDesktopView: View {
   let host: HostModel
   let onClose: () -> Void
@@ -11,7 +12,7 @@ struct RemoteDesktopView: View {
   @State private var stream: RemoteDesktopStream
   @State private var touchMode: RemoteDesktopTouchMode = .platformDefault
   @State private var viewport = RemoteDesktopViewport()
-  @State private var toolbarCollapsed = false
+  @State private var bare = false
   @State private var imeBarVisible = false
   @State private var showingDiagnostics = false
   @State private var orientationToken = UUID()
@@ -24,7 +25,7 @@ struct RemoteDesktopView: View {
 
   var body: some View {
     ZStack {
-      Color.black.ignoresSafeArea()
+      Color(red: 0.043, green: 0.047, blue: 0.055).ignoresSafeArea()
 
       RemoteDesktopCanvasView(
         stream: stream,
@@ -45,26 +46,24 @@ struct RemoteDesktopView: View {
       }
 
       VStack(spacing: 8) {
-        topHUD
+        topBar
         if showingDiagnostics {
           diagnosticsHUDCard
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 16)
             .transition(.move(edge: .top).combined(with: .opacity))
         }
         bannersStack
         Spacer(minLength: 0)
-        RemoteDesktopToolbar(
-          stream: stream,
-          touchMode: $touchMode,
-          collapsed: $toolbarCollapsed,
-          imeBarVisible: $imeBarVisible,
-          viewport: $viewport,
-          onDisconnect: disconnectAndClose
-        )
+        if !stream.phase.isEnded {
+          RemoteDesktopToolbar(
+            stream: stream, touchMode: $touchMode, bare: bare, imeBarVisible: $imeBarVisible)
+        }
       }
       .padding(.top, 4)
       .animation(.snappy(duration: 0.22), value: showingDiagnostics)
+      .animation(.snappy(duration: 0.22), value: bare)
     }
+    .popHost()
     .preferredColorScheme(.dark)
     .statusBarHidden(true)
     .kettuVerticalBarDisabled()
@@ -87,120 +86,83 @@ struct RemoteDesktopView: View {
     }
   }
 
-  // MARK: - Top Compact HUD
+  // MARK: - Top bar
 
-  private var topHUD: some View {
-    HStack(spacing: 8) {
-      hostStatusChip
-
-      Spacer(minLength: 4)
-
-      if stream.displays.count > 1 {
-        displaySwitcherChip
-      }
-
-      touchModeChip
-    }
-    .padding(.horizontal, 12)
-  }
-
-  private var hostStatusChip: some View {
-    Button {
-      showingDiagnostics.toggle()
-    } label: {
-      HStack(spacing: 7) {
-        Circle()
-          .fill(connectionDotColor)
-          .frame(width: 7.5, height: 7.5)
-        VStack(alignment: .leading, spacing: 0.5) {
+  private var topBar: some View {
+    ZStack {
+      if !bare {
+        VStack(spacing: 2) {
+          Text(verbatim: host.displayName)
+            .font(Typography.scaled(17, .semibold, relativeTo: .headline))
+            .foregroundStyle(.white)
+            .lineLimit(1)
           HStack(spacing: 5) {
-            Text(verbatim: host.displayName)
-              .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
-              .foregroundStyle(.white)
-              .lineLimit(1)
-            if let badge = shortRouteBadge(stream.routeKind) {
-              Text(verbatim: badge)
-                .font(Typography.mono(9.5, relativeTo: .caption2))
-                .foregroundStyle(.white.opacity(0.9))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(Color.white.opacity(0.15), in: Capsule())
-            }
-          }
-          if let metricsLine {
-            Text(verbatim: metricsLine)
-              .font(Typography.mono(10.5, relativeTo: .caption2))
-              .foregroundStyle(.white.opacity(0.74))
-              .lineLimit(1)
+            Circle().fill(connectionDotColor).frame(width: 6, height: 6)
+            Text(
+              verbatim: metricsLine ?? (stream.phase.isEnded ? String(localized: "Not connected") : host.statusLabel)
+            )
+            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .monospacedDigit()
+            .foregroundStyle(.white.opacity(0.62))
+            .lineLimit(1)
           }
         }
-        Image(icon: .activity)
-          .font(Typography.icon(11.5, .semibold))
-          .foregroundStyle(showingDiagnostics ? Palette.switchOn : .white.opacity(0.65))
+        .padding(.horizontal, 64)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
       }
-      .padding(.horizontal, 11)
-      .padding(.vertical, 6)
-      .kettuGlass(in: Capsule(), interactive: true, fallback: .darkOverlay)
+      HStack {
+        if !bare { GlassButton(.close, label: "Close", action: disconnectAndClose) }
+        Spacer(minLength: 0)
+        PopButton(items: moreItems) {
+          Image(icon: .more).font(Typography.icon(20)).foregroundStyle(.white)
+            .frame(width: 42, height: 42)
+            .kettuGlass(in: Capsule(), interactive: true, fallback: .darkOverlay)
+        }
+        .opacity(bare ? 0.6 : 1)
+        .accessibilityLabel("More")
+      }
     }
-    .buttonStyle(.plain)
-    .accessibilityLabel("Stream diagnostics")
+    .padding(.horizontal, 16)
   }
 
-  private var displaySwitcherChip: some View {
-    let total = stream.displays.count
-    let activePos = (stream.displays.firstIndex { $0.index == stream.activeDisplayIndex } ?? 0) + 1
-    return Menu {
-      ForEach(stream.displays) { display in
-        Button {
-          stream.selectDisplay(display.index)
-        } label: {
-          let label = display.name.isEmpty ? String(localized: "Display \(display.index + 1)") : display.name
-          let res = display.width > 0 && display.height > 0 ? " (\(display.width)×\(display.height))" : ""
-          if display.index == stream.activeDisplayIndex {
-            Label("\(label)\(res)", image: .check)
-          } else {
-            Text(verbatim: "\(label)\(res)")
-          }
-        }
-      }
-    } label: {
-      HStack(spacing: 5) {
-        if stream.isSwitchingDisplay {
-          ProgressView().controlSize(.mini).tint(.white)
-        } else {
-          Image(icon: .computer)
-            .font(Typography.icon(12.5, .medium))
-        }
-        Text("Display \(activePos)/\(total)")
-          .font(Typography.scaled(12, .medium, relativeTo: .caption))
-          .monospacedDigit()
-      }
-      .foregroundStyle(.white.opacity(0.95))
-      .padding(.horizontal, 10)
-      .frame(height: 32)
-      .kettuGlass(in: Capsule(), interactive: true, fallback: .darkOverlay)
+  private func moreItems() -> [PopItem] {
+    let qualities: [(RemoteDesktopQuality, String)] = [
+      (.auto, String(localized: "Auto")), (.smooth, String(localized: "Smooth")),
+      (.crisp, String(localized: "Crisp")), (.native, String(localized: "Native")),
+    ]
+    let watching = stream.touchLocked || stream.mode == .view
+    var items: [PopItem] = [
+      .more(
+        String(localized: "Quality"), icon: .sliders, value: qualities.first { $0.0 == stream.quality }?.1,
+        qualities.map { quality, name in
+          .row(name, on: stream.quality == quality) { stream.setQuality(quality) }
+        }),
+      .row(String(localized: "Only watch"), icon: .eye, on: watching) {
+        if stream.controlledByAnotherDevice { stream.takeOver() } else { stream.setTouchLocked(!stream.touchLocked) }
+      },
+    ]
+    if stream.canControl {
+      items.append(.row(String(localized: "Switch app"), icon: .apps) { stream.sendMacro(.switchApp) })
     }
-    .menuOrder(.fixed)
-  }
-
-  private var touchModeChip: some View {
-    Button {
-      touchMode = touchMode == .trackpad ? .direct : .trackpad
-    } label: {
-      HStack(spacing: 4) {
-        Image(icon: touchMode == .trackpad ? .cursor : .hand)
-          .font(Typography.icon(12, .medium))
-        Text(touchMode == .trackpad ? "Trackpad" : "Direct")
-          .font(Typography.scaled(12, .medium, relativeTo: .caption))
-      }
-      .foregroundStyle(.white.opacity(0.95))
-      .padding(.horizontal, 10)
-      .frame(height: 32)
-      .kettuGlass(in: Capsule(), interactive: true, fallback: .darkOverlay)
+    if viewport.scale > 1.01 {
+      items.append(.row(String(localized: "Fit the whole screen"), icon: .fit) { viewport.reset() })
     }
-    .buttonStyle(.plain)
-    .accessibilityLabel("Touch mode")
-    .accessibilityValue(touchMode == .trackpad ? String(localized: "Trackpad") : String(localized: "Direct"))
+    if !OrientationLock.supportsFreeRotation() {
+      items.append(
+        .row(String(localized: "Rotate screen"), icon: .screenRotate) { OrientationLock.toggleOrientation() })
+    }
+    items.append(.line)
+    items.append(
+      .row(String(localized: "Connection details"), icon: .activity, on: showingDiagnostics) {
+        showingDiagnostics.toggle()
+      })
+    items.append(
+      .row(bare ? String(localized: "Show controls") : String(localized: "Hide controls"), icon: .expand) {
+        imeBarVisible = false
+        bare.toggle()
+      })
+    return items
   }
 
   // MARK: - Diagnostics HUD Card
@@ -213,7 +175,7 @@ struct RemoteDesktopView: View {
           Image(icon: .activity)
             .font(Typography.icon(13.5, .semibold))
             .foregroundStyle(Palette.switchOn)
-          Text("Stream diagnostics")
+          Text("Connection details")
             .font(Typography.scaled(13, .semibold, relativeTo: .footnote))
             .foregroundStyle(.white)
         }
@@ -222,9 +184,9 @@ struct RemoteDesktopView: View {
           showingDiagnostics = false
         } label: {
           Image(icon: .close)
-            .font(Typography.icon(12, .semibold))
+            .font(Typography.icon(14, .semibold))
             .foregroundStyle(.white.opacity(0.72))
-            .frame(width: 24, height: 24)
+            .frame(width: 44, height: 30)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Close")
@@ -237,22 +199,22 @@ struct RemoteDesktopView: View {
         ],
         spacing: 8
       ) {
-        diagnosticCell(label: "Transport", value: routeDisplayName(stream.routeKind))
-        diagnosticCell(label: "E2E RTT", value: formatMs(stream.displayRttMs))
+        diagnosticCell(label: "Way", value: routeDisplayName(stream.routeKind))
+        diagnosticCell(label: "Round trip", value: formatMs(stream.displayRttMs))
         diagnosticCell(label: "Encode", value: formatEncodeCell())
         diagnosticCell(label: "Decode", value: formatMs(stream.displayDecodeMs))
-        diagnosticCell(label: "Frame rate", value: formatFps(stream.displayFps))
+        diagnosticCell(label: "Pictures a second", value: formatFps(stream.displayFps))
         diagnosticCell(label: "Bitrate", value: formatBitrate(stream.displayBitrateBps))
-        diagnosticCell(label: "Est. bandwidth", value: formatBitrate(stream.displayEstimatedBandwidthBps))
+        diagnosticCell(label: "Room for", value: formatBitrate(stream.displayEstimatedBandwidthBps))
         diagnosticCell(label: "Resolution", value: formatResolution())
-        diagnosticCell(label: "IDR / min", value: "\(stream.displayIdrPerMin)")
-        diagnosticCell(label: "Dropped frames", value: "\(stream.displayDroppedFrames)")
+        diagnosticCell(label: "Full pictures a minute", value: "\(stream.displayIdrPerMin)")
+        diagnosticCell(label: "Dropped pictures", value: "\(stream.displayDroppedFrames)")
       }
 
       Divider().overlay(Color.white.opacity(0.14))
 
       HStack {
-        Text("Local cursor")
+        Text("Draw the pointer here")
           .font(Typography.scaled(12, .medium, relativeTo: .caption))
           .foregroundStyle(.white.opacity(0.86))
         Spacer()
@@ -321,7 +283,7 @@ struct RemoteDesktopView: View {
         .font(Typography.icon(15, .semibold))
         .foregroundStyle(Palette.switchOn)
 
-      Text("\(agent.agentName) is using Computer Use on this computer. Taking control will pause the agent.")
+      Text("\(agent.agentName) is using this computer. Touch anything to pause it.")
         .font(Typography.scaled(12.5, .medium, relativeTo: .footnote))
         .foregroundStyle(.white.opacity(0.95))
         .lineLimit(2)
@@ -343,9 +305,9 @@ struct RemoteDesktopView: View {
       Group {
         if let controller = stream.activeController, stream.controlledByAnotherDevice {
           let name = controller.deviceName.isEmpty ? String(localized: "Another device") : controller.deviceName
-          Text("Currently viewing read-only · \(name) is controlling")
+          Text("\(name) is in control. You are watching.")
         } else {
-          Text("Currently viewing read-only")
+          Text("You are only watching.")
         }
       }
       .font(Typography.scaled(13, .medium, relativeTo: .footnote))
@@ -364,12 +326,12 @@ struct RemoteDesktopView: View {
           if stream.isTakingOver {
             ProgressView().controlSize(.mini).tint(.white)
           }
-          Text(stream.controlledByAnotherDevice ? "Take Over" : "Control")
+          Text(stream.controlledByAnotherDevice ? "Take over" : "Control")
             .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 12)
-        .frame(height: 28)
+        .frame(height: 34)
         .background(Palette.paneYou, in: Capsule())
       }
       .buttonStyle(.plain)
@@ -434,14 +396,14 @@ struct RemoteDesktopView: View {
 
         case .connectingP2p:
           ProgressView().tint(.white)
-          Text("Establishing direct P2P connection to \(host.displayName)…")
+          Text("Finding a direct way to \(host.displayName)…")
             .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
             .foregroundStyle(.white)
             .multilineTextAlignment(.center)
 
         case .reconnectingP2p:
           ProgressView().tint(.white)
-          Text("Direct P2P connection dropped. Reconnecting P2P…")
+          Text("The direct way dropped. Finding it again…")
             .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
             .foregroundStyle(.white)
             .multilineTextAlignment(.center)
@@ -450,7 +412,7 @@ struct RemoteDesktopView: View {
           Image(icon: .pause)
             .font(Typography.icon(24, .medium))
             .foregroundStyle(.white.opacity(0.85))
-          Text("Stream paused")
+          Text("Paused")
             .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
             .foregroundStyle(.white)
 
@@ -474,7 +436,7 @@ struct RemoteDesktopView: View {
           Image(icon: .alertCircle)
             .font(Typography.icon(24, .medium))
             .foregroundStyle(Palette.dangerStrong)
-          Text(verbatim: message.isEmpty ? String(localized: "Unable to open remote desktop.") : message)
+          Text(verbatim: message.isEmpty ? String(localized: "Could not open the screen.") : message)
             .font(Typography.scaled(14.5, .medium, relativeTo: .subheadline))
             .foregroundStyle(.white)
             .multilineTextAlignment(.center)
@@ -499,14 +461,9 @@ struct RemoteDesktopView: View {
         .font(Typography.icon(26, .semibold))
         .foregroundStyle(Palette.limitWarn)
 
-      Text("Direct, P2P, or Supported Relay Required")
+      Text("The free relays don’t carry a screen")
         .font(Typography.scaled(15.5, .semibold, relativeTo: .subheadline))
         .foregroundStyle(.white)
-        .multilineTextAlignment(.center)
-
-      Text("The Community Sponsored Pool and main relay do not carry Remote Desktop video traffic.")
-        .font(Typography.scaled(13, .regular, relativeTo: .footnote))
-        .foregroundStyle(.white.opacity(0.82))
         .multilineTextAlignment(.center)
 
       if let diagnosis = p2pDiagnosisText(for: info.p2pReason) {
@@ -521,12 +478,12 @@ struct RemoteDesktopView: View {
       }
 
       VStack(alignment: .leading, spacing: 5) {
-        Text("How to connect:")
+        Text("Any of these works:")
           .font(Typography.scaled(12, .semibold, relativeTo: .caption))
           .foregroundStyle(.white.opacity(0.9))
-        guidanceRow("Connect on the same LAN or over a VPN for direct access.")
-        guidanceRow("Enable Official Relay (Pro) on the host for cross-network streaming.")
-        guidanceRow("Deploy a self-hosted kettu-relay for unlimited private Remote Desktop streaming.")
+        guidanceRow("Join the same Wi-Fi, or a VPN to it.")
+        guidanceRow("Turn on the official relay on the computer. It comes with Pro.")
+        guidanceRow("Add a relay of your own.")
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.top, 2)
@@ -555,7 +512,7 @@ struct RemoteDesktopView: View {
       .font(Typography.scaled(14, .medium, relativeTo: .subheadline))
       .foregroundStyle(.white.opacity(0.9))
       .padding(.horizontal, 16)
-      .frame(height: 36)
+      .frame(height: 44)
       .background(Color.white.opacity(0.14), in: Capsule())
       .buttonStyle(.plain)
 
@@ -565,7 +522,7 @@ struct RemoteDesktopView: View {
       .font(Typography.scaled(14, .semibold, relativeTo: .subheadline))
       .foregroundStyle(.white)
       .padding(.horizontal, 16)
-      .frame(height: 36)
+      .frame(height: 44)
       .background(Palette.switchOn, in: Capsule())
       .buttonStyle(.plain)
     }
@@ -602,27 +559,13 @@ struct RemoteDesktopView: View {
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 
-  private func shortRouteBadge(_ route: RemoteDesktopRouteKind?) -> String? {
-    switch route {
-    case .lanDirect: String(localized: "LAN")
-    case .direct: String(localized: "Direct")
-    case .p2p: "P2P"
-    case .ownRelay: String(localized: "Own Relay")
-    case .officialRelay: String(localized: "Official Relay")
-    case .ssh: "SSH"
-    case .local: String(localized: "Local")
-    case .relay: String(localized: "Relay")
-    case nil: nil
-    }
-  }
-
   private func routeDisplayName(_ route: RemoteDesktopRouteKind?) -> String {
     switch route {
-    case .lanDirect: String(localized: "LAN Direct")
+    case .lanDirect: String(localized: "Local network")
     case .direct: String(localized: "Direct")
-    case .p2p: String(localized: "P2P Direct")
-    case .ownRelay: String(localized: "Self-Hosted Relay")
-    case .officialRelay: String(localized: "Official Relay (Pro)")
+    case .p2p: String(localized: "Direct")
+    case .ownRelay: String(localized: "Own relay")
+    case .officialRelay: String(localized: "Official relay")
     case .ssh: "SSH"
     case .local: String(localized: "Local")
     case .relay: String(localized: "Relay")
@@ -671,23 +614,23 @@ struct RemoteDesktopView: View {
     case .symmetricNat:
       return String(
         localized:
-          "Symmetric NAT detected on this network (external port mappings vary across STUN servers), preventing direct P2P hole-punching."
+          "This network gives each connection another address, so no direct way gets through."
       )
     case .udpBlocked:
       return String(
         localized:
-          "UDP traffic appears to be blocked by a firewall or network policy (no STUN responses were received)."
+          "A firewall on this network blocks direct connections."
       )
     case .timeout:
-      return String(localized: "Direct P2P connection timed out before both sides could reach each other.")
+      return String(localized: "The two sides did not reach each other in time.")
     case .iceFailed:
-      return String(localized: "Could not establish a direct P2P path between this device and the host.")
+      return String(localized: "No direct way between this device and the computer was found.")
     case .rateLimited:
-      return String(localized: "Too many P2P attempts in a short period. Wait a moment and try again.")
+      return String(localized: "Too many tries at once. Wait a moment and try again.")
     case .unsupported:
       return String(
         localized:
-          "Direct P2P is unavailable on this host or client. Update Kettu on both sides or use another direct path."
+          "One side is too old for a direct way. Update Kettu on both."
       )
     case .closed, nil:
       return nil
@@ -719,13 +662,13 @@ struct RemoteDesktopView: View {
     case .hostDisconnected:
       String(localized: "Disconnected from \(host.displayName).")
     case .kickedByOwner:
-      String(localized: "Session was ended on \(host.displayName).")
+      String(localized: "It was ended on \(host.displayName).")
     case .pluginStopped:
-      String(localized: "Remote desktop stopped on \(host.displayName).")
+      String(localized: "Its screen stopped being shared on \(host.displayName).")
     case .disabled:
-      String(localized: "Remote desktop was turned off on \(host.displayName).")
+      String(localized: "Remote Desktop was turned off on \(host.displayName).")
     case .unknown:
-      String(localized: "Remote desktop session ended.")
+      String(localized: "The connection ended.")
     }
   }
 

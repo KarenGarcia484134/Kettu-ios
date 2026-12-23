@@ -12,22 +12,15 @@
   /// Overview frames' six rows. None is in a Release build.
   enum HomeGallery {
     private static let modes: Set<String> = [
-      "home", "home-one", "home-ready", "overview", "inbox", "inbox-batch", "inbox-sheet", "inbox-destructive",
-      "inbox-done", "inbox-running", "inbox-pick", "inbox-handoff",
+      "home", "home-one", "home-ready", "overview", "inbox", "inbox-sheet", "inbox-pick", "inbox-handoff",
     ]
-    static var isOn: Bool { page.map { modes.contains($0) } ?? false }
+    static var isOn: Bool { page.map { modes.contains($0) } ?? false || NewSessionGallery.isOn }
     private static var page: String? { UserDefaults.standard.string(forKey: "KettuGallery") }
     private static var overviewOnly: Bool { page == "overview" }
     /// Only the command waits, for the bar with one request.
     private static var oneOnly: Bool { page == "home-one" }
     /// Zero waiting requests with ready sessions remaining.
     private static var readyOnly: Bool { page == "home-ready" }
-    /// Pre-enter Inbox selection with safe permissions checked.
-    static var startInBatch: Bool { page == "inbox-batch" }
-    /// Pre-select the Done tab on Inbox.
-    static var startInDone: Bool { page == "inbox-done" }
-    /// Pre-open the Running now sheet on Inbox.
-    static var startInRunningSheet: Bool { page == "inbox-running" }
     /// Optional primary host display name override for screenshot verification (e.g. `m5-max.local`).
     private static var hostNameOverride: String? { UserDefaults.standard.string(forKey: "KettuHomeHostName") }
     /// Optional host filter id to apply on launch (e.g. `gallery-macbook`).
@@ -36,33 +29,24 @@
     private static var detailOverride: String? { UserDefaults.standard.string(forKey: "KettuHomeDetail") }
 
     @MainActor static func stage(_ app: AppModel) {
+      if NewSessionGallery.isOn { return NewSessionGallery.stage(app) }
       if let filter = hostFilterOverride, app.hosts.contains(where: { $0.id == filter }) {
         app.hostFilter = filter
       }
       if detailOverride == "host", let hostId = app.hostFilter ?? app.hosts.first?.id {
         app.open(.host(hostId))
       }
-      let target: String? =
-        switch page {
-        case "inbox-sheet": "gallery-macbook/g-command/t-command"
-        case "inbox-destructive": "gallery-macbook/g-destructive/t-destructive"
-        default: nil
-        }
       switch page {
-      case "inbox", "inbox-batch", "inbox-done", "inbox-running":
+      case "inbox":
         app.open(.overview)
         seedDoneRecords(in: app)
-      case "inbox-sheet", "inbox-destructive":
-        app.open(.overview)
-        seedDoneRecords(in: app)
-        if let target {
-          Task { @MainActor in
-            for _ in 0..<120 {
-              if app.requests.items(in: app).contains(where: { $0.id == target }) { break }
-              try? await Task.sleep(for: .milliseconds(100))
-            }
-            app.open(.inboxDetail(.blocking(id: target)))
+      case "inbox-sheet":
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if !app.requests.items(in: app).isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(100))
           }
+          app.openNeeds()
         }
       case "inbox-pick":
         app.open(.overview)
@@ -88,6 +72,7 @@
     }
 
     static func hosts() -> [HostModel] {
+      if NewSessionGallery.isOn { return NewSessionGallery.hosts() }
       let now = Date.now.timeIntervalSince1970 * 1000
       let base = ComputersGallery.answers()
       var mac = base
@@ -742,7 +727,11 @@
               "unread": true,
               "status": "open",
               "options": [
-                ["id": "retry-alt", "title": "Start on port 8788", "summary": "Keeps the existing worker intact.", "recommended": true, "pros": ["No downtime for current preview"], "cons": ["Updates local preview URL"]],
+                [
+                  "id": "retry-alt", "title": "Start on port 8788", "summary": "Keeps the existing worker intact.",
+                  "recommended": true, "pros": ["No downtime for current preview"],
+                  "cons": ["Updates local preview URL"],
+                ],
                 ["id": "restart", "title": "Restart listener on 8787", "summary": "Stops the stale process first."],
               ],
             ],
@@ -796,7 +785,8 @@
             "kind": "hand_off",
             "renderKind": "question",
             "title": "Submit build 30 for review",
-            "context": "Build 30 with the scroll fix is on TestFlight and passed the smoke test. Submitting it for review needs you in App Store Connect; I can’t sign in there.",
+            "context":
+              "Build 30 with the scroll fix is on TestFlight and passed the smoke test. Submitting it for review needs you in App Store Connect; I can’t sign in there.",
             "taskTitle": "Fix the composer scroll jump",
             "createdAt": .double(now - 9 * 60_000),
             "updatedAt": .double(now - 9 * 60_000),
@@ -818,7 +808,8 @@
             "kind": "default_chosen",
             "renderKind": "pick",
             "title": "Folder icons for the project list",
-            "context": "I went with B so the list could keep moving. Pick another one and I will switch it in the next commit.",
+            "context":
+              "I went with B so the list could keep moving. Pick another one and I will switch it in the next commit.",
             "taskTitle": "Refresh the project icons",
             "createdAt": .double(now - 12 * 60_000),
             "updatedAt": .double(now - 12 * 60_000),

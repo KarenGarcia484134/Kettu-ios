@@ -24,6 +24,8 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
     public var limits: [PlanLimit]?
     /// 账号当前剩余的可手动重置次数（如 Codex 重置额），无则为空。
     public var resetsCount: Int?
+    /// The account is signed out, so its numbers are the last ones read; nil in older snapshots.
+    public var signedOut: Bool?
 
     /// 返回用于同心环绘制的窗口列表，旧快照自动回退为单窗口数组。
     public var allLimits: [PlanLimit] {
@@ -78,6 +80,36 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
   public var hostSystems: [String: String]?
   /// 今日累计 Token 用量（可选），有值时用于 Large 看板标题。
   public var todayTokens: Int?
+  /// What the last weeks used, for the Usage widget; nil until a computer has answered.
+  public var spend: Spend?
+
+  /// Tokens and their estimated cost over all computers.
+  public struct Spend: Codable, Hashable, Sendable {
+    /// One day's tokens by agent, in the order of `agents`.
+    public var days: [[Int]]
+    /// The agents that used the most, at most five; the last stands for the rest when there are more.
+    public var agents: [String]
+    public var today: Int
+    public var todayCost: Double?
+    public var month: Int
+    public var monthCost: Double?
+    /// The day the last entry of `days` stands for, in milliseconds.
+    public var day: Double
+
+    public static let shownDays = 14
+
+    public init(
+      days: [[Int]], agents: [String], today: Int, todayCost: Double?, month: Int, monthCost: Double?, day: Double
+    ) {
+      self.days = days
+      self.agents = agents
+      self.today = today
+      self.todayCost = todayCost
+      self.month = month
+      self.monthCost = monthCost
+      self.day = day
+    }
+  }
 
   public init(accounts: [Account] = [], todayTokens: Int? = nil) {
     self.accounts = accounts
@@ -107,9 +139,19 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
   ) {
     var latest: [String: Account] = [:]
     for host in hosts {
+      let kept = previous?.accounts.filter { $0.hostId == host.id } ?? []
       let accounts =
-        host.agents.map { agents in agents.listedAgents.compactMap { Account(hostId: host.id, agent: $0, now: now) } }
-        ?? previous?.accounts.filter { $0.hostId == host.id } ?? []
+        host.agents.map { agents in
+          agents.listedAgents.compactMap { agent -> Account? in
+            let signedOut = agent.signIn == "required" || agent.signIn == "expired"
+            // A signed-out account reports no limits, so its last ones stay up beside "Sign in again".
+            var account =
+              Account(hostId: host.id, agent: agent, now: now)
+              ?? (signedOut ? kept.first { $0.agentId == agent.id } : nil)
+            account?.signedOut = signedOut ? true : nil
+            return account
+          }
+        } ?? kept
       for account in accounts {
         let keptAt = latest[account.key].map { $0.allLimits.map(\.observedAt).max() ?? $0.limit.observedAt }
         let nextAt = account.allLimits.map(\.observedAt).max() ?? account.limit.observedAt
@@ -119,6 +161,7 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
     }
     accounts = latest.values.sorted { Self.tighter($0, $1, now: now) }
     todayTokens = previous?.todayTokens
+    spend = previous?.spend
   }
 
   private static func tighter(_ a: Account, _ b: Account, now: Double) -> Bool {
@@ -186,6 +229,11 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
           limits: [agyGemini7d, agyGemini5h, agyClaudeGpt7d, agyClaudeGpt5h]),
       ],
       todayTokens: 398_200_000)
+    let shares = [[38, 14, 6], [52, 20, 4], [30, 22, 9], [61, 18, 7], [70, 30, 12], [24, 8, 2], [12, 6, 0]]
+    snapshot.spend = Spend(
+      days: (0..<Spend.shownDays).map { day in shares[(day * 3) % 7].map { $0 * (900_000 + day * 40_000) } },
+      agents: ["Claude", "Codex", "Gemini"], today: 105_000_000, todayCost: 43, month: 4_900_000_000, monthCost: 1996,
+      day: ms)
     snapshot.hostNames = ["": "MacBook Pro"]
     snapshot.hostSystems = ["": "macOS"]
     return snapshot

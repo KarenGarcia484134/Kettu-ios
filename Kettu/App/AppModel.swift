@@ -45,7 +45,7 @@ final class AppModel {
   /// The session open beside the list on iPad.
   var selection: SessionRef?
   /// The section in front: the iPhone's tab, the iPad sidebar's choice.
-  var section: AppSection = .sessions
+  var section: AppSection = .home
   /// 每个 Tab 导航栈当前压入的路由序列（iPhone 按 Tab 分栈，iPad 详情列统一使用 `.sessions`）。
   var paths: [AppSection: [AppRoute]] = [:]
   /// 冷启动外部入口因缺少本地缓存而暂以单层打开的会话标记，待拉回归属信息后静默补入父级页。
@@ -70,13 +70,9 @@ final class AppModel {
   {
     didSet { defaults.set(hostOrder, forKey: HomeDisplayStorageKeys.hostOrder) }
   }
-  /// 首页项目展示样式偏好：两层项目列表（默认）或桌面同款展开树。
-  var homeProjectStyle: HomeProjectStyle =
-    UserDefaults.standard.string(forKey: HomeDisplayStorageKeys.projectStyle)
-    .flatMap(HomeProjectStyle.init(rawValue:)) ?? .drilldown
-  {
-    didSet { defaults.set(homeProjectStyle.rawValue, forKey: HomeDisplayStorageKeys.projectStyle) }
-  }
+  /// Home lists projects as a tree their sessions open in, so a session opened from outside goes
+  /// back to Home with its project open rather than to a project's page.
+  let homeProjectStyle = HomeProjectStyle.tree
   /// 首页项目布局偏好：按电脑分组（默认）或平铺列表。
   var homeProjectLayout: HomeProjectLayout =
     UserDefaults.standard.string(forKey: HomeDisplayStorageKeys.projectLayout)
@@ -97,19 +93,18 @@ final class AppModel {
   {
     didSet { defaults.set(homeShowEmptyProjects, forKey: HomeDisplayStorageKeys.showEmptyProjects) }
   }
-  /// 首页是否显示顶部 Bots 区块的显式偏好：`nil` 为默认自动态（有 Bot 显示、0 个 Bot 不占位），
-  /// 手动切换后持久化为 `true` 或 `false`。
-  var homeShowBots: Bool? =
-    UserDefaults.standard.object(forKey: HomeDisplayStorageKeys.showBots) as? Bool
-  {
-    didSet {
-      if let homeShowBots {
-        defaults.set(homeShowBots, forKey: HomeDisplayStorageKeys.showBots)
-      } else {
-        defaults.removeObject(forKey: HomeDisplayStorageKeys.showBots)
-      }
-    }
-  }
+  /// The list beside the page was touched last, so what opens next takes the page's place.
+  @ObservationIgnored var listActs = false
+  /// Home's sessions are being chosen, to act on many at once.
+  var selectingSessions = false
+  /// The Bots nobody uses are being gone through.
+  var cleaningBots = false
+  /// This device has a network at all.
+  private(set) var online = true
+  /// What Home is narrowed to, until Kettu starts again.
+  var homeOnly = HomeOnly.all
+  /// The computer a project is being opened on, over the page in front.
+  var addingProject: AddProjectTarget?
   /// 平铺模式下本机保存的跨主机项目自定义拖拽顺序（key 为 `hostId/projectPath` 或 `hostId/:none`）。
   var homeFlatProjectOrder: [String] =
     UserDefaults.standard.stringArray(forKey: HomeDisplayStorageKeys.flatProjectOrder) ?? []
@@ -118,12 +113,10 @@ final class AppModel {
   }
   /// Which parents on Home are folded, as the user left them.
   let folds = HomeFolds()
-  /// New session while it is open as the iPad's sheet; the iPhone pushes it as a page.
-  var newSession: NewSessionTarget?
   /// The iPad's layout, where every page is pushed on the detail column.
   var regular = false
   /// True when `SplitMain` is wide enough (`>= 820pt`) to dock two columns and present sessions
-  /// via `selection` beside the sidebar rather than pushing `.session` onto `paths[.sessions]`.
+  /// via `selection` beside the sidebar rather than pushing `.session` onto `paths[.home]`.
   var usesSplitSelection = false
   /// The pairing page over the tabs, when it is open.
   var pairing: PairingStart?
@@ -262,6 +255,7 @@ final class AppModel {
         ConversationItem.trimMemory()
         MarkdownText.trimMemory()
         BlockRenderer.shared.trimMemory()
+        ProjectIconImageCache.trimMemory()
         MediaLoading.trimMemory()
       }
     }
@@ -344,6 +338,7 @@ final class AppModel {
   }
 
   private func networkChanged(_ path: NWPath) {
+    if online != (path.status != .unsatisfied) { online = path.status != .unsatisfied }
     let cellular = Self.isCellularOnly(path)
     cellularOnly = cellular
     let now =
@@ -376,6 +371,13 @@ final class AppModel {
   /// network note the first time.
   private func startKnownHosts() {
     #if DEBUG
+      if DemoGallery.isOn {
+        allHosts = DemoGallery.hosts()
+        allHosts.forEach { $0.app = self }
+        phase = .main
+        DemoGallery.stage(self)
+        return
+      }
       if WelcomeGallery.isOn {
         allHosts = WelcomeGallery.hosts()
         allHosts.forEach { $0.app = self }
@@ -396,10 +398,24 @@ final class AppModel {
         MarketplaceGallery.open(in: self)
         return
       }
+      if AgentsGallery.isOn {
+        allHosts = AgentsGallery.hosts()
+        allHosts.forEach { $0.app = self }
+        phase = .main
+        AgentsGallery.stage(self)
+        return
+      }
       if BotsGallery.isOn {
         allHosts = BotsGallery.hosts()
         allHosts.forEach { $0.app = self }
         phase = .main
+        return
+      }
+      if ReferenceGallery.isOn {
+        allHosts = ReferenceGallery.hosts()
+        allHosts.forEach { $0.app = self }
+        phase = .main
+        ReferenceGallery.stage(self)
         return
       }
       if SwarmGallery.isOn {
@@ -425,8 +441,8 @@ final class AppModel {
                   ? UsageGallery.hosts()
                   : FlowGallery.isOn
                     ? FlowGallery.hosts() : HomeGallery.isOn ? HomeGallery.hosts() : ComputersGallery.hosts()
-        if UsageGallery.isOn { section = .usage }
-        if ArtifactsGallery.isOn { section = .artifacts }
+        if UsageGallery.isOn { paths[.home] = [.usage(hostId: nil)] }
+        if ArtifactsGallery.isOn { section = .library }
         allHosts.forEach { $0.app = self }
         phase = .main
         if RoutinesGallery.isOn { section = .routines }
@@ -819,25 +835,53 @@ final class AppModel {
     )
   }
 
-  /// 将当前可见的平铺顺序写入本机自定义序列，避免从最近活跃或名称排序切入拖拽时列表跳变。
-  func seedFlatProjectOrder(_ shownIds: [String]) {
-    homeFlatProjectOrder = HomeSequenceOrder.seed(shownIds: shownIds, savedOrder: homeFlatProjectOrder)
-  }
-
   /// This device's id on every host, which the hosts derive from its key.
   var deviceId: String? { (try? deviceKeys.key()).map { KnownHost.deviceId($0.publicKey) } }
 
   /// The stack that pages are pushed on: shared by `TabsMain`'s outer `NavigationStack` on iPhone
   /// and `SplitMain`'s detail column on iPad.
-  private var stack: AppSection { .sessions }
+  private var stack: AppSection { .home }
 
-  /// Pushes a page on the stack in front.
+  /// Opens a page: over the one in front, or in its place when it is opened from the list beside it.
   func open(_ route: AppRoute) {
+    if regular && listActs {
+      openInPlace(route)
+      return
+    }
     pendingExternalBackfill = nil
     // Dismiss any active keyboard before pushing so it does not linger over the pushed screen
     // or collide with SwiftUI keyboard safe-area layout when popping back.
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     paths[stack, default: []].append(route)
+  }
+
+  /// Takes the page in front away.
+  func goBack() {
+    guard var path = paths[stack], !path.isEmpty else { return }
+    path.removeLast()
+    paths[stack] = path
+  }
+
+  /// Opens a page beside the list in place of the one there. Without a list it goes over the page in
+  /// front.
+  func openInPlace(_ route: AppRoute) {
+    guard regular else { return open(route) }
+    pendingExternalBackfill = nil
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    if usesSplitSelection, case .session(let ref) = route {
+      paths[stack] = []
+      selection = ref
+    } else {
+      selection = nil
+      paths[stack] = [route]
+    }
+  }
+
+  /// Puts a page in the place of the one in front, such as what a form just made.
+  func replaceTop(_ route: AppRoute) {
+    var path = paths[stack] ?? []
+    if !path.isEmpty { path.removeLast() }
+    paths[stack] = path + [route]
   }
 
   /// Pops the stack in front to its root.
@@ -852,21 +896,18 @@ final class AppModel {
     return path[path.count - 2] == route
   }
 
-  /// Opens New session: a pushed page on iPhone, a sheet over the page in front on iPad.
+  /// Opens New session as a page of the stack in front, in place of one already on top.
   func startNewSession(_ target: NewSessionTarget = NewSessionTarget()) {
-    if regular { newSession = target } else { open(.newSession(target)) }
+    if case .newSession? = paths[stack]?.last { paths[stack]?.removeLast() }
+    open(.newSession(target))
   }
 
   /// Opens the session New session started, in place of New session itself.
   func openStarted(_ ref: SessionRef) {
     pendingExternalBackfill = nil
     prefetch(ref)
-    if usesSplitSelection {
-      newSession = nil
-      open(ref, regular: true)
-    } else if newSession != nil {
-      newSession = nil
-      open(ref, regular: false)
+    if regular, (paths[stack] ?? []).count <= 1 {
+      openInPlace(.session(ref))
     } else {
       var path = paths[stack] ?? []
       if !path.isEmpty { path.removeLast() }
@@ -875,17 +916,10 @@ final class AppModel {
     }
   }
 
-  /// Opens a session: beside the list in dockable split layouts, or pushed on the stack otherwise.
-  func open(_ ref: SessionRef, regular: Bool) {
+  /// Opens a session.
+  func open(_ ref: SessionRef, regular: Bool = false) {
     prefetch(ref)
-    if regular && usesSplitSelection {
-      pendingExternalBackfill = nil
-      section = .sessions
-      paths[.sessions] = []
-      selection = ref
-    } else {
-      open(.session(ref))
-    }
+    open(.session(ref))
   }
 
   /// Preserves the active screen across live compact <-> regular transitions (such as folding or
@@ -901,27 +935,27 @@ final class AppModel {
     }
   }
 
-  /// Updates whether `SplitMain` can dock two columns (`>= 820pt`), promoting a single root-level
+  /// Updates whether `SplitMain` can dock two columns, promoting a single root-level
   /// pushed session into `selection` when entering 2-column mode and demoting `selection` onto
-  /// `paths[.sessions]` when narrowing to single-column regular mode.
+  /// `paths[.home]` when narrowing to single-column regular mode.
   func adaptSplitSelection(enabled: Bool) {
     let changed = usesSplitSelection != enabled
     usesSplitSelection = enabled
     if enabled {
       guard changed else { return }
-      if section == .sessions {
-        if let stack = paths[.sessions], stack.count == 1, case .session(let ref) = stack[0] {
+      if section == .home {
+        if let stack = paths[.home], stack.count == 1, case .session(let ref) = stack[0] {
           selection = ref
-          paths[.sessions] = []
+          paths[.home] = []
         }
-      } else if !(paths[.sessions]?.isEmpty ?? true) {
+      } else if !(paths[.home]?.isEmpty ?? true) {
         selection = nil
       }
     } else if let ref = selection {
       selection = nil
-      let existing = paths[.sessions] ?? []
-      paths[.sessions] = [.session(ref)] + existing
-      section = .sessions
+      let existing = paths[.home] ?? []
+      paths[.home] = [.session(ref)] + existing
+      section = .home
     }
   }
 
@@ -941,18 +975,14 @@ final class AppModel {
     open(.bot(bot))
   }
 
-  /// Total number of Bots across all visible paired computers.
-  var totalBotCount: Int {
-    hosts.reduce(0) { $0 + $1.bots.count }
-  }
-
   /// Opens the document a round of a task handed in, for review, over the page in front.
   func openDocument(of task: TaskRef, roundId: String) {
     open(.taskDocument(task, roundId: roundId))
   }
 
   /// 处理来自小组件、灵动岛或推送通知的深链：`kettu://usage?host=<id>`、
-  /// `kettu://session?host=<id>&id=<id>`、`kettu://task?host=<id>&id=<id>`、`kettu://routines?host=<id>` 或配对链接。
+  /// `kettu://session?host=<id>&id=<id>`、`kettu://task?host=<id>&id=<id>`、`kettu://routines?host=<id>`、
+  /// `kettu://bot?host=<id>&id=<id>`、`kettu://project?host=<id>&path=<path>` 或配对链接。
   func handle(_ url: URL, regular: Bool) {
     if openPairing(url) { return }
     guard url.scheme == "kettu", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
@@ -961,10 +991,10 @@ final class AppModel {
       uniquingKeysWith: { a, _ in a })
     switch url.host() {
     case "home":
-      section = .sessions
+      section = .home
       popToRoot()
     case "overview":
-      section = .sessions
+      section = .home
       open(.overview)
     case "pairing":
       openedPairing = PairingStart()
@@ -978,9 +1008,18 @@ final class AppModel {
     case "task":
       guard let hostId = query["host"], let id = query["id"], host(hostId) != nil else { return }
       openExternalTask(hostId: hostId, taskId: id, regular: regular)
+    case "bot":
+      guard let hostId = query["host"], let id = query["id"], host(hostId) != nil else { return }
+      openExternalBot(BotRef(hostId: hostId, botId: id), writes: query["write"] != nil)
+    case "project":
+      guard let hostId = query["host"], let path = query["path"], host(hostId) != nil else { return }
+      section = .home
+      selection = nil
+      paths[.home] = [.project(hostId: hostId, path: path)]
     case "new-session":
-      section = .sessions
-      startNewSession()
+      section = .home
+      startNewSession(
+        NewSessionTarget(hostId: query["host"].flatMap { host($0)?.id }, projectPath: query["path"]))
     default: break
     }
   }
@@ -996,18 +1035,18 @@ final class AppModel {
       pendingExternalBackfill = nil
       if let context, context.origin == .botMain, let botId = context.botId, context.botKnown {
         let homeId = context.botHomeHostId ?? hostId
-        section = .sessions
+        section = .home
         selection = nil
         let botRoute = AppRoute.bot(BotRef(hostId: homeId, botId: botId))
         if let chatId = context.botChatId, !chatId.isEmpty {
-          paths[.sessions] = [botRoute, .botChat(BotChatRoute(hostId: homeId, botId: botId, chatId: chatId))]
+          paths[.home] = [botRoute, .botChat(BotChatRoute(hostId: homeId, botId: botId, chatId: chatId))]
         } else {
-          paths[.sessions] = [botRoute]
+          paths[.home] = [botRoute]
         }
         return
       }
-      section = .sessions
-      paths[.sessions] = []
+      section = .home
+      paths[.home] = []
       selection = ref
       return
     }
@@ -1029,14 +1068,33 @@ final class AppModel {
     applyExternalNavigation(action, backfillSession: (hostId: hostId, sessionId: sessionId))
   }
 
+  /// Opens a Bot's chat over Home from outside the app, its composer in focus when `writes`. `text`
+  /// goes into the first message of a Bot nobody wrote to yet.
+  func openExternalBot(_ ref: BotRef, text: String? = nil, writes: Bool = false) {
+    guard let host = host(ref.hostId) else { return }
+    section = .home
+    selection = nil
+    let chat = host.bot(ref.botId)?.defaultChat
+    if let text, !text.isEmpty {
+      paths[.home] = [
+        .botChat(BotChatRoute(hostId: ref.hostId, botId: ref.botId, chatId: chat?.id ?? "main", draftQuote: text))
+      ]
+    } else {
+      paths[.home] = [.bot(ref)]
+    }
+    if writes, let sessionId = host.bot(ref.botId)?.mainSessionId ?? chat?.sessionId {
+      host.session(sessionId).focusComposer = true
+    }
+  }
+
   /// 外部入口打开 Workflow 任务页：已知所属项目时将项目页合成在返回栈下方。
   func openExternalTask(hostId: String, taskId: String, regular: Bool) {
     guard let host = host(hostId) else { return }
     if regular && usesSplitSelection {
       pendingExternalBackfill = nil
-      section = .sessions
+      section = .home
       selection = nil
-      paths[.sessions] = [.task(TaskRef(hostId: hostId, taskId: taskId))]
+      paths[.home] = [.task(TaskRef(hostId: hostId, taskId: taskId))]
       return
     }
 
@@ -1052,14 +1110,14 @@ final class AppModel {
     applyExternalNavigation(action, backfillSession: nil)
   }
 
-  /// 外部入口打开用量页：优先切到 Usage Tab 根页，仅在当前筛选为其他电脑时压入单主机页。
+  /// 外部入口打开用量页：压在首页之上，仅在当前筛选为其他电脑时限定到那一台。
   func openExternalUsage(hostId: String?) {
     pendingExternalBackfill = nil
-    let needsScopedPush = ExternalNavigationPlanner.needsHostScopedPush(
+    let scoped = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)
-    section = .usage
+    section = .home
     if selection != nil { selection = nil }
-    paths[.sessions] = needsScopedPush ? [.usage(hostId: hostId)] : []
+    paths[.home] = [.usage(hostId: scoped ? hostId : nil)]
   }
 
   /// 外部入口打开例行任务页：优先切到 Routines Tab 根页，仅在当前筛选为其他电脑时压入单主机页。
@@ -1069,7 +1127,7 @@ final class AppModel {
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .routines
     if selection != nil { selection = nil }
-    paths[.sessions] = needsScopedPush ? [.routines(hostId: hostId)] : []
+    paths[.home] = needsScopedPush ? [.routines(hostId: hostId)] : []
   }
 
   /// 冷启动时因缺少本地缓存而先以单层打开的外部会话，在拉取到摘要或详情后静默补齐所属父级页。
@@ -1083,7 +1141,7 @@ final class AppModel {
       pendingExternalBackfill = nil
       return
     }
-    let currentStack = paths[.sessions] ?? []
+    let currentStack = paths[.home] ?? []
     guard currentStack.count == 1 else {
       pendingExternalBackfill = nil
       return
@@ -1120,7 +1178,7 @@ final class AppModel {
     var transaction = Transaction()
     transaction.disablesAnimations = true
     withTransaction(transaction) {
-      paths[.sessions] = parentRoutes + currentStack
+      paths[.home] = parentRoutes + currentStack
     }
     pendingExternalBackfill = nil
   }
@@ -1141,10 +1199,10 @@ final class AppModel {
     case .replace(let tab, let plannedStack, let needsBackfill):
       UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
       let targetSection = AppSection(tab)
-      let existingStack = section == targetSection ? (paths[.sessions] ?? []) : []
+      let existingStack = section == targetSection ? (paths[.home] ?? []) : []
       let resolved = resolveAppRoutes(plannedStack, preservingFrom: existingStack)
       section = targetSection
-      paths[.sessions] = resolved
+      paths[.home] = resolved
       if needsBackfill, let backfillSession {
         pendingExternalBackfill = PendingExternalBackfill(
           section: targetSection, hostId: backfillSession.hostId, sessionId: backfillSession.sessionId)
@@ -1155,7 +1213,7 @@ final class AppModel {
   }
 
   private func externalStacks() -> [ExternalNavTab: [ExternalNavRoute]] {
-    [section.externalTab: (paths[.sessions] ?? []).map(\.externalRoute)]
+    [section.externalTab: (paths[.home] ?? []).map(\.externalRoute)]
   }
 
   /// 将纯逻辑规划结果还原为真实 `AppRoute` 数组，并无损保留与现有栈重合的前缀节点。
@@ -1220,7 +1278,9 @@ final class AppModel {
     let resolvedBotHomeId = botHomeHostId ?? host.id
     let resolvedBot = botId.flatMap { self.host(resolvedBotHomeId)?.bot($0) }
     let botKnown = resolvedBot != nil
-    let botChatId = origin == .botMain ? resolvedBot?.chat(forSessionId: sessionId)?.id : nil
+    // The Bot's own page is its main chat, so only another chat goes on top of it.
+    let botChat = origin == .botMain ? resolvedBot?.chat(forSessionId: sessionId) : nil
+    let botChatId = botChat?.id == resolvedBot?.defaultChat?.id ? nil : botChat?.id
     let routineId = sessionView?.routine?.routineId ?? routineMatch(hostId: host.id, sessionId: sessionId)?.routine.id
     return ExternalSessionContext(
       hostId: host.id,

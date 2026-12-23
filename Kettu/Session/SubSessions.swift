@@ -329,15 +329,15 @@ struct StartedSessionCard: View {
           Button {
             answer(summary, tool, allow: false)
           } label: {
-            AnswerLabel(title: Text("Deny"), icon: .close, color: Palette.dangerStrong)
+            AnswerLabel(title: Text("Deny"), icon: .close)
           }
-          .buttonStyle(RequestButtonStyle(fill: true))
+          .buttonStyle(RequestButtonStyle(kind: .deny, fill: true))
           Button {
             answer(summary, tool, allow: true)
           } label: {
             AnswerLabel(title: Text("Allow once"), icon: .check)
           }
-          .buttonStyle(RequestButtonStyle(primary: true, fill: true))
+          .buttonStyle(RequestButtonStyle(kind: .allow, fill: true))
         } else {
           Button(action: open) {
             AnswerLabel(title: Text("Answer"), icon: .message)

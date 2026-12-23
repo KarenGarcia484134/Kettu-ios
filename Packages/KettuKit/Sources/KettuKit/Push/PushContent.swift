@@ -259,6 +259,14 @@ public struct ActivityFacts: Hashable, Sendable {
   public var resetsAt: Date?
   /// 当前会话所属的项目目录名，供运行中与结束卡片展示。
   public var projectName: String?
+  /// What a request is about in the agent's words, above the command in the body.
+  public var ask: String?
+  /// What allowing the request leads to beyond the folder.
+  public var caution: String?
+  /// The pull request a finished session opened.
+  public var pullRequest: Int?
+  /// The project's folder is a Git repository.
+  public var projectIsRepo = false
   /// 请求动作类型（如 execute、edit、review），用于展示对应语义图标。
   public var actionKind: String?
   /// 文件编辑请求的新增与删除行数摘要。
@@ -328,6 +336,10 @@ public struct ActivityFacts: Hashable, Sendable {
     window = json["label"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     resetsAt = Self.date(json["resetsAt"])
     projectName = json["project"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    ask = json["ask"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    caution = json["caution"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    projectIsRepo = json["repo"]?.boolValue == true
+    pullRequest = json["pullRequest"]?.intValue.flatMap { $0 > 0 ? $0 : nil }
     actionKind = json["actionKind"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     diffAdded = json["diffAdded"]?.intValue.flatMap { $0 >= 0 ? $0 : nil }
     diffRemoved = json["diffRemoved"]?.intValue.flatMap { $0 >= 0 ? $0 : nil }

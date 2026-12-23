@@ -8,7 +8,6 @@ struct MarketYouPage: View {
   let model: MarketplaceModel
   @Environment(AppModel.self) private var app
   @State private var sheet: MarketSheet?
-  @State private var nextSheet: MarketSheet?
   @State private var openPublicProfile = false
 
   private var host: HostModel { model.host }
@@ -68,23 +67,8 @@ struct MarketYouPage: View {
           since: model.published?.mine?.publisher?.since)
       }
     }
-    .sheet(item: $sheet) {
-      if let next = nextSheet {
-        nextSheet = nil
-        sheet = next
-      }
-    } content: {
-      MarketSheetView(model: model, sheet: $0) { nextSheet = $0 }
-    }
-    .overlay(alignment: .bottom) {
-      if let toast = model.toast, sheet == nil {
-        MarketToastView(toast: toast) { model.toast = nil }
-          .padding(.bottom, 8)
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-          .id(toast.id)
-      }
-    }
-    .animation(.snappy, value: model.toast)
+    .marketSheets(model, $sheet)
+    .marketToasts(quiet: sheet != nil)
     .refreshable { await model.loadAccount() }
   }
 

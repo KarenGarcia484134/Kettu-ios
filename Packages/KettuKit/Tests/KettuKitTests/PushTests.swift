@@ -661,3 +661,70 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(NotificationsUpdate(device: false).json == ["choices": ["device": false]])
   }
 }
+
+@Suite struct PushWhose {
+  private func shown(_ kind: String, session: String, title: String?) throws -> PushPresentation {
+    var json: JSONObject = [
+      "v": 1, "host": .string(Relay.hostId(publicKey: Data("host".utf8))), "hostName": "Studio", "at": 1, "tag": "t",
+      "kind": .string(kind), "sessionId": .string(session),
+    ]
+    if let title {
+      json["title"] = .string(title)
+      json["body"] = "All green"
+    }
+    let content = try #require(PushContent(localJSON: .object(json)))
+    var shown = try #require(PushPresentation(content))
+    let face = BotFace(
+      name: "Argus", shape: .figure, color: CardColor(hex: 0x4F5BE6), files: [:], shapes: [:], stamp: "",
+      sessions: ["chat", "job"])
+    shown.tellWhose(BotFaces(faces: ["mac/argus": face], projects: ["fix": "habit-tracker"]), content: content)
+    return shown
+  }
+
+  @Test func aBotSpeaksUnderItsName() throws {
+    let chat = try shown("turn-ended", session: "chat", title: "Argus")
+    #expect(chat.title == "Argus")
+    #expect(chat.subtitle.isEmpty)
+    #expect(chat.category == PushNotice.botCategory)
+    #expect(chat.notice.botKey == "mac/argus")
+    let job = try shown("turn-ended", session: "job", title: "Nightly sweep")
+    #expect(job.title == "Argus")
+    #expect(job.subtitle == "Nightly sweep")
+    #expect(job.threadIdentifier == chat.threadIdentifier)
+  }
+
+  @Test func aProjectsSessionsStack() throws {
+    let fix = try shown("turn-ended", session: "fix", title: "Fix the reset")
+    #expect(fix.title == "Fix the reset")
+    #expect(fix.subtitle == "habit-tracker")
+    #expect(fix.threadIdentifier.hasSuffix("project:habit-tracker"))
+    #expect(fix.category == PushNotice.sessionCategory)
+  }
+
+  @Test func hiddenDetailsStayHidden() throws {
+    let chat = try shown("turn-ended", session: "chat", title: nil)
+    #expect(!chat.title.contains("Argus"))
+    #expect(chat.notice.botKey == nil)
+  }
+
+  @Test func aBotIsQuietForAnHour() {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    var quiet = QuietBots()
+    quiet.quiet("mac/argus", now: now)
+    #expect(quiet.isQuiet("mac/argus", now: now.addingTimeInterval(3599)))
+    #expect(!quiet.isQuiet("mac/argus", now: now.addingTimeInterval(3601)))
+    #expect(!quiet.isQuiet("mac/dev", now: now))
+  }
+}
+
+@Suite struct Following {
+  @Test func aFourthTakesTheOldestsPlace() {
+    var follows = Follows()
+    for id in ["a", "b", "c", "b", "d"] { follows.add(.session(hostId: "mac", sessionId: id)) }
+    #expect(
+      follows.list.map(\.subject)
+        == ["b", "c", "d"].map { Follow.Subject.session(hostId: "mac", sessionId: $0) })
+    follows.remove(.session(hostId: "mac", sessionId: "c"))
+    #expect(follows.list.count == 2)
+  }
+}

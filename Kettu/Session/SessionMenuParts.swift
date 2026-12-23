@@ -42,75 +42,13 @@ extension SessionSummary {
   }
 }
 
-/// The session menu's Pull requests level: one row each, its state's icon in GitHub's color, its
-/// repository and number, opening its card.
-struct PullRequestsMenu: View {
-  let prs: [SessionPullRequest]
-  var maxHeight: CGFloat? = nil
-  let back: () -> Void
-  let open: (SessionPullRequest) -> Void
-
-  init(
-    prs: [SessionPullRequest],
-    maxHeight: CGFloat? = nil,
-    back: @escaping () -> Void,
-    open: @escaping (SessionPullRequest) -> Void
-  ) {
-    self.prs = prs
-    self.maxHeight = maxHeight
-    self.back = back
-    self.open = open
-  }
-
-  var body: some View {
-    MenuCard(maxHeight: maxHeight) {
-      ForEach(prs) { pr in
-        let state = pr.state ?? "open"
-        let color = pr.state == nil ? Color.secondary : PullRequestLook.color(state)
-        Button {
-          open(pr)
-        } label: {
-          HStack(alignment: .top, spacing: 9) {
-            Image(icon: PullRequestLook.icon(state))
-              .font(Typography.icon(18))
-              .foregroundStyle(color)
-              .frame(width: Typography.iconSpace(18))
-              .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 1) {
-              Text(verbatim: "#\(pr.number)").font(.system(size: 14.5, weight: .medium)).foregroundStyle(Palette.ink)
-              Text(
-                "\(Text(verbatim: pr.state.map(PullRequestLook.stateName) ?? "").foregroundStyle(color))  \(pr.owner)/\(pr.repo)"
-              )
-              .font(.system(size: 12.5))
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            if pr.failing {
-              Image(icon: .xCircle).font(Typography.icon(13)).foregroundStyle(Palette.dangerStrong)
-                .accessibilityLabel("A check failed")
-            }
-          }
-          .padding(.horizontal, 9)
-          .padding(.vertical, 6)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(MenuCardRowStyle())
-      }
-    } header: {
-      MenuBack(title: Text("Pull requests"), action: back)
-      MenuRule()
-    }
-  }
-}
-
 /// Remove worktree: what removing it would lose, checked on the computer first, and the one way
 /// to remove it the desktop would offer, with Keep. The conversation stays either way.
 struct RemoveWorktreeSheet: View {
   let host: HostModel
   let summary: SessionSummary
   let done: (String) -> Void
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.putAway) private var putAway
   @State private var inspected: WorktreeInspection?
   @State private var files: [ChangedFile]?
   @State private var readError: String?
@@ -119,7 +57,6 @@ struct RemoveWorktreeSheet: View {
   @State private var stopOthers = false
   @State private var busy = false
   @State private var factsHeight: CGFloat = 24
-  @State private var height: CGFloat = 0
 
   private var worktree: SessionWorktree? { summary.worktree }
 
@@ -165,16 +102,7 @@ struct RemoveWorktreeSheet: View {
     }
     .padding(.horizontal, 24)
     .padding(.bottom, 8)
-    .onGeometryChange(for: CGFloat.self) {
-      GeometrySafety.nonNegativeFinite($0.size.height)
-    } action: { measured in
-      guard measured > 0, GeometrySafety.valueChangedMeaningfully(from: height, to: measured) else { return }
-      height = measured
-    }
-    .presentationDetents([.height(GeometrySafety.detentHeight(height, minimum: 280, fallback: 280))])
-    .presentationDragIndicator(.visible)
-    .presentationBackground(Palette.card)
-    .interactiveDismissDisabled(busy)
+    .drawerHeight(.fit, fill: Palette.card)
     .task { await inspect() }
   }
 
@@ -272,7 +200,7 @@ struct RemoveWorktreeSheet: View {
         .disabled(!ready)
         .opacity(ready ? 1 : 0.5)
       }
-      bigButton(Text("Keep")) { dismiss() }.disabled(busy)
+      bigButton(Text("Keep")) { putAway() }.disabled(busy)
     }
   }
 
@@ -340,7 +268,7 @@ struct RemoveWorktreeSheet: View {
             localized:
               "Removed the worktree. Kept the branch \(worktree.branch), since Git couldn't confirm it was merged.")
           : String(localized: "Removed the worktree of \(summary.shownTitle)")
-      dismiss()
+      putAway()
       done(message)
     } catch let error as HostRequestError where error.code == "conflict" {
       conflict = true

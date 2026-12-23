@@ -574,7 +574,7 @@ struct ArtifactViewer: View {
     }
     .onChange(of: openSession) { _, next in if next != nil { menuOpen = false } }
     .onDisappear { menuOpen = false }
-    .sheet(item: $sheet) { sheet in
+    .drawer(item: $sheet) { sheet in
       switch sheet {
       case .versions: VersionsSheet(model: model)
       case .comments:
@@ -1124,18 +1124,11 @@ struct ArtifactViewer: View {
 
   /// A canvas document's canvases, which the interface calls pages, to show one at a time.
   private var sheetMenu: some View {
-    Menu {
-      Picker(
-        "Pages",
-        selection: Binding(
-          get: { model.sheet ?? "" },
-          set: { sheet in
-            controls.focus(nil)
-            model.show(sheet: sheet)
-          })
-      ) {
-        ForEach(model.sheets, id: \.id) { sheet in
-          Text(Self.name(sheet)).tag(sheet.id)
+    PopButton {
+      model.sheets.map { sheet in
+        .row(Self.name(sheet), on: sheet.id == model.sheet) {
+          controls.focus(nil)
+          model.show(sheet: sheet.id)
         }
       }
     } label: {
@@ -1155,7 +1148,7 @@ struct ArtifactViewer: View {
       .frame(height: 30)
       .kettuGlass(in: Capsule(), interactive: true)
     }
-    .menuOrder(.fixed)
+    .buttonStyle(.plain)
     .accessibilityLabel("Pages")
     .accessibilityValue(Text(shownSheet))
   }
@@ -1306,25 +1299,18 @@ struct ArtifactViewer: View {
     let index = controls.focused ?? controls.selected
     let percent = Int((controls.displayZoom * 100).rounded())
     return HStack(spacing: 4) {
-      Menu {
+      PopButton {
+        var items: [PopItem] = []
         if controls.focused != nil {
-          Button("Fit page") { controls.fitAll() }
+          items.append(.row(String(localized: "Fit page")) { controls.fitAll() })
           if controls.canFillHeight {
-            Button("Fill height") { controls.fillHeight() }
-          }
-          Button {
-            controls.actualSize()
-          } label: {
-            Text(verbatim: "100%")
+            items.append(.row(String(localized: "Fill height")) { controls.fillHeight() })
           }
         } else {
-          Button("Fit all") { controls.fitAll() }
-          Button {
-            controls.actualSize()
-          } label: {
-            Text(verbatim: "100%")
-          }
+          items.append(.row(String(localized: "Fit all")) { controls.fitAll() })
         }
+        items.append(.row("100%") { controls.actualSize() })
+        return items
       } label: {
         HStack(spacing: 6) {
           Image(icon: .zoomArea).font(Typography.icon(19)).foregroundStyle(Palette.iconInk)

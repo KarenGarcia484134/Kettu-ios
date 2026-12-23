@@ -8,6 +8,8 @@ enum SharedDestination {
   /// Its draft already holds the share.
   case session(SessionRef)
   case newSession(SharedNewSession)
+  /// The Bot's chat; `text` goes into its first message when no chat holds a draft yet.
+  case bot(BotRef, text: String?)
 }
 
 /// New session to open with what was shared to it: its host and project, and the draft.
@@ -56,6 +58,13 @@ extension AppModel {
       case .session(let hostId, let sessionId):
         host.session(sessionId).addShared(share.text, files: files)
         if !isOpeningNewSession { shared = .session(SessionRef(hostId: hostId, sessionId: sessionId)) }
+      case .bot(let hostId, let botId):
+        let bot = host.bot(botId)
+        let chat = bot.flatMap { $0.mainSessionId ?? $0.defaultChat?.sessionId }
+        if let chat { host.session(chat).addShared(share.text, files: files) }
+        if !isOpeningNewSession {
+          shared = .bot(BotRef(hostId: hostId, botId: botId), text: chat == nil ? share.text : nil)
+        }
       case .newSession(let hostId, let projectPath, let agentId):
         shared = .newSession(
           SharedNewSession(

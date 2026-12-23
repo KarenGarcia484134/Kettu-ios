@@ -491,15 +491,10 @@ struct ThemeDiscoverRow: View {
           size: 52)
 
         VStack(alignment: .leading, spacing: 4) {
-          HStack(spacing: 5) {
-            Text(verbatim: title)
-              .font(Typography.scaled(15.5, .semibold, relativeTo: .callout))
-              .foregroundStyle(Palette.ink)
-              .lineLimit(1)
-            if item.official == true {
-              MarketVerified(size: 14)
-            }
-          }
+          Text(verbatim: title)
+            .font(Typography.scaled(15.5, .semibold, relativeTo: .callout))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
 
           if !summaryText.isEmpty {
             Text(verbatim: summaryText)
@@ -795,7 +790,6 @@ struct ThemeListingDetailSections: View {
 struct InstalledThemesSection: View {
   let model: MarketplaceModel
   let needle: String
-  var compactOverview: Bool = false
 
   @State private var themes = ThemeStore.shared
   @State private var removing: InstalledTheme?
@@ -831,11 +825,11 @@ struct InstalledThemesSection: View {
 
   var body: some View {
     Group {
-      if !compactOverview, let broken = themes.brokenActiveTheme {
+      if let broken = themes.brokenActiveTheme {
         brokenThemeBanner(broken)
       }
 
-      if !compactOverview && !isOnline {
+      if !isOnline {
         Section {
           Banner(tone: .neutral, icon: .computer) {
             VStack(alignment: .leading, spacing: 2) {
@@ -862,7 +856,7 @@ struct InstalledThemesSection: View {
             title: Text("Themes"),
             count: (showBuiltin ? 1 : 0) + filteredInstalled.count
           ) {
-            if !compactOverview && isOnline {
+            if isOnline {
               Button {
                 showFileImporter = true
               } label: {
@@ -878,21 +872,19 @@ struct InstalledThemesSection: View {
             }
           }
         } footer: {
-          if !compactOverview {
-            FormFootnoteMark {
-              Text(
-                "Themes install on \(host.displayName). The theme you choose applies only on this \(UIDevice.current.model) and is cached for offline use."
-              )
-            }
+          FormFootnoteMark {
+            Text(
+              "Themes install on \(host.displayName). The theme you choose applies only on this \(UIDevice.current.model) and is cached for offline use."
+            )
           }
         }
-      } else if !compactOverview {
+      } else {
         Section {
           MarketNote(text: Text("No installed theme matches \"\(model.query)\"."))
         }
       }
 
-      if !compactOverview && (!themes.failed.isEmpty || !themes.failedPlugins.isEmpty) {
+      if !themes.failed.isEmpty || !themes.failedPlugins.isEmpty {
         failedThemesSection
       }
     }
@@ -1152,21 +1144,17 @@ struct InstalledThemesSection: View {
         }
       }
 
-      if item.isRemovable && isOnline && !compactOverview {
-        Menu {
+      if item.isRemovable && isOnline {
+        PopButton {
+          var items: [PopItem] = []
           if !isActive {
-            Button {
-              themes.select(id: item.id, host: host, crossFade: true)
-            } label: {
-              Label("Use theme", image: .check)
-            }
+            items.append(
+              .row(String(localized: "Use theme"), icon: .check) {
+                themes.select(id: item.id, host: host, crossFade: true)
+              })
           }
-          Button(role: .destructive) {
-            removing = item
-          } label: {
-            Label("Remove", image: .trash)
-          }
-          .destructiveMenuIcon()
+          items.append(.row(String(localized: "Remove"), icon: .trash, danger: true) { removing = item })
+          return items
         } label: {
           Image(icon: .more)
             .font(Typography.icon(17))
@@ -1174,6 +1162,7 @@ struct InstalledThemesSection: View {
             .frame(width: 28, height: 28)
             .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(Text("More options for \(item.theme.name)"))
       }
     }
@@ -1504,46 +1493,36 @@ struct InstalledThemeDetailPage: View {
     .formPage(Text(verbatim: current.theme.name))
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
-        Menu {
+        PopButton {
+          var items: [PopItem] = []
           if let market = current.marketplace, let model, isOnline {
-            Button {
-              Task {
-                await model.checkSingleThemeUpdate(
-                  listingId: market.listingId,
-                  name: current.theme.name,
-                  installedVersion: market.version)
-              }
-            } label: {
-              Label("Check for updates", image: .refresh)
-            }
+            items.append(
+              .row(String(localized: "Check for updates"), icon: .refresh) {
+                Task {
+                  await model.checkSingleThemeUpdate(
+                    listingId: market.listingId, name: current.theme.name, installedVersion: market.version)
+                }
+              })
           }
           if !isActive {
-            Button {
-              themes.select(id: current.id, host: host, crossFade: true)
-            } label: {
-              Label("Use this theme", image: .check)
-            }
+            items.append(
+              .row(String(localized: "Use this theme"), icon: .check) {
+                themes.select(id: current.id, host: host, crossFade: true)
+              })
           }
           if themes.hasCustomOptions(for: current) {
-            Button {
-              themes.resetOptions(for: current, host: host)
-            } label: {
-              Label("Reset options", image: .refresh)
-            }
+            items.append(
+              .row(String(localized: "Reset options"), icon: .undo) { themes.resetOptions(for: current, host: host) })
           }
           if current.isRemovable, host != nil, isOnline {
-            Divider()
-            Button(role: .destructive) {
-              confirmingRemove = true
-            } label: {
-              Label("Remove", image: .trash)
-            }
-            .destructiveMenuIcon()
+            if !items.isEmpty { items.append(.line) }
+            items.append(
+              .row(String(localized: "Remove"), icon: .trash, danger: true) { confirmingRemove = true })
           }
+          return items
         } label: {
           Image(icon: .more)
         }
-        .menuOrder(.fixed)
         .accessibilityLabel(Text("More options"))
       }
     }

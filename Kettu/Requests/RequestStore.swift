@@ -3,7 +3,7 @@ import Observation
 import SwiftUI
 
 /// The requests waiting for the user on every paired computer, whatever the computer scope: what
-/// the bar over the tab bar and its sheet show, and what Home counts. Kept once for the whole app,
+/// the bar over the tab bar and its drawer show, and what Home counts. Kept once for the whole app,
 /// so every tab root reads the same ones.
 @Observable
 final class RequestStore {
@@ -13,21 +13,10 @@ final class RequestStore {
   let views = TaskViews()
   /// Every computer's routines, for their runs that wait: a run's session is listed nowhere else.
   let routines = RoutinesStore()
-  /// The sheet that answers them is open.
+  /// The drawer that answers them is open.
   var sheet = false
-  /// Optional target item id to open the sheet on (e.g. tapped from Overview Inbox).
-  var initialItemId: String?
-  /// Optional Inbox filter applied to the sheet's paging order while opened from Inbox.
-  var sheetFilter: InboxRequestCategory?
   /// How much room the bar takes at the bottom of a tab root, for what sits above it there.
   var barHeight: CGFloat = 0
-
-  /// Opens the request sheet, optionally focused on one item and scoped to the active Inbox filter.
-  func openSheet(on itemId: String? = nil, filter: InboxRequestCategory? = nil) {
-    initialItemId = itemId
-    sheetFilter = filter
-    sheet = true
-  }
 
   /// Every waiting request, newest first: below Home's parents that need the user, waiting Bot
   /// sessions, and routines' runs that wait, on `hosts` or every computer.
@@ -38,13 +27,6 @@ final class RequestStore {
       }
       return true
     }
-  }
-
-  /// Items shown by `RequestSheet`, preserving Inbox order and active category filter if set.
-  func sheetItems(in app: AppModel) -> [NeedItem] {
-    let list = items(in: app)
-    guard let filter = sheetFilter, filter != .all else { return list }
-    return list.filter { $0.inboxKind(asks).matches(filter) }
   }
 
   private func all(in app: AppModel, on hosts: [HostModel]) -> [NeedItem] {
@@ -115,22 +97,22 @@ final class RequestStore {
 extension AppModel {
   /// A tab's root is in front, with no page pushed over it, where the request bar shows.
   var tabRootInFront: Bool {
-    if regular { return selection == nil && (paths[.sessions]?.isEmpty ?? true) }
-    return paths[.sessions]?.isEmpty ?? true
+    if regular { return selection == nil && (paths[.home]?.isEmpty ?? true) }
+    return paths[.home]?.isEmpty ?? true
   }
 
   /// Inbox list or detail page is currently in front, so waiting requests stay refreshed.
   var isOverviewInFront: Bool {
-    let top: AppRoute? = (regular && selection != nil) ? nil : paths[.sessions]?.last
+    let top: AppRoute? = (regular && selection != nil) ? nil : paths[.home]?.last
     switch top {
     case .overview, .inboxDetail: return true
     default: return false
     }
   }
 
-  /// Changes whenever the visible route or split selection changes, used to dismiss RequestSheet on navigation.
+  /// Changes whenever the visible route or split selection changes, used to put the drawer away on navigation.
   var navigationMarker: String {
-    let activePath = paths[.sessions] ?? []
+    let activePath = paths[.home] ?? []
     let sel = selection.map { "\($0.hostId)/\($0.sessionId)" } ?? ""
     return "\(section)|\(sel)|\(activePath.count)|\(activePath.last.map { "\($0)" } ?? "")"
   }

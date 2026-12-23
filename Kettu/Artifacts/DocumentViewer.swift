@@ -438,7 +438,9 @@ struct DocumentTableView: View {
     var parts: [Text] = []
     for run in linkedCell.runs {
       var piece = AttributedString(linkedCell[run.range])
-      if run.inlinePresentationIntent?.contains(.code) == true,
+      if let ref = run[ThreadRefAttribute.self] {
+        parts.append(ref.text(piece, points: size, dark: dark))
+      } else if run.inlinePresentationIntent?.contains(.code) == true,
         let tex = MathMarkup.tex(String(piece.characters))
       {
         parts.append(InlineMath.text(tex, size: size, dark: dark))

@@ -59,7 +59,25 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     }
   }
 
+  /// A Bot the share can be sent to.
+  public struct Bot: Codable, Hashable, Sendable, Identifiable {
+    public var hostId: String
+    public var botId: String
+    public var name: String
+
+    public init(hostId: String, botId: String, name: String) {
+      self.hostId = hostId
+      self.botId = botId
+      self.name = name
+    }
+
+    /// The key its face is kept under.
+    public var id: String { BotCard.key(hostId: hostId, botId: botId) }
+  }
+
   public var hosts: [Host]
+  /// The Bots, the latest used first; absent in a file written before them.
+  public var bots: [Bot]?
   /// The latest updated first, at most `recent` of them.
   public var sessions: [Session]
 
@@ -103,6 +121,7 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     var choices = self
     choices.hosts = reachable
     choices.sessions = sessions.filter { ids.contains($0.hostId) }
+    choices.bots = bots?.filter { ids.contains($0.hostId) }
     return choices
   }
 

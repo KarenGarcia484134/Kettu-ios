@@ -987,6 +987,8 @@ public struct BotDelivery: Codable, Hashable, Sendable {
   public var cleanedAt: Double?
   public var empty: Bool?
   public var stoppedAt: Double?
+  /// When its result was handed on, which leaves nothing for the user to decide.
+  public var passedAt: Double?
   public var reportedAt: Double
 
   /// Whether the delivery's change has already been merged according to its `merge` step.
@@ -1063,6 +1065,7 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     cleanedAt = try c.decodeIfPresent(Double.self, forKey: .cleanedAt)
     empty = try c.decodeIfPresent(Bool.self, forKey: .empty)
     stoppedAt = try c.decodeIfPresent(Double.self, forKey: .stoppedAt)
+    passedAt = try c.decodeIfPresent(Double.self, forKey: .passedAt)
     reportedAt = try c.decodeIfPresent(Double.self, forKey: .reportedAt) ?? 0
   }
 }

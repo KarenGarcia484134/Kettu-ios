@@ -27,6 +27,10 @@ struct SessionTitleLabel: View {
   /// When true, viewers are shown in the `AlsoOpenOnCapsule` glass pill below the title instead of inline here.
   var hideViewersInSubtitle = false
   var showViewers: (() -> Void)? = nil
+  /// The title opens its menu.
+  var opens = true
+  /// At the start of the page instead of centered in the bar.
+  var leading = false
 
   private var inlineOpenOn: Int { hideViewersInSubtitle ? 0 : openOn }
 
@@ -37,13 +41,13 @@ struct SessionTitleLabel: View {
   }
 
   var body: some View {
-    VStack(spacing: 1) {
+    VStack(alignment: leading ? .leading : .center, spacing: 1) {
       HStack(spacing: 6) {
         Text(title)
           .font(.headline)
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
-        if subagentOf == nil {
+        if opens {
           Image(icon: .chevronDown)
             .font(Typography.icon(13))
             .foregroundStyle(.secondary)
@@ -202,62 +206,15 @@ enum PullRequestLook {
   }
 }
 
-/// The panel button: three dots on iPhone (opening the Workbench sheet or panel menu) and the side
-/// panel icon on iPad split layouts, with a blue dot when something new landed since it was opened.
+/// The tools button, with a blue dot when something new landed since they were opened.
 struct PanelButtonLabel: View {
   let dot: Bool
-  var sidebar = false
 
   var body: some View {
-    Image(icon: sidebar ? .panel : .more)
+    Image(icon: .panel)
       .overlay(alignment: .topTrailing) {
         if dot { Circle().fill(Palette.control).frame(width: 7, height: 7).offset(x: 6, y: -7) }
       }
-  }
-}
-
-/// Quick-access panel icon for the outer-display vertical bar, mirroring `PanelButtonLabel`'s
-/// subtle blue update dot when fresh changes or artifacts arrived since the panel was last opened.
-struct VerticalBarPanelIcon: View {
-  let icon: ImageResource
-  let dot: Bool
-
-  var body: some View {
-    Image(icon: icon)
-      .overlay(alignment: .topTrailing) {
-        if dot { Circle().fill(Palette.control).frame(width: 7, height: 7).offset(x: 6, y: -7) }
-      }
-  }
-}
-
-/// Compact jump-to-latest glyph anchored at the thumb end of the outer-display vertical bar.
-/// Rests subtly dimmed when already at the latest entry, and reflects `JumpState` while scrolled up.
-struct VerticalBarJumpIcon: View {
-  let state: JumpState
-  let highlighted: Bool
-
-  var body: some View {
-    if !highlighted {
-      Image(icon: .arrowDown)
-        .foregroundStyle(Palette.ink3)
-    } else {
-      switch state {
-      case .idle:
-        Image(icon: .arrowDown)
-          .foregroundStyle(Palette.ink)
-      case .running:
-        DotMatrix(phase: .chase).scaleEffect(14 / 16)
-      case .waiting:
-        WaitDot()
-      case .newBelow:
-        Image(icon: .arrowDown)
-          .foregroundStyle(Palette.fox)
-      case .failed:
-        Text(verbatim: "!")
-          .font(.system(size: 17, weight: .bold))
-          .foregroundStyle(Palette.dangerStrong)
-      }
-    }
   }
 }
 
@@ -382,6 +339,8 @@ struct SessionBackButton: View {
         Text(verbatim: badgeText)
           .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2))
           .monospacedDigit()
+          .lineLimit(1).fixedSize()
+          .dynamicTypeSize(...DynamicTypeSize.xxLarge)
           .foregroundStyle(.white)
           .padding(.horizontal, 5.5)
           .frame(minWidth: 19, minHeight: 19)

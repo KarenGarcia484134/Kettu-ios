@@ -7,10 +7,12 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
     case session(hostId: String, sessionId: String)
     /// New session on the host, in the project, with the agent when one was picked.
     case newSession(hostId: String, projectPath: String, agentId: String? = nil)
+    /// The Bot's chat.
+    case bot(hostId: String, botId: String)
 
     public var hostId: String {
       switch self {
-      case .session(let hostId, _), .newSession(let hostId, _, _): hostId
+      case .session(let hostId, _), .newSession(let hostId, _, _), .bot(let hostId, _): hostId
       }
     }
   }
