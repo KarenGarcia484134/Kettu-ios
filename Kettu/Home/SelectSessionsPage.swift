@@ -73,9 +73,9 @@ struct SelectSessionsPage: View {
   /// Every project's own sessions, on the computers that can take a change now.
   private var groups: [Group] {
     hosts.filter(\.state.isConnected).compactMap { host in
-      let projects = HomeProject.rows(for: host, hiddenBotIds: app.hiddenProjectBotIds).compactMap {
+      let projects = HomeProject.rows(for: host, shownBotIds: app.shownProjectBotIds).compactMap {
         item -> HomeProject? in
-        let nodes = item.orderedTreeNodes.filter { $0.session.map { !$0.isBotWork } ?? false }
+        let nodes = item.rows.flatMap(\.nodes).filter { $0.session.map { !$0.isBotWork } ?? false }
         return nodes.isEmpty ? nil : HomeProject(host: host, project: item.project, nodes: nodes)
       }
       let named = projects.filter { $0.project != nil } + projects.filter { $0.project == nil }

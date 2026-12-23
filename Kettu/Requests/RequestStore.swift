@@ -15,6 +15,16 @@ final class RequestStore {
   let routines = RoutinesStore()
   /// The drawer that answers them is open.
   var sheet = false
+  @ObservationIgnored private let shown = Derived<[NeedItem]>()
+  @ObservationIgnored private let digests = Derived<Digest>()
+
+  /// What the app's frame says of the requests, which most changes to the sessions leave as it is.
+  struct Digest: Equatable {
+    var any = false
+    var tasks = false
+    var runs = false
+    var byComputer: [String: Int] = [:]
+  }
 
   /// Every waiting request, newest first: below Home's parents that need the user, waiting Bot
   /// sessions, and routines' runs that wait, on `hosts` or every computer.
@@ -24,6 +34,26 @@ final class RequestStore {
         return !asks.answeredHere(item.host, item.sessionId ?? "", entryId: item.entryId ?? item.suggestionId)
       }
       return true
+    }
+  }
+
+  /// The same for what stays on screen all the time, such as the bar: the items of every computer,
+  /// kept until one of them changes. A list whose rows go with an animation reads `items`.
+  func standing(in app: AppModel) -> [NeedItem] {
+    shown.value { [weak self, weak app] in
+      guard let self, let app else { return [] }
+      return items(in: app)
+    }
+  }
+
+  func digest(in app: AppModel) -> Digest {
+    digests.value { [weak self, weak app] in
+      guard let self, let app else { return Digest() }
+      let items = standing(in: app)
+      return Digest(
+        any: !items.isEmpty, tasks: !tasks(on: app.hosts).isEmpty,
+        runs: items.contains { if case .run = $0.kind { true } else { false } },
+        byComputer: Dictionary(grouping: items, by: \.host.id).mapValues(\.count))
     }
   }
 

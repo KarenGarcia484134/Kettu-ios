@@ -2,13 +2,50 @@ import KettuKit
 import SwiftUI
 import UIKit
 
-/// One session: the title, its plan and the panel in the bar, the conversation, and the composer
-/// at the keyboard.
-/// Scroll state nothing observes, read and written only in the gesture and end-of-thread callbacks,
-/// so a change of scroll phase does not redraw the whole screen.
+/// Where the thread is scrolled to. `SessionScreen`'s own body reads none of it, only the small views
+/// that show it do, so the first move of a finger never draws the whole screen again.
+@Observable
 private final class ScrollTracking {
-  var dragging = false
-  var phase: ScrollPhase = .idle
+  /// Whether the thread keeps its end in view.
+  var following = true
+  /// The user scrolled well up, which offers the way back to the end.
+  var farFromEnd = false
+  /// The thread has grown since the user scrolled up.
+  var newBelow = false
+  /// Content lies under the top bar.
+  var underBar = false
+  @ObservationIgnored var dragging = false
+  @ObservationIgnored var phase: ScrollPhase = .idle
+  /// The thread that opened has landed at its end. Its list is laid out from the top first, which
+  /// is no one scrolling there: earlier items drawn then held up the push for rows no one sees.
+  @ObservationIgnored var landed = false
+
+  /// When the host's earlier page could not be read, which is asked for again a little later.
+  @ObservationIgnored var failedAt: ContinuousClock.Instant?
+  /// Earlier items are being put above.
+  @ObservationIgnored var reaching = false
+  /// A jump to an earlier message waits for the page being read, which then comes in at once.
+  @ObservationIgnored var hurried = false
+  /// Counts the sessions shown on this screen, so what was started for one leaves the next alone.
+  @ObservationIgnored var visit = 0
+
+  /// Starts over for another session.
+  func reset() {
+    visit += 1
+    landed = false
+    reaching = false
+    hurried = false
+    failedAt = nil
+    follow(true)
+  }
+
+  var canAsk: Bool { failedAt.map { ContinuousClock.now - $0 > .seconds(3) } ?? true }
+
+  /// Follows the end, where nothing new is below, or lets go of it.
+  func follow(_ now: Bool) {
+    if following != now { following = now }
+    if now, newBelow { newBelow = false }
+  }
 }
 
 struct SessionScreen: View {
@@ -43,24 +80,15 @@ struct SessionScreen: View {
   @State private var deleting = false
   @State private var newTitle = ""
   @FocusState private var titleFocused: Bool
-  /// The thread follows new output until the user drags it up, and again once back at the end.
-  @State private var following = true
   @State private var followPace = FollowPace()
   @State private var listScroller = ThreadListScroller()
   /// The bottom area's height: the composer, the dock, the reply box or the queue.
   @State private var bottomHeight: CGFloat = 0
   /// Tracks docked keyboard overlap explicitly so dismissed keyboards never leave a stale bottom gap.
   @State private var keyboard = KeyboardInsetObserver()
-  /// The latest entry is more than 120 pt below the screen, where the jump button shows. Kept as a
-  /// flag so scrolling redraws the screen only when it flips.
-  @State private var farFromEnd = false
-  /// The scroll phase, in a box nothing observes, so touching, lifting and settling do not redraw the
-  /// whole thread each time.
+  /// Where the thread is scrolled to, and whether it follows its end: read in callbacks and by the
+  /// small views that show it, never in this screen's body.
   @State private var scrollState = ScrollTracking()
-  /// New content arrived below while the user read further up.
-  @State private var newBelow = false
-  /// The thread runs under the bar, which then takes a solid ground.
-  @State private var underBar = false
   @State private var planOpen = false
   /// Whether the blocks first drawn have risen into place.
   @State private var entered = false
@@ -79,16 +107,12 @@ struct SessionScreen: View {
   /// The session whose live thread this screen has drawn. The panel and the devices are read only
   /// then, so they do not hold up the thread.
   @State private var drawnLive: String?
-  /// How many of the thread's first items are not drawn. A thread shows its latest few at first,
-  /// so a long one shows at once, then more each time the top of what is drawn comes into view;
-  /// nil until something is drawn above them or after them.
+  /// How many of the thread's first items are not in the list, which goes through all it has on
+  /// every change. A thread shows its latest few, and more above them while it is read upwards;
+  /// nil until something is put above them or after them.
   @State private var hiddenAbove: Int?
   /// The thread `hiddenAbove` counts in, as the model numbers it.
   @State private var windowGeneration = 0
-  /// Earlier items are asked for and wait for the scroll to settle, so a fling is not cut short.
-  @State private var wantsEarlier = false
-  /// The item to hold in place once earlier ones are drawn above it.
-  @State private var keptTop: String?
   /// A workflow step's session: its task, read however the session was opened.
   @State private var step: StepSessionModel?
   @State private var outline = SessionOutline()
@@ -109,7 +133,7 @@ struct SessionScreen: View {
   private var summary: SessionSummary? { model.summary }
 
   /// The session, while its thread on screen is the host's live one.
-  private var liveSession: String? { model.thread != nil && model.cachedAt == nil ? model.id : nil }
+  private var liveSession: String? { model.session != nil && model.cachedAt == nil ? model.id : nil }
 
   private var isStep: Bool { (summary?.origin ?? model.session?.origin) == .task }
 
@@ -221,14 +245,7 @@ struct SessionScreen: View {
   }
 
   /// First waiting blocking visual decision request in this thread, rendered in `DecisionDock`.
-  private var waitingDecision: DecisionEntry? {
-    for entry in model.entries {
-      if case .decision(let decision) = entry, decision.isBlockingWaiting {
-        return decision
-      }
-    }
-    return nil
-  }
+  private var waitingDecision: DecisionEntry? { model.waitingDecision }
 
   private var hasOtherOnlineHost: Bool {
     app.hosts.contains { $0.id != model.host.id && $0.state.isConnected }
@@ -252,7 +269,7 @@ struct SessionScreen: View {
   private var swarm: SwarmSessionModel { SwarmSessionModel.of(model) }
 
   private var shouldFollowSwarm: Bool {
-    model.thread?.swarm != nil
+    model.hasSwarm
       || summary?.swarm != nil
       || model.session?.origin == .subagent
       || summary?.origin == .subagent
@@ -348,8 +365,8 @@ struct SessionScreen: View {
 
   var body: some View {
     Group {
-      if let thread = model.thread {
-        conversation(thread)
+      if let session = model.session {
+        conversation(session)
       } else if let failure = model.failure {
         ContentUnavailableView {
           Label("Can't open this session", image: .alert)
@@ -431,8 +448,8 @@ struct SessionScreen: View {
           drawer = nil
           planOpen = false
           hiddenAbove = nil
-          keptTop = nil
-          following = true
+          scrollState.reset()
+          settleLanding()
           followPace.cancel()
           listScroller.cancel()
           revealTask?.cancel()
@@ -535,17 +552,16 @@ struct SessionScreen: View {
     )
   }
 
-  private func conversation(_ thread: ThreadState) -> some View {
+  private func conversation(_ session: SessionView) -> some View {
     let offline = !model.host.state.isConnected && model.cachedAt != nil && !reconnecting
-    return conversationList(thread)
+    return conversationList(session)
       .modifier(
         SessionConversationOverlaysModifier(
-          thread: thread,
           model: model,
           offline: offline,
-          farFromEnd: farFromEnd,
-          docksSession: docks(thread.session),
-          jumpState: jumpState(thread),
+          scroll: scrollState,
+          docksSession: docks(session),
+          jumpState: jumpState(session),
           outline: outline,
           finder: finder,
           track: track,
@@ -584,22 +600,19 @@ struct SessionScreen: View {
         guard model.finding else { return }
         await finder.search(model)
       }
-      .safeAreaInset(edge: .bottom, spacing: 0) { threadBottomInset(thread) }
+      .safeAreaInset(edge: .bottom, spacing: 0) { threadBottomInset(session) }
   }
 
-  private func conversationList(_ thread: ThreadState) -> some View {
-    let items = model.items
-    let start = drawnStart(items)
+  private func conversationList(_ session: SessionView) -> some View {
+    let start = drawnStart(model.rowCount)
     // The first message is held until the worktree is ready.
     let waiting = WorktreeStateCard.waits(summary?.worktree)
-    // Only the blocks that can be on screen at the end rise, top to bottom, 20 ms apart.
-    let firstRising = max(0, items.count - 14)
     let shown = entered || reduceMotion
     let showsFloatingFind = model.finding
     let showsFloatingTaskCrumb = !model.finding && !showsConnectionCapsule && hasTaskCrumb
     let showsFloatingPlan = !model.finding && plan != nil
     let swarmApprovals: [SwarmPendingApproval] =
-      if thread.session.origin != .subagent, swarm.hasSwarm, !isSwarmPanelOpen {
+      if session.origin != .subagent, swarm.hasSwarm, !isSwarmPanelOpen {
         swarm.pendingApprovals.filter { $0.sessionId != model.id }
       } else {
         []
@@ -630,37 +643,27 @@ struct SessionScreen: View {
                 .accessibilityHidden(true)
             }
             .listRowInsets(EdgeInsets())
-            .onAppear { askEarlier() }
         }
         if let step, hasStepSentBack {
           StepSentBackNote(step: step).listRowInsets(rowInsets)
         }
-        ForEach(Array(items.enumerated().dropFirst(start)), id: \.element.id) { index, item in
-          ConversationItemView(
-            item: item, model: model, latest: index == items.count - 1 && thread.session.isActivelyRunning
-          )
-          // Only a row whose item changed is drawn again, not every row each time the screen is.
-          .equatable()
-          .environment(\.threadMarks, marks(item))
-          .opacity(waiting && item.isUser ? 0.5 : 1)
-          .modifier(EntranceRise(entered: shown, delay: 0.02 * Double(max(0, index - firstRising))))
-          .modifier(ReadingMark(item: item, track: track))
-          .listRowInsets(insets(item))
-        }
+        ThreadRows(
+          model: model, track: track, start: start, running: session.isActivelyRunning, waiting: waiting,
+          shown: shown, marks: marks, insets: insets)
         Group {
-          if waiting, items.last?.isUser == true { WorktreeWaitNote() }
+          if waiting, model.items.last?.isUser == true { WorktreeWaitNote() }
           if let worktree = summary?.worktree {
             WorktreeStateCard(model: model, worktree: worktree)
           }
-          if thread.session.status == .authRequired {
-            SignedOutLine(model: model, agentId: thread.session.agentId)
+          if session.status == .authRequired {
+            SignedOutLine(model: model, agentId: session.agentId)
           }
         }
         .listRowInsets(rowInsets)
         Group {
-          if thread.session.isActivelyRunning {
-            RunStatusLine(session: thread.session, run: model.runActivity, host: model.host)
-            if thread.session.computer?.app != nil {
+          if session.isActivelyRunning {
+            RunStatusLine(session: session, run: model.runActivity, host: model.host)
+            if session.computer?.app != nil {
               Button {
                 openComputerPanel()
               } label: {
@@ -704,7 +707,7 @@ struct SessionScreen: View {
             }
           }
         }
-        .modifier(EntranceRise(entered: shown, delay: 0.02 * Double(max(0, items.count - firstRising))))
+        .modifier(EntranceRise(entered: shown, delay: 0.02 * Double(min(model.rowCount, ThreadRows.rising))))
         .listRowInsets(rowInsets)
         // Keep a 1 pt non-zero sentinel row height (6 pt total bottom margin) so the probe always mounts.
         Color.clear.frame(height: 1)
@@ -722,10 +725,10 @@ struct SessionScreen: View {
     .modifier(
       SessionListStyleModifier(
         model: model,
-        hasSideChat: thread.session.sideChat != nil,
+        hasSideChat: session.sideChat != nil,
         replyRuns: replyRuns,
-        answersInDock: docks(thread.session),
-        dockedAsks: dockedAsks(thread.session),
+        answersInDock: docks(session),
+        dockedAsks: dockedAsks(session),
         userBubbleLeadingInset: userBubbleLeadingInset,
         userBubbleAvailableWidth: userBubbleAvailableWidth,
         topMargin: topMargin,
@@ -735,25 +738,23 @@ struct SessionScreen: View {
     )
     .environment(
       \.requestAnswerer,
-      thread.session.origin == .botWork ? BotWorkApprovalContext.resolve(model: model, app: app).answerer : nil
+      session.origin == .botWork ? BotWorkApprovalContext.resolve(model: model, app: app).answerer : nil
     )
-    .environment(\.forkFromReply) { replyId in
-      open(.fork(ForkChoiceTarget(entryId: replyId)))
-    }
+    .environment(
+      \.forkFromReply,
+      ForkFromReply(sessionId: model.id) { replyId in open(.fork(ForkChoiceTarget(entryId: replyId))) }
+    )
     .modifier(
       SessionListScrollModifier(
+        model: model,
         scrollState: scrollState,
         track: track,
         followPace: followPace,
         listScroller: listScroller,
         keyboard: keyboard,
-        farFromEnd: $farFromEnd,
-        following: $following,
-        newBelow: $newBelow,
-        underBar: $underBar,
-        wantsEarlier: wantsEarlier,
         scrollToEnd: scrollToEnd,
-        drawEarlier: drawEarlier
+        reachUp: reachUp,
+        rested: trimAbove
       )
     )
     .modifier(
@@ -763,27 +764,26 @@ struct SessionScreen: View {
         track: track,
         keyboard: keyboard,
         scrollState: scrollState,
-        firstDrawnItemId: items.dropFirst(start).first?.id,
+        firstDrawn: start,
         revealOnOpenId: drawnLive == model.id ? model.revealOnOpen?.entryId : nil,
-        sessionStatus: thread.session.status,
+        sessionStatus: session.status,
         bottomHeight: bottomHeight,
-        following: $following,
-        keptTop: $keptTop,
         scrollToEnd: scrollToEnd,
         landAtEnd: landAtEnd,
         scrollToEntry: scrollToEntry,
         reveal: reveal,
+        settleLanding: settleLanding,
         onMarkChange: { old, new in
           keepWindow(old, new)
-          if following || Self.sentByUser(old, new) {
-            following = true
+          if scrollState.following || Self.sentByUser(old, new) {
+            scrollState.follow(true)
             follow()
-          } else if new.count >= old.count && !newBelow && !Self.olderOnly(old, new) {
-            newBelow = true
+          } else if new.count >= old.count && !scrollState.newBelow && !Self.olderOnly(old, new) {
+            scrollState.newBelow = true
           }
         },
         onSessionStatusChange: {
-          if following { follow() }
+          if scrollState.following { follow() }
         }
       )
     )
@@ -819,34 +819,34 @@ struct SessionScreen: View {
   }
 
   @ViewBuilder
-  private func threadBottomInset(_ thread: ThreadState) -> some View {
+  private func threadBottomInset(_ session: SessionView) -> some View {
     KeyboardSafeBottomBar(observer: keyboard) {
       Group {
         // A sub-agent takes no messages; its requests are answered on their cards.
-        if thread.session.origin == .subagent {
-          SubagentBar(model: model, session: thread.session)
+        if session.origin == .subagent {
+          SubagentBar(model: model, session: session)
         } else if model.host.isArchived(model.id) {
           ArchivedBar(model: model) { deleting = true }
         } else if let summary, summary.worktree?.state == "gone" {
           WorktreeGoneBar(model: model, summary: summary)
-        } else if thread.session.status == .authRequired {
-          SignInNeededCard(model: model, agentId: thread.session.agentId)
+        } else if session.status == .authRequired {
+          SignInNeededCard(model: model, agentId: session.agentId)
         } else if !model.host.state.isConnected && model.host.signal == .offline {
           AwayBar(
             host: model.host,
             since: model.host.cachedAt ?? model.cachedAt,
             continueOnAnother: hasOtherOnlineHost ? { open(.delegate) } : nil
           )
-        } else if thread.session.heldOutside == true {
+        } else if session.heldOutside == true {
           HeldOutsideBar()
-        } else if thread.session.origin == .botWork {
+        } else if session.origin == .botWork {
           let approval = BotWorkApprovalContext.resolve(model: model, app: app)
           if case .direct = approval.route, let request = botWorkDockRequest {
             dock(request, answerer: approval.answerer, allowReplyInstead: false)
               .environment(\.requestAnswerer, approval.answerer)
               .transition(.move(edge: .bottom).combined(with: .opacity))
           } else {
-            BotWorkReadOnlyBar(model: model, session: thread.session)
+            BotWorkReadOnlyBar(model: model, session: session)
           }
         } else if let request = model.dockRequest, !model.replyingInstead {
           dock(request)
@@ -863,7 +863,7 @@ struct SessionScreen: View {
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } else {
           ComposerArea(
-            model: model, session: thread.session, botContext: botHeader, keyboard: keyboard,
+            model: model, session: session, botContext: botHeader, keyboard: keyboard,
             isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720)
         }
       }
@@ -1056,7 +1056,7 @@ struct SessionScreen: View {
   private func bottomScrollTarget() -> ThreadListScrollPlan.Target? {
     guard model.thread != nil else { return nil }
     let items = model.items
-    let start = drawnStart(items)
+    let start = drawnStart(items.count)
     return .bottom(
       expectedMinimumRows: ThreadListScrollPlan.expectedMinimumRows(
         itemCount: items.count,
@@ -1070,7 +1070,7 @@ struct SessionScreen: View {
   private func entryScrollTarget(_ entryId: String) -> ThreadListScrollPlan.Target? {
     guard model.thread != nil else { return nil }
     let items = model.items
-    let start = drawnStart(items)
+    let start = drawnStart(items.count)
     let hasEarlier = start > 0 || model.older != nil
     guard let index = items.firstIndex(where: { $0.id == entryId }),
       let rowIndex = ThreadListScrollPlan.rowIndex(
@@ -1099,7 +1099,7 @@ struct SessionScreen: View {
       animated: animated,
       stopIfUserDragging: true,
       onlyIf: {
-        following && !scrollState.dragging && (!requireIdle || scrollState.phase == .idle)
+        scrollState.following && !scrollState.dragging && (!requireIdle || scrollState.phase == .idle)
       },
       resolveTarget: { bottomScrollTarget() }
     )
@@ -1112,7 +1112,7 @@ struct SessionScreen: View {
       animated: false,
       stopIfUserDragging: true,
       settle: true,
-      onlyIf: { following && !scrollState.dragging },
+      onlyIf: { scrollState.following && !scrollState.dragging },
       resolveTarget: { bottomScrollTarget() }
     )
   }
@@ -1133,14 +1133,13 @@ struct SessionScreen: View {
       return
     }
     followPace.run {
-      guard following, !scrollState.dragging else { return }
+      guard scrollState.following, !scrollState.dragging else { return }
       scrollToEnd(animated: true)
     }
   }
 
   private func jump() {
-    following = true
-    newBelow = false
+    scrollState.follow(true)
     revealTask?.cancel()
     // 暂缓流式自动跟随，避免运行态输出在跳底动画刚起步时抢占打断滚动收敛。
     followPace.pause(for: .milliseconds(450))
@@ -1148,22 +1147,18 @@ struct SessionScreen: View {
       animated: !reduceMotion,
       stopIfUserDragging: false,
       settle: true,
-      onlyIf: { following },
+      onlyIf: { scrollState.following },
       resolveTarget: { bottomScrollTarget() }
     )
   }
 
-  private func jumpState(_ thread: ThreadState) -> JumpState {
-    let status = thread.session.status
-    if status == .failed || Self.endsInError(model.entries) { return .failed }
+  /// What the jump button shows, apart from new content below, which it reads itself.
+  private func jumpState(_ session: SessionView) -> JumpState {
+    let status = session.status
+    if status == .failed || model.endsInError { return .failed }
     if status == .awaitingPermission { return .waiting }
-    if thread.session.isActivelyRunning { return .running }
-    return newBelow ? .newBelow : .idle
-  }
-
-  private static func endsInError(_ entries: [ThreadEntry]) -> Bool {
-    guard case .notice(let notice) = entries.last else { return false }
-    return notice.severity == .error
+    if session.isActivelyRunning { return .running }
+    return .idle
   }
 
   /// The connection just came back, which the capsule says for a moment.
@@ -1177,12 +1172,20 @@ struct SessionScreen: View {
   }
 
   static let firstDrawn = 20
-  static let moreDrawn = 30
+  /// How many items are put above those in the list at a time.
+  private static let moreDrawn = 60
+  /// How many screens of the thread are kept ready above the one on screen while it is read
+  /// upwards, and how few are left when a page comes in without waiting for the finger to rest.
+  private static let screensAhead = 5.0
+  private static let screensLeft = 2.0
+  /// The entries asked of the host at a time, several of its own pages: most are steps, which take
+  /// a row between them.
+  private static let entriesAhead = 240
 
-  private func drawnStart(_ items: [ConversationItem]) -> Int {
-    let latest = max(0, items.count - Self.firstDrawn)
+  private func drawnStart(_ count: Int) -> Int {
+    let latest = max(0, count - Self.firstDrawn)
     guard windowGeneration == model.threadGeneration, let hiddenAbove else { return latest }
-    return min(hiddenAbove, items.count)
+    return min(hiddenAbove, count)
   }
 
   /// A thread that changed keeps the items drawn, plus those after them; one replaced or started
@@ -1191,7 +1194,6 @@ struct SessionScreen: View {
     if windowGeneration != model.threadGeneration || new.count < old.count {
       windowGeneration = model.threadGeneration
       hiddenAbove = nil
-      keptTop = nil
     } else if hiddenAbove == nil {
       hiddenAbove = max(0, old.rows - Self.firstDrawn)
     }
@@ -1207,16 +1209,10 @@ struct SessionScreen: View {
   private func scrub(to entryId: String) {
     followPace.cancel()
     revealTask?.cancel()
-    model.makeWaitingRows()
-    let items = model.items
-    guard let index = items.firstIndex(where: { $0.id == entryId }) else { return }
-    following = false
+    guard putInList(entryId) else { return }
+    scrollState.follow(false)
     track.setFollowing(false)
     track.anchor(on: entryId)
-    if index < drawnStart(items) {
-      windowGeneration = model.threadGeneration
-      hiddenAbove = index
-    }
     scrollToEntry(entryId, animated: false)
   }
 
@@ -1225,13 +1221,15 @@ struct SessionScreen: View {
     followPace.cancel()
     revealTask?.cancel()
     // Stop following before loading earlier pages so prepended items never snap the list back to the end.
-    following = false
+    scrollState.follow(false)
     track.setFollowing(false)
     track.anchor(on: entryId)
     revealTask = Task {
-      // Wait briefly if a top-of-list earlier-page load is already in flight so loadThrough/loadOlder can run.
+      // An earlier page on its way comes in first, so loadThrough/loadOlder can run.
+      scrollState.hurried = true
+      defer { scrollState.hurried = false }
       var waited = 0
-      while model.loadingOlder, waited < 20 {
+      while model.loadingOlder, waited < 200 {
         try? await Task.sleep(for: .milliseconds(50))
         guard !Task.isCancelled else { return }
         waited += 1
@@ -1242,12 +1240,8 @@ struct SessionScreen: View {
         guard await model.loadOlder() else { break }
       }
       guard !Task.isCancelled, model.thread != nil else { return }
-      model.makeWaitingRows()
-      let items = model.items
-      guard let index = items.firstIndex(where: { $0.id == entryId }) else { return }
-      windowGeneration = model.threadGeneration
-      if index < drawnStart(items) { hiddenAbove = index }
-      following = false
+      guard putInList(entryId) else { return }
+      scrollState.follow(false)
       track.setFollowing(false)
       track.anchor(on: entryId)
       try? await Task.sleep(for: .milliseconds(60))
@@ -1261,39 +1255,93 @@ struct SessionScreen: View {
     }
   }
 
-  private func askEarlier() {
-    wantsEarlier = true
-    if scrollState.phase == .idle { drawEarlier() }
+  /// Puts the items from `start` on in the list. What is on screen stays where it is.
+  private func draw(from start: Int) {
+    insertingAbove {
+      windowGeneration = model.threadGeneration
+      hiddenAbove = max(0, start)
+    }
   }
 
-  /// Draws earlier items above those drawn, after reading the host's earlier page once none is
-  /// left here, and keeps the item that was on top where it was.
-  private func drawEarlier() {
-    wantsEarlier = false
-    guard model.thread != nil, keptTop == nil, !model.loadingOlder else { return }
+  /// Puts a message in the list with some of what is above it; false when it has not been read.
+  private func putInList(_ entryId: String) -> Bool {
     model.makeWaitingRows()
-    let items = model.items
-    let start = drawnStart(items)
-    windowGeneration = model.threadGeneration
-    if start > 0 {
-      if items.indices.contains(start) {
-        keptTop = items[start].id
-      }
-      hiddenAbove = max(0, min(start, items.count) - Self.moreDrawn)
-      return
-    }
-    guard model.older != nil else { return }
-    // The first item may take in the page's last steps and change its id; the next one keeps it.
-    keptTop = items.first { if case .work = $0 { false } else { true } }?.id
-    let generation = model.threadGeneration
+    guard let index = model.items.firstIndex(where: { $0.id == entryId }) else { return false }
+    if index < drawnStart(model.rowCount) { draw(from: index - Self.firstDrawn) }
+    return true
+  }
+
+  /// Keeps earlier items ready above the screen while the user reads upwards, so the thread never
+  /// ends under a fling: first those read already, then the host's earlier pages.
+  private func reachUp() {
+    guard scrollState.landed, !scrollState.reaching, wantsMoreAbove else { return }
+    scrollState.reaching = true
+    let visit = scrollState.visit
     Task {
-      guard await model.loadOlder(), model.threadGeneration == generation, model.thread != nil else {
-        keptTop = nil
-        return
+      defer { if scrollState.visit == visit { scrollState.reaching = false } }
+      while scrollState.visit == visit, wantsMoreAbove {
+        model.makeWaitingRows()
+        let start = drawnStart(model.rowCount)
+        if start > 0 {
+          await restOrNearTop()
+          guard scrollState.visit == visit else { return }
+          draw(from: min(start, drawnStart(model.rowCount)) - Self.moreDrawn)
+        } else if !(await model.loadOlder(entries: Self.entriesAhead, ready: restOrNearTop)) {
+          if scrollState.visit == visit { scrollState.failedAt = .now }
+          return
+        }
+        // A thread shorter than the screen now has more to show below its new top.
+        if scrollState.visit == visit, scrollState.following { scrollToEnd(animated: false) }
+        // Once the list has laid them out: a page of steps alone takes little room.
+        try? await Task.sleep(for: .milliseconds(100))
       }
-      let added = model.items.count - items.count
-      hiddenAbove = max(0, added - Self.moreDrawn)
-      if added <= 0 { keptTop = nil }
+    }
+  }
+
+  /// The user reads upwards, or sees the top, and few screens are left above.
+  private var wantsMoreAbove: Bool {
+    guard model.session != nil, !scrollState.following || !scrollState.underBar,
+      listScroller.isNearTop(Self.screensAhead)
+    else { return false }
+    return drawnStart(model.rowCount) > 0
+      || model.older != nil && !model.loadingOlder && model.cachedAt == nil && scrollState.canAsk
+  }
+
+  /// Lets earlier items in once the thread that opened has landed, past the push and the rows'
+  /// entrance. Not a view's task: SwiftUI may end that at once from the second session opened on.
+  private func settleLanding() {
+    guard !scrollState.landed else { return }
+    let visit = scrollState.visit
+    Task {
+      try? await Task.sleep(for: .milliseconds(600))
+      guard scrollState.visit == visit else { return }
+      scrollState.landed = true
+      // One short enough to show its top has what is above it put there.
+      reachUp()
+    }
+  }
+
+  /// Takes the items far above out of the list again once the user is back at the end.
+  private func trimAbove() {
+    let visit = scrollState.visit
+    Task {
+      try? await Task.sleep(for: .seconds(1))
+      let start = model.rowCount - 2 * Self.firstDrawn
+      guard scrollState.visit == visit, scrollState.following, scrollState.phase == .idle, scrollState.underBar,
+        !scrollState.reaching,
+        !model.finding, !outlineOpen, !outlineHeld, start - drawnStart(model.rowCount) > Self.firstDrawn
+      else { return }
+      draw(from: start)
+      scrollToEnd(animated: false)
+    }
+  }
+
+  /// Waits for the thread to rest, for a page comes in unnoticed then, unless its top is about to
+  /// be reached.
+  private func restOrNearTop() async {
+    for _ in 0..<60
+    where scrollState.phase != .idle && !scrollState.hurried && !listScroller.isNearTop(Self.screensLeft) {
+      try? await Task.sleep(for: .milliseconds(50))
     }
   }
 
@@ -1529,7 +1577,7 @@ struct SessionScreen: View {
   /// What a turn needs now: Retry once it failed.
   private var canRetry: Bool {
     guard let session = model.session, !session.status.isRunning, model.host.state.isConnected else { return false }
-    return session.status == .failed || session.error != nil || Self.endsInError(model.entries)
+    return session.status == .failed || session.error != nil || model.endsInError
   }
 
   /// The menu at the title: where the session belongs and what its turn needs, its name and place in
@@ -2268,8 +2316,8 @@ private struct SessionTasksModifier: ViewModifier {
         guard shouldFollowSwarm else { return }
         await swarm.refreshPendingApprovals()
       }
-      .task(id: model.thread == nil) {
-        guard model.thread != nil, !entered else { return }
+      .task(id: model.session == nil) {
+        guard model.session != nil, !entered else { return }
         // One frame for the thread to settle at its end before the blocks rise.
         if !reduceMotion { try? await Task.sleep(for: .milliseconds(40)) }
         entered = true
@@ -2321,10 +2369,10 @@ private struct SessionPresentationAndPresenceModifier: ViewModifier {
 
 /// 对话级悬浮层（跳底胶囊、顶部悬浮条栈、历史加载指示、大纲进度条与列表）。
 private struct SessionConversationOverlaysModifier: ViewModifier {
-  let thread: ThreadState
+  // Never the thread itself: SwiftUI compares what a modifier holds on each draw, entry by entry.
   let model: SessionModel
   let offline: Bool
-  let farFromEnd: Bool
+  let scroll: ScrollTracking
   let docksSession: Bool
   let jumpState: JumpState
   let outline: SessionOutline
@@ -2373,21 +2421,9 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
   func body(content: Content) -> some View {
     content
       .overlay(alignment: .bottom) {
-        Group {
-          if farFromEnd {
-            Group {
-              if docksSession, (model.dockRequest != nil || hasWaitingDecision), !model.replyingInstead {
-                WaitingBelowChip(agentName: model.agentName) { jump() }
-              } else {
-                JumpButton(state: jumpState) { jump() }
-              }
-            }
-            .padding(.bottom, 12)
-            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
-          }
-        }
-        // The animation covers the floating button alone, not the whole thread's list.
-        .animation(.easeOut(duration: 0.18), value: farFromEnd)
+        JumpLayer(
+          model: model, scroll: scroll, docksSession: docksSession, hasWaitingDecision: hasWaitingDecision,
+          state: jumpState, reduceMotion: reduceMotion, jump: jump)
       }
       .overlay(alignment: .top) {
         topFloatingStack.underBotHeader()
@@ -2484,12 +2520,8 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
             .transition(.opacity)
         }
       }
-      if model.loadingOlder {
-        ProgressView()
-          .padding(.top, hasTopCapsule ? 2 : 4)
-          .allowsHitTesting(false)
-          .transition(.opacity)
-      }
+      EarlierPageSpinner(model: model, scroll: scroll)
+        .padding(.top, hasTopCapsule ? 2 : 4)
     }
     .padding(.top, topBaseInset)
     .frame(maxWidth: .infinity)
@@ -2523,7 +2555,91 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
     .animation(.easeOut(duration: 0.2), value: offline)
     .animation(.easeOut(duration: 0.2), value: model.host.signal)
     .animation(.easeOut(duration: 0.2), value: backOnline)
-    .animation(.easeOut(duration: 0.15), value: model.loadingOlder)
+  }
+}
+
+/// The button back to the end of the thread, on its own so scrolling draws only it.
+private struct JumpLayer: View {
+  let model: SessionModel
+  let scroll: ScrollTracking
+  let docksSession: Bool
+  let hasWaitingDecision: Bool
+  let state: JumpState
+  let reduceMotion: Bool
+  let jump: () -> Void
+
+  var body: some View {
+    Group {
+      if scroll.farFromEnd {
+        Group {
+          if docksSession, (model.dockRequest != nil || hasWaitingDecision), !model.replyingInstead {
+            WaitingBelowChip(agentName: model.agentName) { jump() }
+          } else {
+            JumpButton(state: state == .idle && scroll.newBelow ? .newBelow : state) { jump() }
+          }
+        }
+        .padding(.bottom, 12)
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
+      }
+    }
+    // The animation covers the floating button alone, not the whole thread's list.
+    .animation(.easeOut(duration: 0.18), value: scroll.farFromEnd)
+  }
+}
+
+/// Shown at the very top of the thread while its earlier page is on its way, which is asked for well
+/// before the top is reached.
+private struct EarlierPageSpinner: View {
+  let model: SessionModel
+  let scroll: ScrollTracking
+
+  var body: some View {
+    let shown = model.loadingOlder && !scroll.underBar
+    Group {
+      if shown { ProgressView().allowsHitTesting(false).transition(.opacity) }
+    }
+    .animation(.easeOut(duration: 0.15), value: shown)
+  }
+}
+
+/// The conversation's rows, on their own so a reply being written draws them again and not the whole
+/// screen with its composer.
+private struct ThreadRows: View {
+  let model: SessionModel
+  let track: OutlineTrack
+  /// The first item in the list.
+  let start: Int
+  let running: Bool
+  /// The user's message waits for its worktree.
+  let waiting: Bool
+  let shown: Bool
+  let marks: (ConversationItem) -> ThreadMarks
+  let insets: (ConversationItem) -> EdgeInsets
+
+  /// Only the blocks that can be on screen at the end rise, top to bottom, 20 ms apart.
+  static let rising = 14
+
+  var body: some View {
+    let items = model.items
+    let last = items.last?.id
+    let rises = Dictionary(
+      items.suffix(Self.rising).enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { $1 })
+    ForEach(items[min(start, items.count)...]) { item in
+      // One row whatever the item draws, so the list counts its rows by their items alone and makes
+      // only those near the screen. The space around is the content's, so an item that draws nothing
+      // takes none.
+      VStack(alignment: .leading, spacing: 0) {
+        ConversationItemView(item: item, model: model, latest: running && item.id == last)
+          // Only a row whose item changed is drawn again, not every row each time one does.
+          .equatable()
+          .environment(\.threadMarks, marks(item))
+          .opacity(waiting && item.isUser ? 0.5 : 1)
+          .modifier(EntranceRise(entered: shown, delay: 0.02 * Double(rises[item.id] ?? 0)))
+          .modifier(ReadingMark(item: item, track: track))
+          .padding(insets(item))
+      }
+      .listRowInsets(EdgeInsets())
+    }
   }
 }
 
@@ -2579,18 +2695,15 @@ private struct SessionListStyleModifier: ViewModifier {
 
 /// Scroll geometry, phase tracking, and iOS 18 top-bar ground fallback for the conversation `List`.
 private struct SessionListScrollModifier: ViewModifier {
+  let model: SessionModel
   let scrollState: ScrollTracking
   let track: OutlineTrack
   let followPace: FollowPace
   let listScroller: ThreadListScroller
   let keyboard: KeyboardInsetObserver
-  @Binding var farFromEnd: Bool
-  @Binding var following: Bool
-  @Binding var newBelow: Bool
-  @Binding var underBar: Bool
-  let wantsEarlier: Bool
   let scrollToEnd: (Bool, Bool) -> Void
-  let drawEarlier: () -> Void
+  let reachUp: () -> Void
+  let rested: () -> Void
 
   func body(content: Content) -> some View {
     content
@@ -2607,33 +2720,34 @@ private struct SessionListScrollModifier: ViewModifier {
       } action: { old, scroll in
         let new = CGFloat(scroll.toEnd)
         let oldToEnd = CGFloat(old.toEnd)
-        if (new > 120) != farFromEnd { farFromEnd = new > 120 }
+        if (new > 120) != scrollState.farFromEnd { scrollState.farFromEnd = new > 120 }
         // Following stops on the user's own drag up, never on new output.
-        if scrollState.dragging && new > oldToEnd + 2 && following {
-          following = false
-        } else if following && !scrollState.dragging && scrollState.phase == .idle && new > oldToEnd + 2 {
+        if scrollState.dragging && new > oldToEnd + 2 && scrollState.following {
+          scrollState.follow(false)
+        } else if scrollState.following && !scrollState.dragging && scrollState.phase == .idle && new > oldToEnd + 2 {
           // A row that grew once drawn, as a card that reads its state, keeps the end in view.
           scrollToEnd(false, true)
         }
-        if new < 40 && (!following || newBelow) {
-          following = true
-          newBelow = false
-        }
-        track.setFollowing(following)
+        if new < 40 { scrollState.follow(true) }
+        track.setFollowing(scrollState.following)
         track.apply(scroll)
+        reachUp()
       }
-      .onChange(of: following, initial: true) { _, now in
+      .onDisappear { model.isScrolling = false }
+      .onChange(of: scrollState.following, initial: true) { _, now in
         track.setFollowing(now)
       }
       .onScrollGeometryChange(for: Bool.self) {
         $0.contentOffset.y + $0.contentInsets.top > 4
       } action: { _, now in
-        underBar = now
+        scrollState.underBar = now
+        // One too short to scroll shows its top at once.
+        if !now { reachUp() }
       }
       .overlay(alignment: .top) {
         // 仅在 iOS 18 绘制顶部白底渐隐层；iOS 26+ 统一依赖液态玻璃导航栏自然承接滚动边缘。
         if #unavailable(iOS 26.0) {
-          TopBarGround(shown: underBar)
+          TopBarGround(shown: scrollState.underBar)
         }
       }
       .onScrollPhaseChange { oldPhase, phase in
@@ -2648,9 +2762,10 @@ private struct SessionListScrollModifier: ViewModifier {
           }
         }
         scrollState.phase = phase
+        model.isScrolling = phase == .interacting || phase == .decelerating
         if phase == .idle {
           keyboard.reconcileIfNeeded()
-          if wantsEarlier { drawEarlier() }
+          rested()
         }
       }
       #if DEBUG
@@ -2670,46 +2785,38 @@ private struct SessionListSyncModifier: ViewModifier {
   let track: OutlineTrack
   let keyboard: KeyboardInsetObserver
   let scrollState: ScrollTracking
-  let firstDrawnItemId: String?
+  let firstDrawn: Int
   let revealOnOpenId: String?
   let sessionStatus: SessionStatus
   let bottomHeight: CGFloat
-  @Binding var following: Bool
-  @Binding var keptTop: String?
   let scrollToEnd: (Bool, Bool) -> Void
   let landAtEnd: () -> Void
   let scrollToEntry: (String, Bool) -> Void
   let reveal: (String, Int?) -> Void
+  let settleLanding: () -> Void
   let onMarkChange: (EntriesMark, EntriesMark) -> Void
   let onSessionStatusChange: () -> Void
 
   func body(content: Content) -> some View {
     content
-      .onChange(of: firstDrawnItemId) {
-        // Drawn above the item that was on top, which stays where it was, or below the end
-        // while the thread follows it.
+      .onChange(of: model.items.dropFirst(firstDrawn).first?.id) {
+        // Items came above, or went: the list keeps what is on screen in place.
         track.invalidateOffscreen()
-        guard let top = keptTop else { return }
-        keptTop = nil
-        if following {
-          scrollToEnd(false, false)
-        } else {
-          scrollToEntry(top, false)
-        }
       }
       .onAppear {
-        if following { landAtEnd() }
+        if scrollState.following { landAtEnd() }
+        settleLanding()
       }
       .onChange(of: finder.current) { _, target in
         guard model.finding, let target else { return }
-        following = false
+        scrollState.follow(false)
         reveal(target, finder.position(of: target))
       }
       .task(id: revealOnOpenId) {
         // A search hit opened the session on one of its messages, once its live thread is drawn.
         guard revealOnOpenId != nil, let target = model.revealOnOpen else { return }
         model.revealOnOpen = nil
-        following = false
+        scrollState.follow(false)
         try? await Task.sleep(for: .milliseconds(120))
         reveal(target.entryId, target.pos)
       }
@@ -2722,18 +2829,18 @@ private struct SessionListSyncModifier: ViewModifier {
       // The dock, the reply box or the queue can take the composer's place after the thread first
       // lands at its end, and the end has to stay above whatever is there.
       .onChange(of: bottomHeight) {
-        guard following else { return }
+        guard scrollState.following else { return }
         // On the next turn, once the list has the new inset.
         scrollToEnd(false, false)
       }
       .background {
         KeyboardShowFollow(observer: keyboard) {
-          guard following, !scrollState.dragging else { return }
+          guard scrollState.following, !scrollState.dragging else { return }
           scrollToEnd(false, false)
           // Re-scroll once the keyboard lift finishes so the latest message stays clear of the composer.
           Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(280))
-            guard following, !scrollState.dragging else { return }
+            guard scrollState.following, !scrollState.dragging else { return }
             scrollToEnd(false, false)
           }
         }

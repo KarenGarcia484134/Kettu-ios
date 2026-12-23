@@ -58,6 +58,27 @@ final class NotificationsModel {
     }
   }
 
+  /// How smoothly what works moves in the closed Dynamic Island. The widgets draw it, so it is kept
+  /// where they read it.
+  var islandMotion: IslandMotion {
+    get {
+      access(keyPath: \.islandMotion)
+      return AppGroup.container.flatMap { AppGroupFile.islandMotion(in: $0).read() } ?? .standard
+    }
+    set {
+      guard let container = AppGroup.container else { return }
+      do {
+        try withMutation(keyPath: \.islandMotion) { try AppGroupFile.islandMotion(in: container).write(newValue) }
+      } catch {
+        Logger.notifications.error("Could not keep the island's motion: \(error.localizedDescription)")
+        return
+      }
+      Following.shared.redraw()
+      activities.redraw()
+      syncLiveActivitiesNow(force: true)
+    }
+  }
+
   /// Whether key Live Activity state transitions (waiting, finished, error, limit) play a sound.
   var liveActivitySound: Bool {
     get { soundPreferences.liveActivitySoundEnabled }

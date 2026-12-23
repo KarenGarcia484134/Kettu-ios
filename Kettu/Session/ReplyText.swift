@@ -586,6 +586,11 @@ final class ReplyTextView: UIView {
   private var sizes: [CGFloat: CGSize] = [:]
   private var lines: [CGFloat: (first: CGFloat, last: CGFloat)] = [:]
   private var laidWidth: CGFloat = -1
+  /// The width that leaves every line whole, for the text's natural size.
+  private static let unbounded: CGFloat = 1_000_000
+  /// Every paragraph starts at the left, so a line lies in the same place at any width it fits in;
+  /// nil until asked of the text.
+  private var startsLeft: Bool?
   /// The text changed since it was laid out at `laidWidth`.
   private var stale = false
   /// The width and text the paragraph layers were placed for.
@@ -613,6 +618,7 @@ final class ReplyTextView: UIView {
     text = newValue
     sizes = [:]
     lines = [:]
+    startsLeft = nil
     stale = true
     placedText = nil
     setNeedsLayout()
@@ -693,7 +699,11 @@ final class ReplyTextView: UIView {
       if let width, width.isFinite { max(1, width) } else { nil }
     let key = finiteWidth ?? -1
     if let known = sizes[key] { return known }
-    lay(finiteWidth ?? 1_000_000)
+    if let finiteWidth, let natural = sizes[-1], natural.width <= finiteWidth {
+      sizes[key] = natural
+      return natural
+    }
+    lay(finiteWidth ?? Self.unbounded)
     let used = layout.usageBoundsForTextContainer
     var maxWidth: CGFloat = finiteWidth != nil && used.width.isFinite ? max(0, used.width) : 0
     var maxHeight: CGFloat = used.maxY.isFinite ? max(0, used.maxY) : 0
@@ -711,7 +721,7 @@ final class ReplyTextView: UIView {
           }
         } else {
           // Measure actual glyph widths so centered or right-aligned paragraphs inside the
-          // unconstrained 1_000_000pt probe container report their natural content width.
+          // unconstrained probe container report their natural content width.
           for line in fragment.textLineFragments {
             let lineWidth = line.typographicBounds.width
             if lineWidth.isFinite, lineWidth >= 0 {
@@ -759,8 +769,26 @@ final class ReplyTextView: UIView {
     return found
   }
 
+  private var isLeftAligned: Bool {
+    if let startsLeft { return startsLeft }
+    // A paragraph in Hebrew or Arabic starts at the right on its own.
+    var left = !text.string.utf16.contains { (0x0590...0x08FF).contains($0) || (0xFB1D...0xFEFC).contains($0) }
+    text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+      let style = value as? NSParagraphStyle ?? .default
+      guard style.alignment != .left, style.alignment != .natural || style.baseWritingDirection == .rightToLeft else {
+        return
+      }
+      left = false
+      stop.pointee = true
+    }
+    startsLeft = left
+    return left
+  }
+
   private func lay(_ width: CGFloat) {
     guard width.isFinite, width > 0, width != laidWidth || stale, let container = layout.textContainer else { return }
+    // A short text, most of a table's, is as it was laid out for its natural size.
+    if !stale, laidWidth == Self.unbounded, let natural = sizes[-1], natural.width <= width, isLeftAligned { return }
     if width != laidWidth {
       container.size = CGSize(width: width, height: 0)
       layout.invalidateLayout(for: layout.documentRange)

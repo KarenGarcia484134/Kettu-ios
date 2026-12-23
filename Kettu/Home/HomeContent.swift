@@ -73,7 +73,7 @@ struct HomeContent: Equatable {
     let snapshot = HomeProjectsSnapshot.build(
       hosts: hosts, several: several, layout: app.homeProjectLayout, sort: app.homeProjectSort,
       showEmpty: app.homeShowEmptyProjects && app.homeOnly == .all, flatOrder: app.homeFlatProjectOrder,
-      hiddenBotIds: app.hiddenProjectBotIds)
+      shownBotIds: app.shownProjectBotIds)
     let only = app.homeOnly
     let bots = HomeBotOrder.ordered(
       hosts.flatMap { host in host.bots.map { HostBot(host: host, bot: $0) } }, saved: botOrder

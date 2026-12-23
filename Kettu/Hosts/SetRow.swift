@@ -219,13 +219,12 @@ struct SetLink<End: View>: View {
   }
 
   var body: some View {
-    NavigationLink(value: route) {
+    RowLink(value: route) {
       HStack(spacing: 6) {
         row
         if chevron { SetChevron() }
       }
     }
-    .navigationLinkIndicatorVisibility(.hidden)
   }
 }
 
@@ -240,13 +239,12 @@ struct SetPush<Page: View, Row: View>: View {
   }
 
   var body: some View {
-    NavigationLink(destination: page) {
+    RowLink(destination: page) {
       HStack(spacing: 6) {
         row.frame(maxWidth: .infinity, alignment: .leading)
         SetChevron()
       }
     }
-    .navigationLinkIndicatorVisibility(.hidden)
   }
 }
 

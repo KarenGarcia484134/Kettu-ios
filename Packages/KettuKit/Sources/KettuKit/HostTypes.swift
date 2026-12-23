@@ -95,14 +95,13 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   /// True for a Bot dispatched work session (`bot_work`).
   public var isBotWork: Bool { origin == .botWork || bot?.role == .work }
 
-  /// True when this non-archived session should appear under a registered project:
-  /// ordinary user sessions plus Bot work sessions (`bot_work`) immediately upon creation,
-  /// unless the owning Bot explicitly hides its work sessions (`showWorkInProjects == false`).
-  public func isProjectListed(hiddenBotIds: Set<String> = []) -> Bool {
+  /// True when this non-archived session should appear under a registered project: an ordinary
+  /// user session, or a Bot work session (`bot_work`) put in its project. A session that does not
+  /// say where it shows follows its Bot, which is in `shownBotIds` when it shows its work.
+  public func isProjectListed(shownBotIds: Set<String> = []) -> Bool {
     if origin == .user { return true }
-    guard origin == .botWork, !scratch else { return false }
-    if let botId = bot?.botId, hiddenBotIds.contains(botId) { return false }
-    return true
+    guard origin == .botWork, !scratch, let bot else { return false }
+    return bot.visibility.map { $0 == .project } ?? shownBotIds.contains(bot.botId)
   }
 
   /// True when this session belongs exclusively to a Bot conversation (`bot_main`)

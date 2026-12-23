@@ -22,22 +22,22 @@ struct RootTabs: View {
   var body: some View {
     TabView(selection: $tab) {
       Tab(value: Choice.section(.home)) {
-        root(.home) { HomeView() }
+        root(.home) { StandingPage { HomeView() }.equatable() }
       } label: {
         TabIcon.view(.home, "Home", scheme: scheme)
       }
       Tab(value: Choice.section(.library)) {
-        root(.library) { LibraryView() }
+        root(.library) { StandingPage { LibraryView() }.equatable() }
       } label: {
         TabIcon.view(.library, "Library", mark: app.tabMark(.library), scheme: scheme)
       }
       Tab(value: Choice.section(.routines)) {
-        root(.routines) { RoutinesView(root: true) }
+        root(.routines) { StandingPage { RoutinesView(root: true) }.equatable() }
       } label: {
         TabIcon.view(.routines, "Routines", mark: app.tabMark(.routines), scheme: scheme)
       }
       Tab(value: Choice.section(.computers)) {
-        root(.computers) { ComputersTab() }
+        root(.computers) { StandingPage { ComputersTab() }.equatable() }
       } label: {
         TabIcon.view(.laptop, "Computers", scheme: scheme)
       }
@@ -254,9 +254,8 @@ extension AppModel {
   func tabMark(_ section: AppSection) -> TabMark? {
     switch section {
     case .home, .computers: nil
-    case .library: requests.tasks(on: hosts).isEmpty ? nil : .waiting
-    case .routines:
-      requests.items(in: self).contains { if case .run = $0.kind { true } else { false } } ? .waiting : nil
+    case .library: requests.digest(in: self).tasks ? .waiting : nil
+    case .routines: requests.digest(in: self).runs ? .waiting : nil
     }
   }
 }

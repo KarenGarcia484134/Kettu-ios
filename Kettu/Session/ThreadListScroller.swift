@@ -65,6 +65,14 @@ final class ThreadListScroller {
     }
   }
 
+  /// Less than `screens` screens of the thread are left above what is on screen, as the list itself
+  /// stands: SwiftUI's own reading of it stops for a moment after rows are put above. False while the
+  /// list is not in a window, as behind another page.
+  func isNearTop(_ screens: CGFloat) -> Bool {
+    guard let list = resolveLiveCollectionView() else { return false }
+    return list.contentOffset.y + list.adjustedContentInset.top < list.bounds.height * screens
+  }
+
   /// Cancels any pending scroll request, such as when the user begins dragging, the screen leaves
   /// the window, or the displayed session changes.
   func cancel() {

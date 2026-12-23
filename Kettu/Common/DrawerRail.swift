@@ -5,44 +5,27 @@ import SwiftUI
 /// the one looked at and a blue bar at the edge of the one in use. Looking at a place changes
 /// nothing but what stands beside the column.
 struct RailSlot<Mark: View>: View {
-  /// Under the mark, where the mark alone does not tell the places apart.
-  var name: String?
   let looked: Bool
   let using: Bool
   @ViewBuilder let mark: Mark
 
-  /// How wide the column is, without and with names.
-  static func width(named: Bool) -> CGFloat { named ? 72 : 54 }
+  /// How wide the column is.
+  static var width: CGFloat { 54 }
 
   var body: some View {
-    let named = name != nil
-    VStack(spacing: 3) {
-      mark
-      if let name {
-        ViewThatFits(in: .horizontal) {
-          Text(verbatim: name).lineLimit(1)
-          Text(verbatim: name).lineLimit(2).multilineTextAlignment(.center)
+    mark
+      .frame(width: 42, height: 42)
+      .background {
+        if looked { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.07)) }
+      }
+      .frame(width: Self.width, height: 44)
+      .overlay(alignment: .leading) {
+        if using {
+          UnevenRoundedRectangle(bottomTrailingRadius: 2, topTrailingRadius: 2).fill(Palette.control)
+            .frame(width: 3, height: 18)
         }
-        .font(Typography.scaled(10, .medium, relativeTo: .caption2, upTo: 13))
-        .foregroundStyle(looked ? Palette.ink : Palette.ink3)
-        .padding(.horizontal, 1)
       }
-    }
-    .padding(.vertical, named ? 6 : 0)
-    .frame(width: named ? 64 : 42)
-    .frame(minHeight: named ? 50 : 42)
-    .background {
-      if looked { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.07)) }
-    }
-    .padding(.vertical, 1)
-    .frame(width: Self.width(named: named))
-    .overlay(alignment: .leading) {
-      if using {
-        UnevenRoundedRectangle(bottomTrailingRadius: 2, topTrailingRadius: 2).fill(Palette.control)
-          .frame(width: 3, height: 18)
-      }
-    }
-    .contentShape(Rectangle())
+      .contentShape(Rectangle())
   }
 }
 
@@ -78,30 +61,50 @@ struct ComputerRail<Slots: View>: View {
       .scrollBounceBehavior(.basedOnSize)
       .onAppear { if let start { reader.scrollTo(start) } }
     }
-    .frame(width: RailSlot<EmptyView>.width(named: true))
+    .frame(width: RailSlot<EmptyView>.width)
   }
 }
 
-/// A computer in the column. Several computers often run the same system, so the name goes under
-/// its mark.
+/// The dots that tell apart computers with the same mark, as several often run the same system. The
+/// same computer has the same dot in every drawer and beside its name there.
+enum ComputerDots {
+  private static let names = ["teal", "violet", "rose", "green", "amber", "slate"]
+
+  /// By the computer's id, for those whose mark another one has too. The colors follow the order
+  /// given, so pass the paired computers in the user's order.
+  static func colors(_ computers: [HostInfo]) -> [String: Color] {
+    var colors: [String: Color] = [:]
+    for same in Dictionary(grouping: computers, by: { HostSystem($0.system)?.name ?? $0.kind.rawValue }).values
+    where same.count > 1 {
+      for (index, info) in same.enumerated() { colors[info.id] = AgentDot.color(names[index % names.count]) }
+    }
+    return colors
+  }
+}
+
+/// A computer in the column: its mark alone, since names can be long. Its name stands beside the
+/// column once it is looked at.
 struct ComputerSlot: View {
   let info: HostInfo
   let name: String
+  /// Tells it from another computer with the same mark.
+  var color: Color?
   let looked: Bool
   var using = false
   /// How it is while it cannot be reached, which dims it.
   var away: String?
   /// Marks a computer that runs short of something.
-  var dot: Color?
+  var warning: Color?
   /// How many things are picked on it.
   var count = 0
   let look: () -> Void
 
   var body: some View {
     Button(action: look) {
-      RailSlot(name: name, looked: looked, using: using) {
+      RailSlot(looked: looked, using: using) {
         HostIcon(info, size: 22, relativeTo: .callout).foregroundStyle(Palette.ink)
-          .railDot(count == 0 ? dot : nil, at: .topTrailing, x: 2, y: -1)
+          .railDot(color, at: .bottomTrailing, x: 2, y: 1)
+          .railDot(count == 0 ? warning : nil, at: .topTrailing, x: 2, y: -1)
           .overlay(alignment: .topTrailing) {
             if count > 0 {
               Text(count, format: .number)
@@ -130,15 +133,31 @@ struct ComputerSlot: View {
   }
 }
 
+/// A computer's name at the top beside the column, after its dot.
+struct ComputerTitle: View {
+  let name: String
+  var color: Color?
+
+  var body: some View {
+    HStack(spacing: 6) {
+      if let color { Circle().fill(color).frame(width: 7, height: 7) }
+      Text(verbatim: name).font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
+        .foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
+    }
+  }
+}
+
 /// A computer's name over what a search found on it.
 struct ComputerGroupHead: View {
   let info: HostInfo
   let name: String
+  var color: Color?
 
   var body: some View {
     HStack(spacing: 6) {
       HostIcon(info, size: 13, relativeTo: .caption)
-      Text(verbatim: name).lineLimit(1)
+      if let color { Circle().fill(color).frame(width: 6, height: 6) }
+      Text(verbatim: name).lineLimit(1).truncationMode(.middle)
     }
     .font(Typography.scaled(12, .medium, relativeTo: .caption))
     .foregroundStyle(Palette.ink3)

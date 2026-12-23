@@ -2,7 +2,7 @@ import Foundation
 
 /// One item of a session's conversation. A kind this version cannot draw, or one that does not
 /// decode, becomes `unsupported`, shown as a card that says it is only shown on the host.
-public enum ThreadEntry: Hashable, Sendable, Identifiable {
+public indirect enum ThreadEntry: Hashable, Sendable, Identifiable {
   case user(UserEntry)
   case agent(AgentEntry)
   case thought(ThoughtEntry)

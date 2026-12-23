@@ -70,7 +70,9 @@
         host(
           "gallery-mini", "Mac mini", .desktop, "macOS", ["kettu-ios", "habit-tracker", "website"], cpu: 21,
           memory: (18, "plenty")),
-        host("gallery-studio-mac", "Sam’s Mac Studio", .desktop, "macOS", [], cpu: 6, memory: (6, "plenty")),
+        host(
+          "gallery-studio-mac", "Samuel’s Mac Studio in the upstairs office", .desktop, "macOS", [], cpu: 6,
+          memory: (6, "plenty")),
         host(
           "gallery-box", "build-box", .server, "Linux", ["kettu-cloud", "relay-node", "website"], cpu: 91,
           memory: (33.5, "tight")),

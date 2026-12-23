@@ -258,7 +258,7 @@ struct BotAddPlacesDrawer: View {
           ComputerRail(start: viewed?.id) {
             ForEach(targets) { target in
               ComputerSlot(
-                info: BotPlaces.info(target, app: app), name: target.name,
+                info: BotPlaces.info(target, app: app), name: target.name, color: color(of: target),
                 looked: head != .search && target.id == viewed?.id,
                 away: away(target) ? String(localized: "Offline") : nil, count: picks(on: target).count
               ) {
@@ -300,6 +300,11 @@ struct BotAddPlacesDrawer: View {
 
   private func away(_ target: BotHostTarget) -> Bool { !target.online && !target.isSelf }
 
+  /// Its dot, as New session shows it; none for a computer this device is not paired with.
+  private func color(of target: BotHostTarget) -> Color? {
+    ComputerDots.colors(app.hosts.map(\.info))[target.hostId ?? host.id]
+  }
+
   private func picks(on target: BotHostTarget) -> [BotGrant] {
     picked.filter { $0.isPlace(on: target.hostId) }
   }
@@ -340,8 +345,7 @@ struct BotAddPlacesDrawer: View {
   private func title(_ target: BotHostTarget, inset: CGFloat) -> some View {
     HStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 1) {
-        Text(verbatim: target.name).font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
-          .foregroundStyle(Palette.ink)
+        ComputerTitle(name: target.name, color: color(of: target))
         HStack(spacing: 4) {
           Text("Add for \(name)")
           if away(target) {
@@ -449,8 +453,10 @@ struct BotAddPlacesDrawer: View {
         }
         ForEach(groups, id: \.target.id) { group in
           if several {
-            ComputerGroupHead(info: BotPlaces.info(group.target, app: app), name: group.target.name)
-              .padding(.horizontal, inset)
+            ComputerGroupHead(
+              info: BotPlaces.info(group.target, app: app), name: group.target.name, color: color(of: group.target)
+            )
+            .padding(.horizontal, inset)
           }
           projects(group.projects, on: group.target, inset: inset)
         }

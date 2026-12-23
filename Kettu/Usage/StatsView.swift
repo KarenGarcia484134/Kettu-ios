@@ -13,7 +13,7 @@ struct StatsView: View {
       if let progress = model.importing {
         UsageImporting(progress: progress, logs: model.status?.logs ?? [], names: UsageNames(hosts: hosts))
       }
-      if let board = model.board, !(model.importing != nil && board.empty) {
+      if let board = model.board, !(model.isImporting && board.empty) {
         if board.empty {
           empty(board)
         } else {

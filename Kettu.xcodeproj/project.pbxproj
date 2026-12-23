@@ -96,6 +96,7 @@
 				Intents/IntentChoices.swift,
 				Surfaces/Cards/BotCards.swift,
 				Surfaces/Cards/CardSamples.swift,
+				Surfaces/Cards/Flipbook.swift,
 				Surfaces/Cards/LimitCards.swift,
 				Surfaces/Cards/LiveCards.swift,
 				Surfaces/Cards/LockCards.swift,

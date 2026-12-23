@@ -11,9 +11,7 @@ extension AppModel {
   }
 
   /// How many things wait for you on each computer, as the bar over the tabs counts them.
-  var waitingByComputer: [String: Int] {
-    Dictionary(grouping: requests.items(in: self), by: \.host.id).mapValues(\.count)
-  }
+  var waitingByComputer: [String: Int] { requests.digest(in: self).byComputer }
 
   /// The chosen computer as the picker checks it, nil for All.
   var pickedComputer: String? {
@@ -552,7 +550,7 @@ enum HomeViewMenu {
   /// Every project's and computer's fold, by key.
   @MainActor private static func keys(_ app: AppModel) -> [String] {
     let hosts = app.hostFilter.flatMap(app.host).map { [$0] } ?? app.hosts
-    return HomeProject.rows(hosts, hiddenBotIds: app.hiddenProjectBotIds).filter { !$0.nodes.isEmpty }.map(\.foldKey)
+    return HomeProject.rows(hosts, shownBotIds: app.shownProjectBotIds).filter { !$0.nodes.isEmpty }.map(\.foldKey)
   }
 
   @MainActor private static func allFolded(_ app: AppModel) -> Bool {

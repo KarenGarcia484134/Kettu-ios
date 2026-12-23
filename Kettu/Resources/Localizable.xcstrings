@@ -14054,6 +14054,16 @@
         }
       }
     },
+    "Archive %lld finished": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档做完的 %lld 段"
+          }
+        }
+      }
+    },
     "Archive all": {
       "localizations": {
         "zh-Hans": {
@@ -40402,6 +40412,16 @@
         }
       }
     },
+    "Move all back to Bot private": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部收回 Bot 私有"
+          }
+        }
+      }
+    },
     "Move computer": {
       "localizations": {
         "zh-Hans": {
@@ -40538,6 +40558,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "移动了"
+          }
+        }
+      }
+    },
+    "Moved %lld sessions back to Bot private": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Moved %lld session back to Bot private"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Moved %lld sessions back to Bot private"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已把 %lld 段会话收回 Bot 私有"
           }
         }
       }
@@ -83938,6 +83986,66 @@
           "stringUnit": {
             "state": "translated",
             "value": "触控模式"
+          }
+        }
+      }
+    },
+    "Dynamic Island motion": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "灵动岛动画"
+          }
+        }
+      }
+    },
+    "Still while Reduce Motion is on": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开启“减弱动态效果”，保持静止"
+          }
+        }
+      }
+    },
+    "Smoother uses more battery": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "越流畅越费电"
+          }
+        }
+      }
+    },
+    "Still": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "静止"
+          }
+        }
+      }
+    },
+    "Gentle": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轻缓"
+          }
+        }
+      }
+    },
+    "Smoothest": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最流畅"
           }
         }
       }

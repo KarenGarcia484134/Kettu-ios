@@ -338,6 +338,14 @@ extension HostClient {
     try await call("bots.copyAsMySession", ["sessionId": .string(sessionId)])
   }
 
+  /// Shows a Bot's work session under its project, or with its Bot alone
+  /// (`sessions.setBotWorkVisibility`).
+  public func setBotWorkVisibility(_ sessionId: String, _ visibility: BotWorkVisibility) async throws {
+    _ = try await channel.request(
+      "sessions.setBotWorkVisibility",
+      ["sessionId": .string(sessionId), "visibility": .string(visibility.rawValue)])
+  }
+
   /// 兼容旧主机：将单个 Bot 工作会话直接剥离为普通用户项目会话（`bots.detachSession`）。
   public func detachBotSession(_ sessionId: String) async throws -> Bool {
     let result = try await channel.request("bots.detachSession", ["sessionId": .string(sessionId)])

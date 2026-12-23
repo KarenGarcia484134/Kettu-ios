@@ -180,12 +180,9 @@ enum Typography {
   /// A command or a path inside a card or a step.
   static var code: Font { mono(13, relativeTo: .footnote) }
 
-  /// The system font at a size the text styles do not have, scaled like `style`, and no larger than
-  /// `largest` where the room cannot grow with it.
-  static func scaled(
-    _ size: CGFloat, _ weight: UIFont.Weight = .regular, relativeTo style: Font.TextStyle, upTo largest: CGFloat? = nil
-  ) -> Font {
-    scaledFont(size, weight, like: style.uiStyle, maximumPointSize: largest).font
+  /// The system font at a size the text styles do not have, scaled like `style`.
+  static func scaled(_ size: CGFloat, _ weight: UIFont.Weight = .regular, relativeTo style: Font.TextStyle) -> Font {
+    scaledFont(size, weight, like: style.uiStyle).font
   }
 
   // MARK: Icons

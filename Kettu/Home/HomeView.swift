@@ -12,9 +12,9 @@ struct HomeView: View {
   /// Home's reads of running sessions stop while another page covers it, so they do not hold up
   /// the session opened from it.
   @State private var onScreen = false
-  /// What Home showed when another page covered it. Drawn from this until it is back, so the
-  /// summaries of a session streaming in front do not draw Home again behind it.
-  @State private var covered: HomeContent?
+  /// The list, made apart from the summaries that change under it. It holds still while another
+  /// page covers Home, so a session streaming in front does not draw Home again behind it.
+  @State private var board = HomeBoard()
   /// The row held and moved while the list is in the order the user gave it.
   @State private var dragging: String?
 
@@ -23,9 +23,13 @@ struct HomeView: View {
   private var hosts: [HostModel] { filtered.map { [$0] } ?? app.hosts }
 
   var body: some View {
-    let content = covered ?? HomeContent.build(app, hosts: hosts, botOrder: botOrder)
+    let (app, hosts, botOrder) = (app, hosts, botOrder)
+    let content = board.content(HomeBoard.Key(app, hosts: hosts, botOrder: botOrder)) {
+      HomeContent.build(app, hosts: hosts, botOrder: botOrder)
+    }
     let open = HomeTreeExpansion.resolve(
       projects: content.allProjects.map(\.treeMeta), savedFolds: app.folds.savedStates)
+    let followed = onScreen ? followed(content, open: open) : []
     Group {
       if app.hosts.isEmpty {
         HomeNoComputer()
@@ -37,17 +41,17 @@ struct HomeView: View {
     .onChange(of: app.hostFilter) { dragging = nil }
     .onAppear {
       onScreen = true
-      covered = nil
+      board.setCovered(false)
     }
     .onDisappear {
       // Beside a page in a split layout the list stays in view and follows on.
       guard !inSplitLayout else { return }
       onScreen = false
       dragging = nil
-      covered = content
+      board.setCovered(true)
     }
-    .task(id: onScreen ? runs.key(followed(content, open: open)) : nil) {
-      if onScreen { await runs.follow(followed(content, open: open)) }
+    .task(id: onScreen ? runs.key(followed) : nil) {
+      if onScreen { await runs.follow(followed) }
     }
     .sheet(isPresented: Binding(get: { app.cleaningBots }, set: { app.cleaningBots = $0 })) {
       IdleBotsSheet(items: HostBot.idle(on: hosts))
@@ -98,6 +102,7 @@ struct HomeView: View {
     .listSectionSpacing(0)
     .contentMargins(.top, 0, for: .scrollContent)
     .contentMargins(.bottom, 24, for: .scrollContent)
+    .onScrollPhaseChange { _, phase in board.setMoving(phase != .idle) }
   }
 
   // MARK: What stands above the list
@@ -138,8 +143,8 @@ struct HomeView: View {
       Section {
         ForEach(nodes) { node in
           HomeNodeRow(
-            node: node, run: node.session.flatMap { runs.line(node.host, $0) }, top: true,
-            place: app.hosts.count > 1 && filtered == nil ? node.host.displayName : nil, selected: isOpen(node))
+            node: node, run: node.session.flatMap { runs.line(node.host, $0) }, place: .top,
+            computer: app.hosts.count > 1 && filtered == nil ? node.host.displayName : nil, selected: isOpen(node))
         }
       } header: {
         header {
@@ -254,13 +259,34 @@ struct HomeView: View {
       }
       .plainRow()
       if unfolded {
-        let shown = item.visibleTreeNodes
-        ForEach(shown) { node in
-          HomeNodeRow(node: node, run: node.session.flatMap { runs.line(item.host, $0) }, selected: isOpen(node))
+        let shown = item.visibleRows
+        ForEach(shown) { row in
+          if row.botId == nil {
+            ForEach(row.nodes) { node in
+              HomeNodeRow(node: node, run: node.session.flatMap { runs.line(item.host, $0) }, selected: isOpen(node))
+            }
+          } else {
+            botWork(row)
+          }
         }
-        if item.nodes.count > shown.count {
+        if item.nodes.count > shown.reduce(0, { $0 + $1.nodes.count }) {
           HomeMoreRow(count: item.nodes.count, dim: item.host.isOffline) { item.openProjectPage(in: app) }.plainRow()
         }
+      }
+    }
+  }
+
+  /// A Bot's work sessions in a project, folded until the user opens them.
+  @ViewBuilder private func botWork(_ row: HomeRow) -> some View {
+    let unfolded = app.folds.isOpen(key: row.id, defaultOpen: false)
+    HomeBotWorkRow(row: row, open: unfolded, selected: !unfolded && row.nodes.contains(where: isOpen)) {
+      withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: row.id, open: !unfolded) }
+    }
+    .plainRow()
+    if unfolded {
+      ForEach(row.nodes) { node in
+        HomeNodeRow(
+          node: node, run: node.session.flatMap { runs.line(node.host, $0) }, place: .underBot, selected: isOpen(node))
       }
     }
   }
@@ -355,6 +381,7 @@ struct HomeView: View {
       let next = peerTo < peerFrom ? peerTo : peerTo + 1
       withAnimation(.snappy(duration: 0.2)) {
         host.moveProject(path, before: next < peers.count ? peers[next].project?.path : nil)
+        HomeBoard.refreshNow()
       }
     }
   }
@@ -363,8 +390,9 @@ struct HomeView: View {
 
   /// The running sessions in view, whose plans their rows show.
   private func followed(_ content: HomeContent, open: [String: Bool]) -> [HomeSession] {
-    let nodes =
-      content.pinned + content.allProjects.filter { open[$0.foldKey] == true }.flatMap(\.visibleTreeNodes)
+    let rows = content.allProjects.filter { open[$0.foldKey] == true }.flatMap(\.visibleRows)
+      .filter { $0.botId == nil || app.folds.isOpen(key: $0.id, defaultOpen: false) }
+    let nodes = content.pinned + rows.flatMap(\.nodes)
     return nodes.compactMap { node in
       guard let summary = node.session, summary.status.isRunning else { return nil }
       return (node.host, summary)

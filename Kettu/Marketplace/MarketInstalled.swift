@@ -347,7 +347,7 @@ struct ShelfRow: View {
 
   var body: some View {
     HStack(spacing: 12) {
-      NavigationLink {
+      RowLink {
         page
       } label: {
         HStack(spacing: 12) {
@@ -361,7 +361,6 @@ struct ShelfRow: View {
         }
         .contentShape(Rectangle())
       }
-      .navigationLinkIndicatorVisibility(.hidden)
       Toggle(isOn: Binding(get: { item.on }, set: item.set)) { Text(verbatim: item.title) }
         .labelsHidden()
         .toggleStyle(.soft)
@@ -412,7 +411,7 @@ private struct KettuToolsRow: View {
   var body: some View {
     if let model = models.first {
       HStack(spacing: 12) {
-        NavigationLink {
+        RowLink {
           MarketBuiltInPage(model: model)
         } label: {
           HStack(spacing: 12) {
@@ -425,7 +424,6 @@ private struct KettuToolsRow: View {
           }
           .contentShape(Rectangle())
         }
-        .navigationLinkIndicatorVisibility(.hidden)
         if models.contains(where: { off($0) != nil }) {
           Toggle(isOn: Binding(get: { models.contains(where: on) }, set: set)) { Text("Kettu tools") }
             .labelsHidden()

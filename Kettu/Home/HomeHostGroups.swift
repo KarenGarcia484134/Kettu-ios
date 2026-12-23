@@ -49,7 +49,7 @@ struct HomeProjectsSnapshot: Equatable {
     sort: HomeProjectSort,
     showEmpty: Bool,
     flatOrder: [String],
-    hiddenBotIds: Set<String> = []
+    shownBotIds: Set<String> = []
   ) -> HomeProjectsSnapshot {
     let grouped = several && layout == .computer
 
@@ -57,7 +57,7 @@ struct HomeProjectsSnapshot: Equatable {
     var rawGroups: [HomeHostProjectGroup] = []
     var allRawItems: [HomeProject] = []
     for host in hosts {
-      let hostRows = HomeProject.rows(for: host, hiddenBotIds: hiddenBotIds)
+      let hostRows = HomeProject.rows(for: host, shownBotIds: shownBotIds)
       allRawItems.append(contentsOf: hostRows)
       let sortedHostRows = HomeProjectSorter.sortProjects(
         hostRows, by: sort, keepNoProjectFirstInCustom: true, descriptor: \.sortable

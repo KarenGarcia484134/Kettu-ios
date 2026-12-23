@@ -22,7 +22,7 @@ Every screen draws with the same parts, which take the desktop's values; a scree
 - `Kettu/Common/Controls.swift`: `KettuButtonStyle` with its kinds (`.primary` the blue tint, `.secondary`, `.danger`, `.ghost`, `.quiet`, and `.ink` only for Stop and the first run's Continue) and sizes, `GlassButton`, `AccountAvatar`, `SendButton`. `SoftSwitch.swift` is the switch, the default toggle style.
 - `Kettu/Common/KitParts.swift`: `Pill`, `KindTag`, `FilterChip`, `Tile`, `Segmented`, `Banner`, `kitCard`, `TabHello`, `SearchField`.
 - `Kettu/Common/StatusMarks.swift`, also a member of the widgets: one drawing per state, `ProgressRing`, `LimitRing` and `PlanRings`, `PlanProgressRing`, `ContextPie`, `WaitDot`, `DoneCheck`, `CountBadge`, `UnreadDot`; the nine-dot matrix is `DotMatrix`, the Workflow ring `TaskRing`, a computer's connection `ConnectionMark`.
-- `Kettu/Common/ListParts.swift` and `FormParts.swift`: rows, section titles, the white card with its hairline and the form pages; `Compat.swift` iOS 26 / iOS 18 compatibility wrappers for Liquid Glass, navigation subtitles, toolbar spacers and safe-area bars; `MenuCard.swift` the menus on glass; `SheetParts.swift` sheet headers, footers and the answer dock; `ToastView.swift` the toast.
+- `Kettu/Common/ListParts.swift` and `FormParts.swift`: rows, section titles, the white card with its hairline and the form pages; `RowLink` is the row that opens a page and draws its own end, since iOS 18 adds its chevron to a `NavigationLink` in a list even with `navigationLinkIndicatorVisibility(.hidden)`; `Compat.swift` iOS 26 / iOS 18 compatibility wrappers for Liquid Glass, navigation subtitles, toolbar spacers and safe-area bars; `MenuCard.swift` the menus on glass; `SheetParts.swift` sheet headers, footers and the answer dock; `ToastView.swift` the toast.
 - `Kettu/Main/TabTopBar.swift`: the four tabs' top bar, with the account, the computer scope and the tab's actions; `ComputerPicker.swift` is the scope's sheet, opened by a tap, and its system menu, opened by a long press.
 
 A Debug build launched with `-KettuGallery YES` (`xcrun simctl launch <simulator> sh.kettu.ios -KettuGallery YES`) opens a page of every part instead of the app, to compare with the design; it is not in a Release build.
@@ -42,6 +42,17 @@ node tools/icons/generate.mjs <path to the Kettu checkout>
 ```
 
 It writes every symbol at the small, medium and large scales, the names `Image(icon:)` looks them up by, `Kettu/Theme/IconNames.swift`, and the gallery's list of icons, `Kettu/Common/KitGalleryIcons.swift`.
+
+## Moving pictures in the island
+
+The system freezes SwiftUI's animations in a Live Activity, but a timer's text goes on by itself. `Kettu/Surfaces/Cards/Flipbook.swift` uses that: `KettuWidgets/Fonts/KettuBeat.ttf` writes a timer as a square that is there in even seconds and gone in odd ones, and such timers, each begun a little later, are the masks that turn the pages of a Bot's face and of the running dots in the closed island. How many pages a second is the user's choice in Settings › Notifications (`IslandMotion`); the opened island, the Lock Screen, a dimmed screen and Reduce Motion hold still. The font is written by
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install fonttools
+.venv/bin/python tools/island-beat/make-font.py
+```
+
+The system keeps a Live Activity as an archive of its views and ends an activity whose archive is too large: the limit is about 2 MB. Each page costs up to two timers of about 5 KB for every appearance the system draws, so measure after adding pages, or places that move. On a simulator, `-KettuGallery system -KettuLive follow-bot -KettuIslandMotion smoothest` starts the largest one; the archives are in the widget extension's container under `SystemData/com.apple.chrono/activities`, and a refused one is logged by `chronod` as `archiveTooLarge`. To see the island move, record it with `xcrun simctl io <simulator> recordVideo`; `screenshot` leaves the island out on some simulators.
 
 ## Agent marks
 

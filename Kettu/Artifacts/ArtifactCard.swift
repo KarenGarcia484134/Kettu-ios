@@ -400,21 +400,10 @@ private struct LightBand: ViewModifier {
     content
       .overlay {
         if !reduceMotion {
-          // 降频至 20fps 扫光，避免首屏多张加载卡片同时以 120Hz 驱动 GeometryReader 布局。
-          TimelineView(.periodic(from: .now, by: 0.05)) { context in
-            GeometryReader { geometry in
-              let size = geometry.size
-              let time = context.date.timeIntervalSinceReferenceDate
-              let progress = time.truncatingRemainder(dividingBy: Self.period) / Self.period
-              let light = Color.white.opacity(colorScheme == .dark ? 0.09 : 0.75)
-              LinearGradient(
-                colors: [light.opacity(0), light, light.opacity(0)], startPoint: .leading, endPoint: .trailing
-              )
-              .frame(width: size.width * 0.55, height: size.height * 1.6)
-              .rotationEffect(.degrees(14))
-              .offset(x: size.width * (-0.6 + 1.7 * progress), y: -size.height * 0.3)
-            }
-          }
+          LoopLight(
+            color: .white.opacity(colorScheme == .dark ? 0.09 : 0.75), period: Self.period, width: 0.55, from: -0.6,
+            to: 1.1, lean: 14
+          )
           .allowsHitTesting(false)
         }
       }

@@ -744,7 +744,7 @@ struct DiscoverEntryLink: View {
     if case .community(let item) = entry, item.kind == "theme" {
       ThemeDiscoverRow(model: model, item: item, hideKind: hideKind)
     } else {
-      NavigationLink {
+      RowLink {
         destination
       } label: {
         MarketDiscoverRow(
@@ -754,7 +754,6 @@ struct DiscoverEntryLink: View {
           DiscoverEntryAction(model: model, entry: entry, open: $open)
         }
       }
-      .navigationLinkIndicatorVisibility(.hidden)
       .marketRowInsets()
       .task {
         if case .server(let server) = entry, let url = model.siteURL(.server(server)) {

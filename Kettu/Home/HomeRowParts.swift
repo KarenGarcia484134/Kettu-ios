@@ -14,6 +14,8 @@ enum HomeSize {
   static let mark: CGFloat = 24
   /// Where the sessions of a project start.
   static let session: CGFloat = 50
+  /// Where the work sessions under a Bot's row in a project start: at the Bot's name.
+  static let work: CGFloat = 77
   /// Where a Bot's chats start.
   static let chat: CGFloat = 66
 }

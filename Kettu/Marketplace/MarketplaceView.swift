@@ -430,7 +430,7 @@ struct MarketItemRow: View {
   @Binding var open: MarketOpen?
 
   var body: some View {
-    NavigationLink {
+    RowLink {
       MarketItemPage(model: model, item: item)
     } label: {
       MarketDiscoverRow(
@@ -443,7 +443,6 @@ struct MarketItemRow: View {
         }
       }
     }
-    .navigationLinkIndicatorVisibility(.hidden)
     .marketRowInsets()
     .task {
       if let url = model.siteURL(item) { await SiteIcons.shared.load([url]) }

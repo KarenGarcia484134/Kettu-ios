@@ -91,6 +91,9 @@ final class UsagePageModel {
   /// The answers `board` was made of, added up, for the export.
   @ObservationIgnored private(set) var page: UsagePage?
   private(set) var status: UsageStatus?
+  /// The first read of the agents' logs is under way; kept beside `importing`, whose progress moves
+  /// many times a second, for a view that only asks whether there is any.
+  private(set) var isImporting = false
   private(set) var loading = false
   private(set) var syncing = false
   private(set) var error: String?
@@ -246,7 +249,7 @@ final class UsagePageModel {
       case "usage.status":
         statuses[host.id] = try? (event["status"] ?? .null).decode()
         keep(host)
-        show()
+        showStatus()
       case "usage.externalQuotasChanged": await QuotaSources.shared.read([host])
       default: break
       }
@@ -274,7 +277,7 @@ final class UsagePageModel {
     guard let status = try? await host.client.usageStatus(), !Task.isCancelled, shows(host) else { return }
     statuses[host.id] = status
     keep(host)
-    show()
+    showStatus()
   }
 
   /// Asks for the plan limits once the computers said which agents they have. The page opens again
@@ -322,13 +325,15 @@ final class UsagePageModel {
         }
       }
     }
+    // Marked in one go: each change draws the accounts again.
+    var reads = limitReads
+    for key in own.map(\.key) + accounts.map(\.key) { reads[key] = .reading }
+    if reads != limitReads { limitReads = reads }
     await withTaskGroup(of: (String, Bool).self) { group in
       for read in own {
-        limitReads[read.key] = .reading
         group.addTask { (read.key, (try? await read.client.refreshLimits(read.agentId)) != nil) }
       }
       for account in accounts {
-        limitReads[account.key] = .reading
         let ways = account.through.filter(\.running) + account.through.filter { !$0.running }
         group.addTask {
           for way in ways where !Task.isCancelled {
@@ -562,6 +567,16 @@ final class UsagePageModel {
     draw()
   }
 
+  /// What the computers say of their logs, which comes many times a second while they are read. None
+  /// of the figures come from it, so they are left as they are.
+  private func showStatus() {
+    let slots = hosts.map { UsageHostSlot(id: $0.id, isConnected: $0.state.isConnected) }
+    let next = UsagePageMerge.merge(hosts: slots, pages: [:], statuses: statuses, latest: nil).status
+    guard next != status else { return }
+    status = next
+    if isImporting != (importing != nil) { isImporting.toggle() }
+  }
+
   private func draw() {
     let slots = hosts.map { UsageHostSlot(id: $0.id, isConnected: $0.state.isConnected) }
     let ask = ask
@@ -576,7 +591,7 @@ final class UsagePageModel {
       return UsagePageMerge.merge(hosts: slots, pages: pages, statuses: statuses, latest: latest)
     }
     let all = merge { $1.base }
-    status = all.status
+    showStatus()
     if used != all.used, !current.isEmpty { used = all.used }
     guard board == nil || board?.ask == ask || !waiting else { return }
     let names = UsageNames(hosts: hosts)

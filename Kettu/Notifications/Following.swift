@@ -91,6 +91,12 @@ final class Following {
     }
   }
 
+  /// Draws every card again, after a change to how they look.
+  func redraw() {
+    updatedAt = [:]
+    refresh(waiting)
+  }
+
   // MARK: Cards
 
   /// Once per launch: a card the user put away while Kettu was closed is no longer followed, and a

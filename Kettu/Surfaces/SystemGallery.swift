@@ -7,7 +7,8 @@
   /// Fixtures for the surfaces outside the app, which a test host cannot make: launched with
   /// `-KettuGallery system`, the app writes the widgets' snapshots and, with `-KettuLive` naming
   /// states (`count`, `request`, `answer`, `running`, `ended`, `limit`, `follow-bot`, comma separated),
-  /// starts those Live Activities itself, each state unsealed. Debug builds only.
+  /// starts those Live Activities itself, each state unsealed. `-KettuIslandMotion` sets how the
+  /// closed island moves (`still`, `gentle`, `balanced`, `smooth`, `smoothest`). Debug builds only.
   enum SystemGallery {
     static var isOn: Bool { UserDefaults.standard.string(forKey: "KettuGallery") == "system" }
 
@@ -30,6 +31,9 @@
           ShareChoices.Bot(hostId: $0.hostId, botId: $0.botId, name: $0.name)
         }
         try? AppGroupFile.shareChoices(in: folder).write(choices)
+      }
+      if let motion = UserDefaults.standard.string(forKey: "KettuIslandMotion").flatMap(IslandMotion.init) {
+        try? AppGroupFile.islandMotion(in: folder).write(motion)
       }
       let states = (UserDefaults.standard.string(forKey: "KettuLive") ?? "").split(separator: ",").map(String.init)
       Task {
@@ -122,6 +126,28 @@
             "allow": ["optionId": "allow", "label": "Allow"], "deny": ["optionId": "deny", "label": "Deny"],
           ],
         ]) { _, b in b }
+      case "caution":
+        return session.merging([
+          "kind": "waiting", "count": 1, "since": .double(now - 45_000), "ask": "Push a branch to GitHub",
+          "body": "Run git push -u origin fix/streak-reset", "actionKind": "execute", "project": "habits-web",
+          "caution": "Everyone in the repository will see it", "requestId": "gallery-caution",
+          "actions": [
+            "allow": ["optionId": "allow", "label": "Allow"], "deny": ["optionId": "deny", "label": "Deny"],
+          ],
+        ]) { _, b in b }
+      case "q4":
+        return session.merging([
+          "kind": "waiting", "count": 1, "since": .double(now - 35_000),
+          "body": "What should happen to the old reports?", "actionKind": "question", "requestId": "gallery-q4",
+          "quickOptions": [
+            "target": "question", "total": 5, "questionCount": 1, "multiSelect": false,
+            "items": [
+              ["id": "0", "label": "Keep them all", "style": "recommended"],
+              ["id": "1", "label": "Delete after a month", "style": "normal"],
+              ["id": "2", "label": "Move to the archive", "style": "normal"],
+            ],
+          ],
+        ]) { _, b in b }
       case "faceid":
         return session.merging([
           "kind": "waiting", "count": 1, "since": .double(now - 45_000),
@@ -176,6 +202,11 @@
           ],
           "runningCount": 2,
         ]) { _, b in b }
+      case "running-bot":
+        return [
+          "kind": "running", "sessionId": "bot", "turnStartedAt": .double(now - 72_000), "project": .null,
+          "title": "Dev", "agentId": "claude-code", "body": "pnpm test streak",
+        ]
       case "running-tool":
         return session.merging([
           "kind": "running", "agentId": "codex", "title": "Speed up the sync job",

@@ -624,27 +624,33 @@ private struct ComputerAgentRow: View {
 
   var body: some View {
     let signIn = host.requiresOfficialSignIn(agent)
-    NavigationLink(value: AppRoute.manage(host.id, .agent(agent.id))) {
-      HStack(spacing: 12) {
-        AgentMark(agent.id, size: 22).frame(width: 22)
-          .agentDot(host.agentColor(agent), size: 9)
-          .opacity(agent.isOff ? 0.45 : 1)
-        VStack(alignment: .leading, spacing: 1) {
-          Text(verbatim: agent.name).foregroundStyle(agent.isOff ? Palette.faint : Palette.ink).lineLimit(1)
-          if let second = second(signIn: signIn) {
-            Text(verbatim: second).font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1)
-          }
-        }
-        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] - 2 }
-        Spacer(minLength: 8)
-        if signIn {
-          Button("Sign in") { app.open(.manage(host.id, .agent(agent.id))) }.buttonStyle(.primary(.small))
-        } else if !agent.isOff {
-          usage
+    let route = AppRoute.manage(host.id, .agent(agent.id))
+    if signIn {
+      RowLink(value: route) { row(signIn: true) }
+    } else {
+      NavigationLink(value: route) { row(signIn: false) }
+    }
+  }
+
+  private func row(signIn: Bool) -> some View {
+    HStack(spacing: 12) {
+      AgentMark(agent.id, size: 22).frame(width: 22)
+        .agentDot(host.agentColor(agent), size: 9)
+        .opacity(agent.isOff ? 0.45 : 1)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: agent.name).foregroundStyle(agent.isOff ? Palette.faint : Palette.ink).lineLimit(1)
+        if let second = second(signIn: signIn) {
+          Text(verbatim: second).font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1)
         }
       }
+      .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] - 2 }
+      Spacer(minLength: 8)
+      if signIn {
+        Button("Sign in") { app.open(.manage(host.id, .agent(agent.id))) }.buttonStyle(.primary(.small))
+      } else if !agent.isOff {
+        usage
+      }
     }
-    .navigationLinkIndicatorVisibility(signIn ? .hidden : .automatic)
   }
 
   private func second(signIn: Bool) -> String? {

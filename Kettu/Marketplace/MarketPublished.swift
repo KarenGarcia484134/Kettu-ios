@@ -265,14 +265,13 @@ struct PublishedSections: View {
         Text("Nothing you published matches “\(model.query)”.").font(.subheadline).foregroundStyle(.secondary)
       }
       ForEach(shown) { listing in
-        NavigationLink {
+        RowLink {
           MineListingPage(model: model, listingId: listing.id)
         } label: {
           MineRow(
             listing: listing, refused: published.refused(listing.id) != nil,
             icon: published.icons?[listing.id] ?? listing.icon?.url)
         }
-        .navigationLinkIndicatorVisibility(.hidden)
         .marketRowInsets(tight: true)
       }
     } header: {
@@ -434,7 +433,7 @@ private struct ReviewRow: View {
   var icon: String?
 
   var body: some View {
-    NavigationLink {
+    RowLink {
       MineListingPage(model: model, listingId: listing.id)
     } label: {
       HStack(alignment: .top, spacing: 12) {
@@ -458,7 +457,6 @@ private struct ReviewRow: View {
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
       }
     }
-    .navigationLinkIndicatorVisibility(.hidden)
     .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
   }
 

@@ -18,11 +18,13 @@ struct ProjectSessionRow: View, Equatable {
   let line: RunLine?
   /// What waits here or in a sub-agent of it, once read.
   let request: OpenRequest?
+  /// Under its Bot's row, which says whose it is.
+  var underBot = false
   @Environment(AppModel.self) private var app
 
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.host === rhs.host && lhs.summary == rhs.summary && lhs.part == rhs.part && lhs.line == rhs.line
-      && lhs.request == rhs.request
+      && lhs.request == rhs.request && lhs.underBot == rhs.underBot
   }
 
   private var ending: RowEnding? { part == .rest ? RowEnding(summary) : nil }
@@ -34,7 +36,7 @@ struct ProjectSessionRow: View, Equatable {
         unread: part != .needsYou && summary.attention == .unread && ending == nil,
         pinned: part == .rest && summary.pinnedAt != nil
       ) {
-        Bubble { if let ending { ending.mark } else { summary.mark } }
+        mark
           .overlay(alignment: .topTrailing) {
             if part == .needsYou { AskDot(ground: Palette.app).offset(x: 3, y: -3) }
           }
@@ -52,6 +54,16 @@ struct ProjectSessionRow: View, Equatable {
     }
     .opacity(host.isOffline ? 0.45 : 1)
     .dustAnchor(key: DustKey.session(hostId: host.id, sessionId: summary.id), background: Palette.app)
+  }
+
+  /// The agent's, or how its last turn ended. A Bot's work among the rest has the Bot's; what waits
+  /// or runs names it below.
+  @ViewBuilder private var mark: some View {
+    if part == .rest, ending == nil, !underBot, summary.isBotWork, let bot = summary.bot {
+      BotWorkMark(ref: bot, host: host, size: 30).frame(width: 30, height: 30)
+    } else {
+      Bubble { if let ending { ending.mark } else { summary.mark } }
+    }
   }
 
   /// How long the turn has run, how long it has waited, or when the session last moved.
@@ -116,6 +128,41 @@ struct ProjectSessionRow: View, Equatable {
     }
     .font(Typography.facts)
     .foregroundStyle(Palette.ink3)
+  }
+}
+
+/// A Bot's work sessions on their project's page, folded into a row of the Bot.
+struct ProjectBotWorkRow: View {
+  let host: HostModel
+  let row: HomeRow
+  let open: Bool
+  let toggle: () -> Void
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    if let ref = row.botRef {
+      let updated = row.nodes.first?.updatedAt ?? 0
+      Button(action: toggle) {
+        Row(
+          title: row.botName(in: app), clock: RowClock(every: 60) { _ in Text(verbatim: RelativeTime.clock(updated)) },
+          unread: !open && row.end == .unread
+        ) {
+          BotWorkMark(ref: ref, host: host, size: 30).frame(width: 30, height: 30)
+        } trail: {
+          Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.faint)
+            .rotationEffect(.degrees(open ? 90 : 0))
+        } extra: {
+          HStack(spacing: 8) {
+            Text("^[\(row.nodes.count) session](inflect: true)").foregroundStyle(Palette.ink3).monospacedDigit()
+            if !open, case .failed = row.end { HomeRowEndView(row.end) }
+          }
+          .font(Typography.facts)
+        }
+      }
+      .buttonStyle(RowPressStyle())
+      .botWorkActions(row, on: host, open: open)
+      .opacity(host.isOffline ? 0.45 : 1)
+    }
   }
 }
 

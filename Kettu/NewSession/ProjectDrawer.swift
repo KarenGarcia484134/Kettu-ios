@@ -29,6 +29,7 @@ struct ProjectDrawer: View {
   @ScaledMetric(relativeTo: .callout) private var height: CGFloat = 516
 
   private var several: Bool { hosts.count > 1 }
+  private var colors: [String: Color] { ComputerDots.colors(app.hosts.map(\.info)) }
 
   private var viewed: HostModel? {
     let id = place ?? selectedHost
@@ -64,8 +65,9 @@ struct ProjectDrawer: View {
     ComputerRail(start: selectedHost) {
       ForEach(hosts) { host in
         ComputerSlot(
-          info: host.info, name: host.displayName, looked: !searching && host.id == viewed?.id,
-          using: host.id == selectedHost, away: host.state.isConnected ? nil : host.pickerConnection(), dot: short(host)
+          info: host.info, name: host.displayName, color: colors[host.id], looked: !searching && host.id == viewed?.id,
+          using: host.id == selectedHost, away: host.state.isConnected ? nil : host.pickerConnection(),
+          warning: short(host)
         ) {
           withAnimation(.snappy(duration: 0.24)) {
             place = host.id
@@ -140,8 +142,7 @@ struct ProjectDrawer: View {
   private func head(_ host: HostModel) -> some View {
     HStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 1) {
-        Text(verbatim: host.displayName).font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
-          .foregroundStyle(Palette.ink)
+        ComputerTitle(name: host.displayName, color: colors[host.id])
         if let live = host.load.shownLive {
           LoadWords(load: live.load)
         } else {
@@ -256,7 +257,8 @@ struct ProjectDrawer: View {
         }
         ForEach(groups, id: \.host.id) { group in
           if several {
-            ComputerGroupHead(info: group.host.info, name: group.host.displayName).padding(.horizontal, inset)
+            ComputerGroupHead(info: group.host.info, name: group.host.displayName, color: colors[group.host.id])
+              .padding(.horizontal, inset)
           }
           rows(group.projects, on: group.host)
         }

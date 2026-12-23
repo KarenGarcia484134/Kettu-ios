@@ -369,35 +369,16 @@ struct RunDots: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    Group {
-      if live && !reduceMotion {
-        // A 1.2 s breath reads smooth at 20 fps, so the list's rows are not rebuilt at 120 Hz.
-        TimelineView(.periodic(from: .now, by: 0.05)) { context in dots(at: context.date.timeIntervalSinceReferenceDate)
-        }
-      } else {
-        dots(at: nil)
-      }
-    }
+    let width = dot * 3 + gap * 2
+    LoopDots(
+      dots: (0..<3).map { index in
+        LoopDots.Dot(
+          frame: CGRect(x: Double(index) * (dot + gap) / width, y: 0, width: dot / width, height: dot / width),
+          rest: 1, values: [0.25, 1, 0.25, 0.25], times: [0, 0.3, 0.6, 1], shift: 1 - Double(index) * 0.15)
+      }, color: live ? Palette.fox : Palette.faint.opacity(0.6), period: 1.2, eased: true, moves: live && !reduceMotion
+    )
+    .frame(width: width, height: dot)
     .accessibilityHidden(true)
-  }
-
-  private func dots(at t: TimeInterval?) -> some View {
-    HStack(spacing: gap) {
-      ForEach(0..<3, id: \.self) { index in
-        Circle()
-          .fill(live ? Palette.fox : Palette.faint.opacity(0.6))
-          .frame(width: dot, height: dot)
-          .opacity(t.map { Self.opacity(at: $0, index) } ?? 1)
-      }
-    }
-  }
-
-  /// A 1.2 s loop: each dot rises to full and falls back, 0.18 s after the one before.
-  private static func opacity(at t: TimeInterval, _ index: Int) -> Double {
-    var p = (t / 1.2 - Double(index) * 0.15).truncatingRemainder(dividingBy: 1)
-    if p < 0 { p += 1 }
-    let rise = p < 0.3 ? p / 0.3 : p < 0.6 ? 1 - (p - 0.3) / 0.3 : 0
-    return 0.25 + 0.75 * rise * rise * (3 - 2 * rise)
   }
 }
 

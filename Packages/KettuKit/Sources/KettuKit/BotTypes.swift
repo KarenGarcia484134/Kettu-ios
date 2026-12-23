@@ -1160,7 +1160,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   public var notify: BotNotify?
   /// Collaboration and privacy configuration.
   public var collab: BotCollab?
-  /// Whether project work sessions appear under their projects; defaults to true when nil.
+  /// Whether project work sessions appear under their projects; off when nil.
   public var showWorkInProjects: Bool?
   /// ROLE.md 最近一次修改时间。
   public var roleChangedAt: Double?
@@ -1336,8 +1336,9 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   /// Whether private mode is enabled.
   public var isPrivate: Bool { collab?.isPrivate == true }
 
-  /// Whether this Bot's project work sessions appear under their projects (defaults to true when nil).
-  public var showsWorkInProjects: Bool { showWorkInProjects != false }
+  /// Whether this Bot's project work sessions appear under their projects unless a session says
+  /// otherwise (defaults to false when nil, as on the computer).
+  public var showsWorkInProjects: Bool { showWorkInProjects == true }
 
   /// 生效中的统一授权列表（旧主机未下发 `grants` 时由 `authorizedHosts` 和 `scope` 推导）。
   public var effectiveGrants: [BotGrant] {
@@ -2367,6 +2368,14 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
   }
 }
 
+/// Where a Bot's work session shows: with its Bot alone, or under its project too.
+public enum BotWorkVisibility: String, Codable, Hashable, Sendable {
+  case botPrivate = "bot_private"
+  case project
+
+  public init(from decoder: any Decoder) throws { try self.init(lenient: decoder, or: .botPrivate) }
+}
+
 /// Bot ownership metadata carried on `SessionSummary` and `SessionView`.
 public struct BotSessionRef: Codable, Hashable, Sendable {
   public enum Role: String, Codable, Hashable, Sendable {
@@ -2386,10 +2395,12 @@ public struct BotSessionRef: Codable, Hashable, Sendable {
   public var botName: String?
   public var botHandle: String?
   public var sourceKind: BotRequestSourceKind?
+  /// Where a work session shows; nil follows the Bot's own setting.
+  public var visibility: BotWorkVisibility?
 
   public init(
     botId: String, role: Role, requestId: String? = nil, homeHostId: String? = nil, botName: String? = nil,
-    botHandle: String? = nil, sourceKind: BotRequestSourceKind? = nil
+    botHandle: String? = nil, sourceKind: BotRequestSourceKind? = nil, visibility: BotWorkVisibility? = nil
   ) {
     self.botId = botId
     self.role = role
@@ -2398,6 +2409,7 @@ public struct BotSessionRef: Codable, Hashable, Sendable {
     self.botName = botName
     self.botHandle = botHandle
     self.sourceKind = sourceKind
+    self.visibility = visibility
   }
 }
 

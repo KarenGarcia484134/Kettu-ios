@@ -244,3 +244,19 @@ extension NeedItem {
     }
   }
 }
+
+extension NeedItem: Equatable {
+  /// Whether both read the same on screen and open the same thing.
+  static func == (a: NeedItem, b: NeedItem) -> Bool {
+    guard a.host === b.host, a.askedAt == b.askedAt, a.entryId == b.entryId, a.suggestionId == b.suggestionId,
+      a.parentTitle == b.parentTitle
+    else { return false }
+    switch (a.kind, b.kind) {
+    case (.session(let one), .session(let other)): return one == other && a.node == b.node
+    case (.task(let one), .task(let other)): return one == other && a.node == b.node
+    case (.run(let one), .run(let other)):
+      return one.routine == other.routine && one.run == other.run && one.sessionId == other.sessionId
+    default: return false
+    }
+  }
+}

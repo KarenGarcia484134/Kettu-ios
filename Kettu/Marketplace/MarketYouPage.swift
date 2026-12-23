@@ -280,7 +280,7 @@ struct MarketYouPage: View {
   ) -> some View {
     let refused = version.status == .refused
     return VStack(alignment: .leading, spacing: 10) {
-      NavigationLink {
+      RowLink {
         MineListingPage(model: model, listingId: listing.id)
       } label: {
         HStack(alignment: .top, spacing: 12) {
@@ -309,7 +309,6 @@ struct MarketYouPage: View {
           .frame(maxWidth: .infinity, alignment: .leading)
         }
       }
-      .navigationLinkIndicatorVisibility(.hidden)
 
       if refused && model.canPublish {
         HStack(spacing: 8) {
@@ -430,7 +429,7 @@ struct MarketYouPage: View {
         .padding(.vertical, 12)
       } else {
         ForEach(listings) { listing in
-          NavigationLink {
+          RowLink {
             MineListingPage(model: model, listingId: listing.id)
           } label: {
             youListingRow(
@@ -438,7 +437,6 @@ struct MarketYouPage: View {
               refused: published.refused(listing.id) != nil,
               icon: published.icons?[listing.id] ?? listing.icon?.url)
           }
-          .navigationLinkIndicatorVisibility(.hidden)
           .marketRowInsets(tight: true)
         }
       }

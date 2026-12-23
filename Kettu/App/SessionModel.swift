@@ -9,7 +9,24 @@ final class SessionModel {
   unowned let host: HostModel
   let id: String
   /// Each change is followed by `threadChanged`, which reads again what it touched.
-  private(set) var thread: ThreadState?
+  private(set) var thread: ThreadState? {
+    didSet {
+      if session != thread?.session { session = thread?.session }
+      let swarm = thread?.swarm != nil
+      if hasSwarm != swarm { hasSwarm = swarm }
+    }
+  }
+  /// The thread's session, kept apart from its entries: a view that reads this is drawn again when
+  /// the session changes, not for each piece of a reply.
+  private(set) var session: SessionView?
+  /// The thread carries a swarm's state.
+  private(set) var hasSwarm = false
+  /// The first decision that holds the session up until the user makes it.
+  private(set) var waitingDecision: DecisionEntry?
+  /// How many rows the thread has.
+  private(set) var rowCount = 0
+  /// The thread's last entry says something went wrong.
+  private(set) var endsInError = false
   /// The thread's entries in order and its rows, by turn: a batch makes again only the rows of the
   /// turns it changed.
   @ObservationIgnored private var turns = ThreadTurns<ConversationItem, TurnFacts>(
@@ -290,8 +307,6 @@ final class SessionModel {
     await host.saveAndFlushDraft(currentSessionDraft(), for: id)
   }
 
-  var session: SessionView? { thread?.session }
-
   /// Effective queue rendered in `ComposerQueue`, overlaying optimistic local queue entries onto
   /// `hostQueue` while filtering out items already confirmed removed via `sessions.unqueue`.
   func displayedQueue(for hostQueue: [QueuedPrompt]) -> [QueuedPrompt] {
@@ -385,7 +400,6 @@ final class SessionModel {
     let folder = summary?.folder ?? projectPath
     if self.folder != folder { self.folder = folder }
     if pr != summary?.pr { pr = summary?.pr }
-    let session = thread?.session
     let parent = session?.parentId.flatMap { host.summaries[$0]?.agentId } ?? session?.agentId
     if parentAgentId != parent { parentAgentId = parent }
   }
@@ -407,7 +421,7 @@ final class SessionModel {
   private func threadChanged(_ change: ThreadChange) {
     if let thread { toolTimes.observe(thread) } else { toolTimes = ToolTimes() }
     let interval = Signposts.session.beginInterval("Build rows", id: Signposts.session.makeSignpostID())
-    let lastRunState = thread?.session.turnRunState ?? .idle
+    let lastRunState = session?.turnRunState ?? .idle
     let changed =
       switch (change, thread) {
       case (.entries(let ids), let thread?):
@@ -420,7 +434,6 @@ final class SessionModel {
     if changed {
       if case .prepended = change { entriesChanged(edit: false) } else { entriesChanged(edit: true) }
     }
-    let session = thread?.session
     if origin != session?.origin { origin = session?.origin }
     if agentId != session?.agentId { agentId = session?.agentId }
     if projectPath != session?.projectPath { projectPath = session?.projectPath }
@@ -432,7 +445,11 @@ final class SessionModel {
       }
       observedPromptCache = nextCache
     }
-    suggestionState.observe(suggestion: session?.suggestion, isActivelyRunning: session?.isActivelyRunning ?? false)
+    // Written only when it changed: the composer reads it, and would be drawn again for each piece of
+    // a reply.
+    var suggestion = suggestionState
+    suggestion.observe(suggestion: session?.suggestion, isActivelyRunning: session?.isActivelyRunning ?? false)
+    if suggestionState != suggestion { suggestionState = suggestion }
     if let queue = session?.queue { queueEdit.reconcileQueue(queue) }
     mirrorSummary()
     // A value the host now holds needs no holding here.
@@ -458,7 +475,14 @@ final class SessionModel {
     mark = EntriesMark(
       changes: mark.changes + 1, edits: mark.edits + (edit ? 1 : 0), count: entries.count, rows: turns.rows.count,
       lastIsUser: lastIsUser)
+    if rowCount != turns.rows.count { rowCount = turns.rows.count }
     if firstEntryId != entries.first?.id { firstEntryId = entries.first?.id }
+    let decision = entries.lazy.compactMap { entry -> DecisionEntry? in
+      if case .decision(let decision) = entry, decision.isBlockingWaiting { decision } else { nil }
+    }.first
+    if waitingDecision != decision { waitingDecision = decision }
+    let failed = if case .notice(let notice) = entries.last { notice.severity == .error } else { false }
+    if endsInError != failed { endsInError = failed }
     let facts = turns.turns.map(\.facts)
     let requests = facts.flatMap(\.requests)
     if self.requests != requests {
@@ -623,6 +647,7 @@ final class SessionModel {
   func makeWaitingRows() {
     guard turns.waiting > 0 else { return }
     turns.makeRows()
+    rowCount = turns.rows.count
     threadGeneration += 1
     withMutation(keyPath: \.items) {}
   }
@@ -651,6 +676,7 @@ final class SessionModel {
     needsRead = true
     droppedLive = false
     early = []
+    heldBatches = []
   }
 
   /// The host kept the session through the drop: the thread is live again, and what it sends
@@ -661,7 +687,7 @@ final class SessionModel {
     cachedAt = nil
     let held = early
     early = []
-    receive(held)
+    apply(held)
   }
 
   /// The host dropped patches for this device, which fell behind: the thread is read again, and
@@ -702,6 +728,7 @@ final class SessionModel {
     cachedAt = nil
     droppedLive = false
     early = []
+    heldBatches = []
     optimisticSends.clear()
     optimisticQueue.clear()
     pendingReconnectSnapshotTick = nil
@@ -721,6 +748,7 @@ final class SessionModel {
     cachedAt = nil
     droppedLive = false
     early = []
+    heldBatches = []
     optimisticSends.clear()
     optimisticQueue.clear()
     pendingReconnectSnapshotTick = nil
@@ -871,17 +899,44 @@ final class SessionModel {
     return false
   }
 
-  /// Puts the host's page of entries before the first one here; false when none was read.
-  func loadOlder() async -> Bool {
+  /// Puts the host's page of entries before the first one here, once `ready` returns; false when
+  /// none was read. The page is the host's own size, or `entries` back to the start of their turn.
+  func loadOlder(entries: Int? = nil, ready: () async -> Void = {}) async -> Bool {
     guard let before = older, !loadingOlder, cachedAt == nil else { return false }
     loadingOlder = true
     defer { loadingOlder = false }
-    guard let page = try? await host.client.page(id, before: before), var thread, older == before, cachedAt == nil
-    else { return false }
+    let from = entries.map { max(0, before - $0) }
+    guard var page = await readPage(before: before, from: from) else { return false }
+    pageEntries = Set(page.entries.compactMap { $0["id"]?.stringValue })
+    await ready()
+    let changed = pageEntryChanged
+    pageEntries = []
+    pageEntryChanged = false
+    if changed {
+      // One of its entries changed while it waited, which the thread could not take in.
+      guard let again = await readPage(before: before, from: from) else { return false }
+      page = again
+    }
+    return prepend(page, before: before)
+  }
+
+  /// Reads an earlier page. What the host sent before it, which may still wait for the scroll, is
+  /// taken in first: the page has it already.
+  private func readPage(before: Int, from: Int?) async -> OlderPage? {
+    guard let page = try? await host.client.page(id, before: before, from: from) else { return nil }
+    applyHeldBatches()
+    return page
+  }
+
+  /// Puts an earlier page before the first entry, unless the thread was read again meanwhile.
+  private func prepend(_ page: OlderPage, before: Int) -> Bool {
+    guard var thread, older == before, cachedAt == nil else { return false }
     thread.prepend(page.entries)
-    self.thread = thread
-    threadChanged(.prepended)
-    older = page.older
+    insertingAbove {
+      self.thread = thread
+      threadChanged(.prepended)
+      older = page.older
+    }
     return true
   }
 
@@ -891,14 +946,8 @@ final class SessionModel {
     guard let before = older, pos < before, !loadingOlder, cachedAt == nil else { return false }
     loadingOlder = true
     defer { loadingOlder = false }
-    guard let page = try? await host.client.page(id, before: before, from: pos), var thread, older == before,
-      cachedAt == nil
-    else { return false }
-    thread.prepend(page.entries)
-    self.thread = thread
-    threadChanged(.prepended)
-    older = page.older
-    return true
+    guard let page = await readPage(before: before, from: pos) else { return false }
+    return prepend(page, before: before)
   }
 
   /// Reads a step's whole entry, which the host sent with its long output, input or change left out,
@@ -919,8 +968,41 @@ final class SessionModel {
     host.saveThread(of: self)
   }
 
-  /// Applies the batches that came since the last pass together, so a backlog is one update.
+  /// A finger, or its momentum, moves the thread. What the host sends is then taken in a few times a
+  /// second rather than as it comes, since each update costs the scroll a frame.
+  @ObservationIgnored var isScrolling = false {
+    didSet { if !isScrolling { applyHeldBatches() } }
+  }
+  /// The batches that wait while the thread scrolls.
+  @ObservationIgnored private var heldBatches: [PatchBatch] = []
+  /// The entries of an earlier page that was read and waits to be put in, and whether the host
+  /// changed one of them since.
+  @ObservationIgnored private var pageEntries: Set<String> = []
+  @ObservationIgnored private var pageEntryChanged = false
+
+  /// Takes in the batches the host sent, at once or a moment later while the thread scrolls.
   func receive(_ batches: [PatchBatch]) {
+    guard isScrolling else {
+      apply(batches)
+      return
+    }
+    heldBatches += batches
+    guard heldBatches.count == batches.count else { return }
+    Task {
+      try? await Task.sleep(for: .milliseconds(300))
+      applyHeldBatches()
+    }
+  }
+
+  private func applyHeldBatches() {
+    guard !heldBatches.isEmpty else { return }
+    let held = heldBatches
+    heldBatches = []
+    apply(held)
+  }
+
+  /// Applies the batches that came since the last pass together, so a backlog is one update.
+  private func apply(_ batches: [PatchBatch]) {
     // A thread waiting for a snapshot holds incoming batches until the snapshot arrives, even if
     // it was previously unwatched, so batches emitted right after the new watch are not lost.
     if awaitingSnapshot {
@@ -929,7 +1011,7 @@ final class SessionModel {
     }
     if needsRead { return }
     // A thread that is not live waits for the snapshot that replaces it, as no thread does.
-    guard var current = thread, cachedAt == nil else {
+    guard let session, cachedAt == nil else {
       early.append(contentsOf: batches)
       return
     }
@@ -938,7 +1020,7 @@ final class SessionModel {
     defer { Signposts.session.endInterval("Apply patches", interval) }
     do {
       let oldSeq = seq
-      let previousHostQueue = current.session.queue
+      let previousHostQueue = session.queue
       let mayMutateDisk = batches.contains { batch in
         batch.seq > oldSeq
           && batch.patches.contains { patch in
@@ -948,29 +1030,31 @@ final class SessionModel {
             }
           }
       }
-      let previousEntries = mayMutateDisk ? current.byId : [:]
-      // Apply incremental patches onto a local copy before publishing so a throwing patch never
-      // leaves partial state behind and avoids force-unwrapping `thread`.
+      let previousEntries = mayMutateDisk ? updatedEntries(batches, after: oldSeq) : [:]
+      // In place, since a second copy of a long thread would be made for each piece of a reply; a
+      // patch that does not apply leaves the thread as it was.
       let result = try optimisticSends.apply(
-        batches, after: seq, partial: older != nil, ownDeviceId: ownDeviceId, to: &current)
-      thread = current
+        batches, after: seq, partial: older != nil, ownDeviceId: ownDeviceId, to: &thread!)
       seq = result.lastSeq
-      let drainedQueuedIds = optimisticQueue.reconcilePatches(
+      var queue = optimisticQueue
+      let drainedQueuedIds = queue.reconcilePatches(
         batches,
         after: oldSeq,
         previousHostQueue: previousHostQueue,
-        currentHostQueue: current.session.queue,
-        sessionStatus: current.session.status,
+        currentHostQueue: self.session?.queue ?? [],
+        sessionStatus: self.session?.status ?? session.status,
         ownDeviceId: ownDeviceId,
         claimedUserEntryIds: result.settledUserEntryIds
       )
+      if optimisticQueue != queue { optimisticQueue = queue }
       for drainedId in drainedQueuedIds {
         queueEdit.forget(drainedId)
       }
+      if !pageEntries.isDisjoint(with: result.touchedIds) { pageEntryChanged = true }
       threadChanged(result.structural ? .whole : .entries(result.touchedIds))
       if mayMutateDisk,
         MediaThreadMutation.mayHaveMutatedMedia(
-          previous: previousEntries, current: current.byId, batches: batches, after: oldSeq)
+          previous: previousEntries, current: thread?.byId ?? [:], batches: batches, after: oldSeq)
       {
         invalidateSessionMedia(immediate: false)
       }
@@ -981,6 +1065,15 @@ final class SessionModel {
       awaitingSnapshot = true
       Task { [weak self] in await self?.load() }
     }
+  }
+
+  /// The entries the batches after `seq` update, as they are before those apply.
+  private func updatedEntries(_ batches: [PatchBatch], after seq: Int) -> [String: ThreadEntry] {
+    var entries: [String: ThreadEntry] = [:]
+    for batch in batches where batch.seq > seq {
+      for case .entryUpdate(let id, _) in batch.patches { entries[id] = thread?.byId[id] }
+    }
+    return entries
   }
 
   /// 当前设备在主机上的配对标识，用于区分本机回声与跨设备消息。

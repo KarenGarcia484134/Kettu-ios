@@ -20,20 +20,21 @@ struct WaitingRequestsActivity: Widget {
       let shown = LiveShown(context.state, isStale: context.isStale)
       return DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
-          IslandCorner(shown: shown, trailing: false).liveSurface().padding(.leading, 6)
+          IslandCorner(shown: shown, trailing: false).liveSurface().padding(.leading, IslandRoom.side)
         }
         DynamicIslandExpandedRegion(.trailing) {
-          IslandCorner(shown: shown, trailing: true).liveSurface().padding(.trailing, 6)
+          IslandCorner(shown: shown, trailing: true).liveSurface().padding(.trailing, IslandRoom.side)
         }
         DynamicIslandExpandedRegion(.bottom) {
-          IslandBody(shown: shown).liveSurface().padding(.horizontal, 6)
+          IslandBody(shown: shown).liveSurface()
+            .padding(.horizontal, IslandRoom.side).padding(.bottom, IslandRoom.bottom)
         }
       } compactLeading: {
-        IslandWho(shown: shown).liveSurface()
+        IslandWho(shown: shown).closedIsland()
       } compactTrailing: {
-        IslandHow(shown: shown, counts: true).liveSurface()
+        IslandHow(shown: shown, counts: true).closedIsland()
       } minimal: {
-        IslandMinimal(shown: shown).liveSurface()
+        IslandMinimal(shown: shown).closedIsland()
       }
       .widgetURL(shown.url)
     }
@@ -63,7 +64,7 @@ struct FollowActivity: Widget {
           }
           .frame(height: 28)
           .liveSurface()
-          .padding(.leading, 6)
+          .padding(.leading, IslandRoom.side)
         }
         DynamicIslandExpandedRegion(.trailing) {
           Group {
@@ -77,17 +78,18 @@ struct FollowActivity: Widget {
           }
           .frame(height: 28)
           .liveSurface()
-          .padding(.trailing, 6)
+          .padding(.trailing, IslandRoom.side)
         }
         DynamicIslandExpandedRegion(.bottom) {
-          FollowIslandBody(what: what, state: state).liveSurface().padding(.horizontal, 6)
+          FollowIslandBody(what: what, state: state).liveSurface()
+            .padding(.horizontal, IslandRoom.side).padding(.bottom, IslandRoom.bottom)
         }
       } compactLeading: {
-        FollowWho(what: what, state: state).liveSurface()
+        FollowWho(what: what, state: state).closedIsland()
       } compactTrailing: {
-        FollowHow(state: state, isSession: what.isSession).liveSurface()
+        FollowHow(state: state, isSession: what.isSession).closedIsland()
       } minimal: {
-        FollowMinimal(what: what, state: state).liveSurface()
+        FollowMinimal(what: what, state: state).closedIsland()
       }
       .widgetURL(what.url)
     }
@@ -120,5 +122,11 @@ extension View {
   /// The Lock Screen's cards and the island are dark in both modes.
   fileprivate func liveSurface() -> some View {
     environment(\.faces, .open()).environment(\.colorScheme, .dark)
+  }
+
+  /// The closed island is small and always in sight, so what works in it moves as the user picked.
+  fileprivate func closedIsland() -> some View {
+    liveSurface().environment(
+      \.islandMotion, AppGroup.container.flatMap { AppGroupFile.islandMotion(in: $0).read() } ?? .standard)
   }
 }

@@ -17,10 +17,10 @@ struct HomeProject: Identifiable, Equatable {
 
   /// Builds one host's project rows: `No project` fixed first (when scratch sessions or tasks exist),
   /// then pinned projects (by `pinnedProjectOrder` then `pinnedAt`), then unpinned projects in host order.
-  static func rows(for host: HostModel, hiddenBotIds: Set<String> = []) -> [HomeProject] {
+  static func rows(for host: HostModel, shownBotIds: Set<String> = []) -> [HomeProject] {
     let buckets = HomeProjectGrouping.rows(
       homeTree: host.homeTree.map(\.core),
-      botWorkNodes: host.projectBotWorkNodes(hiddenBotIds: hiddenBotIds).map(\.core),
+      botWorkNodes: host.projectBotWorkNodes(shownBotIds: shownBotIds).map(\.core),
       projects: host.projects,
       noProject: host.noProject
     )
@@ -36,11 +36,11 @@ struct HomeProject: Identifiable, Equatable {
   /// No project first, one for each computer that has such sessions, then each computer's
   /// projects in the order it keeps, the computers in this iPhone's order. Archived projects are
   /// left out; a pinned one keeps its place, as the phone pins none.
-  static func rows(_ hosts: [HostModel], hiddenBotIds: Set<String> = []) -> [HomeProject] {
+  static func rows(_ hosts: [HostModel], shownBotIds: Set<String> = []) -> [HomeProject] {
     var loose: [HomeProject] = []
     var placed: [HomeProject] = []
     for host in hosts {
-      for item in rows(for: host, hiddenBotIds: hiddenBotIds) {
+      for item in rows(for: host, shownBotIds: shownBotIds) {
         if item.project == nil { loose.append(item) } else { placed.append(item) }
       }
     }
@@ -78,14 +78,12 @@ struct HomeProject: Identifiable, Equatable {
 
   /// 当前项目下等待用户响应的请求数量（供折叠后的主机分组头聚合摘要）。
   var waitingCount: Int {
-    guard case .waiting(let waitingNodes) = line else { return 0 }
-    return waitingNodes.reduce(0) { $0 + max(1, $1.requests) }
+    nodes.reduce(0) { $1.needsYou ? $0 + max(1, $1.requests) : $0 }
   }
 
   /// 当前项目下正在运行的会话/任务数量（供折叠后的主机分组头聚合摘要）。
   var runningCount: Int {
-    guard case .running(let runningNodes) = line else { return 0 }
-    return runningNodes.count
+    nodes.contains(where: \.needsYou) ? 0 : treeRunningCount
   }
 
   /// 展开树模式下在 `HomeFolds` 中使用的项目折叠键。
@@ -100,7 +98,7 @@ struct HomeProject: Identifiable, Equatable {
 
   /// 展开树折叠态使用的独立待审批请求计数。
   var treeWaitingCount: Int {
-    nodes.filter(\.needsYou).reduce(0) { $0 + max(1, $1.requests) }
+    waitingCount
   }
 
   /// 展开树折叠态使用的独立运行中会话/任务计数（不受待审批优先级遮蔽）。
@@ -113,24 +111,26 @@ struct HomeProject: Identifiable, Equatable {
     HomeTreeProjectMeta(id: foldKey, isEmpty: nodes.isEmpty, hasActiveAttention: hasActiveAttention)
   }
 
-  /// 按项目在桌面端保存的会话排序规则（置顶优先，其余遵循 `sessionSort`/`sessionOrder`）排列后的全部根会话。
-  var orderedTreeNodes: [HomeNode] {
+  /// Its sessions and tasks in the order its computer keeps for it, the pinned ones first, with one
+  /// row for each Bot that has several work sessions here.
+  var rows: [HomeRow] {
     let sort = (project == nil ? host.noProject?.sessionSort : project?.sessionSort) ?? .activity
     let order = project == nil ? host.noProject?.sessionOrder : project?.sessionOrder
-    let groups = ProjectSessionOrder.groups(
+    return ProjectSessionOrder.groups(
       nodes,
+      foldingIn: project?.path,
       sort: sort,
       order: order,
       pinnedSort: host.noProject?.pinnedSessionSort ?? .pin,
       pinnedOrder: host.noProject?.pinnedSessionOrder
     )
-    return groups.flatMap(\.nodes)
+    .flatMap(\.rows)
   }
 
-  /// 展开树实际展示的子会话列表：严格按 `ProjectSessionOrder` 排序后应用 5 条截断与活跃保活。
-  var visibleTreeNodes: [HomeNode] {
-    HomeTreeSessionLimiter.limit(orderedTreeNodes) { node in
-      node.needsYou || HomeGroup(node) == .running
+  /// The rows Home shows of it: the first five, and any other that waits for the user or runs.
+  var visibleRows: [HomeRow] {
+    HomeTreeSessionLimiter.limit(rows) { row in
+      row.nodes.contains { $0.needsYou || HomeGroup($0) == .running }
     }
   }
 
@@ -258,7 +258,11 @@ struct HomeProject: Identifiable, Equatable {
 
   var unreadTasks: [TaskSummary] { nodes.compactMap(\.task).filter(\.unread) }
 
-  var hasUnread: Bool { !unreadSessions.isEmpty || !unreadTasks.isEmpty }
+  var hasUnread: Bool {
+    nodes.contains { node in
+      node.unseen || node.children.contains { $0.session?.attention == .unread }
+    }
+  }
 
   /// The session whose panel opens its files, changes and artifacts: the latest that works in the
   /// project's own folder, else the latest.

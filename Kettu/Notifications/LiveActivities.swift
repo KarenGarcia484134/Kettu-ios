@@ -343,6 +343,11 @@ final class LiveActivities {
     }
   }
 
+  /// Has the next sync write what already shows once more, after a change to how it looks.
+  func redraw() {
+    enqueue { self.lastApplied = nil }
+  }
+
   private func enqueue(_ work: @escaping @MainActor () async -> Void) {
     let previous = syncTask
     syncTask = Task { [weak self] in

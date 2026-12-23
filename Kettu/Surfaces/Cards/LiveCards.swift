@@ -565,6 +565,8 @@ extension LiveAnswers {
   struct Buttons: View {
     let shown: LiveShown
     var height: CGFloat = 38
+    /// The island has room for one row of answers, or two low ones.
+    var inIsland = false
 
     var body: some View {
       let facts = shown.shown.facts
@@ -575,7 +577,7 @@ extension LiveAnswers {
           OptionButtons(
             options: quick.items.map { .init(id: $0.id, name: $0.label) },
             more: max(0, quick.total - quick.items.count),
-            notice: answer, url: url, height: height - 4)
+            notice: answer, url: url, height: height - 4, inIsland: inIsland)
         } else {
           HStack(spacing: 8) {
             if answer.deny != nil {
@@ -616,6 +618,15 @@ extension LiveAnswers {
 
 // MARK: Dynamic Island
 
+/// What the opened island adds to the system's own 18 points at the sides and 13 at the bottom: 24
+/// all round, so what stands in its corners follows their curve.
+enum IslandRoom {
+  static let side: CGFloat = 6
+  static let bottom: CGFloat = 11
+  /// Two lines of text. With less the island is as low as its corners are round, and reads as a pill.
+  static let leastBody: CGFloat = 38
+}
+
 /// Who it is about, on the left of the island.
 struct IslandWho: View {
   let shown: LiveShown
@@ -632,7 +643,7 @@ struct IslandWho: View {
     {
       FoxMark(size: size)
     } else if let id = shown.shown.sessionId, let bot = faces.index.face(forSession: id) {
-      FaceView(key: bot.key, mood: shown.mood, size: size * 1.5, badge: false).padding(-size * 0.16)
+      IslandFace(key: bot.key, mood: shown.mood, size: size * 1.5).padding(-size * 0.16)
     } else if let agent = shown.shown.facts.agentId {
       AgentIcon(agentId: agent, size: size * 0.9)
     } else {
@@ -659,7 +670,7 @@ struct IslandHow: View {
         }
       case .running:
         if let many = shown.manyRunning {
-          IslandCount(count: many) { StillDots(size: 14) }
+          IslandCount(count: many) { IslandDots(size: 14) }
         } else if let plan = shown.shown.facts.plan {
           IslandCount(text: "\(min(plan.done + 1, plan.total))/\(plan.total)") {
             PlanRing(done: plan.done, total: plan.total)
@@ -667,7 +678,7 @@ struct IslandHow: View {
         } else if counts, let since = shown.shown.facts.turnStartedAt {
           IslandClock(since: since)
         } else {
-          StillDots(size: 14)
+          IslandDots(size: 14)
         }
       case .ended: Image(icon: .check).font(.system(size: 17, weight: .bold)).foregroundStyle(inks.done)
       case .error: Image(icon: .alert).font(.system(size: 16, weight: .semibold)).foregroundStyle(inks.danger)
@@ -734,7 +745,7 @@ private struct IslandClock: View {
 
   var body: some View {
     IslandWidth { isNarrow in
-      if isNarrow { StillDots(size: 14) } else { LiveClock(since: since).foregroundStyle(inks.hot) }
+      if isNarrow { IslandDots(size: 14) } else { LiveClock(since: since).foregroundStyle(inks.hot) }
     }
   }
 }
@@ -792,7 +803,7 @@ struct IslandMinimal: View {
     } else if shown.effectiveKind == .limit {
       ShareRing(share: 1, color: Palette.limitBad, size: 20, width: 2.6)
     } else if shown.manyRunning != nil {
-      StillDots(size: 16)
+      IslandDots(size: 16)
     } else if shown.effectiveKind == .running, let plan = shown.shown.facts.plan {
       PlanRing(done: plan.done, total: plan.total, size: 20)
     } else {
@@ -857,6 +868,25 @@ enum LiveNames {
   }
 }
 
+/// The folder and the computer beside a heading, as much of them as there is room for.
+private struct IslandPlace: View {
+  let shown: LiveShown
+
+  var body: some View {
+    let facts = shown.shown.facts
+    let folder = facts.projectName.map { FolderName(name: $0, repo: facts.projectIsRepo) }
+    let computer = shown.shown.hostName.map { ComputerName(name: $0, platform: shown.platform) }
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 8) {
+        folder
+        computer
+      }
+      if computer != nil { computer } else { folder }
+      Color.clear.frame(width: 0, height: 0)
+    }
+  }
+}
+
 /// What the opened island says under its corners.
 struct IslandBody: View {
   let shown: LiveShown
@@ -872,23 +902,30 @@ struct IslandBody: View {
           Text("\(shown.shown.count ?? 1) need you").liveTitle()
           Text("Unlock to see them").liveNote()
         } else {
-          Text(verbatim: shown.heading).liveTitle().lineLimit(1)
+          // The system shows 160 points: where it runs stands beside the heading, and only what to
+          // know before allowing takes a line of its own, over lower buttons.
+          let caution = shown.hasOptions ? nil : shown.caution
+          HStack(spacing: 10) {
+            Text(verbatim: shown.heading).liveTitle().lineLimit(1).layoutPriority(1)
+            if !shown.hasOptions && caution == nil {
+              Spacer(minLength: 0)
+              IslandPlace(shown: shown)
+            }
+          }
           if let command = shown.command {
             CodeLine(text: command, isCode: shown.isCode)
           }
-          if !shown.hasOptions {
+          if let caution {
             HStack(spacing: 8) {
               if let project = facts.projectName { FolderName(name: project, repo: facts.projectIsRepo) }
-              if let caution = shown.caution {
-                Text(verbatim: caution).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                  .foregroundStyle(shown.isDestructive ? inks.danger : inks.caution)
-              } else if let computer = shown.shown.hostName {
-                ComputerName(name: computer, platform: shown.platform)
-              }
+              Text(verbatim: caution).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                .foregroundStyle(shown.isDestructive ? inks.danger : inks.caution)
+                .layoutPriority(1)
             }
             .padding(.top, 2)
           }
-          LiveAnswers.Buttons(shown: shown, height: 36).padding(.top, 9)
+          LiveAnswers.Buttons(shown: shown, height: caution == nil ? 36 : 32, inIsland: true)
+            .padding(.top, caution == nil && !shown.hasOptions ? 10 : 8)
         }
       case .running:
         // A Bot is named above it, and what it does says more than the name of its chat.
@@ -926,7 +963,7 @@ struct IslandBody: View {
         Text("Nothing heard for half an hour").liveNote()
       }
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
+    .frame(maxWidth: .infinity, minHeight: IslandRoom.leastBody, alignment: .leading)
     .foregroundStyle(inks.ink)
     .dynamicTypeSize(.large)
   }
@@ -981,7 +1018,7 @@ struct FollowCard: View {
     if state.phase == .done || state.lines.isEmpty {
       words?.font(.system(size: 14)).foregroundStyle(inks.second).lineLimit(2).padding(.top, 2)
     } else {
-      FollowLines(lines: state.lines).padding(.top, 2)
+      FollowLines(lines: Array(state.lines.prefix(3))).padding(.top, 2)
     }
   }
 
@@ -1103,7 +1140,7 @@ struct FollowWho: View {
   var body: some View {
     switch what.subject {
     case .bot(let hostId, let botId):
-      FaceView(key: BotCard.key(hostId: hostId, botId: botId), mood: state.mood, size: size * 1.5, badge: false)
+      IslandFace(key: BotCard.key(hostId: hostId, botId: botId), mood: state.mood, size: size * 1.5)
         .padding(-size * 0.16)
     case .project: CardFolder(size: size, repo: what.isRepo == true)
     case .session, .task:
@@ -1137,11 +1174,11 @@ struct FollowHow: View {
         } else if let done = state.done, let total = state.total, total > 0 {
           IslandCount(text: "\(min(done + 1, total))/\(total)") { PlanRing(done: done, total: total) }
         } else if state.count > 1 {
-          IslandCount(count: state.count) { StillDots(size: 14) }
+          IslandCount(count: state.count) { IslandDots(size: 14) }
         } else if isSession, let since = state.since {
           IslandClock(since: since)
         } else {
-          StillDots(size: 14)
+          IslandDots(size: 14)
         }
       case .done: Image(icon: .check).font(.system(size: 17, weight: .bold)).foregroundStyle(inks.done)
       case .failed: Image(icon: .alert).font(.system(size: 16, weight: .semibold)).foregroundStyle(inks.danger)
@@ -1169,7 +1206,7 @@ struct FollowMinimal: View {
       } else if let done = state.done, let total = state.total, total > 0 {
         PlanRing(done: done, total: total, size: 20)
       } else {
-        StillDots(size: 16)
+        IslandDots(size: 16)
       }
     } else if state.phase == .needsYou {
       WaitMark()
@@ -1202,12 +1239,12 @@ struct FollowIslandBody: View {
         if state.lines.isEmpty || state.phase == .done {
           state.words(for: what).font(.system(size: 15)).lineLimit(3)
         } else {
-          FollowLines(lines: state.lines)
+          FollowLines(lines: Array(state.lines.prefix(3)))
         }
       }
     }
     .foregroundStyle(inks.ink)
-    .frame(maxWidth: .infinity, alignment: .leading)
+    .frame(maxWidth: .infinity, minHeight: IslandRoom.leastBody, alignment: .leading)
     .dynamicTypeSize(.large)
   }
 }

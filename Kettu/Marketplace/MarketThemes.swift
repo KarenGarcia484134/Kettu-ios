@@ -479,7 +479,7 @@ struct ThemeDiscoverRow: View {
   private var publisher: String { item.official == true ? "Kettu" : "@\(item.handle)" }
 
   var body: some View {
-    NavigationLink {
+    RowLink {
       CommunityItemPage(model: model, listingId: item.id, name: title)
     } label: {
       HStack(alignment: .top, spacing: 12) {
@@ -518,7 +518,6 @@ struct ThemeDiscoverRow: View {
       .padding(.vertical, 3)
       .contentShape(Rectangle())
     }
-    .navigationLinkIndicatorVisibility(.hidden)
     .marketRowInsets()
     .alert(
       String(localized: "Replace existing theme?"),
@@ -1099,19 +1098,17 @@ struct InstalledThemesSection: View {
     }
 
     if let market = item.marketplace {
-      NavigationLink {
+      RowLink {
         CommunityItemPage(model: model, listingId: market.listingId, name: item.theme.name)
       } label: {
         label
       }
-      .navigationLinkIndicatorVisibility(.hidden)
     } else {
-      NavigationLink {
+      RowLink {
         InstalledThemeDetailPage(model: model, item: item)
       } label: {
         label
       }
-      .navigationLinkIndicatorVisibility(.hidden)
     }
   }
 
@@ -1353,7 +1350,7 @@ struct StandaloneInstalledThemesPage: View {
           let isActive = themes.selectedId == item.id && themes.brokenActiveTheme == nil
           let options = themes.optionValues(for: item.id)
           HStack(spacing: 12) {
-            NavigationLink {
+            RowLink {
               InstalledThemeDetailPage(model: nil, item: item)
             } label: {
               HStack(spacing: 12) {
@@ -1373,7 +1370,6 @@ struct StandaloneInstalledThemesPage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
               }
             }
-            .navigationLinkIndicatorVisibility(.hidden)
             if isActive {
               Pill("Active", tone: .ok)
             } else {

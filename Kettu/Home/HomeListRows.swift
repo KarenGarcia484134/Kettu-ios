@@ -89,9 +89,9 @@ struct HomeProjectRow: View {
 struct HomeNodeRow: View {
   let node: HomeNode
   let run: RunLine?
-  /// Not under a project, such as in Pinned, so it starts where a project does.
-  var top = false
-  var place: String?
+  var place = HomeNodePlace.project
+  /// In a list of several computers' rows, the one it is on.
+  var computer: String?
   var selected = false
   @Environment(AppModel.self) private var app
 
@@ -124,8 +124,25 @@ struct HomeNodeRow: View {
   }
 
   private var label: some View {
-    HomeNodeLabel(node: node, run: run, top: top, place: place)
-      .homeRow(leading: top ? HomeSize.edge : HomeSize.session, dim: host.isOffline, selected: selected)
+    HomeNodeLabel(node: node, run: run, place: place, computer: computer)
+      .homeRow(leading: place.leading, dim: host.isOffline, selected: selected)
+  }
+}
+
+/// What a session's or a task's row stands under.
+enum HomeNodePlace {
+  /// Nothing, such as in Pinned, so it starts where a project does.
+  case top
+  case project
+  /// The row of the Bot whose work session it is.
+  case underBot
+
+  var leading: CGFloat {
+    switch self {
+    case .top: HomeSize.edge
+    case .project: HomeSize.session
+    case .underBot: HomeSize.work
+    }
   }
 }
 
@@ -133,11 +150,11 @@ struct HomeNodeRow: View {
 struct HomeNodeLabel: View {
   let node: HomeNode
   let run: RunLine?
-  var top = false
-  var place: String?
-  @Environment(AppModel.self) private var app
+  var place = HomeNodePlace.project
+  var computer: String?
 
   private var host: HostModel { node.host }
+  private var top: Bool { place == .top }
 
   var body: some View {
     HStack(spacing: top ? 10 : 9) {
@@ -145,13 +162,9 @@ struct HomeNodeLabel: View {
       HStack(spacing: 6) {
         Text(verbatim: node.title).font(Typography.scaled(16, relativeTo: .callout)).foregroundStyle(Palette.ink)
           .lineLimit(1)
-        if let place {
-          Text(verbatim: place).font(Typography.scaled(15, relativeTo: .subheadline)).foregroundStyle(Palette.faint)
+        if let computer {
+          Text(verbatim: computer).font(Typography.scaled(15, relativeTo: .subheadline)).foregroundStyle(Palette.faint)
             .lineLimit(1)
-        }
-        if let ref = node.session?.bot, node.session?.isBotWork == true {
-          let resolved = app.resolveBot(for: ref, fallbackHost: host)
-          BotOriginBadge(ref: ref, bot: resolved?.bot, botHost: resolved?.host, compact: true)
         }
         if muted {
           Image(icon: .bellOff).font(Typography.icon(13)).foregroundStyle(Palette.faint)
@@ -165,7 +178,15 @@ struct HomeNodeLabel: View {
 
   @ViewBuilder private var mark: some View {
     switch node.kind {
-    case .session(let summary): AgentMark(summary.agentId, size: top ? 18 : 17)
+    case .session(let summary):
+      // A Bot's work session that stands alone says whose it is; under the Bot's row, its agent.
+      if summary.isBotWork, let ref = summary.bot, place != .underBot {
+        BotWorkMark(ref: ref, host: host)
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel(Text("From \(ref.botName ?? String(localized: "a Bot"))"))
+      } else {
+        AgentMark(summary.agentId, size: top ? 18 : 17)
+      }
     case .task(let task): TaskRing(task: task, size: 17, line: 2.2)
     }
   }

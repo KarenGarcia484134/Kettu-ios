@@ -50,7 +50,7 @@ struct UsageView: View {
         } else {
           UsageTiles(
             part: Binding(get: { part }, set: show), tile: model.tile,
-            reading: model.importing != nil || model.board == nil && hosts.contains(where: \.mayAnswer),
+            reading: model.isImporting || model.board == nil && hosts.contains(where: \.mayAnswer),
             quota: quota, displayMode: displayMode)
           switch part {
           case .stats: stats(hosts, quota)
@@ -102,7 +102,7 @@ struct UsageView: View {
   // MARK: Statistics
 
   @ViewBuilder private func stats(_ hosts: [HostModel], _ quota: QuotaBoard) -> some View {
-    if let board = model.board, model.importing == nil, !(board.first == nil && board.ask.plain) {
+    if let board = model.board, !model.isImporting, !(board.first == nil && board.ask.plain) {
       Section {
         UsageTools(model: model, hosts: hosts, windows: windows(quota)) { export($0) }
         StatsView(model: model, hosts: hosts)

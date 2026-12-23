@@ -80,8 +80,8 @@ struct RequestBarLabel: View {
 
 extension AppModel {
   /// Whether the bar shows: something waits, or agents posted what nobody looked at yet.
-  fileprivate func barShows(_ items: [NeedItem]) -> Bool {
-    !items.isEmpty || agentInbox.unreadOpenMessagesCount > 0
+  fileprivate var barShows: Bool {
+    requests.digest(in: self).any || agentInbox.unreadOpenMessagesCount > 0
   }
 
   fileprivate func openBar(_ items: [NeedItem]) {
@@ -91,10 +91,10 @@ extension AppModel {
 
 /// The request bar on glass; a tap opens the drawer that answers them.
 struct RequestBarButton: View {
-  let items: [NeedItem]
   @Environment(AppModel.self) private var app
 
   var body: some View {
+    let items = app.requests.standing(in: app)
     let shape = Capsule()
     Button {
       app.openBar(items)
@@ -116,13 +116,12 @@ private struct RequestBarInset: ViewModifier {
   @Environment(AppModel.self) private var app
 
   func body(content: Content) -> some View {
-    let items = on ? app.requests.items(in: app) : []
-    let shown = on && app.barShows(items)
+    let shown = on && app.barShows
     content
       .safeAreaInset(edge: .bottom, spacing: 0) {
         VStack(spacing: 0) {
           if shown {
-            RequestBarButton(items: items)
+            RequestBarButton()
               .frame(maxWidth: 560)
               .padding(.horizontal, 8)
               .padding(.bottom, 8)
@@ -146,7 +145,7 @@ private struct RequestBarAccessory: ViewModifier {
       // Because `NavigationStack` wraps `TabView`, pushed screens already cover the tab bar and
       // its accessory. Keeping the accessory enabled while requests wait lets it slide back with
       // the Tab Dock from frame 0 during interactive swipe-back instead of snapping in on release.
-      let shown = on && app.barShows(app.requests.items(in: app))
+      let shown = on && app.barShows
       content.tabViewBottomAccessory(isEnabled: shown) { AccessoryRequestBar() }
     } else {
       content
@@ -161,7 +160,7 @@ private struct AccessoryRequestBar: View {
   @Environment(\.tabViewBottomAccessoryPlacement) private var placement
 
   var body: some View {
-    let items = app.requests.items(in: app)
+    let items = app.requests.standing(in: app)
     let inline = placement == .inline
     Button {
       app.openBar(items)

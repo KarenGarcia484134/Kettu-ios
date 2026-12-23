@@ -110,11 +110,11 @@ extension AppModel {
   // MARK: Projects
 
   func projectCards(on host: HostModel, waiting: [SessionsSnapshot.Row]) -> [ProjectCard] {
-    let hidden = Set(host.bots.filter { $0.showWorkInProjects == false }.map(\.id))
+    let shown = Set(host.bots.filter(\.showsWorkInProjects).map(\.id))
     var byPath: [String: [SessionSummary]] = [:]
     for summary in host.summaries.values
     where summary.archivedAt == nil && summary.parentId == nil && summary.prepared == nil && !summary.scratch
-      && summary.isProjectListed(hiddenBotIds: hidden)
+      && summary.isProjectListed(shownBotIds: shown)
     {
       byPath[summary.projectPath, default: []].append(summary)
     }

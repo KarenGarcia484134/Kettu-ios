@@ -7,6 +7,7 @@ import UserNotifications
 struct YouNotificationsView: View {
   @Environment(AppModel.self) private var app
   @Environment(ThemeStore.self) private var themes
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var themeSounds = ThemeSoundManager.shared
   @State private var failure: String?
 
@@ -213,6 +214,7 @@ struct YouNotificationsView: View {
             },
           ]
         }
+        if UIDevice.current.userInterfaceIdiom == .phone { islandMotion }
         SetSwitch(
           Text("Sound when it changes"), note: Text("Silent while an agent is only working"),
           on: $notifications.liveActivitySound)
@@ -245,6 +247,22 @@ struct YouNotificationsView: View {
     }
   }
 
+  /// How the closed island moves. iOS's own Reduce Motion goes first.
+  private var islandMotion: some View {
+    let notifications = NotificationsModel.shared
+    return SetMenu(
+      Text("Dynamic Island motion"),
+      note: reduceMotion ? Text("Still while Reduce Motion is on") : Text("Smoother uses more battery"),
+      value: Text(notifications.islandMotion.name)
+    ) {
+      IslandMotion.allCases.map { motion in
+        .row(String(localized: motion.name), on: motion == notifications.islandMotion) {
+          notifications.islandMotion = motion
+        }
+      }
+    }
+  }
+
   /// Sends each connected computer its change; one that is away keeps what it has.
   private func change(_ hosts: [HostModel], _ update: @escaping (NotificationChoices) -> NotificationsUpdate?) {
     Task {
@@ -256,6 +274,18 @@ struct YouNotificationsView: View {
       } catch {
         failure = error.localizedDescription
       }
+    }
+  }
+}
+
+extension IslandMotion {
+  fileprivate var name: LocalizedStringResource {
+    switch self {
+    case .still: "Still"
+    case .gentle: "Gentle"
+    case .balanced: "Balanced"
+    case .smooth: "Smooth"
+    case .smoothest: "Smoothest"
     }
   }
 }

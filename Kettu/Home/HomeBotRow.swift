@@ -43,7 +43,7 @@ struct HomeBotLine: Equatable {
 
   /// The main chat's own title, once it has one.
   @MainActor private static func chatTitle(_ bot: BotView, _ host: HostModel) -> String? {
-    bot.mainSessionId.flatMap { host.summaries[$0]?.title }
+    bot.mainSessionId.flatMap { host.summary($0)?.title }
   }
 }
 
@@ -180,7 +180,7 @@ struct HomeBotChatRow: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    let summary = chat.sessionId.flatMap { item.host.summaries[$0] }
+    let summary = chat.sessionId.flatMap { item.host.summary($0) }
     Button {
       if main {
         app.open(BotRef(hostId: item.host.id, botId: item.bot.id))

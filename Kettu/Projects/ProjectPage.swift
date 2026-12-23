@@ -58,13 +58,13 @@ struct ProjectPage: View {
 
   /// Current project aggregate row matching Home and Sidebar.
   private var item: HomeProject {
-    HomeProject.rows([host], hiddenBotIds: app.hiddenProjectBotIds).first { $0.project?.path == activePath }
+    HomeProject.rows([host], shownBotIds: app.shownProjectBotIds).first { $0.project?.path == activePath }
       ?? HomeProject(host: host, project: project, nodes: [])
   }
 
   /// Same-host project switcher choices matching Home and Sidebar ordering.
   private var switcherChoices: [HomeProject] {
-    var rows = HomeProject.rows([host], hiddenBotIds: app.hiddenProjectBotIds)
+    var rows = HomeProject.rows([host], shownBotIds: app.shownProjectBotIds)
     if !rows.contains(where: { $0.project?.path == activePath }) {
       rows.insert(item, at: 0)
     }
@@ -91,7 +91,9 @@ struct ProjectPage: View {
     let bots = botsAtWork.filter { trimmed.isEmpty || $0.shownTitle.localizedCaseInsensitiveContains(trimmed) }
     let asking = shown.filter(\.needsYou)
     let running = shown.filter { !$0.needsYou && $0.running }
-    let rest = groups(shown.filter { !$0.needsYou && !$0.running })
+    // A search lists every match by itself, not under its Bot.
+    let rest = groups(
+      shown.filter { !$0.needsYou && !$0.running }, foldingIn: trimmed.isEmpty ? project?.path : nil)
     let archived = archivedCount
     return List {
       Group {
@@ -104,7 +106,7 @@ struct ProjectPage: View {
           if let title = title(group.kind, titled: rest.count < 2 && asking.isEmpty && running.isEmpty) {
             SectionTitle(text: title, count: nil) { EmptyView() }
           }
-          ForEach(group.nodes) { row($0, .rest) }
+          ForEach(group.rows) { listed($0) }
         }
         if archived > 0 && trimmed.isEmpty { archivedRow(archived) }
         if shown.isEmpty && bots.isEmpty { empty(trimmed) }
@@ -239,11 +241,11 @@ struct ProjectPage: View {
 
   // MARK: Rows
 
-  private func groups(_ nodes: [HomeNode]) -> [ProjectSessionGroup] {
+  private func groups(_ nodes: [HomeNode], foldingIn path: String?) -> [ProjectSessionGroup] {
     let sort = (project == nil ? host.noProject?.sessionSort : project?.sessionSort) ?? .activity
     let order = project == nil ? host.noProject?.sessionOrder : project?.sessionOrder
     return ProjectSessionOrder.groups(
-      nodes, sort: sort, order: order, pinnedSort: host.noProject?.pinnedSessionSort ?? .pin,
+      nodes, foldingIn: path, sort: sort, order: order, pinnedSort: host.noProject?.pinnedSessionSort ?? .pin,
       pinnedOrder: host.noProject?.pinnedSessionOrder)
   }
 
@@ -275,12 +277,27 @@ struct ProjectPage: View {
     }
   }
 
-  @ViewBuilder private func row(_ node: HomeNode, _ part: ProjectPart) -> some View {
+  /// A session or a task, or a Bot's work sessions, which open under its row.
+  @ViewBuilder private func listed(_ item: HomeRow) -> some View {
+    if item.botId == nil {
+      ForEach(item.nodes) { row($0, .rest) }
+    } else {
+      let open = app.folds.isOpen(key: item.id, defaultOpen: false)
+      ProjectBotWorkRow(host: host, row: item, open: open) {
+        withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: item.id, open: !open) }
+      }
+      if open {
+        ForEach(item.nodes) { row($0, .rest, underBot: true).padding(.leading, 42) }
+      }
+    }
+  }
+
+  @ViewBuilder private func row(_ node: HomeNode, _ part: ProjectPart, underBot: Bool = false) -> some View {
     switch node.kind {
     case .session(let summary):
       ProjectSessionRow(
         host: host, summary: summary, part: part, line: runs.line(host, summary),
-        request: part == .needsYou ? asker(node).flatMap(request) : nil
+        request: part == .needsYou ? asker(node).flatMap(request) : nil, underBot: underBot
       )
       .equatable()
     case .task(let task): ProjectTaskRow(host: host, task: task, part: part)

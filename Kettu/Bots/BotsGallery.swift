@@ -7,6 +7,7 @@
   /// Bot can be in, `-KettuGallery bots-empty` none. The whole-app demo takes its Bots from here.
   /// `-KettuBotsAsk YES` has Dev ask for a project instead of working on, and `-KettuBotsAsk work`
   /// pass on what a work session of its asks, after a question answered before.
+  /// `-KettuBotsMacs YES` makes every computer a Mac, whose marks are told apart by dots.
   enum BotsGallery {
     static var page: String? {
       let name = UserDefaults.standard.string(forKey: "KettuGallery")
@@ -22,8 +23,11 @@
         HostInfo(id: "gallery-box", name: "build-box", kind: .server, system: "Linux", version: "0.2.4"),
         HostInfo(id: "gallery-studio", name: "Studio PC", kind: .desktop, system: "Windows", version: "0.2.3"),
       ]
+      let macs = UserDefaults.standard.bool(forKey: "KettuBotsMacs")
       return zip(infos, BotsFixture.Computer.allCases).map { info, computer in
-        HostModel(
+        var info = info
+        if macs { info.system = "macOS" }
+        return HostModel(
           info: info, channel: BotsGalleryChannel(computer: computer, empty: empty, base: ComputersGallery.answers()))
       }
     }

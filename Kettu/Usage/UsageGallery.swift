@@ -11,6 +11,7 @@
   /// it is in a Release build.
   enum UsageGallery {
     nonisolated static var page: String? {
+      if UserDefaults.standard.string(forKey: "KettuBench") == "usage" { return "usage" }
       let name = UserDefaults.standard.string(forKey: "KettuGallery")
       return name == "usage" || name?.hasPrefix("usage-") == true ? name : nil
     }
@@ -19,7 +20,11 @@
 
     /// What the page sets up once it shows, launched with `-KettuUsageStage`: `stats`,
     /// `stats-dates`, or `limit`, as a limit's notice opens it.
-    static var stage: String? { UserDefaults.standard.string(forKey: "KettuUsageStage") }
+    static var stage: String? {
+      SessionBench.isUsage ? "stats" : UserDefaults.standard.string(forKey: "KettuUsageStage")
+    }
+    /// The first computer's, through which the usage bench sends events.
+    private(set) static var channel: Channel?
     /// Holds the page to a width, launched with `-KettuUsageWidth`, to see it in a narrow window.
     static var width: CGFloat? {
       let width = UserDefaults.standard.double(forKey: "KettuUsageWidth")
@@ -30,10 +35,12 @@
       let now = Date.now.timeIntervalSince1970 * 1000
       let base = ComputersGallery.answers()
       let none = page == "usage-none"
+      let macChannel = Channel(
+        base: base, agents: none ? [] : agents(now, box: false), usage: Usage(host: "mac"), offline: false)
+      channel = macChannel
       let mac = HostModel(
         info: HostInfo(id: "gallery-macbook", name: "MacBook Pro", kind: .laptop, system: "macOS", version: "0.2.4"),
-        channel: Channel(
-          base: base, agents: none ? [] : agents(now, box: false), usage: Usage(host: "mac"), offline: false))
+        channel: macChannel)
       let box = HostModel(
         info: HostInfo(id: "gallery-box", name: "build-box", kind: .server, system: "Linux", version: "0.2.4"),
         channel: Channel(
@@ -462,6 +469,8 @@
       }
 
       func messages() -> AsyncStream<ChannelMessage> { stream }
+
+      func emit(_ event: JSONValue) { events.yield(.event(event)) }
 
       /// An agent as a host reports it once a reset is spent: its windows at 0% and the credit gone.
       private static func spend(_ agent: JSONValue, credit: String, now: Double) -> JSONValue {

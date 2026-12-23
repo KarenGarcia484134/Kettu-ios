@@ -125,16 +125,11 @@ struct ConnectionMark: View {
         }
         .frame(width: size, height: size)
       } else {
-        // 20fps 脉动指示（处于 30fps 上限内），减弱动态效果时静态绘制零定时重建
-        TimelineView(.periodic(from: .now, by: 0.05)) { context in
-          let beat = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.4) / 1.4
-          ZStack {
-            Circle().stroke(signal.color.opacity(1 - beat), lineWidth: 1.2)
-              .scaleEffect(0.7 + beat * 1.1)
-            Circle().fill(signal.color).frame(width: size * 0.72, height: size * 0.72)
-          }
-          .frame(width: size, height: size)
+        ZStack {
+          LoopPulse(color: signal.color, line: 1.2, from: 0.7, to: 1.8, period: 1.4)
+          Circle().fill(signal.color).frame(width: size * 0.72, height: size * 0.72)
         }
+        .frame(width: size, height: size)
       }
     }
   }

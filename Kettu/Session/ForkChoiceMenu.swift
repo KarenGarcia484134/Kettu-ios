@@ -124,14 +124,17 @@ struct ForkChoiceSheet: View {
   }
 }
 
-/// Environment hook allowing reply footers (`TurnFooter`) to open the Fork choice menu on `SessionScreen`.
-private struct ForkFromReplyKey: EnvironmentKey {
-  nonisolated(unsafe) static let defaultValue: ((String) -> Void)? = nil
+/// Opens the Fork choice menu on `SessionScreen` from a reply's footer (`TurnFooter`). One session's
+/// opens the same menu, so a screen drawn again does not draw every footer again.
+struct ForkFromReply: Equatable {
+  let sessionId: String
+  let open: (String) -> Void
+
+  func callAsFunction(_ replyId: String) { open(replyId) }
+
+  static func == (lhs: Self, rhs: Self) -> Bool { lhs.sessionId == rhs.sessionId }
 }
 
 extension EnvironmentValues {
-  var forkFromReply: ((String) -> Void)? {
-    get { self[ForkFromReplyKey.self] }
-    set { self[ForkFromReplyKey.self] = newValue }
-  }
+  @Entry var forkFromReply: ForkFromReply? = nil
 }

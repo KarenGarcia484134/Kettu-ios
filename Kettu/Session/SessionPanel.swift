@@ -526,7 +526,7 @@ private struct SessionToolsGrid: View {
   private var sessionId: String { session.id }
 
   private var shouldFollowSwarm: Bool {
-    session.thread?.swarm != nil
+    session.hasSwarm
       || session.summary?.swarm != nil
       || session.session?.origin == .subagent
       || session.summary?.origin == .subagent

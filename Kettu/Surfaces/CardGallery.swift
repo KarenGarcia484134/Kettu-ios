@@ -414,24 +414,27 @@
             right()
           }
           .font(.system(size: 14, weight: .semibold))
-          .frame(height: 41)
+          .frame(height: 28)
+          .padding(.bottom, 6)
           body()
         }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 15)
+        .padding(EdgeInsets(top: 18, leading: 24, bottom: 24, trailing: 24))
       }
       .foregroundStyle(.white)
       .frame(width: 371)
-      .background(.black, in: RoundedRectangle(cornerRadius: 42, style: .continuous))
-      .overlay(alignment: .bottomTrailing) { Height() }
+      .background(.black, in: RoundedRectangle(cornerRadius: 44, style: .continuous))
+      .overlay(alignment: .bottomTrailing) { Height(most: 160 + IslandRoom.bottom) }
     }
   }
 
-  /// A card's height in red when it is past what the system shows.
+  /// A card's height in red when it is past what the system shows. The opened island gives up the
+  /// space it adds at the bottom first.
   private struct Height: View {
+    var most: CGFloat = 160
+
     var body: some View {
       GeometryReader { room in
-        if room.size.height > 160 {
+        if room.size.height > most {
           Text(verbatim: "\(Int(room.size.height))").font(.caption.bold()).foregroundStyle(.red)
         }
       }
