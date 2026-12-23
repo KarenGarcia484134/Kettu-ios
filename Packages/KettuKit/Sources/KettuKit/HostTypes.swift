@@ -170,6 +170,11 @@ public struct SessionWorktree: Codable, Hashable, Sendable {
   public var state: String
   /// Why its preparation stopped, with state `setup-failed`.
   public var failure: WorktreeFailure?
+  /// The repositories the last removal left on disk, and why; nil when it left none.
+  public var kept: [WorktreeKeptRepository]?
+  /// The commits its removal left no branch for, until the host restarts; nil when there are none
+  /// and from older hosts.
+  public var saved: [WorktreeSavedCommits]?
 
   /// Kettu made it and has not removed it, so it is on disk or should be.
   public var isLive: Bool { !path.isEmpty && state != "removed" && state != "gone" }

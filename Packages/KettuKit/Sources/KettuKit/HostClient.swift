@@ -49,6 +49,13 @@ public struct HostClient: Sendable {
 
   public func sessions() async throws -> [SessionSummary] { try await call("sessions.list", [:]) }
 
+  /// One session as the lists show it; nil when the host does not have it.
+  public func session(_ sessionId: String) async throws -> SessionSummary? {
+    struct Answer: Decodable { var summary: SessionSummary? }
+    let answer: Answer = try await call("sessions.summary", ["sessionId": .string(sessionId)])
+    return answer.summary
+  }
+
   /// 拉取会话列表并探测运行态字段：
   /// 传入 `since` 时，若主机支持 `session-list-delta` 会返回 `SessionListDelta` 对象；
   /// 对旧主机返回的裸数组 `[SessionSummary]` 保持完全向后兼容。

@@ -1,8 +1,8 @@
 import KettuKit
 import SwiftUI
 
-/// What is left to do at the computer before its screen opens here. The Remote Desktop plugin is
-/// there already; the computer alone can allow it, and its system the screen and the pointer.
+/// What is left to do at the computer before its screen opens here. It allows remote control
+/// already; its system has to allow the screen and the pointer too.
 /// Once the last step is done the screen opens in the drawer's place.
 struct ScreenSetupDrawer: View {
   let host: HostModel
@@ -14,12 +14,7 @@ struct ScreenSetupDrawer: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      DrawerBar(title: Text("Screen")) {
-        GlassButton(.puzzle, label: "Remote Desktop plugin") {
-          putAway()
-          app.open(.plugin(hostId: host.id, pluginId: "sh.kettu.remote-desktop"))
-        }
-      }
+      DrawerBar(title: Text("Screen"))
       VStack(alignment: .leading, spacing: 0) {
         Text("Finish on \(host.displayName)")
           .font(Typography.scaled(20, .semibold, relativeTo: .title3))
@@ -35,9 +30,7 @@ struct ScreenSetupDrawer: View {
       .padding(.horizontal, 20)
       .padding(.top, 8)
       VStack(spacing: 0) {
-        step(Text("Remote Desktop"), Text("Installed"), done: status?.installed == true)
-        line
-        step(Text("Allow remote control"), Text("Settings, Remote access"), done: status?.enabled == true)
+        step(Text("Allow remote control"), Text("Settings, Remote control"), done: status?.enabled == true)
         if isMac {
           line
           step(

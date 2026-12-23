@@ -547,6 +547,16 @@
         }
       }
     },
+    "%@ aren't pushed. They stay on the branch %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@还没推送。它们留在分支 %2$@ 上。"
+          }
+        }
+      }
+    },
     "%@ aren't pushed. They stay on the branch, which is kept.": {
       "localizations": {
         "zh-Hans": {
@@ -703,6 +713,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "缓存 %@"
+          }
+        }
+      }
+    },
+    "%@ can be restored for %lld days": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@在 %2$lld 天内可以找回"
           }
         }
       }
@@ -2315,6 +2335,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%2$@ 上没有 %1$@。请选择一个智能体以开始。"
+          }
+        }
+      }
+    },
+    "%@ isn't pushed. It stays on the branch %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@还没推送。它留在分支 %2$@ 上。"
           }
         }
       }
@@ -4161,6 +4191,16 @@
         }
       }
     },
+    "%@ will be on no branch any more:": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@将不在任何分支上："
+          }
+        }
+      }
+    },
     "%@ will be signed out of your Kettu account and lose relay access until signed in again.": {
       "localizations": {
         "zh-Hans": {
@@ -5724,6 +5764,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 个提交只在这台电脑上。"
+          }
+        }
+      }
+    },
+    "%lld commits not pushed or merged": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld commit not pushed or merged"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld commits not pushed or merged"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个提交没推送也没合并"
           }
         }
       }
@@ -21760,6 +21828,16 @@
         }
       }
     },
+    "Copy restore command": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制找回命令"
+          }
+        }
+      }
+    },
     "Copy resume command": {
       "localizations": {
         "zh-Hans": {
@@ -21916,6 +21994,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "没能接受：%@"
+          }
+        }
+      }
+    },
+    "Could not be checked. Its drive may not be connected.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能检查，它所在的磁盘可能没有连接。"
+          }
+        }
+      }
+    },
+    "Could not be removed: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能删除：%@"
           }
         }
       }
@@ -24572,6 +24670,16 @@
         }
       }
     },
+    "Delete the worktree of %@?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除 %@ 的工作树？"
+          }
+        }
+      }
+    },
     "Delete this chat…": {
       "localizations": {
         "zh-Hans": {
@@ -25826,12 +25934,42 @@
         }
       }
     },
+    "Discard “%@”?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢弃「%@」？"
+          }
+        }
+      }
+    },
     "Discarded the draft of %@.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "已丢弃 %@ 的草稿。"
+          }
+        }
+      }
+    },
+    "Discarded · worktree cleaned up": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已丢弃 · 工作树已清理"
+          }
+        }
+      }
+    },
+    "Discarded · worktree kept": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已丢弃 · 工作树保留"
           }
         }
       }
@@ -32120,6 +32258,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "有改动"
+          }
+        }
+      }
+    },
+    "Holds nothing that is saved nowhere else": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "里面的内容别处都有"
           }
         }
       }
@@ -48918,6 +49066,26 @@
         }
       }
     },
+    "Part of it could not be read, so there may be more in it than this.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一部分读不到，里面可能还有别的东西。"
+          }
+        }
+      }
+    },
+    "Part of the worktree of %@ was kept": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的工作树保留了一部分"
+          }
+        }
+      }
+    },
     "Pass a check%@": {
       "localizations": {
         "zh-Hans": {
@@ -54368,16 +54536,6 @@
         }
       }
     },
-    "Remove the worktree?": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除这个工作树？"
-          }
-        }
-      }
-    },
     "Remove theme": {
       "localizations": {
         "zh-Hans": {
@@ -54424,36 +54582,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除此服务商…"
-          }
-        }
-      }
-    },
-    "Remove worktree": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除工作树"
-          }
-        }
-      }
-    },
-    "Remove worktree and branch": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除工作树和分支"
-          }
-        }
-      }
-    },
-    "Remove worktree, keep branch": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除工作树，保留分支"
           }
         }
       }
@@ -66326,12 +66454,12 @@
         }
       }
     },
-    "The conversation stays. While the branch is kept, the next message makes the worktree again.": {
+    "The conversation stays. While the branch remains, the next message recreates the worktree.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "对话会保留。只要分支还在，下一条消息会重新建出工作树。"
+            "value": "对话会一直保留。只要分支还在，下一条消息会重新建出工作树。"
           }
         }
       }
@@ -67534,12 +67662,12 @@
         }
       }
     },
-    "The worktree changed since you looked. Check again.": {
+    "The worktree changed since you looked.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你查看之后工作树有了变化，请重新检查。"
+            "value": "你查看之后工作树有了变化。"
           }
         }
       }
@@ -67560,6 +67688,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "工作树的文件夹已删除。发下一条消息时会按分支 %@ 重建。"
+          }
+        }
+      }
+    },
+    "The worktree is kept.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作树会保留。"
           }
         }
       }
@@ -67862,6 +68000,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "这些是它们各自配置的，其他 Agent 目前还无法使用。"
+          }
+        }
+      }
+    },
+    "They stay in the repository under %@ for %lld days, so you can get them back.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "它们会在仓库的 %1$@ 下保留 %2$lld 天，期间可以找回。"
           }
         }
       }
@@ -83890,16 +84038,6 @@
         }
       }
     },
-    "Remote Desktop plugin": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "远程桌面插件"
-          }
-        }
-      }
-    },
     "Install the official Remote Desktop plugin in Kettu on %@.": {
       "localizations": {
         "zh-Hans": {
@@ -87700,12 +87838,12 @@
         }
       }
     },
-    "Fill in the formats it speaks. Codex needs Responses, Claude Code Anthropic.": {
+    "Fill in the formats it speaks.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "填写它支持的格式。Codex 需要 Responses，Claude Code 需要 Anthropic。"
+            "value": "填写它支持的格式。"
           }
         }
       }
@@ -93248,6 +93386,46 @@
         }
       }
     },
+    "Delete worktree": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除工作树"
+          }
+        }
+      }
+    },
+    "Delete worktree and branch": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除工作树和分支"
+          }
+        }
+      }
+    },
+    "Delete worktree for “%@”?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除「%@」的工作树？"
+          }
+        }
+      }
+    },
+    "Delete worktree only": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只删工作树"
+          }
+        }
+      }
+    },
     "Deleted “%@”; “%@” is now the main chat": {
       "localizations": {
         "zh-Hans": {
@@ -97478,12 +97656,12 @@
         }
       }
     },
-    "Settings, Remote access": {
+    "Settings, Remote control": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "设置 › 远程访问"
+            "value": "设置 › 远程控制"
           }
         }
       }
@@ -97774,16 +97952,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "在电脑上开启官方中继（Pro 包含）。"
-          }
-        }
-      }
-    },
-    "Turned on at %@": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在 %@ 上开启"
           }
         }
       }
@@ -102188,6 +102356,16 @@
         }
       }
     },
+    "Its worktree and branch are deleted.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会删除它的工作树和分支。"
+          }
+        }
+      }
+    },
     "Kept in the computer’s keychain, not on this %@.": {
       "localizations": {
         "zh-Hans": {
@@ -103460,6 +103638,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "%2$@ 有 %1$lld 个执行中，没有等你的事。"
+          }
+        }
+      }
+    },
+    "%lld worktrees were kept": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld worktree was kept"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld worktrees were kept"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留了 %lld 个工作树"
           }
         }
       }
@@ -106454,6 +106660,66 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 条已打开"
+          }
+        }
+      }
+    },
+    "Turn on for all": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部打开"
+          }
+        }
+      }
+    },
+    "Turn off for all": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部关闭"
+          }
+        }
+      }
+    },
+    "Couldn't read which agents use it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能读到哪些智能体在用它。"
+          }
+        }
+      }
+    },
+    "Optional. You can change it any time on the provider's page.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以不选，之后随时能在它的页面上改。"
+          }
+        }
+      }
+    },
+    "Couldn't turn it on for %@: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能在 %1$@ 里打开：%2$@"
+          }
+        }
+      }
+    },
+    "Couldn't turn it off for %@: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能在 %1$@ 里关闭：%2$@"
           }
         }
       }

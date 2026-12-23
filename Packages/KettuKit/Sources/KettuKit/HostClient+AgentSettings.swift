@@ -45,6 +45,43 @@ extension HostClient {
       "agentProviders.disconnect", ["agentId": .string(agentId), "providerId": .string(providerId)])
   }
 
+  /// Turns one provider on or off for several agents, and says which of them it did not work for.
+  ///
+  /// An agent's providers are saved as one list, so the lists are read again first, and nothing is
+  /// written when they cannot be read. Otherwise the agent would lose its other providers.
+  public func setProvider(_ providerId: String, on: Bool, for agentIds: [String]) async throws -> ProviderAgentsChange {
+    let known: [String: AgentProvidersConfig] = try await call("agentProviders.listAll")
+    var change = ProviderAgentsChange()
+    await withTaskGroup(of: (String, Result<AgentProvidersConfig, any Error>).self) { group in
+      for agentId in agentIds {
+        let bindings = known[agentId]?.bindings ?? []
+        group.addTask {
+          do {
+            guard on else {
+              return (agentId, .success(try await self.disconnectAgentProvider(agentId, providerId: providerId)))
+            }
+            return (agentId, .success(try await self.setAgentProviders(agentId, bindings.adding(providerId))))
+          } catch {
+            return (agentId, .failure(error))
+          }
+        }
+      }
+      for await (agentId, result) in group {
+        switch result {
+        case .success(let config): change.configs[agentId] = config
+        case .failure(let error): change.failures[agentId] = error.localizedDescription
+        }
+      }
+    }
+    return change
+  }
+
+  /// Has the host fetch its protocol converter when it lacks it, ahead of the first session that
+  /// needs it. The host fetches it then too, so a failure here is not worth a word.
+  public func prepareProtocolConverter() async {
+    _ = try? await channel.request("protocolBridge.ensure", .null)
+  }
+
   // MARK: Memory
 
   /// Whether Bots keep notes of their own.
@@ -71,6 +108,27 @@ extension HostClient {
       "sshVault.importServers", ["candidates": .array(hosts.map(\.json))])
     guard case .array(let imported)? = answer["imported"] else { return 0 }
     return imported.count
+  }
+}
+
+/// What turning a provider on or off for several agents came to.
+public struct ProviderAgentsChange: Sendable {
+  /// The agents it worked for, with the providers they use now.
+  public var configs: [String: AgentProvidersConfig] = [:]
+  /// The agents it did not work for, with the reason.
+  public var failures: [String: String] = [:]
+}
+
+extension [AgentProviderBinding] {
+  /// The list with a provider on. One that is off only because its conversion was turned off keeps
+  /// its place and settings.
+  func adding(_ providerId: String) -> Self {
+    guard let index = firstIndex(where: { $0.providerId == providerId }) else {
+      return self + [AgentProviderBinding(providerId: providerId)]
+    }
+    var next = self
+    if next[index].convert == false { next[index].convert = true }
+    return next
   }
 }
 

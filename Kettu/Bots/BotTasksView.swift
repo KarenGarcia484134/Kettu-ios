@@ -774,6 +774,7 @@ struct BotTaskDetailView: View {
   @State private var busyAction = false
   @State private var moveOpen = false
   @State private var failure: String?
+  @State private var answer = BotDeliveryAnswer()
 
   private var request: BotRequest? {
     host.botRequests.first { $0.id == requestId }
@@ -824,7 +825,7 @@ struct BotTaskDetailView: View {
               BotDeliveryDetailBlock(
                 delivery: delivery,
                 branch: req.branch,
-                busy: busyAction,
+                busy: busyAction || answer.busy,
                 disabled: !online,
                 onAction: { action in performDeliveryAction(req, action: action) }
               )
@@ -867,6 +868,7 @@ struct BotTaskDetailView: View {
       }
     }
     .failureAlert($failure)
+    .deliveryAnswer(answer, delivery: request?.delivery)
   }
 
   @ViewBuilder
@@ -984,15 +986,13 @@ struct BotTaskDetailView: View {
   }
 
   private func performDeliveryAction(_ req: BotRequest, action: BotDeliveryAction) {
-    busyAction = true
-    Task {
-      defer { busyAction = false }
-      do {
-        _ = try await host.botDeliveryAction(requestId: req.id, action: action)
-      } catch {
-        failure = host.words(for: error)
-      }
-    }
+    let summary = req.delivery?.summary ?? ""
+    answer.send(
+      action,
+      on: .init(
+        requestId: req.id, sessionId: req.sessionId, branch: req.branch,
+        summary: summary.isEmpty ? req.shownTitle : summary),
+      host: host, target: req.targetHostId.flatMap { app.host($0) } ?? (req.targetHostId == nil ? host : nil))
   }
 
   private func copyAsMySession(targetHost: HostModel, sessionId: String) {
@@ -1344,6 +1344,10 @@ struct BotDeliveryDetailBlock: View {
         Text("No file changes to deliver.")
           .font(Typography.scaled(12.5, relativeTo: .caption))
           .foregroundStyle(Palette.ink3)
+      } else if delivery.choice == .discard {
+        Text(delivery.cleanedAt == nil ? "Discarded · worktree kept" : "Discarded · worktree cleaned up")
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(Palette.ink3)
       } else if delivery.cleanedAt != nil {
         Text("Worktree cleaned up.")
           .font(Typography.scaled(12.5, relativeTo: .caption))
@@ -1394,9 +1398,7 @@ struct BotDeliveryDetailBlock: View {
         Text(
           choice == .merge
             ? String(localized: "Merged into \(delivery.base ?? "base branch")")
-            : choice == .pushPr
-              ? String(localized: "Pushed branch for pull request")
-              : String(localized: "Changes discarded")
+            : String(localized: "Pushed branch for pull request")
         )
         .font(Typography.scaled(12.5, relativeTo: .caption))
         .foregroundStyle(Palette.ink3)

@@ -77,6 +77,10 @@
       if ["ssh.probeServers", "providers.test", "providers.syncModels", "providers.refreshBalance"].contains(method) {
         try await Task.sleep(for: .milliseconds(700))
       }
+      // `-KettuGalleryRefuses codex` has one agent turn every change to its providers away, and a method's
+      // name every request of it.
+      let refuses = UserDefaults.standard.string(forKey: "KettuGalleryRefuses")
+      if method == refuses { throw HostRequestError(code: "refused", message: "The computer is busy") }
       let id = params["providerId"]?.stringValue ?? params["id"]?.stringValue
       switch method {
       case "settings.update":
@@ -93,6 +97,22 @@
         return .null
       case "providers.get":
         return item("providers.list", id) ?? .null
+      case "providers.create":
+        let made = Self.merged(
+          params, ["id": "added", "key": ["set": true, "last4": "9c1e"], "status": ["state": "unknown"]])
+        _ = change("providers.list") { .array(Self.list($0) + [made]) }
+        return made
+      case "agentProviders.setSelected", "agentProviders.disconnect":
+        try await Task.sleep(for: .milliseconds(400))
+        let agent = params["agentId"]?.stringValue ?? ""
+        if agent == refuses { throw HostRequestError(code: "refused", message: "The agent is busy") }
+        return change("agentProviders.listAll") { all in
+          let before = Self.list(all[agent]?["bindings"])
+          let after =
+            method == "agentProviders.setSelected"
+            ? Self.list(params["selections"]) : before.filter { $0["providerId"]?.stringValue != id }
+          return Self.merged(all, .object([agent: ["bindings": .array(after)]]))
+        }[agent] ?? .null
       case "ssh.probeServers":
         let asked = Self.list(params["serverIds"]).compactMap(\.stringValue)
         return .array(

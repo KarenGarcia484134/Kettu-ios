@@ -8,6 +8,8 @@ struct TaskActions {
   let openDocument: (String) -> Void
   let openReview: (String) -> Void
   let pick: (String) -> Void
+  /// Asks about removing a worktree the ended task left on disk.
+  let removeWorktree: (TaskKeptWorktree) -> Void
 }
 
 /// A workflow task's page: its ring and name over its workflow and step in the bar, which opens its
@@ -32,6 +34,7 @@ struct TaskScreen: View {
   @State private var deleting = false
   @State private var panel: TaskPanel?
   @State private var picking: PickTarget?
+  @State private var removal: WorktreeQuestion?
   /// A step's session opened from the page, which goes back to it rather than pushing it again.
   @State private var stepOpened: StepOpened?
   @State private var panelSummary = PanelSummary()
@@ -123,6 +126,7 @@ struct TaskScreen: View {
     .onChange(of: stepOpened) { _, next in if next != nil { menu = nil } }
     .onDisappear { menu = nil }
     .drawer(item: $picking) { target in pickSheet(target) }
+    .drawer(item: $removal) { WorktreeRemovalSheet(question: $0) }
     .task { await model.start() }
     .task(id: worktree) {
       guard let worktree, let sessionId = stepSession?.id else { return }
@@ -182,7 +186,10 @@ struct TaskScreen: View {
       openSession: { stepOpened = StepOpened(id: $0) },
       openDocument: { app.openDocument(of: taskRef, roundId: $0) },
       openReview: { openReview($0) },
-      pick: { picking = PickTarget(stepId: $0) })
+      pick: { picking = PickTarget(stepId: $0) },
+      removeWorktree: { kept in
+        removal = model.removal(of: kept) { app.toast = Toast(message: $0, action: String(localized: "OK")) {} }
+      })
   }
 
   /// Opens the dock on this round's review, not on whatever else waits first.
@@ -213,6 +220,8 @@ struct TaskScreen: View {
                 docked = true
               }
             }
+          } else if let kept = view.keptWorktrees, !kept.isEmpty {
+            TaskKeptPill(count: kept.count) { chart = false }
           }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {

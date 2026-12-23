@@ -223,7 +223,8 @@ struct SessionDrawers: View {
     case .sideChat: SideChatSheet(model: model)
     case .fork(let target): ForkChoiceSheet(model: model, target: target) { model.forked = $0 }
     case .removeWorktree(let summary):
-      RemoveWorktreeSheet(host: model.host, summary: summary) { toast = MarketToast(text: $0, ok: true) }
+      WorktreeRemovalSheet(
+        question: .session(summary, host: model.host) { toast = MarketToast(text: $0, ok: true) })
     case .pullRequest(let target): PullRequestSheet(host: model.host, target: target)
     case .plugin(let target): PluginLinkSheet(host: model.host, target: target)
     case .edit(let facts): EditFromHereSheet(model: model, facts: facts)

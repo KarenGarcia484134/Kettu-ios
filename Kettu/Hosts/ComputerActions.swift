@@ -40,10 +40,11 @@ struct ComputerAction {
 extension HostModel {
   var isMine: Bool { info.sharedBy == nil }
 
-  /// The Remote Desktop plugin is installed there, so its screen can be opened, or set up first.
+  /// The computer allows remote control, which is turned on there, so its screen can be opened, or
+  /// its system's permissions seen to first. Until then nothing of it shows here.
   var offersScreen: Bool {
     guard isMine, !remoteDesktopUnsupported, let status = remoteDesktopStatus else { return false }
-    return status.supported && status.installed
+    return status.supported && status.installed && status.enabled
   }
 
   func wholeActions(app: AppModel, ask: @escaping (ComputerAsk) -> Void) -> [ComputerAction] {

@@ -7,7 +7,8 @@ struct ModelProvidersPage: View {
   let host: HostModel
   @State private var providers: [HostModelProvider] = []
   @State private var discovered: [DiscoveredConfigProvider] = []
-  @State private var bindings: [String: AgentProvidersConfig] = [:]
+  /// What each agent uses; nil until it was read.
+  @State private var bindings: [String: AgentProvidersConfig]?
   @State private var loading = true
   @State private var unsupported = false
   @State private var importing: String?
@@ -83,9 +84,12 @@ struct ModelProvidersPage: View {
     .refreshable { await load() }
     .task(id: host.state.isConnected) { await load() }
     .drawer(isPresented: $adding) {
-      AddModelProviderDrawer(host: host, known: Set(providers.compactMap(\.presetId))) { created in
+      AddModelProviderDrawer(host: host, known: Set(providers.compactMap(\.presetId))) { created, agentIds in
         replace(created)
-        Task { await host.admin.refreshProviders() }
+        Task {
+          await host.admin.refreshProviders()
+          await turnOn(created, for: agentIds)
+        }
       }
     }
     .failureAlert($failure)
@@ -110,15 +114,16 @@ struct ModelProvidersPage: View {
       provider.isLocal
       ? Text("^[\(count) model](inflect: true) on this computer") : Text("^[\(count) model](inflect: true)")
     let agents = host.setUpAgents.filter { agent in
-      bindings[agent.id]?.bindings.contains { $0.providerId == provider.id } == true
+      AgentProviderRouting.isOn(provider, for: agent.id, in: bindings?[agent.id])
     }
     let used =
       agents.isEmpty
       ? Text("no agent uses it yet") : Text("used by \(agents.map(\.name).joined(separator: ", "))")
+    let line = bindings == nil ? models : Text("\(models) · \(used)")
     if providers.count(where: { $0.name == provider.name }) > 1, let end = provider.key.last4 {
-      return Text("\(Text(verbatim: "…\(end)")) · \(models) · \(used)")
+      return Text("\(Text(verbatim: "…\(end)")) · \(line)")
     }
-    return Text("\(models) · \(used)")
+    return line
   }
 
   private func foundRow(_ item: DiscoveredConfigProvider) -> some View {
@@ -162,10 +167,21 @@ struct ModelProvidersPage: View {
       async let used = host.client.listAllAgentProviders()
       providers = try await list
       discovered = (try? await files) ?? []
-      bindings = (try? await used) ?? [:]
+      if let used = try? await used { bindings = used }
       unsupported = false
     } catch let error as HostRequestError where error.isUnsupportedMethod {
       unsupported = true
+    } catch {
+      failure = error.localizedDescription
+    }
+  }
+
+  private func turnOn(_ provider: HostModelProvider, for agentIds: [String]) async {
+    guard !agentIds.isEmpty else { return }
+    do {
+      let change = try await host.switchProvider(provider, on: true, for: agentIds)
+      bindings = (bindings ?? [:]).merging(change.configs) { $1 }
+      failure = change.failure
     } catch {
       failure = error.localizedDescription
     }
@@ -259,7 +275,7 @@ struct ProviderMark: View {
 /// and how it is reached.
 struct ModelProviderDetailPage: View {
   let host: HostModel
-  @Binding var bindings: [String: AgentProvidersConfig]
+  @Binding var bindings: [String: AgentProvidersConfig]?
   let onChanged: (HostModelProvider) -> Void
   let onRemoved: (String) -> Void
 
@@ -269,6 +285,7 @@ struct ModelProviderDetailPage: View {
   @State private var result: ProviderTestResult?
   @State private var sync = ProviderModelSyncState()
   @State private var changing: Set<String> = []
+  @State private var switchingAll = false
   @State private var settingKey = false
   @State private var editing = false
   @State private var addingModel = false
@@ -277,7 +294,7 @@ struct ModelProviderDetailPage: View {
   @State private var failure: String?
 
   init(
-    host: HostModel, provider: HostModelProvider, bindings: Binding<[String: AgentProvidersConfig]>,
+    host: HostModel, provider: HostModelProvider, bindings: Binding<[String: AgentProvidersConfig]?>,
     onChanged: @escaping (HostModelProvider) -> Void, onRemoved: @escaping (String) -> Void
   ) {
     self.host = host
@@ -372,25 +389,46 @@ struct ModelProviderDetailPage: View {
   // MARK: Agents
 
   @ViewBuilder private var agentsSection: some View {
-    let agents = host.orderedAgents.filter { AgentProviderRouting.supportsModelProviders($0.id) && !$0.isOff }
+    let agents = host.agentsTakingProviders
     if !agents.isEmpty {
+      let able = agents.filter { lacks($0) == nil }
+      let off = able.filter { !isOn($0) }
       Section {
-        ForEach(agents) { agent in
-          let on = bindings[agent.id]?.bindings.contains { $0.providerId == provider.id } == true
-          let lacks = lacks(agent)
-          SetSwitch(
-            Text(verbatim: agent.name), note: lacks,
-            lead: .view(AgentMark(agent.id, size: 21).agentDot(host.agentColor(agent), size: 8)),
-            on: Binding(get: { on }, set: { use(agent, $0) })
-          )
-          .disabled((lacks != nil && !on) || changing.contains(agent.id))
+        if bindings == nil {
+          SetRow(Text("Couldn't read which agents use it.")) {
+            Button("Try again") { Task { await readAgents() } }.buttonStyle(.secondary(.small))
+          }
+        } else {
+          ForEach(agents) { agent in
+            let on = isOn(agent)
+            let lacks = lacks(agent)
+            SetSwitch(
+              Text(verbatim: agent.name), note: lacks,
+              lead: .view(AgentMark(agent.id, size: 21).agentDot(host.agentColor(agent), size: 8)),
+              on: Binding(get: { on }, set: { use([agent], $0) })
+            )
+            .disabled((lacks != nil && !on) || changing.contains(agent.id))
+          }
         }
       } header: {
-        Text("Agents that use it")
+        SetHead(title: Text("Agents that use it"), count: bindings == nil ? nil : agents.count(where: isOn)) {
+          if bindings != nil, able.count > 1 {
+            SetHeadButton(title: off.isEmpty ? Text("Turn off for all") : Text("Turn on for all"), busy: switchingAll) {
+              use(off.isEmpty ? able : off, !off.isEmpty)
+            }
+            .disabled(!changing.isEmpty)
+          }
+        }
       } footer: {
         FormFootnoteMark { Text("Turned on, its models join that agent's model menu.") }
       }
     }
+  }
+
+  private func isOn(_ agent: AgentStatus) -> Bool {
+    // One the agent has but can no longer reach stays on, so that it can be turned off.
+    AgentProviderRouting.isOn(provider, for: agent.id, in: bindings?[agent.id])
+      || lacks(agent) != nil && bindings?[agent.id]?.bindings.contains { $0.providerId == provider.id } == true
   }
 
   /// What the provider would need for this agent to reach it; nil when it can.
@@ -402,28 +440,38 @@ struct ModelProviderDetailPage: View {
     return Text("Needs a \(wanted) address")
   }
 
-  private func use(_ agent: AgentStatus, _ on: Bool) {
-    let before = bindings[agent.id]
-    var next = before ?? AgentProvidersConfig()
-    if on {
-      next.bindings.append(
-        AgentProviderBinding(providerId: provider.id, mainModel: provider.models.first { $0.enabled }?.id ?? ""))
-    } else {
+  private func use(_ agents: [AgentStatus], _ on: Bool) {
+    let ids = agents.map(\.id)
+    let before = bindings
+    for id in ids {
+      var next = bindings?[id] ?? AgentProvidersConfig()
       next.bindings.removeAll { $0.providerId == provider.id }
+      if on { next.bindings.append(AgentProviderBinding(providerId: provider.id)) }
+      bindings?[id] = next
     }
-    bindings[agent.id] = next
-    changing.insert(agent.id)
+    changing.formUnion(ids)
+    switchingAll = ids.count > 1
     Task {
-      defer { changing.remove(agent.id) }
+      defer {
+        changing.subtract(ids)
+        switchingAll = false
+      }
       do {
-        bindings[agent.id] =
-          on
-          ? try await host.client.setAgentProviders(agent.id, next.bindings)
-          : try await host.client.disconnectAgentProvider(agent.id, providerId: provider.id)
+        let change = try await host.switchProvider(provider, on: on, for: ids)
+        for id in ids { bindings?[id] = change.configs[id] ?? before?[id] }
+        failure = change.failure
       } catch {
-        bindings[agent.id] = before
+        for id in ids { bindings?[id] = before?[id] }
         failure = error.localizedDescription
       }
+    }
+  }
+
+  private func readAgents() async {
+    do {
+      bindings = try await host.client.listAllAgentProviders()
+    } catch {
+      failure = error.localizedDescription
     }
   }
 
@@ -733,7 +781,7 @@ private struct ProviderAddresses: View {
       field(Text("Responses"), \.responses, "https://api.example.com/v1")
       field(Text("Gemini"), \.gemini, "https://api.example.com")
     }
-    SetNote(Text("Fill in the formats it speaks. Codex needs Responses, Claude Code Anthropic."))
+    SetNote(Text("Fill in the formats it speaks."))
     SetFieldCard {
       SetMenu(Text("Sends the key as"), value: Text(verbatim: Self.name(auth))) {
         [ProviderAuthKind.bearer, .xApiKey, .none].map { kind in
@@ -957,7 +1005,8 @@ private struct ProviderModelSyncDrawer: View {
 private struct AddModelProviderDrawer: View {
   let host: HostModel
   let known: Set<String>
-  let onCreated: (HostModelProvider) -> Void
+  /// The new provider and the agents it was picked for.
+  let onCreated: (HostModelProvider, [String]) -> Void
 
   private enum Step { case pick, key, models }
 
@@ -977,6 +1026,8 @@ private struct AddModelProviderDrawer: View {
   @State private var testing = false
   @State private var result: ProviderTestResult?
   @State private var models: [ProviderModel] = []
+  /// The agents to turn it on for; none until the user picks them.
+  @State private var picked: Set<String> = []
   @State private var saving = false
   @State private var failure: String?
 
@@ -1017,7 +1068,7 @@ private struct AddModelProviderDrawer: View {
     switch step {
     case .pick: Text("Add a provider")
     case .key: preset.map { Text(verbatim: $0.name) } ?? Text("Another provider")
-    case .models: Text("Its models")
+    case .models: able.isEmpty ? Text("Its models") : Text("Agents and models")
     }
   }
 
@@ -1083,6 +1134,7 @@ private struct AddModelProviderDrawer: View {
     auth = next?.authKind ?? .bearer
     addresses = next == nil || next?.category == .local
     result = nil
+    picked = []
     withAnimation(.snappy) { step = .key }
   }
 
@@ -1185,8 +1237,17 @@ private struct AddModelProviderDrawer: View {
 
   // MARK: Its models
 
+  /// The agents that can reach a provider at these addresses.
+  private var able: [AgentStatus] {
+    let draft = HostModelProvider(id: "", name: name, endpoints: endpoints)
+    return host.agentsTakingProviders.filter {
+      AgentProviderRouting.resolveRoute(agentId: $0.id, provider: draft).upstreamProtocol != nil
+    }
+  }
+
   private var choosing: some View {
     Form {
+      if !able.isEmpty { ProviderAgentPicks(host: host, agents: able, picked: $picked) }
       Section {
         if models.isEmpty {
           SetRow(Text("It lists no models"), note: Text("Add their IDs on its page once it is here."))
@@ -1204,7 +1265,8 @@ private struct AddModelProviderDrawer: View {
     .contentMargins(.bottom, 80, for: .scrollContent)
     .overlay(alignment: .bottom) {
       SetPickBar(
-        chosen: Text("\(models.count { $0.enabled }) selected"), action: Text("Add provider"), busy: saving,
+        chosen: Text("^[\(models.count { $0.enabled }) model](inflect: true)"), action: Text("Add provider"),
+        busy: saving,
         run: create)
     }
   }
@@ -1220,7 +1282,7 @@ private struct AddModelProviderDrawer: View {
             followPresetUpdates: preset != nil ? true : nil, endpoints: endpoints, authKind: auth,
             headers: preset?.headers, apiKey: key.trimmedOrNil, currency: preset?.currency,
             balanceSpec: preset?.balance, models: models))
-        onCreated(created)
+        onCreated(created, able.map(\.id).filter(picked.contains))
         putAway()
       } catch {
         failure = error.localizedDescription

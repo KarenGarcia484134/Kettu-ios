@@ -66,11 +66,15 @@ struct BotDeliveryCard: View {
 
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
-  @State private var busy = false
-  @State private var failure: String?
+  @State private var answer = BotDeliveryAnswer()
 
   private var liveDelivery: BotDelivery {
     model.host.botRequests.first { $0.id == entry.requestId }?.delivery ?? entry.delivery
+  }
+
+  /// The computer it was worked on; nil when this device has not paired it.
+  private var targetHost: HostModel? {
+    entry.targetHostId.flatMap { app.host($0) } ?? (entry.targetHostId == nil ? model.host : nil)
   }
 
   var body: some View {
@@ -92,8 +96,6 @@ struct BotDeliveryCard: View {
         Spacer(minLength: 4)
         if let sid = entry.sessionId {
           Button("Session") {
-            let targetHost =
-              entry.targetHostId.flatMap { app.host($0) } ?? (entry.targetHostId == nil ? model.host : nil)
             if let targetHost {
               app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
             }
@@ -107,18 +109,15 @@ struct BotDeliveryCard: View {
       BotDeliveryDetailBlock(
         delivery: delivery,
         branch: entry.branch,
-        busy: busy,
+        busy: answer.busy,
         disabled: !model.host.state.isConnected,
         onAction: { action in
-          busy = true
-          Task {
-            defer { busy = false }
-            do {
-              _ = try await model.host.botDeliveryAction(requestId: entry.requestId, action: action)
-            } catch {
-              failure = model.host.words(for: error)
-            }
-          }
+          answer.send(
+            action,
+            on: .init(
+              requestId: entry.requestId, sessionId: entry.sessionId, branch: entry.branch,
+              summary: delivery.summary.isEmpty ? entry.title : delivery.summary),
+            host: model.host, target: targetHost)
         }
       )
     }
@@ -128,7 +127,7 @@ struct BotDeliveryCard: View {
       RoundedRectangle(cornerRadius: 16, style: .continuous)
         .strokeBorder(delivery.awaitsChoice || delivery.isUnfinished ? Palette.attRing : Palette.line, lineWidth: 0.7)
     }
-    .failureAlert($failure)
+    .deliveryAnswer(answer, delivery: delivery)
   }
 }
 

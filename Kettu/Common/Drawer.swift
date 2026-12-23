@@ -23,6 +23,8 @@ extension EnvironmentValues {
   /// True once the drawer is pulled up, or when it has a single height: its lists scroll then.
   @Entry var drawerPulledUp = true
   @Entry fileprivate var drawerStage = DrawerStageSize()
+  /// The height a drawer can take at most, for a list in it that scrolls before the buttons leave.
+  var drawerRoom: CGFloat { drawerStage.height }
 }
 
 private struct DrawerStageSize: Equatable {

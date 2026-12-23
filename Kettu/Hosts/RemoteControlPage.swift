@@ -90,12 +90,10 @@ struct RemoteControlPage: View {
         }
         .labelStyle(TintedLabelStyle())
       }
-      if host.offersScreen, let screen = host.remoteDesktopStatus {
+      if host.offersScreen {
         SettingRow(
-          title: Text("Screen control"),
-          note: screen.enabled
-            ? Text("See and use this computer from your devices") : Text("Turned on at \(host.displayName)"),
-          on: screen.enabled, editable: false
+          title: Text("Screen control"), note: Text("See and use this computer from your devices"),
+          on: true, editable: false
         ) { _ in }
       }
       if let mode = settings.remote.preventSleep {

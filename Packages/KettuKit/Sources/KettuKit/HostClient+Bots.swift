@@ -280,15 +280,15 @@ extension HostClient {
     try await call("bots.cancelRequest", ["requestId": .string(requestId)])
   }
 
-  /// 对交付卡片执行用户操作：push_pr / merge / discard / hold / continue（`bots.deliveryAction`）。
-  public func botDeliveryAction(requestId: String, action: BotDeliveryAction) async throws -> BotRequest {
-    try await call(
-      "bots.deliveryAction",
-      [
-        "requestId": .string(requestId),
-        "action": .string(action.rawValue),
-      ]
-    )
+  /// The user's answer on a delivery card (`bots.deliveryAction`). `inspected` is what they were
+  /// shown before a discard that loses work: refused with `conflict` when it changed since. Without
+  /// it, a host that knows of such work keeps the worktree while it holds any.
+  public func botDeliveryAction(
+    requestId: String, action: BotDeliveryAction, inspected: WorktreeInspection? = nil
+  ) async throws -> BotRequest {
+    var params: JSONObject = ["requestId": .string(requestId), "action": .string(action.rawValue)]
+    if let inspected { params["expected"] = inspected.expected }
+    return try await call("bots.deliveryAction", .object(params))
   }
 
   /// 将等待离线电脑的任务改派到另一台电脑（`hostId == nil` 表示本机，`bots.moveRequest`）。
