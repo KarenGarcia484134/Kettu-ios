@@ -177,6 +177,16 @@
         }
       }
     },
+    "%@ (%@ of %@ input tokens cached)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@（%3$@ 输入中仅缓存命中 %2$@）"
+          }
+        }
+      }
+    },
     "%@ (%@) cannot be previewed as text.": {
       "localizations": {
         "zh-Hans": {
@@ -11742,6 +11752,16 @@
         }
       }
     },
+    "After a turn that read much less from it": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一轮读到的缓存明显变少后"
+          }
+        }
+      }
+    },
     "After a turn, the empty box shows what you might say next. Tap the end button or swipe right to use it; press Tab on a hardware keyboard.": {
       "localizations": {
         "zh-Hans": {
@@ -19928,16 +19948,6 @@
         }
       }
     },
-    "Compacts the conversation before sending": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "发送前先压缩对话上下文"
-          }
-        }
-      }
-    },
     "Compare": {
       "localizations": {
         "zh-Hans": {
@@ -22486,6 +22496,126 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法加载文件"
+          }
+        }
+      }
+    },
+    "Couldn't load %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能加载%@"
+          }
+        }
+      }
+    },
+    "Couldn't load %@ from %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能从 %2$@ 加载%1$@"
+          }
+        }
+      }
+    },
+    "sessions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话"
+          }
+        }
+      }
+    },
+    "some sessions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分会话"
+          }
+        }
+      }
+    },
+    "projects": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目"
+          }
+        }
+      }
+    },
+    "some projects": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分项目"
+          }
+        }
+      }
+    },
+    "agents": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体"
+          }
+        }
+      }
+    },
+    "some agents": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分智能体"
+          }
+        }
+      }
+    },
+    "agent options": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体选项"
+          }
+        }
+      }
+    },
+    "some agent options": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分智能体选项"
+          }
+        }
+      }
+    },
+    "tasks": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务"
+          }
+        }
+      }
+    },
+    "some tasks": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分任务"
           }
         }
       }
@@ -26346,6 +26476,16 @@
         }
       }
     },
+    "Don’t show again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不再提示"
+          }
+        }
+      }
+    },
     "Don’t use": {
       "localizations": {
         "zh-Hans": {
@@ -28436,6 +28576,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "已固定指纹"
+          }
+        }
+      }
+    },
+    "Expiration reminder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "过期提醒"
           }
         }
       }
@@ -31894,6 +32044,16 @@
         }
       }
     },
+    "Hit drop notice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命中下降提醒"
+          }
+        }
+      }
+    },
     "Hold a provider for Use and Log out. An API key goes to %@, where OpenCode stores it. Signing in with a plan opens a browser, so it is done on the computer.": {
       "localizations": {
         "zh-Hans": {
@@ -32456,6 +32616,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "不一样就取消：可能是别的电脑在应答。"
+          }
+        }
+      }
+    },
+    "If it has expired, the next message reads about %@ tokens again at full price": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果已过期，下一条消息会按全价重新读取约 %@ token"
           }
         }
       }
@@ -41596,6 +41766,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "下一条消息将交接切换至 %@。"
+          }
+        }
+      }
+    },
+    "Next message rereads ~%@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一条全价重读约 %@"
           }
         }
       }
@@ -105808,6 +105988,16 @@
         }
       }
     },
+    "Shown in a row over the message box. Session info always has the cache's status.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在输入框上方显示一行。会话信息里一直能看到缓存状态。"
+          }
+        }
+      }
+    },
     "Shows this account’s statistics": {
       "localizations": {
         "zh-Hans": {
@@ -105864,6 +106054,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "电脑离线，现在不能使用。"
+          }
+        }
+      }
+    },
+    "The next message reads about %@ tokens again at full price": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一条消息会按全价重新读取约 %@ token"
           }
         }
       }
@@ -105974,6 +106174,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在用额外用量"
+          }
+        }
+      }
+    },
+    "When you start a message after it expired": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "过期后开始写消息时"
           }
         }
       }

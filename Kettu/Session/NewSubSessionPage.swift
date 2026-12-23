@@ -34,7 +34,7 @@ struct NewSubSessionPage: View {
     return agents.first?.id
   }
   private var options: [ConfigOption] {
-    host.agentOptions.first { $0.agentId == agent }?.startConfig(picks: values) ?? []
+    agent.map { host.startOptions(of: $0, picks: values, provider: effectiveProviderArg(for: $0)?.view) } ?? []
   }
   private var mode: ConfigOption? { options.first { $0.category == .mode } }
   private var connected: Bool { host.state.isConnected }

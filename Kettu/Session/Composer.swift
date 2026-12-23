@@ -37,11 +37,17 @@ struct ComposerArea: View {
   @State private var files = MentionFiles()
   @State private var pluginMentions = PluginMentionSearch()
   @State private var history: InputHistory?
-  /// The expired cache's pop was closed, or the message it warned about went.
-  @State private var cachePopDismissed = false
+  /// The prompt cache once it has run out, which brings its notice while a message is being written.
+  @State private var expiredCache: CacheExpiry?
+  /// When the cache was last written that the expiry notice was closed for, so it stays closed until
+  /// the next one expires, and the drop its own notice was closed for.
+  @State private var closedExpiryNotice: Double?
+  @State private var closedDropNotice: Double?
   @State private var historyOpen = false
   @AppStorage(RunningSendMode.storageKey) private var runningSendMode = RunningSendMode.queue
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
+  @AppStorage(ComposerPreferences.cacheExpiryNoticeKey) private var tellsExpiredCache = true
+  @AppStorage(ComposerPreferences.cacheDropNoticeKey) private var tellsCacheDrop = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var running: Bool { session.isActivelyRunning }
@@ -97,7 +103,7 @@ struct ComposerArea: View {
   /// The options the controls show: the picked agent's as they will start, or the session's.
   private var options: [ConfigOption] {
     guard let picked = model.switchingTo, picked != session.agentId else { return model.config }
-    return model.host.agentOptions.first { $0.agentId == picked }?.startConfig(picks: model.switchOptions) ?? []
+    return model.host.startOptions(of: picked, picks: model.switchOptions, provider: activeProvider)
   }
 
   private func setOption(_ id: String, _ value: ConfigValue) {
@@ -368,6 +374,10 @@ struct ComposerArea: View {
         }
       } row: {
         trayRow
+      } state: {
+        if let cacheNotice {
+          cacheNoticeRow(cacheNotice).transition(.opacity)
+        }
       }
       .onGeometryChange(for: CGFloat?.self) {
         let frame = $0.frame(in: .global)
@@ -382,7 +392,6 @@ struct ComposerArea: View {
       queueOpen = false
       slashPopover = SlashPopoverState()
       completedSlash = nil
-      cachePopDismissed = false
     }
     .animation(.easeOut(duration: 0.22), value: model.switchingTo)
     .animation(.easeOut(duration: 0.22), value: historyOpen)
@@ -425,26 +434,8 @@ struct ComposerArea: View {
     .onChange(of: SlashTriggerInput(text: model.draft, caret: caret)) { _, input in
       syncSlashPopover(text: input.text, caret: input.caret)
     }
-    .overlay(alignment: .top) {
-      if cachePopShown {
-        CacheExpiredPop(
-          tokens: cacheSnapshot.cachedContextTokens,
-          estimate: cacheSnapshot.expiry?.estimate ?? false,
-          summarizeFirst: $model.summarizeBeforeSend
-        ) {
-          withAnimation(.easeOut(duration: 0.18)) {
-            cachePopDismissed = true
-            model.summarizeBeforeSend = false
-          }
-        }
-        .alignmentGuide(.top) { $0[.bottom] + 8 }
-        .transition(.opacity.combined(with: .move(edge: .bottom)))
-      }
-    }
-    .animation(.easeOut(duration: 0.2), value: cachePopShown)
-    .onChange(of: session.usage?.cache) {
-      cachePopDismissed = false
-    }
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: cacheNotice)
+    .task(id: cacheSnapshot.expiry) { await followCacheExpiry() }
     .keyboardAway(while: modelSheetOpen, focused: $focused)
   }
 
@@ -617,15 +608,8 @@ struct ComposerArea: View {
     }
   }
 
-  /// Sends the current draft, compacting first when `Summarize first` is active on an expired cache.
   private func sendCurrentDraft() {
-    let shouldSummarize = model.summarizeBeforeSend && cacheExpiredEligible && model.switchingTo == nil && !running
-    let hasCompact = ComposerSummarizeFirst.supportsCompactCommand(commands)
-    model.send(
-      runningMode: runningSendMode,
-      summarizeFirst: shouldSummarize,
-      hasCompactCommand: hasCompact
-    )
+    model.send(runningMode: runningSendMode)
   }
 
   /// Resolved state for the primary action button and separate Stop button.
@@ -1067,22 +1051,51 @@ struct ComposerArea: View {
     moveCaret = (history.draft as NSString).length
   }
 
-  /// Whether the session currently has an expired prompt cache eligible for Summarize-first
-  /// handling, independent of whether `FailurePop` temporarily occupies the overlay slot.
-  private var cacheExpiredEligible: Bool {
-    guard !cachePopDismissed, !running, !model.draft.isEmpty,
-      let expiry = cacheSnapshot.expiry, !expiry.estimate
-    else {
-      return false
+  /// What the tray says about the prompt cache between turns: that a message is started on an expired
+  /// one, else that the last turn's hits fell sharply. It never stands in the way of Send, and makes
+  /// room for a switch of agent or provider, which writes the cache anew anyway.
+  private var cacheNotice: CacheNotice? {
+    guard !running, session.status != .starting, !historyOpen, model.switchingTo == nil,
+      model.providerSwitchNotice == nil
+    else { return nil }
+    let cache = cacheSnapshot
+    if tellsExpiredCache, model.hasDraftContent, let expiry = cache.expiry, expiry == expiredCache,
+      expiry.lastRequestAt != closedExpiryNotice, cache.cachedContextTokens >= CacheExpiry.noticeMinTokens
+    {
+      return .expired(tokens: cache.cachedContextTokens, estimate: expiry.estimate)
     }
-    return expiry.phase(now: Date.now.timeIntervalSince1970 * 1000) == .expired
+    if tellsCacheDrop, let drop = cache.drop, drop.at != closedDropNotice { return .dropped(drop) }
+    return nil
   }
 
-  /// Once the prompt cache has expired, typing a message brings a pop over the composer that says
-  /// what the next message costs; it never stands in the way of Send.
-  private var cachePopShown: Bool {
-    // A failure says its own pop in the same place.
-    cacheExpiredEligible && model.actionFailure == nil
+  @ViewBuilder private func cacheNoticeRow(_ notice: CacheNotice) -> some View {
+    switch notice {
+    case .expired:
+      CacheNoticeRow(notice: notice, disable: { tellsExpiredCache = false }) {
+        closedExpiryNotice = cacheSnapshot.expiry?.lastRequestAt
+      }
+    case .dropped(let drop):
+      CacheNoticeRow(notice: notice) { closedDropNotice = drop.at }
+    }
+  }
+
+  /// Marks the prompt cache as expired once its time is up, also while a message is being written.
+  private func followCacheExpiry() async {
+    guard let expiry = cacheSnapshot.expiry else {
+      expiredCache = nil
+      return
+    }
+    let left = expiry.remainingMs(now: Date.now.timeIntervalSince1970 * 1000)
+    if left > 0 {
+      expiredCache = nil
+      // Left to itself, the system may end a long wait up to a minute late.
+      do {
+        try await Task.sleep(for: .milliseconds(Int64(left.rounded(.up))), tolerance: .milliseconds(500))
+      } catch {
+        return
+      }
+    }
+    expiredCache = expiry
   }
 
   /// Next-message suggestion shown in the empty box when the session is idle and nothing else

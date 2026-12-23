@@ -736,19 +736,6 @@ private struct PromptCacheRows: View {
   }
 
   private func dropCallout(_ drop: PromptCacheDrop) -> some View {
-    let before = min(100, max(0, Int((drop.baselineShare * 100).rounded())))
-    let after = min(100, max(0, Int((drop.currentShare * 100).rounded())))
-    let change = "\(before)% \u{2192} \(after)%"
-    var parts = [change]
-    switch drop.reason {
-    case .modelChanged: parts.append(String(localized: "Model changed"))
-    case .compacted: parts.append(String(localized: "Context compacted"))
-    case .expired: parts.append(String(localized: "Cache expired mid-turn"))
-    case .other, nil: break
-    }
-    if let extra = drop.extraCostUsd, extra >= 0.01 {
-      parts.append(String(localized: "~\(UsageFormat.usd(extra)) extra at API prices"))
-    }
     let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
     return HStack(alignment: .top, spacing: 8) {
       Image(icon: drop.reason == .expired ? .timer : .database)
@@ -759,7 +746,7 @@ private struct PromptCacheRows: View {
         Text("Prompt cache hit dropped")
           .font(.footnote.weight(.semibold))
           .foregroundStyle(Palette.warning)
-        Text(verbatim: parts.joined(separator: " \u{00B7} "))
+        Text(verbatim: drop.words(short: false))
           .font(.caption)
           .monospacedDigit()
           .foregroundStyle(Palette.ink2)

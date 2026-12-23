@@ -910,11 +910,20 @@ public struct SessionListSync: Hashable, Sendable {
   public var sessions: [SessionSummary]
   /// 主机摘要中是否包含运行态字段（如 `turnStartedAt`）。
   public var runState: Bool
+  /// The ids of the sessions whose summaries could not be read.
+  public var unread: [String]
+  /// Why the first of them did not fit; nil when all were read.
+  public var failure: ReplyFailure?
 
-  public init(delta: SessionListDelta?, sessions: [SessionSummary], runState: Bool) {
+  public init(
+    delta: SessionListDelta?, sessions: [SessionSummary], runState: Bool, unread: [String] = [],
+    failure: ReplyFailure? = nil
+  ) {
     self.delta = delta
     self.sessions = sessions
     self.runState = runState
+    self.unread = unread
+    self.failure = failure
   }
 }
 

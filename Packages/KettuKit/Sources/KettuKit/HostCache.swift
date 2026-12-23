@@ -19,8 +19,10 @@ public struct HostCache: Sendable {
   public private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// This connection's prepared session, which the host sends to this device alone.
   public private(set) var prepared: SessionSummary?
-  /// The lists have been read at least once, from the host or from what this device saved of it.
-  public private(set) var loaded = false
+  /// The lists read at least once, from the host or from what this device saved of it.
+  public internal(set) var known: Set<HostList> = []
+  /// The sessions are among them, without which the others say little.
+  public var loaded: Bool { known.contains(.sessions) }
   /// 主机会话列表的增量同步修订号（仅在收到支持 `session-list-delta` 的响应或带 `rev` 的事件后维护）。
   public private(set) var sessionsRevision: Int?
   /// Sessions archived here that the host has not answered for yet, with when.
@@ -95,51 +97,66 @@ public struct HostCache: Sendable {
   public mutating func load(
     sessions: [SessionSummary], projects: [Project], agents: [AgentStatus], agentOptions: [AgentOptions]
   ) {
+    replace(sessions: sessions)
+    self.projects = projects
+    self.agents = agents
+    self.agentOptions = agentOptions
+    dropPrepared()
+    known.formUnion([.sessions, .projects, .agents, .agentOptions])
+  }
+
+  /// Takes what could be read of the lists: one that failed stays as it was, and so does an item
+  /// the host sent that this device could not read.
+  public mutating func load(_ reply: HostListsReply) {
+    if case .success(let sync) = reply.sessions {
+      if let delta = sync.delta {
+        apply(delta: delta, unread: sync.unread)
+      } else {
+        resetSessionsRevision()
+        replace(sessions: sync.sessions, keeping: sync.unread)
+      }
+      known.insert(.sessions)
+    }
+    if case .success(let items) = reply.projects {
+      projects = items.filled { path in projects.first { $0.path == path } }
+      known.insert(.projects)
+    }
+    if case .success(let items) = reply.agents {
+      agents = items.filled { id in agents.first { $0.id == id } }
+      known.insert(.agents)
+    }
+    if case .success(let items) = reply.agentOptions {
+      agentOptions = items.filled { id in agentOptions.first { $0.agentId == id } }
+      known.insert(.agentOptions)
+    }
+  }
+
+  /// The host drops a connection's prepared session with the connection.
+  public mutating func dropPrepared() { prepared = nil }
+
+  /// The sessions as the host listed them all, with what was known of the `unread` ones.
+  private mutating func replace(sessions: [SessionSummary], keeping unread: [String] = []) {
     // The host lists no step session, so a reload keeps the ones known, which their task's page
     // and its row read; they go with their task.
-    let steps = summaries.filter { $0.value.origin == .task && !isDeletingSession($0.key) }
+    let unread = Set(unread)
+    let kept = summaries.filter {
+      ($0.value.origin == .task || unread.contains($0.key)) && !isDeletingSession($0.key)
+    }
     let shown = sessions.compactMap { item -> SessionSummary? in
       guard !isDeletingSession(item.id) else { return nil }
       return listed(item)
     }
-    var next = Dictionary(uniqueKeysWithValues: shown.map { ($0.id, $0) }).merging(steps) { listed, _ in listed }
+    var next = Dictionary(uniqueKeysWithValues: shown.map { ($0.id, $0) }).merging(kept) { listed, _ in listed }
     reapplyHoldingSessions(into: &next)
     summaries = next
     touched(nil)
-    self.projects = projects
-    self.agents = agents
-    self.agentOptions = agentOptions
-    // The host drops a connection's prepared session with the connection.
-    prepared = nil
-    loaded = true
   }
 
-  /// 应用主机返回的 `SessionListDelta`（支持 `full == true` 全量基线替换与 `full == false` 增量 upsert/删除），
-  /// 并一并更新其余列表与 `sessionsRevision`。
-  public mutating func load(
-    sessions delta: SessionListDelta, projects: [Project], agents: [AgentStatus], agentOptions: [AgentOptions]
-  ) {
-    apply(delta: delta)
-    self.projects = projects
-    self.agents = agents
-    self.agentOptions = agentOptions
-    prepared = nil
-    loaded = true
-  }
-
-  /// 仅应用一条 `SessionListDelta` 会话列表增量或全量响应。
-  public mutating func apply(delta: SessionListDelta) {
+  /// 仅应用一条 `SessionListDelta` 会话列表增量或全量响应；`unread` 中读不出来的会话保留本地已有的摘要。
+  public mutating func apply(delta: SessionListDelta, unread: [String] = []) {
     if delta.full {
       // 全量替换时保留步骤会话（origin == .task），并直接采用主机新基线修订号（兼容主机重启后修订号重置）
-      let steps = summaries.filter { $0.value.origin == .task && !isDeletingSession($0.key) }
-      let shown = delta.changed.compactMap { item -> SessionSummary? in
-        guard !isDeletingSession(item.id) else { return nil }
-        return listed(item)
-      }
-      var next = Dictionary(uniqueKeysWithValues: shown.map { ($0.id, $0) }).merging(steps) { listed, _ in listed }
-      reapplyHoldingSessions(into: &next)
-      summaries = next
-      touched(nil)
+      replace(sessions: delta.changed, keeping: unread)
       sessionsRevision = delta.revision
     } else {
       var changedIds: Set<String> = []
@@ -180,6 +197,7 @@ public struct HostCache: Sendable {
   /// The tasks as the host just listed them, read apart from the other lists since an older host
   /// has none.
   public mutating func load(tasks: [TaskSummary]) {
+    known.insert(.tasks)
     var next = Dictionary(
       tasks.filter { !isDeletingTask($0.id) }.map { ($0.id, $0) },
       uniquingKeysWith: { _, last in last }
@@ -190,10 +208,17 @@ public struct HostCache: Sendable {
     dropSteps { !live.contains($0) }
   }
 
+  /// The tasks that could be read, with what was known of the others.
+  public mutating func load(tasks items: HostItems<TaskSummary>) {
+    let known = tasks
+    load(tasks: items.filled { known[$0] })
+  }
+
   /// Bots, requests, and installed plugin Bot channels read from `bots.list`.
   /// Pass `startedAtEpoch` captured before issuing `bots.list` so an older in-flight reload
   /// cannot drop a newly created empty Bot chat.
   public mutating func load(bots list: BotList, startedAtEpoch: Int? = nil) {
+    known.insert(.bots)
     var nextBots: [String: BotView] = [:]
     for bot in list.bots {
       nextBots[bot.id] = reconcileIncomingBot(bot, startedAtEpoch: startedAtEpoch)
@@ -354,6 +379,7 @@ public struct HostCache: Sendable {
   /// The projects as the host just listed them, in its order.
   public mutating func load(projects: [Project]) {
     self.projects = projects
+    known.insert(.projects)
   }
 
   public mutating func load(noProject: NoProject?) {
@@ -390,7 +416,6 @@ public struct HostCache: Sendable {
     } else {
       projects.append(project)
     }
-    loaded = true
   }
 
   /// Sessions read apart from the list, such as a task's steps, which the list leaves out.
@@ -444,7 +469,7 @@ public struct HostCache: Sendable {
         agentOptions.append(options)
       }
     case .projectsChanged(let projects, let noProject):
-      self.projects = projects
+      load(projects: projects)
       if let noProject { self.noProject = noProject }
     case .taskChanged(let task):
       guard !isDeletingTask(task.id) else { return }

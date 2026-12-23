@@ -351,7 +351,7 @@ extension AppModel {
 
   /// A host that removed this device has nothing left to show.
   private var usageReadings: [(id: String, agents: [AgentStatus]?)] {
-    hosts.filter { !$0.wasRemoved }.map { host in (host.id, host.loaded ? host.agents : nil) }
+    hosts.filter { !$0.wasRemoved }.map { host in (host.id, host.known.contains(.agents) ? host.agents : nil) }
   }
 
   private var shareLists:

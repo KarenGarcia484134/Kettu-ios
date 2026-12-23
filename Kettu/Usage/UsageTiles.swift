@@ -174,6 +174,8 @@ struct UsageTiles: View {
         Text("No plan accounts").font(Typography.scaled(15.5, relativeTo: .callout)).foregroundStyle(Palette.ink2)
       case .reading:
         Text("Reading…").font(Typography.scaled(15.5, relativeTo: .callout)).foregroundStyle(Palette.ink2)
+      case .unread:
+        Text("Couldn't read").font(Typography.scaled(15.5, relativeTo: .callout)).foregroundStyle(Palette.ink2)
       case .used(let count, _, _):
         HStack(spacing: 8) {
           number("\(count)", color: Palette.usageBad)
@@ -195,7 +197,7 @@ struct UsageTiles: View {
     Group {
       switch quota.summary {
       case .none: Text("Sign in with a plan")
-      case .reading: Text(verbatim: " ")
+      case .reading, .unread: Text(verbatim: " ")
       case .used(_, let early, let next?) where early > 0:
         Text("\(Text.figure("\(early)")) early · resets in \(Text.figure(UsageFormat.left(next - quota.now)))")
       case .used(_, _, let next?), .early(_, let next?):

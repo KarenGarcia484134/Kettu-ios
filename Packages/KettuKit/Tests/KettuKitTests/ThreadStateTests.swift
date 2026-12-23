@@ -781,4 +781,79 @@ private func markdown(_ state: ThreadState, _ id: String) -> String? {
     #expect(explicitOffOverDefaultOn.booleanValue == false)
     #expect(explicitOffOverDefaultOn.isBooleanOn == false)
   }
+
+  private func select(_ id: String, _ category: ConfigOption.Category, _ value: String, of values: [String])
+    -> ConfigOption
+  {
+    ConfigOption(
+      id: id, name: id, description: nil, category: category, type: "select", value: .string(value),
+      choices: values.map { ConfigOption.Choice(value: $0, name: $0) }, idleOnly: nil)
+  }
+
+  @Test func showsTheAgentsOwnEffortOverTheOneLastSeen() {
+    let config = [
+      select("model", .model, "opus", of: ["default", "sonnet"]),
+      select("effort", .thoughtLevel, "high", of: ["low", "high", "max"]),
+    ]
+    let levels = [
+      "opus": select("effort", .thoughtLevel, "max", of: ["low", "high", "max"]),
+      "sonnet": select("effort", .thoughtLevel, "medium", of: ["low", "medium"]),
+    ]
+    func effort(_ picks: [String: ConfigValue], noLevels: [String] = []) -> ConfigOption? {
+      config.showing(picks: picks, levels: levels, noLevels: noLevels).first { $0.id == "effort" }
+    }
+
+    // The agent took "high"; what its model was last seen at does not bring "max" back.
+    #expect(effort([:])?.stringValue == "high")
+    #expect(effort([:], noLevels: ["opus"])?.stringValue == "high")
+    #expect(effort(["effort": .string("low")])?.stringValue == "low")
+    #expect(config.showing(picks: [:], levels: levels).startValues(picks: [:])["effort"] == .string("high"))
+
+    // Another model shows the levels it was last seen with until the agent answers for it.
+    #expect(effort(["model": .string("sonnet")])?.choices?.map(\.value) == ["low", "medium"])
+    #expect(effort(["model": .string("sonnet")])?.stringValue == "medium")
+    #expect(effort(["model": .string("sonnet")], noLevels: ["sonnet"]) == nil)
+  }
+
+  @Test func takesAnEffortOnlyTheProvidersModelOffers() {
+    let config = [
+      select("model", .model, "opus", of: ["opus"]),
+      select("effort", .thoughtLevel, "max", of: ["low", "high", "max"]),
+    ]
+    let provider = HostModelProvider(
+      id: "gateway", name: "Gateway",
+      models: [
+        ProviderModel(
+          id: "sol", reasoning: true, reasoningLevels: ["low", "medium", "high"], enabled: true, source: .synced),
+        ProviderModel(id: "plain", reasoning: false, enabled: true, source: .synced),
+      ])
+    func served(_ model: String, picks: [String: ConfigValue]) -> [ConfigOption] {
+      config.served(
+        by: SessionProviderView(providerId: "gateway", model: model, protocol: .anthropic), agentId: "claude-code",
+        record: provider, levels: nil, picks: picks)
+    }
+
+    let picks: [String: ConfigValue] = ["effort": .string("medium")]
+    #expect(served("sol", picks: picks).startValues(picks: picks)["effort"] == .string("medium"))
+    #expect(served("sol", picks: [:]).first { $0.id == "effort" }?.stringValue == "high")
+    // Also before the agent's own options are known.
+    let alone = [ConfigOption]().served(
+      by: SessionProviderView(providerId: "gateway", model: "sol", protocol: .anthropic), agentId: "claude-code",
+      record: provider, levels: nil, picks: picks)
+    #expect(alone.map(\.stringValue) == ["medium"])
+    #expect(!served("plain", picks: picks).contains { $0.category == .thoughtLevel })
+    #expect(config.served(by: nil, agentId: "claude-code", record: nil, levels: nil, picks: picks) == config)
+
+    // A session that reported its options on the provider's model shows those.
+    func reported(on model: String, _ options: [ConfigOption]) -> [ConfigOption] {
+      options.served(
+        by: SessionProviderView(providerId: "gateway", model: "sol", protocol: .anthropic), agentId: "claude-code",
+        record: provider, levels: nil, picks: picks,
+        reportedOn: SessionProviderView(providerId: "gateway", model: model))
+    }
+    #expect(reported(on: "sol", config) == config)
+    #expect(reported(on: "sol", []).map(\.stringValue) == ["medium"])
+    // Another model was picked and the host has not answered yet.
+    #expect(reported(on: "plain", config).first { $0.id == "effort" }?.stringValue == "medium")
+  }
 }

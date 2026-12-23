@@ -54,7 +54,7 @@
             )
             .padding(.top, 40)
           } else if name == "cache-expired" {
-            CacheExpiredPop(tokens: 64_200) {}.padding(16).padding(.top, 300)
+            cacheNotices
           } else if name == "side-chat-other" {
             Color.clear.frame(height: 1)
           } else if name == "chips" {
@@ -130,6 +130,33 @@
         AwayBar(host: host, since: Date.now.addingTimeInterval(-26 * 3600))
         caption("Open in a terminal")
         HeldOutsideBar()
+      }
+      .padding(.vertical, 12)
+    }
+
+    /// The composer's tray with each prompt cache notice over its card, and without one.
+    private var cacheNotices: some View {
+      let drop = PromptCacheDrop(
+        at: 1, baselineShare: 0.96, currentShare: 0.31, baselineCacheRead: 180_000, currentCacheRead: 58_000,
+        currentTotalInput: 187_000, missedTokens: 129_000, reason: .modelChanged, extraCostUsd: 0.58)
+      let notices: [(String, CacheNotice?)] = [
+        ("Expired", .expired(tokens: 351_000, estimate: false)),
+        ("Probably expired", .expired(tokens: 64_200, estimate: true)),
+        ("Hits dropped", .dropped(drop)), ("None", nil),
+      ]
+      return VStack(alignment: .leading, spacing: 6) {
+        ForEach(notices, id: \.0) { name, notice in
+          caption(name)
+          ComposerTray(folded: true) {
+            Text(verbatim: "Reply…").frame(maxWidth: .infinity, minHeight: 60, alignment: .topLeading).padding(8)
+          } row: {
+            EmptyView()
+          } state: {
+            if let notice {
+              CacheNoticeRow(notice: notice, disable: notice == .dropped(drop) ? nil : {}) {}
+            }
+          }
+        }
       }
       .padding(.vertical, 12)
     }

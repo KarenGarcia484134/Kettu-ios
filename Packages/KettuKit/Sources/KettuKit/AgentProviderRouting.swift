@@ -452,3 +452,40 @@ public enum AgentProviderRouting {
     return modelId
   }
 }
+
+extension [ConfigOption] {
+  /// The options as they show while a custom provider serves the model: the level is the one the
+  /// provider's model offers, at the value picked, else the nearest to the one the options hold.
+  /// Without a provider they stay as they are, and so do the ones a session reported on it: a
+  /// session takes no other level than its own.
+  public func served(
+    by view: SessionProviderView?, agentId: String, record: HostModelProvider?, levels: [String: ConfigOption]?,
+    picks: [String: ConfigValue], reportedOn session: SessionProviderView? = nil
+  ) -> [ConfigOption] {
+    guard let view else { return self }
+    if let session, session.providerId == view.providerId, session.model == view.model,
+      contains(where: { $0.category == .model || $0.category == .thoughtLevel })
+    {
+      return self
+    }
+    let at = firstIndex { $0.category == .thoughtLevel && !$0.isBoolean }
+    var picked: String?
+    if let id = AgentProviderRouting.effortOptionId(for: agentId), case .string(let value)? = picks[id] {
+      picked = value
+    }
+    let level = AgentProviderRouting.resolveEffortOption(
+      agentId: agentId, providerView: view, providerRecord: record, knownLevels: levels,
+      fallbackOption: at.map { self[$0] }, pickedValue: picked)
+    var shown = self
+    if let level {
+      if let at {
+        shown[at] = level
+      } else {
+        shown.insert(level, at: shown.firstIndex { $0.category == .model }.map { $0 + 1 } ?? shown.count)
+      }
+    } else if record?.models.first(where: { $0.id == view.model })?.reasoning == false {
+      shown.removeAll { $0.category == .thoughtLevel && !$0.isBoolean }
+    }
+    return shown
+  }
+}

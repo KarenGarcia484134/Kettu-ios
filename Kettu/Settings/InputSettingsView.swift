@@ -1,11 +1,13 @@
 import KettuKit
 import SwiftUI
 
-/// Conversation and input on this device: what the keyboard's Return does, and what sending does while
-/// an agent is still working.
+/// Conversation and input on this device: what the keyboard's Return does, what sending does while an
+/// agent is still working, and what the composer says about the prompt cache.
 struct InputSettingsView: View {
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
   @AppStorage(RunningSendMode.storageKey) private var running = RunningSendMode.queue
+  @AppStorage(ComposerPreferences.cacheExpiryNoticeKey) private var tellsExpiredCache = true
+  @AppStorage(ComposerPreferences.cacheDropNoticeKey) private var tellsCacheDrop = false
 
   var body: some View {
     Form {
@@ -30,6 +32,20 @@ struct InputSettingsView: View {
           Text(
             "Hold Send to do the other for one message. On a keyboard, Shift and Return always start a new line."
           )
+        }
+      }
+      Section {
+        SetSwitch(
+          Text("Expiration reminder"), note: Text("When you start a message after it expired"),
+          on: $tellsExpiredCache)
+        SetSwitch(
+          Text("Hit drop notice"), note: Text("After a turn that read much less from it"),
+          on: $tellsCacheDrop)
+      } header: {
+        Text("Prompt cache")
+      } footer: {
+        FormFootnoteMark {
+          Text("Shown in a row over the message box. Session info always has the cache's status.")
         }
       }
     }

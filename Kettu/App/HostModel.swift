@@ -98,8 +98,15 @@ final class HostModel: Identifiable {
   private(set) var agentProviders: [String: AgentProvidersConfig] = [:]
   /// This connection's prepared session, which New session shows the options of.
   private(set) var prepared: SessionSummary?
-  /// The lists have been read at least once, from the host or from what this device saved of it.
-  private(set) var loaded = false
+  /// The lists read at least once, from the host or from what this device saved of it.
+  private(set) var known: Set<HostList> = []
+  /// The sessions are among them.
+  var loaded: Bool { known.contains(.sessions) }
+  /// What could not be read of the lists on this connection. The computer is connected all the
+  /// same, and what was read before stays.
+  private(set) var gaps: [HostList: HostListGap] = [:]
+  /// The lists are being read, on a new connection or because the user asked for the missing ones.
+  private(set) var readingLists = false
   /// When the lists shown were last current, while they are not live: the time they were saved,
   /// for lists drawn from this device's cache, or when the connection dropped. Nil once the host
   /// has sent them on this connection.
@@ -302,7 +309,7 @@ final class HostModel: Identifiable {
     if agents != cache.agents { agents = cache.agents }
     if agentOptions != cache.agentOptions { agentOptions = cache.agentOptions }
     if prepared != cache.prepared { prepared = cache.prepared }
-    if loaded != cache.loaded { loaded = cache.loaded }
+    if known != cache.known { known = cache.known }
   }
 
   /// The visible sessions that wait for a permission: counted again whole when a session moved,
@@ -777,8 +784,7 @@ final class HostModel: Identifiable {
       guard let remote else { return }
       Task { await remote.reconnect() }
     case .reloadInPlace(let generation):
-      state = connectionRecovery.displayedState
-      startReload(generation: generation)
+      startReload(generation: generation, inPlace: true)
     }
   }
 
@@ -1155,6 +1161,7 @@ final class HostModel: Identifiable {
     if let list = await listTask {
       invalidateChangedBotAvatars(incoming: list)
       cache.load(bots: list, startedAtEpoch: startedAtEpoch)
+      gaps[.bots] = nil
       saveLists()
     }
     if let targets = await targetsTask, !targets.isEmpty || botTargets.isEmpty {
@@ -1917,6 +1924,8 @@ final class HostModel: Identifiable {
       if state != .connected {
         reloadTask?.cancel()
         reloadTask = nil
+        readingLists = false
+        gaps = [:]
         viewers = [:]
         browserTabs.clear()
         clearSshLeases()
@@ -2106,6 +2115,8 @@ final class HostModel: Identifiable {
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
         case .botTargetsChanged:
           Task { await self.refreshBotTargets() }
+        // It carries all of them.
+        case .projectsChanged: gaps[.projects] = nil
         default: break
         }
       }
@@ -2218,6 +2229,25 @@ final class HostModel: Identifiable {
     )
   }
 
+  /// An agent's options as they show while `provider` serves its model.
+  func served(
+    _ options: [ConfigOption], by provider: SessionProviderView?, agentId: String, picks: [String: ConfigValue],
+    reportedOn session: SessionProviderView? = nil
+  ) -> [ConfigOption] {
+    guard let provider else { return options }
+    return options.served(
+      by: provider, agentId: agentId, record: self.provider(id: provider.providerId),
+      levels: agentOptions.first { $0.agentId == agentId }?.levels, picks: picks, reportedOn: session)
+  }
+
+  /// What a session with the agent would start with, from `provider` when one serves its model.
+  func startOptions(
+    of agentId: String, picks: [String: ConfigValue], provider: SessionProviderView?
+  ) -> [ConfigOption] {
+    let own = agentOptions.first { $0.agentId == agentId }?.startConfig(picks: picks) ?? []
+    return served(own, by: provider, agentId: agentId, picks: picks)
+  }
+
   /// Persists the agent's default model/provider selection on the host (best-effort).
   func rememberAgentModelSelection(agentId: String, choice: AgentDefaultProviderChoice) {
     if choice.kind == .official, isOfficialDisabled(for: agentId) { return }
@@ -2228,88 +2258,100 @@ final class HostModel: Identifiable {
     }
   }
 
-  /// Starts a full reload for `generation`, cancelling any superseded reload first.
-  private func startReload(generation: Int) {
+  /// Reads the lists for `generation`, cancelling any superseded reload first. In place is on the
+  /// connection there is, whose open sessions go on as they are.
+  private func startReload(generation: Int, inPlace: Bool = false) {
     reloadTask?.cancel()
+    readingLists = true
     reloadTask = Task { [weak self] in
       guard let self else { return }
-      await self.reload(generation: generation)
-      if self.connectionRecovery.reloadGeneration == generation { self.reloadTask = nil }
+      if inPlace {
+        await self.readLists(generation: generation, inPlace: true)
+      } else {
+        // The sessions on screen are read beside the lists, not after them.
+        async let screensBack: Void = self.reopenScreens(generation: generation)
+        await self.readLists(generation: generation, inPlace: false)
+        await screensBack
+      }
+      guard self.connectionRecovery.reloadGeneration == generation else { return }
+      self.reloadTask = nil
+      self.readingLists = false
     }
   }
 
-  private func reload(generation: Int) async {
-    // The sessions on screen are read beside the lists, not after them.
-    async let screensBack: Void = reopenScreens(generation: generation)
-    do {
-      // When the host supports `session-list-delta`, send the last revision when we already have a
-      // live baseline; otherwise pass since=0 to obtain the initial full list and revision.
-      let supportsDelta = features.contains(sessionListDeltaFeature)
-      let since: Int? =
-        supportsDelta ? (hasLiveSessionSync && cache.loaded ? (cache.sessionsRevision ?? 0) : 0) : nil
-      async let sessions = client.sessionsSync(since: since)
-      async let projects = client.projects()
-      async let agents = client.agents()
-      async let options = client.agentOptions()
-      let lists = try await (sessions, projects, agents, options)
-      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
-        await screensBack
-        return
-      }
-      if let delta = lists.0.delta {
-        cache.load(sessions: delta, projects: lists.1, agents: lists.2, agentOptions: lists.3)
-      } else {
-        cache.resetSessionsRevision()
-        cache.load(sessions: lists.0.sessions, projects: lists.1, agents: lists.2, agentOptions: lists.3)
-      }
-      hasLiveSessionSync = true
-      if lists.0.runState {
+  /// Reads each list for itself. One that cannot be read stays as it was and is named in `gaps`;
+  /// the others are taken, and the computer stays connected.
+  private func readLists(generation: Int, inPlace: Bool) async {
+    // When the host supports `session-list-delta`, send the last revision when we already have a
+    // live baseline; otherwise pass since=0 to obtain the initial full list and revision.
+    let supportsDelta = features.contains(sessionListDeltaFeature)
+    let since: Int? =
+      supportsDelta ? (hasLiveSessionSync && cache.loaded ? (cache.sessionsRevision ?? 0) : 0) : nil
+    let lists = await client.lists(since: since)
+    guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
+    // The host drops a connection's prepared session with the connection.
+    if !inPlace { cache.dropPrepared() }
+    cache.load(lists)
+    // Only a list read whole is a baseline for the next delta.
+    hasLiveSessionSync = false
+    var sessionsRead = false
+    if case .success(let sessions) = lists.sessions {
+      sessionsRead = true
+      hasLiveSessionSync = sessions.failure == nil
+      if sessions.runState {
         reportsRunState = true
-      } else if lists.0.delta?.full != false {
+      } else if sessions.delta?.full != false {
         reportsRunState = false
       }
-      // Apart, since older hosts have no tasks, Bots, or cloud setting fields.
-      let botsStartedAtEpoch = cache.botMutationEpoch
-      async let tasksList = try? client.tasks()
-      async let botsList = try? client.bots()
-      async let targetsList = try? client.botTargets()
-      async let hostCloud = try? client.cloudEnabled()
-      async let noProjectRead = try? client.noProject()
-      async let inboxList = try? client.agentInboxList(status: .all)
-      async let providersList = try? client.listProviders()
-      async let agentProvidersMap = try? client.listAllAgentProviders()
-      async let rdStatusTask: Void = refreshRemoteDesktopStatus()
-      let (tasks, bots, targets, cloud, noProject, inbox, loadedProviders, loadedAgentProviders, _) = await (
-        tasksList, botsList, targetsList, hostCloud, noProjectRead, inboxList, providersList, agentProvidersMap,
-        rdStatusTask
-      )
-      guard !Task.isCancelled, connectionRecovery.reloadSucceeded(generation: generation) else {
-        await screensBack
-        return
-      }
-      if let tasks { cache.load(tasks: tasks) }
-      if let bots {
-        invalidateChangedBotAvatars(incoming: bots)
-        cache.load(bots: bots, startedAtEpoch: botsStartedAtEpoch)
-        clearUnreadForVisibleBots()
-      }
-      if let targets { botTargets = targets }
-      if let cloud { setCloudEnabled(cloud) }
-      if let noProject { cache.load(noProject: noProject) }
-      if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox) }
-      if let loadedProviders { providers = loadedProviders }
-      if let loadedAgentProviders { agentProviders = loadedAgentProviders }
-      cachedAt = nil
-      listsDropped = false
-      saveLists()
-    } catch {
-      guard !Task.isCancelled, connectionRecovery.reloadFailed(generation: generation) else {
-        await screensBack
-        return
-      }
-      state = connectionRecovery.displayedState
     }
-    await screensBack
+    // Read again once the connection is back.
+    guard !lists.isInterrupted else { return }
+    note(lists.gaps, of: [.sessions, .projects, .agents, .agentOptions])
+
+    // Apart, since older hosts have no tasks, Bots, or cloud setting fields.
+    let botsStartedAtEpoch = cache.botMutationEpoch
+    async let workRead = client.work()
+    async let targetsList = try? client.botTargets()
+    async let hostCloud = try? client.cloudEnabled()
+    async let noProjectRead = try? client.noProject()
+    async let inboxList = try? client.agentInboxList(status: .all)
+    async let providersList = try? client.listProviders()
+    async let agentProvidersMap = try? client.listAllAgentProviders()
+    async let rdStatusTask: Void = refreshRemoteDesktopStatus()
+    let (work, targets, cloud, noProject, inbox, loadedProviders, loadedAgentProviders, _) = await (
+      workRead, targetsList, hostCloud, noProjectRead, inboxList, providersList, agentProvidersMap, rdStatusTask
+    )
+    guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
+    if case .success(let tasks) = work.tasks { cache.load(tasks: tasks) }
+    if case .success(let bots) = work.bots {
+      invalidateChangedBotAvatars(incoming: bots)
+      cache.load(bots: bots, startedAtEpoch: botsStartedAtEpoch)
+      clearUnreadForVisibleBots()
+    }
+    if let targets { botTargets = targets }
+    if let cloud { setCloudEnabled(cloud) }
+    if let noProject { cache.load(noProject: noProject) }
+    if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox) }
+    if let loadedProviders { providers = loadedProviders }
+    if let loadedAgentProviders { agentProviders = loadedAgentProviders }
+    guard !work.isInterrupted else { return }
+    note(work.gaps, of: [.tasks, .bots])
+    if gaps.isEmpty {
+      connectionRecovery.reloadSucceeded(generation: generation)
+    } else {
+      connectionRecovery.reloadFailed(generation: generation)
+    }
+    // Sessions that did not come are still the ones saved or last live, with their time.
+    if sessionsRead { cachedAt = nil }
+    listsDropped = false
+    saveLists()
+  }
+
+  /// What a read of the `lists` left missing, in place of what was missing of them.
+  private func note(_ found: [HostList: HostListGap], of lists: [HostList]) {
+    var next = gaps
+    for list in lists { next[list] = found[list] }
+    if gaps != next { gaps = next }
   }
 
   /// Each session on screen is watched and read again, all in one round trip, the host hears which

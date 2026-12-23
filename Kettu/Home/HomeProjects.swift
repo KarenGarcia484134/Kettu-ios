@@ -69,7 +69,8 @@ struct HomeProject: Identifiable, Equatable {
   }
 
   /// 是否尚无任何会话（用于「显示/隐藏无会话项目」过滤）。
-  var isEmptyProject: Bool { project != nil && nodes.isEmpty }
+  /// 会话列表没能读到时无从判断，不算空项目。
+  var isEmptyProject: Bool { project != nil && nodes.isEmpty && host.gaps[.sessions] != .whole }
 
   /// 构造供 `HomeProjectSorter` 使用的轻量排序描述符。
   var sortable: HomeSortableProject {

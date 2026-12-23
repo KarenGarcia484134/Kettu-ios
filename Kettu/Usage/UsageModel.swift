@@ -284,7 +284,7 @@ final class UsagePageModel {
   /// each time a connection comes or goes; the limits are not asked each time.
   func openLimits(_ hosts: [HostModel]) async {
     let due = hosts.filter { host in
-      host.state.isConnected && host.loaded
+      host.state.isConnected && host.known.contains(.agents)
         && Self.limitsAsked[host.id].map { Date.now.timeIntervalSince($0) > 60 } ?? true
     }
     await readLimits(due)

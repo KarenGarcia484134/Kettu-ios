@@ -60,7 +60,9 @@ struct SessionListView: View {
           projectMenu.padding(.horizontal, 24).padding(.top, 14)
         }
         let groups = groups
-        if groups.isEmpty {
+        if let notice = app.host(hostId).flatMap({ ListGapNotice($0, of: [.sessions]) }) {
+          notice
+        } else if groups.isEmpty {
           empty.font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 24).padding(.top, 22)
         }
         ForEach(groups, id: \.id) { group in

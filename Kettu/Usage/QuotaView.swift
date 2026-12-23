@@ -158,7 +158,9 @@ struct QuotaView: View {
     let live = hosts.filter { $0.state.isConnected }
     if board.summary == .reading {
       QuotaWaiting()
-    } else if !hosts.contains(where: \.loaded) {
+    } else if board.summary == .unread, let unread = live.first(where: { $0.gaps[.agents] != nil }) {
+      ListGapNotice(unread, of: [.agents], named: hosts.count > 1)
+    } else if !hosts.contains(where: { $0.known.contains(.agents) }) {
       UsageNothing(
         icon: .speed, title: Text("No computer is online"),
         note: Text("Plan quota shows here once one of them is back."))

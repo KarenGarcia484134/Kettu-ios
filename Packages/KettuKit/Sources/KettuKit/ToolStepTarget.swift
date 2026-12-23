@@ -128,14 +128,14 @@ public enum ToolStepTarget {
 
   private static func parseJSONObject(_ text: String) -> [String: Any]? {
     guard let data = text.data(using: .utf8),
-      let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+      let parsed = try? JSONValue.object(parsing: data) as? [String: Any]
     else { return nil }
     return parsed
   }
 
   private static func parseJSONArray(_ text: String) -> [Any]? {
     guard let data = text.data(using: .utf8),
-      let parsed = try? JSONSerialization.jsonObject(with: data) as? [Any]
+      let parsed = try? JSONValue.object(parsing: data) as? [Any]
     else { return nil }
     return parsed
   }

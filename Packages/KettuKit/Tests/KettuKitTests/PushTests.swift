@@ -148,6 +148,19 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(PushOpener(deviceKey: file.device, hostKeys: [file.keys.hostId: stranger]).open(vector.envelope) == nil)
   }
 
+  /// A host before 0.1.99 can cut a reply's first line inside an emoji.
+  @Test func showsABodyThatEndsWithHalfAnEmoji() throws {
+    let file = try #require(PushVectors.file)
+    let host = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(base64URL: file.keys.hostSeed)!)
+    let content = #"""
+      {"v":1,"host":"\#(file.keys.hostId)","hostName":"Studio","at":1,"tag":"t","kind":"turn-ended",\#
+      "sessionId":"s-1","title":"🌍 done","body":"All set \ud83c"}
+      """#
+    let opened = try #require(file.opener.open(seal(Data(content.utf8), signer: host, to: file)))
+    #expect(opened.title == "🌍 done")
+    #expect(opened.body == "All set \u{FFFD}")
+  }
+
   @Test func refusesContentItCannotRead() throws {
     let file = try #require(PushVectors.file)
     let host = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(base64URL: file.keys.hostSeed)!)

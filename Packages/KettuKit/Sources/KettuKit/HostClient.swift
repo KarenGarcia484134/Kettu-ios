@@ -14,7 +14,25 @@ public struct HostClient: Sendable {
   func call<T: Decodable>(_ method: String, _ params: JSONValue = .null, as type: T.Type = T.self) async throws
     -> T
   {
-    try await channel.request(method, params).decode()
+    let asked = ContinuousClock.now
+    let answer = try await channel.request(method, params)
+    return try Self.reading(method, since: asked) { try answer.decode() }
+  }
+
+  /// Reads an answer as what its method gives, with a line in the log when all or part of it does
+  /// not fit. The channel logs the answers that never got this far.
+  static func reading<T>(
+    _ method: String, since asked: ContinuousClock.Instant, partly: (T) -> ReplyFailure? = { _ in nil },
+    _ read: () throws -> T
+  ) throws -> T {
+    do {
+      let value = try read()
+      partly(value)?.log(method, after: .now - asked)
+      return value
+    } catch {
+      ReplyFailure(error)?.log(method, after: .now - asked)
+      throw error
+    }
   }
 
   func send(_ method: String, _ params: JSONValue) async throws {
@@ -38,28 +56,29 @@ public struct HostClient: Sendable {
     var params: JSONObject = [:]
     if let since { params["since"] = .int(since) }
     if let projectPath { params["projectPath"] = .string(projectPath) }
+    let asked = ContinuousClock.now
     let raw = try await channel.request("sessions.list", .object(params))
-    return try Self.decodeSessionListSync(raw)
+    return try Self.reading("sessions.list", since: asked, partly: \.failure) { try Self.decodeSessionListSync(raw) }
   }
 
   /// 纯函数：解码 `sessions.list` 响应，兼容 `SessionListDelta` 对象与旧主机裸数组两种格式。
+  /// 单条摘要不符合预期时只跳过这一条，其余会话照常返回。
   public static func decodeSessionListSync(_ raw: JSONValue) throws -> SessionListSync {
-    switch raw {
-    case .object(let object):
-      let delta: SessionListDelta = try raw.decode()
-      let runState: Bool
-      if case .array(let items)? = object["changed"] {
-        runState = items.contains { $0["turnStartedAt"] != nil }
-      } else {
-        runState = false
-      }
-      return SessionListSync(delta: delta, sessions: delta.changed, runState: runState)
-    case .array(let items):
-      let runState = items.contains { $0["turnStartedAt"] != nil }
-      return SessionListSync(delta: nil, sessions: try raw.decode(), runState: runState)
-    default:
-      return SessionListSync(delta: nil, sessions: try raw.decode(), runState: false)
+    /// A delta without its sessions, which are read an item at a time.
+    struct Frame: Decodable {
+      var revision: Int
+      var full: Bool
+      var removed: [String]
     }
+    let frame: Frame? = if case .object = raw { try raw.decode() } else { nil }
+    let list = frame == nil ? raw : raw["changed"] ?? .null
+    let items = try HostItems<SessionSummary>(list, id: "id")
+    let runState = if case .array(let items) = list { items.contains { $0["turnStartedAt"] != nil } } else { false }
+    let delta = frame.map {
+      SessionListDelta(revision: $0.revision, full: $0.full, changed: items.read, removed: $0.removed)
+    }
+    return SessionListSync(
+      delta: delta, sessions: items.read, runState: runState, unread: items.unread, failure: items.failure)
   }
 
   /// The sessions, and whether the host's summaries say how a running turn goes, its start and its

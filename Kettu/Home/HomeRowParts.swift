@@ -302,19 +302,81 @@ struct HomeNotice: View {
   let text: Text
   var note: Text?
   var button: (title: Text, action: () -> Void)?
+  /// What the button asked for is under way.
+  var busy = false
+  var lines = 1
 
   var body: some View {
     HStack(spacing: 10) {
       Image(icon: icon).font(Typography.icon(18)).frame(width: HomeSize.mark)
-      text.font(Typography.scaled(15, .medium, relativeTo: .subheadline))
+      text.font(Typography.scaled(15, .medium, relativeTo: .subheadline)).lineLimit(lines)
       Spacer(minLength: 8)
       if let note { note.font(Typography.facts).foregroundStyle(Palette.ink3) }
       if let button {
         Button(action: button.action) { button.title }.buttonStyle(.secondary(.small))
+          .opacity(busy ? 0 : 1)
+          .disabled(busy)
+          .overlay { if busy { ProgressView().controlSize(.small).accessibilityHidden(true) } }
       }
     }
     .lineLimit(1)
     .foregroundStyle(Palette.ink2)
     .homeRow()
+  }
+}
+
+/// Which of a connected computer's lists could not be read, with Retry.
+struct ListGapNotice: View {
+  let host: HostModel
+  let missing: String
+  /// Says which computer it is, where the place does not.
+  var named = false
+
+  /// Nil when nothing is missing, or nothing of the `lists` asked about.
+  init?(_ host: HostModel, of lists: Set<HostList> = Set(HostList.allCases), named: Bool = false) {
+    guard let missing = host.missing(of: lists) else { return nil }
+    self.host = host
+    self.missing = missing
+    self.named = named
+  }
+
+  var body: some View {
+    HomeNotice(
+      icon: .alert,
+      text: named ? Text("Couldn't load \(missing) from \(host.displayName)") : Text("Couldn't load \(missing)"),
+      button: (Text("Retry"), { host.retry() }), busy: host.readingLists, lines: 4)
+  }
+}
+
+extension HostModel {
+  /// The lists this connection could not read, as they stand in "Couldn't load …".
+  func missing(of lists: Set<HostList> = Set(HostList.allCases)) -> String? {
+    guard state.isConnected, !gaps.isEmpty else { return nil }
+    // The whole ones first, so "some" is only of what follows it.
+    let names = [HostListGap.whole, .part].flatMap { gap in
+      HostList.allCases.filter { list in
+        // Without the agents, their options are no loss of their own.
+        lists.contains(list) && gaps[list] == gap && !(list == .agentOptions && gaps[.agents] == .whole)
+      }.map { $0.name(gap) }
+    }
+    return names.isEmpty ? nil : names.formatted(.list(type: .and))
+  }
+}
+
+extension HostList {
+  fileprivate func name(_ gap: HostListGap) -> String {
+    switch (self, gap) {
+    case (.sessions, .whole): String(localized: "sessions")
+    case (.sessions, .part): String(localized: "some sessions")
+    case (.projects, .whole): String(localized: "projects")
+    case (.projects, .part): String(localized: "some projects")
+    case (.agents, .whole): String(localized: "agents")
+    case (.agents, .part): String(localized: "some agents")
+    case (.agentOptions, .whole): String(localized: "agent options")
+    case (.agentOptions, .part): String(localized: "some agent options")
+    case (.tasks, .whole): String(localized: "tasks")
+    case (.tasks, .part): String(localized: "some tasks")
+    case (.bots, _): String(localized: "Bots")
+    }
   }
 }

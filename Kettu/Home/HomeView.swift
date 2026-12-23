@@ -76,9 +76,16 @@ struct HomeView: View {
   }
 
   private func list(_ content: HomeContent, open: [String: Bool]) -> some View {
-    List {
+    // Until the sessions came or failed to; what came of the other lists then shows without them.
+    let waiting = hosts.allSatisfy { !$0.loaded && $0.gaps[.sessions] == nil }
+    let grouped = !waiting && !content.parts && !(content.isEmpty && app.homeOnly == .all)
+    return List {
       notices
-      if hosts.allSatisfy({ !$0.loaded }) {
+      // Under its own heading where the computer has one.
+      ForEach(hosts.filter { host in !grouped || !content.groups.contains { $0.host === host } }) { host in
+        ListGapNotice(host, named: hosts.count > 1)?.plainRow()
+      }
+      if waiting {
         HomeLoading()
       } else if content.isEmpty && app.homeOnly == .all {
         fresh
@@ -166,6 +173,7 @@ struct HomeView: View {
     let key = homeHostFoldKey(group.host.id)
     let unfolded = app.folds.isOpen(key: key, defaultOpen: true)
     Section {
+      ListGapNotice(group.host)?.plainRow()
       if unfolded {
         bots(group.bots, among: group.bots)
         projects(group.projects, open: open, across: false)
@@ -188,9 +196,12 @@ struct HomeView: View {
   @ViewBuilder private func parts(_ content: HomeContent, open: [String: Bool]) -> some View {
     let online = hosts.filter(\.state.isConnected)
     let shownBots = content.bots
-    if !shownBots.isEmpty || (app.homeOnly == .all && !online.isEmpty) {
+    // A computer whose list did not come may well have some.
+    let botless = online.first { $0.gaps[.bots] == nil }
+    let projectless = online.first { $0.gaps[.projects] == nil }
+    if !shownBots.isEmpty || (app.homeOnly == .all && botless != nil) {
       Section {
-        if shownBots.isEmpty, let host = online.first { HomeFirstBotRow(host: host) }
+        if shownBots.isEmpty, let botless { HomeFirstBotRow(host: botless).plainRow() }
         bots(shownBots, among: shownBots)
       } header: {
         header {
@@ -201,10 +212,10 @@ struct HomeView: View {
       }
       .listSectionSeparator(.hidden)
     }
-    if !content.projects.isEmpty || app.homeOnly == .all {
+    if !content.projects.isEmpty || (app.homeOnly == .all && (projectless != nil || online.isEmpty)) {
       Section {
         projects(content.projects, open: open, across: hosts.count > 1)
-        if content.projects.isEmpty, let host = online.first { HomeFirstProjectRow(host: host) }
+        if content.projects.isEmpty, let projectless { HomeFirstProjectRow(host: projectless).plainRow() }
       } header: {
         header {
           HomePartHeader(title: Text("Projects"), hosts: online) { host in
@@ -293,24 +304,29 @@ struct HomeView: View {
 
   /// A computer with nothing on it yet, among others that have something.
   @ViewBuilder private func start(on host: HostModel) -> some View {
-    HomeFirstProjectRow(host: host).plainRow()
+    if host.gaps[.projects] == nil { HomeFirstProjectRow(host: host).plainRow() }
   }
 
   /// Nothing on any computer shown yet.
   @ViewBuilder private var fresh: some View {
-    if let host = hosts.first(where: \.state.isConnected) {
-      Section {
-        HomeFirstBotRow(host: host).plainRow()
-      } header: {
-        header { HomePartHeader(title: Text("Bots")) }
+    let online = hosts.filter(\.state.isConnected)
+    if !online.isEmpty {
+      if let host = online.first(where: { $0.gaps[.bots] == nil }) {
+        Section {
+          HomeFirstBotRow(host: host).plainRow()
+        } header: {
+          header { HomePartHeader(title: Text("Bots")) }
+        }
+        .listSectionSeparator(.hidden)
       }
-      .listSectionSeparator(.hidden)
-      Section {
-        HomeFirstProjectRow(host: host).plainRow()
-      } header: {
-        header { HomePartHeader(title: Text("Projects")) }
+      if let host = online.first(where: { $0.gaps[.projects] == nil }) {
+        Section {
+          HomeFirstProjectRow(host: host).plainRow()
+        } header: {
+          header { HomePartHeader(title: Text("Projects")) }
+        }
+        .listSectionSeparator(.hidden)
       }
-      .listSectionSeparator(.hidden)
     } else {
       ForEach(hosts) { host in
         HomeComputerHeader(host: host, folded: false, first: host.id == hosts.first?.id, waiting: 0, running: 0) {}

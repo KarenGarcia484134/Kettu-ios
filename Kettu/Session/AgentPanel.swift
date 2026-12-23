@@ -67,10 +67,11 @@ struct AgentPanel: View {
         agentId: id, host: host, options: options, running: running, activeProvider: activeProvider,
         baseProvider: baseProvider, hasTurns: hasTurns, picksProviders: pickProvider != nil)
     }
-    let own = host.agentOptions.first { $0.agentId == id }?.startConfig(picks: picks[id] ?? [:]) ?? []
+    let provider = pickProvider == nil ? nil : host.defaultProviderView(for: id)
+    let own = host.startOptions(of: id, picks: picks[id] ?? [:], provider: provider)
     return ModelSources(
       agentId: id, host: host, options: own.filter { $0.category != .mode },
-      activeProvider: pickProvider == nil ? nil : host.defaultProviderView(for: id),
+      activeProvider: provider,
       picksProviders: pickProvider != nil)
   }
 

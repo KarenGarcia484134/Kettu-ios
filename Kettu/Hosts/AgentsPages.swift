@@ -20,7 +20,11 @@ struct AgentsPage: View {
     let groups = groups
     Form {
       Section {
-        if groups.isEmpty {
+        if let missing = host.missing(of: [.agents]) {
+          SetRow(Text("Couldn't load \(missing)"), lead: .icon(.alert)) {
+            Button("Retry") { host.retry() }.buttonStyle(.secondary(.small)).disabled(host.readingLists)
+          }
+        } else if groups.isEmpty {
           SetRow(
             Text("No agents yet"), note: Text("Install a harness on \(host.displayName) and its agent shows here."),
             lead: .icon(.robot))
@@ -35,7 +39,8 @@ struct AgentsPage: View {
             .contextMenu { menu(group, in: groups) }
         }
       } header: {
-        SetHead(Text("On this computer"), count: groups.count)
+        SetHead(
+          Text("On this computer"), count: groups.isEmpty && host.missing(of: [.agents]) != nil ? nil : groups.count)
       } footer: {
         if groups.count > 1, admin.settings?.agentOrder != nil {
           FormFootnoteMark { Text("Hold and drag to set the order they appear in.") }

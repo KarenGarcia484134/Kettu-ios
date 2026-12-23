@@ -340,6 +340,8 @@ struct QuotaBoard {
   /// What the tile says of every account.
   enum Summary: Hashable {
     case none, reading
+    /// The agents could not be read, so which accounts there are is not known.
+    case unread
     case used(Int, early: Int, next: Double?)
     case early(Int, next: Double?)
     case fine(tightest: Int?)
@@ -406,7 +408,11 @@ struct QuotaBoard {
     let next = windows.compactMap(\.resetsAt).filter { $0 > now }.min()
     summary =
       if cards.isEmpty && counted.isEmpty {
-        hosts.contains { $0.mayAnswer && !$0.loaded } ? .reading : .none
+        if hosts.contains(where: { $0.mayAnswer && !$0.known.contains(.agents) && $0.gaps[.agents] == nil }) {
+          .reading
+        } else {
+          hosts.contains { $0.gaps[.agents] != nil } ? .unread : .none
+        }
       } else if out > 0 {
         .used(out, early: early, next: next)
       } else if early > 0 {

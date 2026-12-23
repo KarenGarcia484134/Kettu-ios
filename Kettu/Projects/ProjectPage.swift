@@ -217,7 +217,9 @@ struct ProjectPage: View {
   }
 
   @ViewBuilder private func empty(_ trimmed: String) -> some View {
-    if trimmed.isEmpty {
+    if trimmed.isEmpty, let notice = ListGapNotice(host, of: [.sessions]) {
+      notice.padding(.top, 14)
+    } else if trimmed.isEmpty {
       ContentUnavailableView("No sessions yet", image: .sessions, description: emptyNote).padding(.top, 60)
     } else {
       ContentUnavailableView.search(text: trimmed).padding(.top, 40)

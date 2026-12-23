@@ -30,6 +30,7 @@ struct SessionProviderNotice: Equatable, Sendable {
 struct ModelSources {
   let agentId: String
   let host: HostModel
+  /// What the agent runs with, its level already the one the provider in use offers.
   let options: [ConfigOption]
   var running = false
   /// The custom provider in use, nil when it is the agent's own account.
@@ -99,13 +100,7 @@ struct ModelSources {
   }
 
   var effort: ConfigOption? {
-    let own = options.first { $0.category == .thoughtLevel && !$0.isBoolean }
-    if let activeProvider {
-      return AgentProviderRouting.resolveEffortOption(
-        agentId: agentId, providerView: activeProvider, providerRecord: activeProviderRecord,
-        knownLevels: host.agentOptions.first { $0.agentId == agentId }?.levels, fallbackOption: own)
-    }
-    return ownControls ? own : nil
+    ownControls ? options.first { $0.category == .thoughtLevel && !$0.isBoolean } : nil
   }
 
   private var currentProviderTarget: SessionProviderTarget {

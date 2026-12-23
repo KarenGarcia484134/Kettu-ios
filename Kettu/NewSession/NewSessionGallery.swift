@@ -6,9 +6,16 @@
   /// online, one busy, and one away, with agents of every kind the picker draws, models with their
   /// efforts, roles, commands and workflows. `new-one` has a single computer, `new-off` one that is
   /// away, `new-none` one without an agent and `new-many` five, three of them Macs, with many projects.
+  /// On `new-provider` a provider serves Claude Code's models, and what the computer last saw of the
+  /// model's effort is out of date; on `new-waiting` the agent has not started yet, and its own
+  /// levels lack the highest the provider's model offers.
   enum NewSessionGallery {
     private static var page: String? { UserDefaults.standard.string(forKey: "KettuGallery") }
-    static var isOn: Bool { ["new", "new-one", "new-off", "new-none", "new-many"].contains(page ?? "") }
+    static var isOn: Bool {
+      ["new", "new-one", "new-off", "new-none", "new-many", "new-provider", "new-waiting"].contains(page ?? "")
+    }
+
+    fileprivate static var waits: Bool { page == "new-waiting" }
 
     @MainActor static func stage(_ app: AppModel) {
       app.account.showGallery(YouGallery.account(), clients: YouGallery.clients(.now))
@@ -24,12 +31,13 @@
       answers["projects.list"] = projects(["habit-tracker", "kettu-ios", "habits-web"], now)
       answers["roles.list"] = ["roles": roles]
       answers["commands.list"] = ["commands": []]
+      if page == "new-provider" || page == "new-waiting" { answers.merge(provider) { $1 } }
       let flows = MarketplaceGallery.hosts().first?.client.channel
       let mac = HostModel(
         info: HostInfo(id: "gallery-macbook", name: "MacBook Pro", kind: .laptop, system: "macOS", version: "0.2.4"),
         channel: NewSessionChannel(
           answers: answers, cpu: 34, memory: (24.5, "plenty"), away: page == "new-off", workflows: flows))
-      if page == "new-one" || page == "new-off" { return [mac] }
+      if ["new-one", "new-off", "new-provider", "new-waiting"].contains(page) { return [mac] }
       if page == "new-many" { return many(answers, now) }
       var box = answers
       box["sessions.list"] = []
@@ -211,7 +219,7 @@
         ],
         [
           "id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "value": "high",
-          "choices": efforts,
+          "choices": waits ? [["value": "low", "name": "Low"], ["value": "high", "name": "High"]] : efforts,
         ],
         ["id": "__ultracode", "name": "Ultracode", "category": "model_config", "type": "boolean", "value": false],
       ]
@@ -249,11 +257,61 @@
     private static var options: [JSONValue] {
       [("claude-code", claudeConfig), ("codex", codexConfig)].map { id, config in
         [
-          "agentId": .string(id), "config": config, "levels": [:], "remembered": [:], "defaults": [:],
-          "observedAt": 1_795_351_008_484,
+          "agentId": .string(id), "config": config, "levels": page == "new-provider" ? ["opus": servedEffort] : [:],
+          "remembered": [:], "defaults": [:], "observedAt": 1_795_351_008_484,
         ]
       }
     }
+
+    /// The levels of the provider's model, at the one it was last seen at.
+    private static let servedEffort: JSONValue = [
+      "id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "value": "max",
+      "choices": [
+        ["value": "low", "name": "Low"], ["value": "high", "name": "High"], ["value": "max", "name": "Max"],
+      ],
+    ]
+
+    /// What Claude Code answers while a provider serves its models: a model it does not list.
+    private static var servedConfig: JSONValue {
+      guard case .array(let config) = claudeConfig else { return claudeConfig }
+      return .array(
+        config.map { option in
+          guard case .object(var fields) = option else { return option }
+          switch fields["id"]?.stringValue {
+          case "effort": return servedEffort
+          case "model": fields["value"] = "opus"
+          default: break
+          }
+          return .object(fields)
+        })
+    }
+
+    private static let provider: [String: JSONValue] = [
+      "providers.list": [
+        [
+          "id": "gateway", "name": "Gateway", "kind": "custom", "authKind": "bearer",
+          "endpoints": ["anthropic": "https://gateway.example.com/anthropic"],
+          "key": ["set": true, "last4": "8f2a"], "status": ["state": "connected", "checkedAt": 1_795_351_008_484],
+          "models": [
+            [
+              "id": "auto/deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash", "contextWindow": 1_000_000,
+              "enabled": true, "source": "synced", "reasoning": true,
+              "reasoningLevels": ["none", "low", "high", "max"],
+            ],
+            [
+              "id": "auto/gpt-6.2-sol", "name": "GPT-6.2 Sol", "contextWindow": 922_000, "enabled": true,
+              "source": "synced", "reasoning": true, "reasoningLevels": ["low", "medium", "high", "xhigh", "max"],
+            ],
+          ],
+        ]
+      ],
+      "agentProviders.listAll": [
+        "claude-code": [
+          "bindings": [["providerId": "gateway", "protocol": "anthropic"]], "officialDisabled": true,
+          "defaultSelection": ["kind": "provider", "providerId": "gateway", "model": "auto/deepseek-v4.1-flash"],
+        ]
+      ],
+    ]
 
     private static let roles: JSONValue = [
       [
@@ -277,7 +335,8 @@
         "title": nil, "status": "ready", "attention": "none", "permissionCount": 0, "createdAt": .double(now),
         "updatedAt": .double(now), "origin": "user", "missing": false,
         "prepared": [
-          "config": agent == "codex" ? codexConfig : claudeConfig, "openedAt": .double(now),
+          "config": agent == "codex" ? codexConfig : page == "new-provider" ? servedConfig : claudeConfig,
+          "openedAt": .double(now),
           "commands": [
             ["name": "review", "description": "Review the current changes"],
             ["name": "research", "description": "Look something up in depth", "source": ["kind": "kettu"]],
@@ -299,6 +358,7 @@
     private let workflows: (any HostChannel)?
     private let stream: AsyncStream<ChannelMessage>
     private let events: AsyncStream<ChannelMessage>.Continuation
+    @MainActor private var prepared: JSONValue?
 
     init(
       answers: [String: JSONValue], cpu: Double, memory: (Double, String), away: Bool = false,
@@ -333,8 +393,17 @@
           ]
         ]
       case "sessions.prepare":
-        return await NewSessionGallery.prepared(
-          params["agentId"]?.stringValue ?? "claude-code", project: params["projectPath"] ?? .null)
+        if await NewSessionGallery.waits { try await Task.sleep(for: .seconds(600)) }
+        return await prepare(params)
+      case "sessions.setConfigOption":
+        // The event with the value comes after the answer, as it can on the relay.
+        Task {
+          try? await Task.sleep(for: .seconds(0.4))
+          guard let id = params["optionId"]?.stringValue, let value = params["value"] else { return }
+          await set([id: value])
+          if let summary = await prepared { events.yield(.event(["type": "session.summary", "summary": summary])) }
+        }
+        return .null
       case "git.status":
         guard let path = params["projectPath"], path != .null else { break }
         return [
@@ -368,6 +437,28 @@
       if method.hasPrefix("workflows."), let workflows { return try await workflows.request(method, params) }
       if method == "sessions.discard" { return .null }
       throw HostRequestError(code: "unknown_method", message: method)
+    }
+
+    @MainActor private func prepare(_ params: JSONValue) -> JSONValue {
+      prepared = NewSessionGallery.prepared(
+        params["agentId"]?.stringValue ?? "claude-code", project: params["projectPath"] ?? .null)
+      if case .object(let options)? = params["options"] { set(options) }
+      return prepared ?? .null
+    }
+
+    @MainActor private func set(_ values: JSONObject) {
+      guard case .object(var summary)? = prepared, case .object(var info)? = summary["prepared"],
+        case .array(let config)? = info["config"]
+      else { return }
+      info["config"] = .array(
+        config.map { option in
+          guard case .object(var fields) = option, let id = fields["id"]?.stringValue, let value = values[id]
+          else { return option }
+          fields["value"] = value
+          return .object(fields)
+        })
+      summary["prepared"] = .object(info)
+      prepared = .object(summary)
     }
 
     func messages() -> AsyncStream<ChannelMessage> { stream }

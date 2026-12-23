@@ -1,6 +1,7 @@
 #if DEBUG
   import Foundation
   import KettuKit
+  import Synchronization
 
   /// Two computers whose sessions each wait on a request of another kind, a workflow task waiting
   /// for a review, a Bot's work session and a routine's run waiting too, sessions at work, a failed
@@ -9,11 +10,14 @@
   /// Bots with each mark of their avatars. Every answer goes through. A Debug build launched with
   /// `-KettuGallery home` opens the app on them; with `-KettuGallery home-one`, on the same
   /// computers with only one request; with `-KettuGallery home-bots`, with work two Bots put in the
-  /// MacBook's projects; with `-KettuGallery overview`, on one computer with the Overview frames'
-  /// six rows. None is in a Release build.
+  /// MacBook's projects; with `-KettuGallery home-gaps`, with the MacBook's sessions, and the other
+  /// computer's agents and one of its projects, unreadable, until Retry for all but the project;
+  /// with `-KettuGallery overview`, on one computer with the Overview frames' six rows. None is in a
+  /// Release build.
   enum HomeGallery {
     private static let modes: Set<String> = [
-      "home", "home-one", "home-ready", "home-bots", "overview", "inbox", "inbox-sheet", "inbox-pick", "inbox-handoff",
+      "home", "home-one", "home-ready", "home-bots", "home-gaps", "overview", "inbox", "inbox-sheet", "inbox-pick",
+      "inbox-handoff",
     ]
     static var isOn: Bool { page.map { modes.contains($0) } ?? false || NewSessionGallery.isOn }
     private static var page: String? { UserDefaults.standard.string(forKey: "KettuGallery") }
@@ -24,6 +28,8 @@
     private static var readyOnly: Bool { page == "home-ready" }
     /// The user's own sessions beside the many two Bots work in.
     private static var botsOnly: Bool { page == "home-bots" }
+    /// Lists that cannot be read, on computers that are connected.
+    private static var gaps: Bool { page == "home-gaps" }
     /// Optional primary host display name override for screenshot verification (e.g. `m5-max.local`).
     private static var hostNameOverride: String? { UserDefaults.standard.string(forKey: "KettuHomeHostName") }
     /// Optional host filter id to apply on launch (e.g. `gallery-macbook`).
@@ -128,18 +134,50 @@
         box["sessions.requests#\(session.id)"] = session.requests(now)
         box["sessions.outputs#\(session.id)"] = session.outputs(now)
       }
+      if gaps, case .array(let projects)? = box["projects.list"] {
+        box["projects.list"] = .array(projects + [["path": "/srv/unnamed"]])
+      }
+      let macChannel = FixtureChannel(answers: mac, offline: false)
       let macbook = HostModel(
         info: HostInfo(
           id: "gallery-macbook", name: hostNameOverride ?? "MacBook Pro", kind: .laptop, system: "macOS",
           version: "0.2.4"),
-        channel: FixtureChannel(answers: mac, offline: false))
+        channel: gaps ? BrokenListChannel(macChannel, breaks: "sessions.list") : macChannel)
       if overviewOnly { return [macbook] }
+      let boxChannel = FixtureChannel(answers: box, offline: false)
       return [
         macbook,
         HostModel(
           info: HostInfo(id: "gallery-box", name: "build-box", kind: .server, system: "Linux", version: "0.2.4"),
-          channel: FixtureChannel(answers: box, offline: false)),
+          channel: gaps ? BrokenListChannel(boxChannel, breaks: "agents.list") : boxChannel),
       ]
+    }
+
+    /// One of its lists is no JSON until it is asked for again, which takes a moment.
+    private final class BrokenListChannel: HostChannel {
+      private let whole: FixtureChannel
+      private let method: String
+      private let asked = Mutex(false)
+
+      init(_ whole: FixtureChannel, breaks method: String) {
+        self.whole = whole
+        self.method = method
+      }
+
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        guard method == self.method else { return try await whole.request(method, params) }
+        let again = asked.withLock { asked in
+          defer { asked = true }
+          return asked
+        }
+        guard again else {
+          throw HostRequestError(code: "internal", message: "", reply: ReplyFailure(stage: .parse, code: "3840"))
+        }
+        try await Task.sleep(for: .seconds(1.5))
+        return try await whole.request(method, params)
+      }
+
+      func messages() -> AsyncStream<ChannelMessage> { whole.messages() }
     }
 
     /// A session waiting on one request, asked `minutes` ago after its turn worked `turn` minutes;
