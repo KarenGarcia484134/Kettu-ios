@@ -128,7 +128,8 @@
         ]) { _, b in b }
       case "caution":
         return session.merging([
-          "kind": "waiting", "count": 1, "since": .double(now - 45_000), "ask": "Push a branch to GitHub",
+          "kind": "waiting", "count": 1, "since": .double(now - 45_000),
+          "ask": "The agent says: Push a branch to GitHub",
           "body": "Run git push -u origin fix/streak-reset", "actionKind": "execute", "project": "habits-web",
           "caution": "Everyone in the repository will see it", "requestId": "gallery-caution",
           "actions": [

@@ -234,6 +234,11 @@ struct SurfacesPage: View {
         await lock.unlock(automatic: true)
       }
     }
+    .onChange(of: terminals?.turnTo[sessionId], initial: true) { _, id in
+      guard let id else { return }
+      choose(.terminal(id))
+      terminals?.turned(of: sessionId)
+    }
     .onChange(of: shown, initial: true) { _, surface in
       if let surface { lastShown[sessionId] = surface }
       switch surface {

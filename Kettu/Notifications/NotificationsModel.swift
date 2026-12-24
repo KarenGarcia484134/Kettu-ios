@@ -381,7 +381,9 @@ final class NotificationsModel {
         states[id] = nil
       }
       keepPushHosts()
-      await app.nextChange { _ = app.hosts }
+      await app.nextChange {
+        for host in app.hosts { _ = host.clock.measured }
+      }
     }
   }
 
@@ -480,10 +482,13 @@ final class NotificationsModel {
       ? known.filter { !$0.wasRemoved }
       : known.filter { ids.contains($0.id) }
     let liveKeys = Dictionary(uniqueKeysWithValues: states.map { ($0.key, $0.value.hostKey) })
-    let hosts = PushHosts(known: filtered, liveKeys: liveKeys)
+    let clockOffsets = Dictionary(uniqueKeysWithValues: visibleHosts.map { ($0.id, $0.clock.measured) })
+      .compactMapValues(\.self)
+    let read = PushHosts(known: filtered, liveKeys: liveKeys, clockOffsets: clockOffsets)
     let file = AppGroupFile.pushHosts(in: folder)
     let work: @Sendable () -> Void = {
       let existing = file.read()
+      let hosts = read.keepingClockOffsets(of: existing)
       if preserveNonEmpty, hosts.hosts.isEmpty, let existing, !existing.hosts.isEmpty {
         return
       }

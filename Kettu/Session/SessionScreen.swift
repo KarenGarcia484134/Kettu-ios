@@ -231,11 +231,12 @@ struct SessionScreen: View {
   /// 存在返回入口且外部有其他会话待处理时，使用带右上角角标的 44pt 液态玻璃返回按钮替代系统返回钮。
   private var showsBadgedBackButton: Bool { hasBackButton && waitingElsewhere > 0 }
 
-  /// The latest plan while it has steps to go or its turn runs; no plan, no chip.
+  /// The latest plan while it has steps to go or the turn that made it runs; no plan, no chip.
   private var plan: PlanEntry? {
-    guard let plan = model.latestPlan, let session = model.session else { return nil }
+    guard let latest = model.latestPlan, let session = model.session else { return nil }
+    let plan = latest.plan
     let open = plan.items.contains { $0.status != .completed }
-    return !plan.items.isEmpty && (open || session.isActivelyRunning) ? plan : nil
+    return !plan.items.isEmpty && (open || (latest.isLatestTurns && session.isActivelyRunning)) ? plan : nil
   }
 
   /// The other clients that have the session open, while the computer is connected.
@@ -357,8 +358,10 @@ struct SessionScreen: View {
     )
   }
 
+  /// Where the plan's turn is. An earlier turn's plan stays as that turn left it, whatever the
+  /// turn after it does.
   private var phase: PlanPhase {
-    guard let session = model.session else { return .ended }
+    guard let session = model.session, model.latestPlan?.isLatestTurns == true else { return .ended }
     if session.status == .awaitingPermission { return .waiting }
     return session.isActivelyRunning ? .running : .ended
   }
@@ -869,6 +872,12 @@ struct SessionScreen: View {
       }
       .frame(maxWidth: viewportMeasurement.width > 760 ? 760 : .infinity)
       .frame(maxWidth: .infinity)
+      .holdsAnswers(
+        heldId(session), chosen: model.dockChosen,
+        place: answersPlace, answeredHere: model.answeredHere
+      ) {
+        model.dockRequest?.spoken(folder: model.folder)
+      }
       .animation(.easeOut(duration: 0.22), value: model.dockRequest?.id)
       .animation(.easeOut(duration: 0.22), value: waitingDecision?.id)
       .animation(.easeOut(duration: 0.22), value: model.botWorkDirectRestricted)
@@ -877,6 +886,7 @@ struct SessionScreen: View {
         // A new request brings the dock back over a reply being written.
         if new.contains(where: { !old.contains($0) }) { model.replyingInstead = false }
       }
+      .onChange(of: model.dockRequest?.id) { _, id in model.dockShows(id) }
       .onChange(of: waitingDecision?.id) { old, new in
         if new != nil, new != old { model.replyingInstead = false }
       }
@@ -896,6 +906,22 @@ struct SessionScreen: View {
     case .permission, .questions, .plan, .mcpAsk: return request
     default: return nil
     }
+  }
+
+  private var answersPlace: AnswersPlace {
+    AnswersPlace(
+      page: "\(model.host.id)/\(model.id)", onScreen: isActiveScreen,
+      live: model.cachedAt == nil && model.host.state.isConnected, writing: model.composing, keyboard: keyboard)
+  }
+
+  /// The request whose answers stand at the bottom, nil while the composer or another bar does.
+  private func heldId(_ session: SessionView) -> String? {
+    guard docks(session), session.heldOutside != true,
+      model.host.state.isConnected || model.host.signal != .offline
+    else { return nil }
+    if session.origin == .botWork { return botWorkDockRequest?.id }
+    guard !model.replyingInstead else { return nil }
+    return model.dockRequest?.id ?? waitingDecision?.id ?? (botApprovalDock == nil ? nil : "work")
   }
 
   /// Whether the session's requests are answered in the dock: not for a sub-agent, whose requests
@@ -944,6 +970,7 @@ struct SessionScreen: View {
       computer: model.host.displayName, folder: model.folder, drafts: model.requestDrafts,
       page: (index, open.count),
       turnPage: { by in withAnimation(.easeOut(duration: 0.2)) { model.turnDock(by) } },
+      onAnswered: { model.answeredInDock(request.id) },
       replyInstead: (allowReplyInstead && replyAnswers(request))
         ? { withAnimation(.easeOut(duration: 0.22)) { model.replyingInstead = true } } : nil,
       connected: (answerer ?? model.answerer).host.state.isConnected,
@@ -2292,7 +2319,7 @@ private struct SessionTasksModifier: ViewModifier {
           let (model, app) = (model, app)
           let ref = SessionRef(hostId: model.host.id, sessionId: model.id)
           runs.openTerminal = { id in
-            TerminalsModel.of(model.host)?.show(id, in: model.id)
+            TerminalsModel.of(model.host)?.turn(to: id, of: model.id)
             app.open(.sessionPanel(ref, .surfaces))
           }
           replyRuns = runs
@@ -2737,6 +2764,11 @@ private struct SessionListScrollModifier: ViewModifier {
         if (new > 120) != scrollState.farFromEnd { scrollState.farFromEnd = new > 120 }
         // Following stops on the user's own drag up, never on new output.
         if scrollState.dragging && new > oldToEnd + 2 && scrollState.following {
+          scrollState.follow(false)
+        } else if scrollState.following && !scrollState.dragging && scrollState.landed && new > oldToEnd + 2
+          && listScroller.isTakenElsewhere && scroll.movedUp(since: old)
+        {
+          // A tap on the status bar, or VoiceOver, takes the thread up without a drag.
           scrollState.follow(false)
         } else if scrollState.following && !scrollState.dragging && scrollState.phase == .idle && new > oldToEnd + 2 {
           // A row that grew once drawn, as a card that reads its state, keeps the end in view.

@@ -69,6 +69,7 @@ private let cutSummary = String(repeating: "a", count: 139) + #"\ud83c"#
     #expect(sync.sessions.map(\.id) == ["a", "b", "c"])
     #expect(sync.sessions[1].lastTurn?.summary == String(repeating: "a", count: 139) + "\u{FFFD}")
     #expect(sync.sessions[2].lastTurn?.summary == "Done")
+    try await recorder.until { $0.states.contains(.connected) }
     #expect(recorder.states == [.connecting, .connected])
     await channel.stop()
   }
@@ -89,6 +90,7 @@ private let cutSummary = String(repeating: "a", count: 139) + #"\ud83c"#
       #expect(sync.sessions.map(\.id) == ["a", "b"])
       #expect(sync.sessions.first?.lastTurn?.summary == "x\(read)")
     }
+    try await recorder.until { $0.states.contains(.connected) }
     #expect(recorder.states == [.connecting, .connected])
     await channel.stop()
   }
@@ -101,6 +103,7 @@ private let cutSummary = String(repeating: "a", count: 139) + #"\ud83c"#
     let recorder = Recorder(channel.messages())
     let sync = try await HostClient(channel: channel).sessionsSync(since: 0)
     #expect(sync.sessions.map(\.id) == ["a", "b"])
+    try await recorder.until { $0.states.contains(.connected) }
     #expect(recorder.states == [.connecting, .connected])
     #expect(await setup.host.connections == 1)
     await channel.stop()
@@ -143,6 +146,7 @@ private let cutSummary = String(repeating: "a", count: 139) + #"\ud83c"#
 
     // The connection goes on.
     #expect(try await channel.request("echo", ["still": "here"]) == ["still": "here"])
+    try await recorder.until { $0.states.contains(.connected) }
     #expect(recorder.states == [.connecting, .connected])
     #expect(await setup.host.connections == 1)
     await channel.stop()
@@ -178,6 +182,7 @@ private let cutSummary = String(repeating: "a", count: 139) + #"\ud83c"#
     var fresh = HostCache()
     fresh.load(refused)
     #expect(fresh.known == before.known.subtracting([list]))
+    try await recorder.until { $0.states.contains(.connected) }
     #expect(recorder.states == [.connecting, .connected])
     await channel.stop()
   }
@@ -208,6 +213,7 @@ private let cutSummary = String(repeating: "a", count: 139) + #"\ud83c"#
     #expect(cache.summaries["a"]?.lastTurn?.summary == "New")
     #expect(cache.summaries["b"]?.updatedAt == 2)
     #expect(cache.projects.map(\.name) == ["project", "Renamed"])
+    try await recorder.until { $0.states.contains(.connected) }
     #expect(recorder.states == [.connecting, .connected])
     await channel.stop()
   }
@@ -240,6 +246,7 @@ private let cutSummary = String(repeating: "a", count: 139) + #"\ud83c"#
       await setup.host.onRequest { _, _, _ in .failure(HostRequestError(code: code, message: "")) }
       #expect(await client.work().gaps.isEmpty)
     }
+    try await recorder.until { $0.states.contains(.connected) }
     #expect(recorder.states == [.connecting, .connected])
     await channel.stop()
   }
@@ -280,6 +287,7 @@ private let cutSummary = String(repeating: "a", count: 139) + #"\ud83c"#
     older.known = nil
     restored.load(older)
     #expect(restored.known == Set(HostList.allCases))
+    try await recorder.until { $0.states.contains(.connected) }
     #expect(recorder.states == [.connecting, .connected])
     await channel.stop()
   }

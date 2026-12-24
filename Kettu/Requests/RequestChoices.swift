@@ -15,6 +15,8 @@ struct RequestAnswer: Identifiable {
   var neutral = false
   /// Lets something destructive happen: green without its fill.
   var outlined = false
+  /// Lets happen what a permission asks for.
+  var allows = false
   /// What it would allow without the computer having sent it, which is asked once more.
   var missing: AskedSubject?
   let action: () -> Void
@@ -41,7 +43,8 @@ extension OpenRequest {
       missing: AskedSubject? = nil, _ action: @escaping () -> Void
     ) -> RequestAnswer {
       RequestAnswer(
-        id: id, title: title, icon: icon, role: .main, outlined: outlined, missing: missing, action: action)
+        id: id, title: title, icon: icon, role: .main, outlined: outlined, allows: true, missing: missing,
+        action: action)
     }
     func decline(_ id: String, _ title: Text, _ action: @escaping () -> Void) -> RequestAnswer {
       RequestAnswer(id: id, title: title, icon: .close, role: .decline, action: action)
@@ -73,10 +76,10 @@ extension OpenRequest {
         let wide = option.kind == .allowAlways
         out.append(
           RequestAnswer(
-            id: option.id, title: wide ? option.alwaysWords() : Text(verbatim: option.name),
+            id: option.id, title: wide ? option.alwaysWords() : option.words(),
             icon: option.id == kettuAllowBotMcpOptionId
               ? .bot : wide ? .checkDouble : option.kind.allows ? .check : .close,
-            role: wide ? .more : .extra, missing: option.kind.allows ? missing : nil
+            role: wide ? .more : .extra, allows: option.kind.allows, missing: option.kind.allows ? missing : nil
           ) { answerer.permission(requestId, option) })
       }
       return out

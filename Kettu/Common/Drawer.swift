@@ -117,7 +117,8 @@ private struct DrawerStage<C: View>: View {
           .accessibilityAddTraits(.isButton)
         if out {
           if let source {
-            let place = Self.place(under: source, in: CGSize(width: width, height: whole))
+            let place = Self.place(
+              under: source, in: CGSize(width: width, height: whole), top: insets.top, keyboard: keyboard)
             content()
               .environment(
                 \.drawerStage, DrawerStageSize(height: whole - place.y - max(keyboard, 24), bottom: 0, card: true)
@@ -170,16 +171,19 @@ private struct DrawerStage<C: View>: View {
   }
 
   private static var cardWidth: CGFloat { 384 }
+  /// What a card's title, a few fields and its button take above the keyboard.
+  private static var formRoom: CGFloat { 480 }
 
   /// A card's top left corner: under the control's leading edge, or against its trailing edge when
-  /// it would leave the window.
-  private static func place(under source: CGRect, in window: CGSize) -> CGPoint {
+  /// it would leave the window. The keyboard lifts it until a form in it has room.
+  private static func place(under source: CGRect, in window: CGSize, top: CGFloat, keyboard: CGFloat) -> CGPoint {
     var x = source.minX
     if x + cardWidth > window.width - 12 { x = source.maxX - cardWidth }
     x = min(max(12, x), max(12, window.width - cardWidth - 12))
     // A control low in the window opens its card upward from the middle instead of off its edge.
     let y = source.maxY + 8 > window.height * 0.6 ? max(24, window.height * 0.24) : source.maxY + 8
-    return CGPoint(x: x, y: y)
+    guard keyboard > 0 else { return CGPoint(x: x, y: y) }
+    return CGPoint(x: x, y: min(y, max(top + 8, window.height - keyboard - formRoom)))
   }
 
   /// The window's own bottom inset, which stays the same while the keyboard is up.

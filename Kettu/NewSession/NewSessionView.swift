@@ -39,6 +39,9 @@ struct NewSessionView: View {
   @State private var roleModel: String?
   @State private var roleEffort: String?
   @State private var values: [String: ConfigValue] = [:]
+  /// Every option the user picked, kept once the prepared session has it and `values` lets it go:
+  /// a start with the same ones is the same start.
+  @State private var picks: [String: ConfigValue] = [:]
   /// Explicit provider selection for this new session draft (nil uses the agent's default).
   @State private var draftProvider: SessionProviderArg? = nil
   /// What the host's prepared session was opened for; its options show while that is still shown.
@@ -469,6 +472,7 @@ struct NewSessionView: View {
     drafts?.removeAll()
     drafts = nil
     values = [:]
+    picks = [:]
     draftProvider = nil
     role = nil
     roleModel = nil
@@ -486,6 +490,7 @@ struct NewSessionView: View {
   private func choose(agent id: String, values chosen: [String: ConfigValue] = [:]) {
     agentId = id
     values = chosen
+    picks = chosen
     draftProvider = nil
     role = nil
     roleModel = nil
@@ -643,7 +648,8 @@ struct NewSessionView: View {
     )
     .drawer(isPresented: $choosingAgent) {
       AgentPanel(
-        host: place, agentId: agent, options: options, activeProvider: provider, baseProvider: provider, set: pick,
+        host: place, agentId: agent, options: options, activeProvider: provider, baseProvider: provider,
+        set: { pick($0, $1) },
         pickProvider: { pickProvider($0, agent: agent, host: place) },
         choose: { picked, chosen, selection in
           choose(agent: picked, values: chosen)
@@ -1015,6 +1021,7 @@ struct NewSessionView: View {
       if found.id != agent {
         agentId = found.id
         values = [:]
+        picks = [:]
         draftProvider = nil
       }
     }
@@ -1031,7 +1038,7 @@ struct NewSessionView: View {
       } else if let model = options.first(where: { $0.category == .model }),
         let value = RoleSuggests.choice(wanted, in: model)
       {
-        pick(model.id, .string(value))
+        pick(model.id, .string(value), byUser: false)
         return
       }
     }
@@ -1040,12 +1047,14 @@ struct NewSessionView: View {
       if let effort = options.first(where: { $0.category == .thoughtLevel && !$0.isBoolean }),
         let value = RoleSuggests.choice(wanted, in: effort)
       {
-        pick(effort.id, .string(value))
+        pick(effort.id, .string(value), byUser: false)
       }
     }
   }
 
-  private func pick(_ id: String, _ value: ConfigValue) {
+  /// `byUser` is false for what a role suggests, which can come at any time after the role was picked.
+  private func pick(_ id: String, _ value: ConfigValue, byUser: Bool = true) {
+    if byUser { picks[id] = value }
     let isModel = options.first(where: { $0.id == id })?.category == .model
     values[id] = value
     if isModel,
@@ -1165,6 +1174,9 @@ struct NewSessionView: View {
     let content: [UserContent] = (text.isEmpty ? [] : [.text(text)]) + (attachments?.content ?? [])
     let config = options
     let waiting = setting
+    let picked = SessionStart.Picks(
+      options: picks, provider: draftProvider,
+      base: projectPath.flatMap { WorktreeChoice.shared.base(host: host.id, project: $0) })
     let worktree = projectPath.flatMap { path in
       gitStatus == nil || worktreePlace != nil
         ? WorktreeChoice.shared.request(host: host.id, project: path, current: worktreePlace?.current) : nil
@@ -1174,9 +1186,11 @@ struct NewSessionView: View {
       for task in waiting { await task.value }
       do {
         let providerArg = effectiveProviderArg(for: agent, on: host)
-        let summary = try await host.client.createSession(
-          agentId: agent, projectPath: projectPath, options: options.startValues(picks: values), prompt: content,
-          preparedId: preparedSession?.id, worktree: worktree, role: role?.ref, provider: providerArg)
+        let summary = try await SendOnce.shared.startSession(
+          SessionStart(
+            agentId: agent, projectPath: projectPath, prompt: content, options: options.startValues(picks: values),
+            preparedId: preparedSession?.id, worktree: worktree, role: role?.ref, provider: providerArg, picks: picked),
+          on: host.id, client: host.client)
         if worktree != nil { WorktreeChoice.shared.slug = nil }
         keeping = .sent
         app.draftStore.saveNewSession(SessionDraft(text: ""), on: nil)
@@ -1227,6 +1241,7 @@ struct NewSessionView: View {
     guard firstOff, let capable = agents.first(where: { StepAgents.canDoSteps($0.id) }) else { return }
     agentId = capable.id
     values = [:]
+    picks = [:]
     draftProvider = nil
   }
 
@@ -1237,6 +1252,7 @@ struct NewSessionView: View {
         agentId = pick.agentId
         draftProvider = nil
         values = StepPicks.values(pick, on: host)
+        picks = values
       } else {
         for (id, value) in StepPicks.values(pick, on: host) { self.pick(id, value) }
       }

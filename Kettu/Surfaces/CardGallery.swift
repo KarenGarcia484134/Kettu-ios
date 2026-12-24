@@ -567,7 +567,7 @@
       switch state {
       case "push", "one":
         add([
-          "kind": "waiting", "count": state == "push" ? 5 : 1, "ask": "Push a branch to GitHub",
+          "kind": "waiting", "count": state == "push" ? 5 : 1, "ask": "The agent says: Push a branch to GitHub",
           "body": "Run git push -u origin fix/streak-reset", "actionKind": "execute", "requestId": "r",
           "actions": answers,
           "caution": "Everyone in the repository will see it",
@@ -592,12 +592,13 @@
       case "destructive":
         add([
           "kind": "waiting", "count": 1, "title": "Free up space for the build", "agentId": "codex",
-          "ask": "Delete old build caches", "body": "Run rm -rf ~/builds/cache/2026-1[01]-*", "actionKind": "execute",
+          "ask": "The agent says: Delete old build caches", "body": "Run rm -rf ~/builds/cache/2026-1[01]-*",
+          "actionKind": "execute",
           "requestId": "r", "risk": "destructive", "denyOnly": ["optionId": "deny", "label": "Deny"],
         ])
       case "face":
         add([
-          "kind": "waiting", "count": 2, "ask": "Push a branch to GitHub",
+          "kind": "waiting", "count": 2, "ask": "The agent says: Push a branch to GitHub",
           "body": "Run git push -u origin fix/streak-reset",
           "actionKind": "execute", "requestId": "r", "requireFaceIDToAllow": true,
           "denyOnly": ["optionId": "deny", "label": "Deny"],

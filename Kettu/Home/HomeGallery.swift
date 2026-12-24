@@ -12,11 +12,13 @@
   /// computers with only one request; with `-KettuGallery home-bots`, with work two Bots put in the
   /// MacBook's projects; with `-KettuGallery home-gaps`, with the MacBook's sessions, and the other
   /// computer's agents and one of its projects, unreadable, until Retry for all but the project;
-  /// with `-KettuGallery overview`, on one computer with the Overview frames' six rows. None is in a
+  /// with `-KettuGallery home-offline`, on two computers that cannot be reached and never sent their
+  /// lists; with `-KettuGallery overview`, on one computer with the Overview frames' six rows. None is in a
   /// Release build.
   enum HomeGallery {
     private static let modes: Set<String> = [
-      "home", "home-one", "home-ready", "home-bots", "home-gaps", "overview", "inbox", "inbox-sheet", "inbox-pick",
+      "home", "home-one", "home-ready", "home-bots", "home-gaps", "home-offline", "overview", "inbox", "inbox-sheet",
+      "inbox-pick",
       "inbox-handoff",
     ]
     static var isOn: Bool { page.map { modes.contains($0) } ?? false || NewSessionGallery.isOn }
@@ -82,6 +84,7 @@
 
     static func hosts() -> [HostModel] {
       if NewSessionGallery.isOn { return NewSessionGallery.hosts() }
+      if page == "home-offline" { return awayHosts() }
       let now = Date.now.timeIntervalSince1970 * 1000
       let base = ComputersGallery.answers()
       var mac = base
@@ -151,6 +154,24 @@
           info: HostInfo(id: "gallery-box", name: "build-box", kind: .server, system: "Linux", version: "0.2.4"),
           channel: gaps ? BrokenListChannel(boxChannel, breaks: "agents.list") : boxChannel),
       ]
+    }
+
+    /// Real channels to addresses where nothing answers, so each try and Retry takes its rounds.
+    private static func awayHosts() -> [HostModel] {
+      let key = NoiseKeyPair()
+      return [("MacBook Pro", "darwin"), ("build-box", "linux")].map { name, platform in
+        let host = KnownHost(
+          name: name, publicKey: NoiseKeyPair().publicKey, addresses: [DirectAddress(host: "192.0.2.1", port: 9)],
+          platform: platform)
+        return HostModel(
+          info: host.info,
+          channel: RemoteChannel(
+            host: host, client: ClientInfo(version: "0.0.0", platform: "ios"), deviceKey: { key },
+            connect: { _ in
+              try await Task.sleep(for: .seconds(2))
+              throw URLError(.cannotConnectToHost)
+            }))
+      }
     }
 
     /// One of its lists is no JSON until it is asked for again, which takes a moment.

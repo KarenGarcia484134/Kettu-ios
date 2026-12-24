@@ -6,6 +6,7 @@ import SwiftUI
 /// computer, or another device of its owner, confirms.
 struct AddComputerPage: View {
   @Environment(AppModel.self) private var app
+  @Environment(\.dismiss) private var dismiss
   @State private var discovery = ComputerDiscovery()
 
   var body: some View {
@@ -62,6 +63,7 @@ struct AddComputerPage: View {
     .foregroundStyle(Palette.ink)
     .formPage(Text("Add a computer"))
     .refreshable { await discovery.read(app) }
+    .onChange(of: app.addedComputers) { dismiss() }
     .pairsComputers(discovery)
   }
 

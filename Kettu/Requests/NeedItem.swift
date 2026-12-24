@@ -172,8 +172,11 @@ extension NeedItem {
   func batchLine(_ asks: PendingAsks) -> String {
     guard let tool = batchPermission(asks)?.tool else { return "" }
     let line = AskedSubject(tool, folder: folder).line
-    return tool.toolKind == .execute || tool.title.isEmpty || tool.title.contains(line)
-      ? line : "\(tool.title): \(line)"
+    switch tool.toolKind {
+    case .execute: return line
+    case .read, .edit, .delete, .move, .fetch: return tool.askedLine(folder: folder)
+    default: return tool.title.isEmpty || tool.title.contains(line) ? line : "\(tool.title): \(line)"
+    }
   }
 
   /// Whether this row can be selected in Inbox batch mode.

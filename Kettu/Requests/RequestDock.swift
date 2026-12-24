@@ -19,6 +19,8 @@ struct RequestDock: View {
   var page: (index: Int, count: Int)?
   /// Moves to the request before or after.
   var turnPage: ((Int) -> Void)?
+  /// Right as the request is answered here.
+  var onAnswered: (() -> Void)?
   /// Swaps the dock for the composer, so the answer is a message instead.
   var replyInstead: (() -> Void)?
   /// A saved copy shown offline can't answer; the request may be gone by now.
@@ -28,7 +30,18 @@ struct RequestDock: View {
   /// The dock of a request that brings its own, such as an MCP server's form; the screen draws it.
   var own: ((OpenRequest) -> AnyView?)?
   @State private var answered = 0
-  @State private var shownSubject: AskedSubject?
+  @State private var shown: Shown?
+
+  /// All of a request, opened over the dock. Whether it is answered there goes with it, since the
+  /// drawer would draw a state of its own as it was before.
+  private struct Shown: Identifiable {
+    let subject: AskedSubject
+    var answered = false
+    var id: AskedSubject { subject }
+  }
+  /// The room for the line, and what it takes uncut.
+  @State private var lineRoom: CGFloat = 0
+  @State private var lineWidth: CGFloat = 0
 
   var body: some View {
     Group {
@@ -56,9 +69,16 @@ struct RequestDock: View {
           DockHead(icon: icon) {
             if case .permission(let tool) = request {
               Button {
-                shownSubject = AskedSubject(tool, folder: folder)
+                shown = Shown(subject: AskedSubject(tool, folder: folder))
               } label: {
                 headline.frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
+                  .onGeometryChange(for: CGFloat.self, of: \.size.width) { lineRoom = $0 }
+                  .background {
+                    headline.lineLimit(1).fixedSize()
+                      .onGeometryChange(for: CGFloat.self, of: \.size.width) { lineWidth = $0 }
+                      .hidden()
+                      .accessibilityHidden(true)
+                  }
               }
               .buttonStyle(.plain)
               .accessibilityHint(Text("Shows all of it"))
@@ -76,13 +96,17 @@ struct RequestDock: View {
       }
     }
     .disabled(!connected)
-    .drawer(item: $shownSubject) { subject in
-      SubjectDrawer(subject: subject, answers: subject.isMissing ? request.answers(answerer, drafts: drafts) : []) {
-        shownSubject = nil
+    .drawer(item: $shown) { shown in
+      SubjectDrawer(
+        subject: shown.subject,
+        answers: shown.subject.isMissing || shown.answered ? request.answers(answerer, drafts: drafts) : []
+      ) {
+        self.shown = nil
         answered += 1
       }
     }
     .sensoryFeedback(.success, trigger: answered)
+    .onChange(of: answered) { onAnswered?() }
     .gesture(swipe, including: (page?.count ?? 0) > 1 ? .all : .subviews)
     .accessibilityElement(children: .contain)
     .accessibilityLabel(Text("Request"))
@@ -177,14 +201,25 @@ struct RequestDock: View {
   /// Shows all of a request that is not allowed on the line itself.
   private var openMissing: (() -> Void)? {
     guard request.isMissing, case .permission(let tool) = request else { return nil }
-    return { shownSubject = AskedSubject(tool, folder: folder) }
+    return { shown = Shown(subject: AskedSubject(tool, folder: folder)) }
+  }
+
+  /// Opens all of a request in place of allowing it, when neither the line nor its card shows it.
+  private func showsFirst() -> Bool {
+    guard case .permission(let tool) = request else { return false }
+    let subject = AskedSubject(tool, folder: folder)
+    let fits = lineWidth > 0 && lineWidth <= lineRoom + 0.5
+    if subject.allowsInOneStep(lineFits: fits, cardShown: AskedSpot.isShown(tool.permission?.requestId)) {
+      return false
+    }
+    shown = Shown(subject: subject, answered: true)
+    return true
   }
 
   private var actions: some View {
     RequestAnswers(
       answers: request.answers(answerer, drafts: drafts), askedEveryTime: request.asksEveryTime,
-      open: openMissing
-    ) { answered += 1 }
+      given: { answered += 1 }, open: openMissing, showsFirst: showsFirst)
   }
 }
 

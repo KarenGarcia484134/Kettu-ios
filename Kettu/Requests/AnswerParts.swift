@@ -96,6 +96,7 @@ struct AnswerLine: View {
   let title: Text
   var icon: ImageResource = .checkDouble
   let action: () -> Void
+  @Environment(\.isEnabled) private var isEnabled
 
   var body: some View {
     Button(action: action) {
@@ -110,6 +111,7 @@ struct AnswerLine: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(PressScale(scale: 0.98))
+    .opacity(isEnabled ? 1 : 0.45)
   }
 }
 
@@ -119,10 +121,12 @@ struct RequestAnswers: View {
   let answers: [RequestAnswer]
   /// Says why nothing wider is offered.
   var askedEveryTime = false
+  /// Right as an answer is given. Stays before the other closures, so that a trailing one is this.
+  var given: () -> Void = {}
   /// Opens the request where it may be allowed; what would allow it is then not here.
   var open: (() -> Void)?
-  /// Right as an answer is given.
-  var given: () -> Void = {}
+  /// Shows first what an answer would allow, when that is not on screen; true when it did.
+  var showsFirst: () -> Bool = { false }
   @State private var confirming: RequestAnswer?
 
   var body: some View {
@@ -161,6 +165,7 @@ struct RequestAnswers: View {
 
   private func give(_ answer: RequestAnswer) {
     guard answer.missing == nil else { return confirming = answer }
+    if answer.allows, showsFirst() { return }
     given()
     answer.action()
   }
@@ -450,6 +455,25 @@ struct AskRows<Content: View>: View {
   }
 }
 
+extension ToolEntry {
+  /// What a permission asks for in one line of plain text, its verb in the app's language rather
+  /// than in the title the agent gave it.
+  func askedLine(folder: String?) -> String {
+    let subject = AskedSubject(self, folder: folder)
+    let line = subject.line
+    if subject.isMissing { return line }
+    switch toolKind {
+    case .execute: return String(localized: "Run \(line)")
+    case .edit: return String(localized: "Edit \(line)")
+    case .delete: return String(localized: "Delete \(line)")
+    case .move: return String(localized: "Move \(line)")
+    case .read: return String(localized: "Read file \(line)")
+    case .fetch: return String(localized: "Fetch \(line)")
+    default: return title.isEmpty ? line : title
+    }
+  }
+}
+
 /// A permission in plain words: what kind of thing it does and what is always true of doing it.
 /// The words are Kettu's own, read from the command itself, so an agent cannot dress up what it
 /// asks for; the agent's reason is shown as its own line.
@@ -553,6 +577,16 @@ struct PermissionWords {
 }
 
 extension PendingPermission.Option {
+  /// What choosing this does, as the host names it. The names every agent uses are in English there.
+  func words() -> Text {
+    switch name {
+    case "Always reject", "Always deny": Text("Always deny")
+    case "Allow once": Text("Allow once")
+    case "Reject", "Deny": Text("Deny")
+    default: Text(verbatim: name)
+    }
+  }
+
   /// What choosing this always allows, named as the host names it, with commands in mono.
   func alwaysWords() -> Text {
     if id == kettuAllowBotMcpOptionId { return Text("Always allow for this Bot") }

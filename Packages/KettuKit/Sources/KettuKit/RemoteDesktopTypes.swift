@@ -657,7 +657,12 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   case screenSaverCleared = "screen_saver_cleared"
   case screenLocked = "screen_locked"
   case screenUnlocked = "screen_unlocked"
+  case displayWaiting = "display_waiting"
+  case displayReady = "display_ready"
   case unknown
+
+  /// How long a notice this version does not know stays: it cannot tell which later one ends it.
+  public static let unknownStays: Duration = .seconds(10)
 
   /// The earlier notices this one ends. Nil for a notice that says something itself.
   private var ends: [RemoteDesktopNoticeCode]? {
@@ -665,17 +670,29 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
     case .uipiCleared: [.uipiBlocked]
     case .screenSaverCleared: [.screenSaverViewOnly, .screenSaverProtected, .screenSaverActive]
     case .screenUnlocked: [.screenLocked]
+    case .displayReady: [.displayWaiting]
     default: nil
     }
   }
 
+  /// Whether a picture shown after it ends it too, as the notice that ends it may never come.
+  public var endsWithPicture: Bool { self == .displayWaiting }
+
   /// What a viewer does with the notice it shows once this one arrives.
-  public enum Effect: Hashable, Sendable { case show, clear, keep }
+  public enum Effect: Hashable, Sendable {
+    case show
+    /// Shown in general words, and taken away after `unknownStays`.
+    case showBriefly
+    case clear, keep
+  }
 
   public func effect(on shown: RemoteDesktopNoticeCode?, message: String) -> Effect {
     if let ends { return shown.map(ends.contains) == true ? .clear : .keep }
-    // A code this version does not know has only its message to show.
-    return self == .unknown && message.isEmpty ? .keep : .show
+    guard self == .unknown else { return .show }
+    // Without a message it most likely ends another. With one it says something, but not more than a
+    // notice the user can read.
+    let isBlank = message.allSatisfy(\.isWhitespace)
+    return isBlank || (shown != nil && shown != .unknown) ? .keep : .showBriefly
   }
 
   /// Whether it still says something once the screen has ended: a permission taken away can be why

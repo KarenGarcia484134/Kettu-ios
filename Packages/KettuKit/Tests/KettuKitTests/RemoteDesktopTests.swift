@@ -321,7 +321,24 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(Code.screenSaverCleared.effect(on: .uipiBlocked, message: "") == .keep)
     #expect(Code(rawValue: "screen_saver_active") == .screenSaverActive)
     #expect(Code.unknown.effect(on: .uipiBlocked, message: "") == .keep)
-    #expect(Code.unknown.effect(on: nil, message: "Something new") == .show)
+    #expect(Code.unknown.effect(on: nil, message: " ") == .keep)
+    // One this version does not know stays for a while, and never in place of one it knows.
+    #expect(Code.unknown.effect(on: nil, message: "Something new") == .showBriefly)
+    #expect(Code.unknown.effect(on: .unknown, message: "More") == .showBriefly)
+    #expect(Code.unknown.effect(on: .uipiBlocked, message: "Something new") == .keep)
+    #expect(Code.unknown.effect(on: .displayWaiting, message: "Something new") == .keep)
+    #expect(Code.screenLocked.effect(on: .unknown, message: "") == .show)
+
+    #expect(Code(rawValue: "display_waiting") == .displayWaiting)
+    #expect(Code(rawValue: "display_ready") == .displayReady)
+    #expect(Code.displayWaiting.effect(on: nil, message: "Capture is set up again.") == .show)
+    #expect(Code.displayReady.effect(on: .displayWaiting, message: "") == .clear)
+    #expect(Code.displayReady.effect(on: .screenLocked, message: "") == .keep)
+    #expect(Code.displayReady.effect(on: .unknown, message: "") == .keep)
+    #expect(Code.displayWaiting.endsWithPicture)
+    for code in [Code.screenLocked, .screenSaverProtected, .uipiBlocked, .permissionLost, .encoderFallback, .unknown] {
+      #expect(!code.endsWithPicture)
+    }
 
     let closed = try RemoteDesktopEvent(json: [
       "type": "remoteDesktop.closed",

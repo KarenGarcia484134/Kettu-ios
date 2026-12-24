@@ -3,11 +3,12 @@
   import KettuKit
 
   /// Threads for sessions the galleries only list: a short finished conversation, the same with a
-  /// turn that runs, was stopped or failed, and one whose message names another session. The panel
+  /// turn that runs, was stopped or failed, one whose message names another session, and one that waits
+  /// for permissions under a thread long enough to scroll them away. The panel
   /// gallery opens one with `-KettuPanelThread <kind>`, and the demo answers a session's opening
   /// with the kind its status calls for. None of it is in a Release build.
   enum SessionGallery {
-    enum Kind: String { case done, running, queue, stopped, failed, mentions }
+    enum Kind: String { case done, running, queue, stopped, failed, mentions, asks }
 
     static func entries(_ kind: Kind, now: Double) -> JSONValue {
       func at(_ seconds: Double) -> JSONValue { .double(now - seconds * 1000) }
@@ -78,6 +79,35 @@
           )
         }
         return .array(first + [user("u-2", text, 300), answer, end("e-2", "end_turn", 64)])
+      case .asks:
+        func waits(_ id: String, _ command: String) -> JSONValue {
+          [
+            "kind": "tool", "id": .string(id), "title": "Run a command", "toolKind": "execute", "status": "pending",
+            "content": [], "locations": [], "permissionResult": nil, "rawInput": .string(command),
+            "permission": [
+              "requestId": .string("r-\(id)"),
+              "options": [
+                ["id": "once", "name": "Allow once", "kind": "allow_once"],
+                ["id": "always", "name": "Always allow", "kind": "allow_always"],
+                ["id": "deny", "name": "Deny", "kind": "reject_once"],
+              ],
+            ],
+          ]
+        }
+        let turns = (0..<8).flatMap { turn in
+          [
+            user("u-a\(turn)", "What did step \(turn + 1) change?", 1500),
+            agent(
+              "m-a\(turn)",
+              "It moved the streak rule into its own file.\n\n- One test is new.\n- The report is the same.",
+              1400), end("e-a\(turn)", "end_turn", 20),
+          ]
+        }
+        return .array(
+          turns + [
+            ask, waits("w-push", "git push --force origin main && npm publish"), waits("w-test", "npm test"),
+            waits("w-clean", "git clean -fdx src test"),
+          ])
       }
     }
 
@@ -97,7 +127,8 @@
     static func open(_ snapshot: JSONValue, kind: Kind, now: Double) -> JSONValue {
       guard case .object(var open) = snapshot, case .object(var session)? = open["session"] else { return snapshot }
       let runs = kind == .running || kind == .queue
-      session["status"] = .string(runs ? "running" : kind == .failed ? "failed" : "ready")
+      session["status"] = .string(
+        runs ? "running" : kind == .failed ? "failed" : kind == .asks ? "awaiting_permission" : "ready")
       session["turnStartedAt"] = runs ? .double(now - 48_000) : .null
       session["usage"] = ["used": 64_000, "size": 200_000]
       if kind == .queue { session["queue"] = queue(now) }

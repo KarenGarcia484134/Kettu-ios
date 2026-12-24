@@ -13244,6 +13244,16 @@
         }
       }
     },
+    "Always deny": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终拒绝"
+          }
+        }
+      }
+    },
     "Always denied": {
       "localizations": {
         "zh-Hans": {
@@ -30075,7 +30085,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Flowchart"
+            "value": "流程图"
           }
         }
       }
@@ -66486,6 +66496,16 @@
         }
       }
     },
+    "The computer sent a notice this version of the app doesn't know yet. Update the app to see it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑发来一条提示，这个版本的 App 还不认识，更新后可以看到。"
+          }
+        }
+      }
+    },
     "The conflicts are resolved. Continue it from the terminal.": {
       "localizations": {
         "zh-Hans": {
@@ -70217,7 +70237,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Timeline"
+            "value": "时间线"
           }
         }
       }
@@ -74354,8 +74374,26 @@
         }
       }
     },
-    "Waiting for ^[%lld subagent](inflect: true)": {
+    "Waiting for %lld sub-agents": {
       "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Waiting for %lld sub-agent"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Waiting for %lld sub-agents"
+                }
+              }
+            }
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -74590,6 +74628,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在等待登录"
+          }
+        }
+      }
+    },
+    "Waiting for this display's picture…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等这块屏幕的画面…"
           }
         }
       }
@@ -84060,6 +84108,22 @@
         }
       }
     },
+    "Remote control: Control": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Control"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "控制"
+          }
+        }
+      }
+    },
     "Remote Desktop": {
       "localizations": {
         "zh-Hans": {
@@ -91966,6 +92030,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "允许 %lld 个安全请求一次"
+          }
+        }
+      }
+    },
+    "Scroll to see all %lld.\n%@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共 %1$lld 个，滑动看全部。\n%2$@"
           }
         }
       }
@@ -106980,6 +107054,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "为什么询问：%@"
+          }
+        }
+      }
+    },
+    "This request was already answered or withdrawn.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个请求已在别处处理，或已撤回。"
+          }
+        }
+      }
+    },
+    "%lld requests were already answered or withdrawn.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个请求已在别处处理，或已撤回。"
           }
         }
       }

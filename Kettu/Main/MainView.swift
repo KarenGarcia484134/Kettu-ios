@@ -206,7 +206,7 @@ struct MainView: View {
     .modifier(RequestReads())
     .pairingRequestSheet(app.pairingRequests)
     .fullScreenCover(item: $app.pairing) { request in
-      PairingView(app: app, link: request.link) { app.pairing = nil }
+      PairingView(app: app, link: request.link, added: { app.addedComputers += 1 }) { app.pairing = nil }
     }
     .fullScreenCover(item: $app.remoteDesktop) { target in
       if let host = app.host(target.hostId) {

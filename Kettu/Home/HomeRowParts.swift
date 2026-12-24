@@ -157,6 +157,8 @@ struct HomeComputerHeader: View {
   let first: Bool
   let waiting: Int
   let running: Int
+  /// Its state stands in a row of its own under the heading, which then folds nothing.
+  var stateBelow = false
   let toggle: () -> Void
   @Environment(AppModel.self) private var app
 
@@ -170,7 +172,7 @@ struct HomeComputerHeader: View {
           if folded {
             counts
             Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.faint).frame(width: 18)
-          } else {
+          } else if !stateBelow {
             way
           }
         }
@@ -181,7 +183,9 @@ struct HomeComputerHeader: View {
       .buttonStyle(.plain)
       .accessibilityElement(children: .combine)
       .accessibilityAddTraits(.isHeader)
-      .accessibilityHint(folded ? Text("Double-tap to expand") : Text("Double-tap to collapse"))
+      .accessibilityHint(
+        stateBelow
+          ? Text(verbatim: "") : folded ? Text("Double-tap to expand") : Text("Double-tap to collapse"))
       if !folded, host.state.isConnected {
         PopButton(items: { HomeAdd.items(on: host, app: app, named: true) }) {
           Image(icon: .plus).font(Typography.icon(17)).foregroundStyle(Palette.ink3)
@@ -322,6 +326,23 @@ struct HomeNotice: View {
     .lineLimit(1)
     .foregroundStyle(Palette.ink2)
     .homeRow()
+  }
+}
+
+/// A computer that could not be reached and whose lists this device never had: its heading, and
+/// under it how it stands, in the picker's words, with Retry.
+struct HomeMissedComputer: View {
+  let host: HostModel
+  let first: Bool
+
+  var body: some View {
+    HomeComputerHeader(host: host, folded: false, first: first, waiting: 0, running: 0, stateBelow: true) {}
+      .plainRow()
+    HomeNotice(
+      icon: .wifiOff, text: Text(verbatim: host.pickerConnection()), button: (Text("Retry"), { host.retry() }),
+      lines: 4
+    )
+    .plainRow()
   }
 }
 

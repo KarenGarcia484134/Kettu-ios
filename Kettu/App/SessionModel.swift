@@ -44,7 +44,7 @@ final class SessionModel {
   /// The thread's requests waiting for the user, oldest first, without the workflow cards.
   private(set) var requests: [OpenRequest] = []
   /// The thread's latest plan.
-  private(set) var latestPlan: PlanEntry?
+  private(set) var latestPlan: TurnPlan?
   /// The messages of the user's in the thread, of any kind.
   private(set) var userMessages = 0
   /// The thread has a message the composer's history can bring back.
@@ -161,7 +161,13 @@ final class SessionModel {
   /// The request the dock shows, by its id; the oldest waiting when nil or answered.
   var dockPage: String?
   /// The dock gave way to the composer for a reply, until the requests change.
-  var replyingInstead = false
+  var replyingInstead = false {
+    didSet { if replyingInstead { dockChosen = nil } }
+  }
+  /// The request the user turned the dock to, or came back to from the composer.
+  private(set) var dockChosen: String?
+  /// The composer has the keyboard.
+  var composing = false
   /// Asks the composer to take the keyboard, with the caret at the end; it clears it once done.
   var focusComposer = false
   /// Session info's sheet, opened from the tray's place/status items or the title menu.
@@ -234,7 +240,27 @@ final class SessionModel {
     guard open.count > 1 else { return }
     let at = open.firstIndex { $0.id == dockRequest?.id } ?? 0
     dockPage = open[((at + by) % open.count + open.count) % open.count].id
+    dockChosen = dockPage
   }
+
+  /// The dock shows `id` now. Moved on by itself, it no longer shows what the user chose, even when
+  /// that one comes back.
+  func dockShows(_ id: String?) {
+    if id != dockChosen { dockChosen = nil }
+  }
+
+  /// Takes the user back from the composer to the request that waits.
+  func returnToDock() {
+    replyingInstead = false
+    dockChosen = dockRequest?.id
+  }
+
+  /// The requests of the dock answered on this device a moment ago.
+  @ObservationIgnored private var ownAnswers = OwnAnswers()
+
+  func answeredInDock(_ id: String) { ownAnswers.note(id, at: Date.now.timeIntervalSinceReferenceDate) }
+
+  func answeredHere(_ id: String) -> Bool { ownAnswers.has(id, at: Date.now.timeIntervalSinceReferenceDate) }
 
   /// Sends the answers to this session's requests; failures show on the session's page.
   var answerer: RequestAnswerer {
@@ -464,7 +490,7 @@ final class SessionModel {
         botWorkDirectRestricted = false
       }
     }
-    let plan = facts.last { $0.plan != nil }?.plan
+    let plan = TurnPlan(entries)
     if latestPlan != plan { latestPlan = plan }
     let users = facts.reduce(0) { $0 + $1.users }
     if userMessages != users { userMessages = users }
@@ -2468,8 +2494,6 @@ extension Logger {
 struct TurnFacts {
   /// Its requests still waiting, oldest first.
   var requests: [OpenRequest] = []
-  /// Its latest plan.
-  var plan: PlanEntry?
   /// Its messages of the user's, of any kind, and whether one can come back in the composer.
   var users = 0
   var sent = false
@@ -2482,7 +2506,6 @@ struct TurnFacts {
     for entry in entries {
       if let request = OpenRequest(entry) { requests.append(request) }
       switch entry {
-      case .plan(let plan): self.plan = plan
       case .user(let user):
         users += 1
         if !sent { sent = InputHistory.text(of: user) != nil }

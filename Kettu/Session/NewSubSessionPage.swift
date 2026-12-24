@@ -286,13 +286,16 @@ struct NewSubSessionPage: View {
     let content: [UserContent] = (text.isEmpty ? [] : [.text(text)]) + (attachments?.content ?? [])
     let config = options
     let start = options.startValues(picks: values)
+    let picked = SessionStart.Picks(options: values, provider: draftProvider)
     Task {
       defer { starting = false }
       do {
         let providerArg = effectiveProviderArg(for: agent)
-        let summary = try await host.client.createSession(
-          agentId: agent, projectPath: parent.projectPath, options: start, prompt: content, parentId: parent.id,
-          provider: providerArg)
+        let summary = try await SendOnce.shared.startSession(
+          SessionStart(
+            agentId: agent, projectPath: parent.projectPath, prompt: content, options: start, parentId: parent.id,
+            provider: providerArg, picks: picked),
+          on: host.id, client: host.client)
         attachments?.sent()
         // The message shows at once, while the session's thread is read.
         host.session(summary.id).started(summary, config: config, prompt: content)

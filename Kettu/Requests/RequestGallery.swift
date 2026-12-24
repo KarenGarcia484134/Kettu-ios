@@ -135,6 +135,36 @@
         ("switch-strip", .unsupported(id: "switch-strip", kind: "switch-strip")),
         ("chips", .unsupported(id: "chips", kind: "chips")),
         ("side-chat-other", .unsupported(id: "side-chat-other", kind: "side-chat-other")),
+        (
+          "edit-two",
+          Self.entry(
+            """
+            {"kind": "tool", "id": "edit-two", "title": "Edit src/clock.ts", "toolKind": "edit", "status": "pending",
+              "content": [
+                {"type": "diff", "path": "src/clock.ts", "oldText": "const day = 24", "newText": "const day = 24 * 60"},
+                {"type": "diff", "path": "src/streak.ts", "oldText": "reset(at)", "newText": "reset(at, zone)"}
+              ],
+              "locations": [], "permissionResult": null,
+              "permission": {"requestId": "r-edit-two",
+                "options": [
+                  {"id": "once", "name": "Allow once", "kind": "allow_once"},
+                  {"id": "deny", "name": "Deny", "kind": "reject_once"}
+                ]}}
+            """)
+        ),
+        (
+          "delete",
+          Self.entry(
+            """
+            {"kind": "tool", "id": "delete", "title": "Delete src/clock.ts", "toolKind": "delete", "status": "pending",
+              "content": [], "locations": [{"path": "src/clock.ts"}], "permissionResult": null,
+              "permission": {"requestId": "r-delete",
+                "options": [
+                  {"id": "once", "name": "Allow once", "kind": "allow_once"},
+                  {"id": "deny", "name": "Deny", "kind": "reject_once"}
+                ]}}
+            """)
+        ),
       ]
     }
 

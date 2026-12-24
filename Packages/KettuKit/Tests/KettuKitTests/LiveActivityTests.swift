@@ -878,6 +878,68 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
         overPriority: 1, currentFocused: false, currentTimestamp: 50))
   }
 
+  /// The states of one session as a computer pushes them to an app that registered with version 3.
+  @Test func showsPushedBackgroundTasksThenDoneOrRunning() throws {
+    let device = NoiseKeyPair()
+    let signer = Curve25519.Signing.PrivateKey()
+    let hostKey = Data(signer.publicKey.rawRepresentation)
+    let id = Relay.hostId(publicKey: hostKey)
+    let opener = PushHosts(hosts: [.init(id: id, key: hostKey, appId: "studio", name: "Studio")])
+      .opener(deviceKey: device)
+    func pushed(_ fields: [String: JSONValue]) throws -> LiveActivityShown {
+      var json: [String: JSONValue] = [
+        "v": 1, "host": .string(id), "hostName": "Studio", "at": 1_795_800_000_000, "tag": "activity",
+        "sessionId": "s-1",
+      ]
+      json.merge(fields) { _, new in new }
+      let sealed = try Self.seal(.object(json), to: device.publicKey, signedBy: signer)
+      return LiveActivityShown(try #require(opener.open(sealed)))
+    }
+    let reply: [String: JSONValue] = [
+      "kind": "turn-ended", "title": "Build it", "body": "Started the build", "agentId": "claude-code",
+    ]
+
+    let counted = try pushed(reply.merging(["waitsOnBackground": true, "backgroundTasks": 2]) { $1 })
+    #expect(counted.kind == .background)
+    #expect(counted.facts.backgroundTasks == 2)
+    #expect(counted.title == "Build it")
+    #expect(counted.text == "Started the build")
+    #expect(!counted.facts.redacted)
+    #expect(counted.hasContent)
+
+    let uncounted = try pushed(reply.merging(["waitsOnBackground": true]) { $1 })
+    #expect(uncounted.kind == .background)
+    #expect(uncounted.facts.backgroundTasks == nil)
+    #expect(uncounted.hasContent)
+
+    // With details off only the state and the count are sent.
+    let hidden = try pushed([
+      "kind": "turn-ended", "waitsOnBackground": true, "backgroundTasks": 2, "redacted": true,
+    ])
+    #expect(hidden.kind == .background)
+    #expect(hidden.facts.redacted)
+    #expect(hidden.facts.backgroundTasks == 2)
+    #expect(hidden.title == nil)
+    #expect(hidden.text == nil)
+    #expect(hidden.facts.agentId == nil)
+    #expect(hidden.hasContent)
+
+    // The last task ended.
+    let done = try pushed(reply)
+    #expect(done.kind == .ended)
+    #expect(done.facts.backgroundTasks == nil)
+    #expect(done.hasContent)
+
+    // A task woke the agent instead.
+    let woken = try pushed([
+      "kind": "running", "title": "Build it", "agentId": "claude-code", "turnStartedAt": 1_795_800_000_000,
+      "runningCount": 1,
+    ])
+    #expect(woken.kind == .running)
+    #expect(!woken.facts.waitsOnBackground)
+    #expect(woken.hasContent)
+  }
+
   private static func seal(
     _ content: JSONValue, to devicePublicKey: Data, signedBy hostKey: Curve25519.Signing.PrivateKey
   ) throws -> String {

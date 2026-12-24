@@ -5,9 +5,14 @@ public struct HostClient: Sendable {
   public let channel: any HostChannel
   /// Per-host cache and request coalescer for artifact lists, version metadata, and immutable files.
   public let artifactCache: ArtifactCache
+  /// How far this device's clock is from the host's, read from each snapshot as it comes.
+  public let clock: HostClock
 
-  public init(channel: any HostChannel, artifactCache: ArtifactCache = ArtifactCache()) {
+  public init(
+    channel: any HostChannel, artifactCache: ArtifactCache = ArtifactCache(), clock: HostClock = HostClock()
+  ) {
     self.channel = channel
+    self.clock = clock
     self.artifactCache = artifactCache
   }
 
@@ -138,7 +143,7 @@ public struct HostClient: Sendable {
   }
 
   public func open(_ sessionId: String) async throws -> SessionSnapshot {
-    try await call("sessions.open", ["sessionId": .string(sessionId)])
+    try await timed(call("sessions.open", ["sessionId": .string(sessionId)]))
   }
 
   /// Watches a session and opens it in one round trip: the watch goes out first, so the host sends
@@ -147,11 +152,24 @@ public struct HostClient: Sendable {
     let params: JSONValue = ["sessionId": .string(sessionId)]
     let results = await channel.requests([("sessions.watch", params), ("sessions.open", params)])
     _ = try results[0].get()
-    return try results[1].get().decode()
+    return try await timed(results[1].get().decode())
   }
 
   public func snapshot(_ sessionId: String) async throws -> SessionSnapshot {
-    try await call("sessions.snapshot", ["sessionId": .string(sessionId)])
+    try await timed(call("sessions.snapshot", ["sessionId": .string(sessionId)]))
+  }
+
+  /// Reads the host's clock from a running session, asking for no entries of it: from a position
+  /// past its last one.
+  public func readClock(_ sessionId: String) async throws {
+    let end: JSONValue = .int(Int(Int32.max))
+    let _: SessionSnapshot = try await timed(
+      call("sessions.snapshot", ["sessionId": .string(sessionId), "from": end]))
+  }
+
+  private func timed(_ snapshot: SessionSnapshot) async -> SessionSnapshot {
+    await clock.read(hostNow: snapshot.hostNow, at: .now)
+    return snapshot
   }
 
   /// One entry whole, as a step the host sent as a digest.

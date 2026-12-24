@@ -151,6 +151,27 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     return kind != .command || !["&&", "||", ";", "|"].contains { text.contains($0) }
   }
 
+  /// Whether Allow on the line above the composer allows at once, rather than first opening all of
+  /// it: when the user can see what it allows, on the line or on the request's card. The line shows a
+  /// command by its name, and `lineFits` says that its width cuts none of that. `cardShown` is nil
+  /// when nobody can tell, which counts as not shown. A tool that takes no input has no more to show.
+  public func allowsInOneStep(lineFits: Bool, cardShown: Bool?) -> Bool {
+    guard let text else { return kind == .input || cardShown == true }
+    if cardShown == true { return true }
+    let line = name ?? preview
+    return lineFits && isWholeInLine && VisibleText.marked(text) == text
+      && line == text.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  /// Whether more than half of a card's text shows in the room its thread has for it; nil when either
+  /// has no height yet.
+  public static func isMostlyShown(top: Double, bottom: Double, roomTop: Double, roomBottom: Double) -> Bool? {
+    guard [top, bottom, roomTop, roomBottom].allSatisfy(\.isFinite), bottom > top, roomBottom > roomTop else {
+      return nil
+    }
+    return min(bottom, roomBottom) - max(top, roomTop) > (bottom - top) / 2
+  }
+
   /// Says that the computer did not send it.
   public var missingWords: String {
     switch kind {
@@ -191,16 +212,45 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   private static func files(_ tool: ToolEntry, folder: String?) -> String? {
     var paths = tool.locations.map(\.path)
     for case .diff(let diff) in tool.content { paths.append(diff.path) }
-    // macOS reports /tmp as /private/tmp on one side or the other.
-    func unprivate(_ path: String) -> String { path.hasPrefix("/private/") ? String(path.dropFirst(8)) : path }
-    let root = unprivate(folder ?? "")
     var names: [String] = []
     for path in paths where !path.isEmpty {
-      let file = unprivate(path)
-      let name = !root.isEmpty && file.hasPrefix(root + "/") ? String(file.dropFirst(root.count + 1)) : path
+      let name = name(path, in: folder)
       if !names.contains(name) { names.append(name) }
     }
     return names.isEmpty ? nil : names.joined(separator: "\n")
+  }
+
+  /// A file by its path within the project, or its whole path outside of it.
+  fileprivate static func name(_ path: String, in folder: String?) -> String {
+    // macOS reports /tmp as /private/tmp on one side or the other.
+    func unprivate(_ path: String) -> String { path.hasPrefix("/private/") ? String(path.dropFirst(8)) : path }
+    let root = unprivate(folder ?? "")
+    let file = unprivate(path)
+    return !root.isEmpty && file.hasPrefix(root + "/") ? String(file.dropFirst(root.count + 1)) : path
+  }
+}
+
+extension ToolEntry {
+  /// What a call would change in one file.
+  public struct FileDiff: Hashable, Sendable, Identifiable {
+    public let name: String
+    public internal(set) var segments: [ToolDiff.Segment]
+
+    public var id: String { name }
+  }
+
+  /// Every change the call would make, by file, each file named as its request names it.
+  public func fileDiffs(folder: String? = nil) -> [FileDiff] {
+    var files: [FileDiff] = []
+    for case .diff(let diff) in content {
+      let name = AskedSubject.name(diff.path, in: folder)
+      if let index = files.firstIndex(where: { $0.name == name }) {
+        files[index].segments += diff.segments
+      } else {
+        files.append(FileDiff(name: name, segments: diff.segments))
+      }
+    }
+    return files
   }
 }
 

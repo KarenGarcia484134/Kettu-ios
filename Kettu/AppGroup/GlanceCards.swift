@@ -93,7 +93,7 @@ extension AppModel {
       since = last?.endedAt
     case .working:
       line = jobs.first?.title ?? main?.activity?.displayText
-      since = jobs.last?.since ?? main?.turnStartedAt
+      since = jobs.last?.since ?? main?.turnStartedAt.map(home.clock.local)
     case .done, .free, .paused:
       line = state == .paused ? nil : said
       since = last?.endedAt ?? bot.lastActivityAt

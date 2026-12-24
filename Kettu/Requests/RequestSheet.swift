@@ -8,8 +8,11 @@ import SwiftUI
 struct NeedDrawer: View {
   @Environment(AppModel.self) private var app
   @Environment(\.putAway) private var putAway
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// The request shown, by id; the one at `place` once it has gone.
   @State private var shownId: String?
+  /// The request the user last turned to.
+  @State private var chosenId: String?
   /// Where the request shown was, so the one after it takes its place once it is answered.
   @State private var place = 0
   /// Which way the last turn went, for the page's slide.
@@ -26,18 +29,32 @@ struct NeedDrawer: View {
           GlassButton(.chevronRight, label: "Shows the next request") { turn(1, in: items, from: index) }
         }
       }
+      if let toast = app.toast, toast.id == store.goneNote {
+        Banner(icon: .info) { Text(verbatim: toast.message).fixedSize(horizontal: false, vertical: true) }
+          .padding(.horizontal, 20)
+          .padding(.bottom, 10)
+          .transition(.opacity)
+      }
       VStack(spacing: 0) {
         if let item {
           page(item)
             .id(item.id)
             .transition(
-              .asymmetric(
-                insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
-                removal: .opacity))
+              reduceMotion
+                ? .identity
+                : .asymmetric(
+                  insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
+                  removal: .opacity))
         }
       }
       .padding(.horizontal, 20)
-      .animation(.smooth(duration: 0.3), value: item?.id)
+      .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: item?.id)
+      .holdsAnswers(
+        item?.id, chosen: chosenId,
+        answeredHere: { store.asks.answeredHere(itemId: $0, now: item.map { [$0.id] } ?? []) }
+      ) {
+        item.map { InboxCopy.blockingTitle(for: $0, asks: store.asks, view: store.view($0)) }
+      }
       .simultaneousGesture(swipe(in: items, from: index), including: items.count > 1 ? .all : .subviews)
       foot
     }
@@ -114,6 +131,7 @@ struct NeedDrawer: View {
     let next = (index + delta + items.count) % items.count
     forward = delta > 0
     shownId = items[next].id
+    chosenId = shownId
     place = next
   }
 

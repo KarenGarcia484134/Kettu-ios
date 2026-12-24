@@ -306,7 +306,7 @@ struct ComposerArea: View {
           .lineLimit(1)
           Spacer(minLength: 4)
           Button("Answer") {
-            withAnimation(.easeOut(duration: 0.22)) { model.replyingInstead = false }
+            withAnimation(.easeOut(duration: 0.22)) { model.returnToDock() }
           }
           .fontWeight(.medium)
           .foregroundStyle(Palette.control)
@@ -438,6 +438,8 @@ struct ComposerArea: View {
     .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: cacheNotice)
     .task(id: cacheSnapshot.expiry) { await followCacheExpiry() }
     .keyboardAway(while: modelSheetOpen, focused: $focused)
+    .onChange(of: focused, initial: true) { model.composing = focused }
+    .onDisappear { model.composing = false }
   }
 
   // MARK: The card

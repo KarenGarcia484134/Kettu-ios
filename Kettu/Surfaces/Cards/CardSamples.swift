@@ -22,7 +22,7 @@ extension SessionsSnapshot {
       return row
     }
     let push = row("push", String(localized: "Fix midnight streak reset"), waits: true, ago: 1) {
-      $0.ask = String(localized: "Push a branch to GitHub")
+      $0.ask = String(localized: "The agent says: \(String(localized: "Push a branch to GitHub"))")
       $0.line = "git push -u origin fix/streak-reset"
       $0.isCommand = true
       $0.caution = String(localized: "Everyone in the repository will see it")

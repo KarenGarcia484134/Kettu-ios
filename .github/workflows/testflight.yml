@@ -34,6 +34,11 @@ on:
         required: false
         type: boolean
         default: true
+      distribute_only:
+        description: 'Only set the notes of the build number given, already uploaded, and give it to the group'
+        required: false
+        type: boolean
+        default: false
       skip_tests:
         description: 'Skip KettuKit unit tests before archiving'
         required: false
@@ -65,6 +70,39 @@ jobs:
         with:
           node-version: '24'
 
+      # First, as App Store Connect refuses bad notes only after the build is uploaded and processed.
+      - name: Check the notes and the inputs
+        env:
+          NOTES_EN: ${{ inputs.notes_en }}
+          NOTES_ZH: ${{ inputs.notes_zh }}
+          INPUT_BUILD: ${{ inputs.build }}
+          DISTRIBUTE_ONLY: ${{ inputs.distribute_only }}
+          SUBMIT: ${{ inputs.submit_testflight }}
+        run: |
+          set -euo pipefail
+          notes=()
+          if [ -n "$NOTES_EN" ]; then
+            printf '%s\n' "$NOTES_EN" > "$RUNNER_TEMP/notes-en.txt"
+            notes+=("en-US=$RUNNER_TEMP/notes-en.txt")
+          fi
+          if [ -n "$NOTES_ZH" ]; then
+            printf '%s\n' "$NOTES_ZH" > "$RUNNER_TEMP/notes-zh.txt"
+            notes+=("zh-Hans=$RUNNER_TEMP/notes-zh.txt")
+          fi
+          if [ "${#notes[@]}" -gt 0 ]; then
+            node tools/testflight-notes.mjs "${notes[@]}"
+          fi
+          if [ "$DISTRIBUTE_ONLY" = true ]; then
+            if [ -z "$INPUT_BUILD" ]; then
+              echo "::error::distribute_only needs the number of the build already uploaded, in build"
+              exit 1
+            fi
+            if [ "$SUBMIT" != true ]; then
+              echo "::error::distribute_only gives the build to the group, so it needs submit_testflight on"
+              exit 1
+            fi
+          fi
+
       - name: Validate required secrets
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -83,6 +121,7 @@ jobs:
           fi
 
       - name: Select Xcode 27+ and guard minimum iOS SDK
+        if: ${{ !inputs.distribute_only }}
         run: |
           set -euo pipefail
           # 扫描 runner 预装的所有稳定版 Xcode，优先选择版本号最高的 Xcode（例如 Xcode 27.2）。
@@ -127,6 +166,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_BUILD: ${{ inputs.build }}
+          DISTRIBUTE_ONLY: ${{ inputs.distribute_only }}
         run: |
           set -euo pipefail
           if [ -n "$INPUT_VERSION" ]; then
@@ -147,7 +187,8 @@ jobs:
           fi
 
           tag="v${version}+${build}"
-          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+          # A build given out again has its tag already; App Store Connect says whether it is there.
+          if [ "$DISTRIBUTE_ONLY" != true ] && git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
             echo "::error::Tag ${tag} already exists. Pass a newer build number."
             exit 1
           fi
@@ -155,27 +196,27 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "build=${build}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "Preparing TestFlight upload for ${version} (${build}) -> tag ${tag}"
+          if [ "$DISTRIBUTE_ONLY" = true ]; then
+            echo "Giving out ${version} (${build}), already uploaded"
+          else
+            echo "Preparing TestFlight upload for ${version} (${build}) -> tag ${tag}"
+          fi
 
       - name: Test KettuKit
-        if: ${{ !inputs.skip_tests }}
+        if: ${{ !inputs.skip_tests && !inputs.distribute_only }}
         run: swift test --package-path Packages/KettuKit --no-parallel
 
       # SwiftTerm ships a Metal shader, and Xcode 26 and later install the Metal toolchain separately.
       - name: Install the Metal toolchain
+        if: ${{ !inputs.distribute_only }}
         run: >-
           xcodebuild -showComponent MetalToolchain | grep -q 'Status: installed'
           || xcodebuild -downloadComponent MetalToolchain
 
-      - name: Prepare App Store Connect key and optional signing keychain
+      - name: Prepare App Store Connect key
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
-          APPLE_DEV_CERT_P12_BASE64: ${{ secrets.APPLE_DEV_CERT_P12_BASE64 }}
-          APPLE_DEV_CERT_PASSWORD: ${{ secrets.APPLE_DEV_CERT_PASSWORD }}
-          APPLE_DIST_CERT_P12_BASE64: ${{ secrets.APPLE_DIST_CERT_P12_BASE64 }}
-          APPLE_DIST_CERT_PASSWORD: ${{ secrets.APPLE_DIST_CERT_PASSWORD }}
         run: |
           set -euo pipefail
           key_dir="$RUNNER_TEMP/asc"
@@ -191,6 +232,17 @@ jobs:
           chmod 600 "$key_path"
           echo "ASC_KEY_PATH=${key_path}" >> "$GITHUB_ENV"
 
+      - name: Prepare optional signing keychain
+        if: ${{ !inputs.distribute_only }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_DEV_CERT_P12_BASE64: ${{ secrets.APPLE_DEV_CERT_P12_BASE64 }}
+          APPLE_DEV_CERT_PASSWORD: ${{ secrets.APPLE_DEV_CERT_PASSWORD }}
+          APPLE_DIST_CERT_P12_BASE64: ${{ secrets.APPLE_DIST_CERT_P12_BASE64 }}
+          APPLE_DIST_CERT_PASSWORD: ${{ secrets.APPLE_DIST_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
           # Import reusable signing P12 certificates into a temporary build keychain.
           # Providing APPLE_DEV_CERT_P12_BASE64 lets `xcodebuild archive` reuse an existing
           # Apple Development identity instead of minting a new API certificate on every run.
@@ -233,13 +285,14 @@ jobs:
           # Snapshot existing development certificates so cleanup can revoke only an ephemeral
           # API certificate created during this run if no valid reusable Dev P12 was available.
           snapshot_path="$RUNNER_TEMP/dev-certs-before.json"
-          if ASC_KEY_PATH="$key_path" node tools/asc-dev-certs.mjs snapshot --out "$snapshot_path"; then
+          if node tools/asc-dev-certs.mjs snapshot --out "$snapshot_path"; then
             echo "DEV_CERTS_SNAPSHOT_PATH=${snapshot_path}" >> "$GITHUB_ENV"
           else
             echo "::warning::Could not snapshot existing development certificates; post-run ephemeral certificate cleanup will be skipped."
           fi
 
       - name: Archive and upload to App Store Connect
+        if: ${{ !inputs.distribute_only }}
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           BUILD: ${{ steps.meta.outputs.build }}
@@ -309,6 +362,7 @@ jobs:
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
       - name: Tag uploaded commit
+        if: ${{ !inputs.distribute_only }}
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
@@ -326,21 +380,16 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           BUILD: ${{ steps.meta.outputs.build }}
           GROUP: ${{ inputs.group }}
-          NOTES_EN: ${{ inputs.notes_en }}
-          NOTES_ZH: ${{ inputs.notes_zh }}
+          DISTRIBUTE_ONLY: ${{ inputs.distribute_only }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           set -euo pipefail
           args=(--group "$GROUP" --version "$VERSION" --build "$BUILD")
-          if [ -n "$NOTES_EN" ]; then
-            printf '%s\n' "$NOTES_EN" > "$RUNNER_TEMP/notes-en.txt"
-            args+=(--notes "en-US=$RUNNER_TEMP/notes-en.txt")
-          fi
-          if [ -n "$NOTES_ZH" ]; then
-            printf '%s\n' "$NOTES_ZH" > "$RUNNER_TEMP/notes-zh.txt"
-            args+=(--notes "zh-Hans=$RUNNER_TEMP/notes-zh.txt")
-          fi
+          # The files the first step wrote and checked.
+          if [ -f "$RUNNER_TEMP/notes-en.txt" ]; then args+=(--notes "en-US=$RUNNER_TEMP/notes-en.txt"); fi
+          if [ -f "$RUNNER_TEMP/notes-zh.txt" ]; then args+=(--notes "zh-Hans=$RUNNER_TEMP/notes-zh.txt"); fi
+          if [ "$DISTRIBUTE_ONLY" = true ]; then args+=(--distribute-only); fi
           node tools/testflight.mjs "${args[@]}"
 
       - name: Clean up temporary credentials
@@ -353,7 +402,7 @@ jobs:
             node tools/asc-dev-certs.mjs cleanup --snapshot "$DEV_CERTS_SNAPSHOT_PATH" \
               || echo "::warning::Failed to clean up ephemeral development certificates."
           fi
-          rm -rf "$RUNNER_TEMP/asc" "$RUNNER_TEMP/dev.p12" "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/ExportOptions.plist" "$RUNNER_TEMP/dev-certs-before.json"
+          rm -rf "$RUNNER_TEMP/asc" "$RUNNER_TEMP/dev.p12" "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/ExportOptions.plist" "$RUNNER_TEMP/dev-certs-before.json" "$RUNNER_TEMP/notes-en.txt" "$RUNNER_TEMP/notes-zh.txt"
           if [ -n "${BUILD_KEYCHAIN_PATH:-}" ] && [ -f "$BUILD_KEYCHAIN_PATH" ]; then
             security delete-keychain "$BUILD_KEYCHAIN_PATH" || true
           fi

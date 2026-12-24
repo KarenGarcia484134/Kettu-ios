@@ -209,6 +209,56 @@ private let refused = HostRequestError(code: "invalid_params", message: "No")
     #expect(try await start("Something else").id == "made-2")
     #expect(try await start().id == "made-3")
   }
+
+  @Test func aNewSessionPressedAgainAfterALostAnswerIsTheFirstOne() async throws {
+    let host = StartingHost()
+    let once = SendOnce(wait: { _ in })
+    let client = HostClient(channel: host)
+    func press(_ start: SessionStart) async throws -> String {
+      try await once.startSession(start, on: "h1", client: client).id
+    }
+    let picks = SessionStart.Picks(options: ["model": .string("large")])
+    let first = SessionStart(
+      agentId: "codex", projectPath: "/repo", prompt: [.text("Fix the test")],
+      options: ["model": .string("large"), "mode": .string("ask")], preparedId: "p1",
+      worktree: NewWorktree(base: "main", branch: nil), provider: .official, picks: picks)
+    host.state.withLock { $0.lost = 1 }
+    await #expect(throws: HostRequestError.self) { try await press(first) }
+    // The prepared session went with the connection, and what the page read from it.
+    var again = first
+    again.preparedId = "p2"
+    again.options = ["model": .string("large")]
+    again.worktree = NewWorktree(base: "HEAD", branch: nil)
+    again.provider = nil
+    #expect(try await press(again) == "made-1")
+    #expect(host.state.withLock { $0.worktrees } == 1)
+    // Answered: the next one is a session of its own.
+    #expect(try await press(first) == "made-2")
+  }
+
+  @Test func aNewSessionChangedAfterALostAnswerIsAnother() async throws {
+    let first = SessionStart(
+      agentId: "codex", projectPath: "/repo", prompt: [.text("Fix the test")], parentId: "s1",
+      worktree: NewWorktree(base: "main", branch: nil), picks: .init())
+    let changes: [(inout SessionStart) -> Void] = [
+      { $0.agentId = "claude-code" }, { $0.projectPath = nil }, { $0.prompt = [.text("Fix all tests")] },
+      { $0.parentId = "s2" }, { $0.parentId = nil }, { $0.role = "reviewer" }, { $0.worktree = nil },
+      { $0.worktree?.branch = "fix" }, { $0.picks.base = "dev" }, { $0.picks.options = ["mode": .string("ask")] },
+      { $0.picks.provider = .official },
+      { $0.picks.provider = .provider(SessionProviderView(providerId: "p", model: "m")) },
+    ]
+    for change in changes {
+      let host = StartingHost()
+      let once = SendOnce(wait: { _ in })
+      let client = HostClient(channel: host)
+      host.state.withLock { $0.lost = 1 }
+      await #expect(throws: HostRequestError.self) { try await once.startSession(first, on: "h1", client: client) }
+      var changed = first
+      change(&changed)
+      #expect(try await once.startSession(changed, on: "h1", client: client).id == "made-2")
+      #expect(try await once.startSession(first, on: "h1", client: client).id == "made-1")
+    }
+  }
 }
 
 /// A host that makes one session and worktree for each `requestId` and answers a repeat with them.

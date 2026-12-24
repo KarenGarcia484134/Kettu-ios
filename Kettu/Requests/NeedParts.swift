@@ -330,11 +330,13 @@ struct TaskNeedBody: View {
       busy = true
       failure = nil
       defer { busy = false }
+      app.requests.asks.answeredTask(task.id)
       do {
         try await call(host.client)
         answered += 1
         writing = false
       } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
+        app.sayRequestsGone()
       } catch {
         failure = host.words(for: error)
       }

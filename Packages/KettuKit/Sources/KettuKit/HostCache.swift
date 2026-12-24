@@ -71,6 +71,9 @@ public struct HostCache: Sendable {
   /// The sessions each of the latest changes to `summaries` touched, by revision; nil for one that
   /// may have touched any of them.
   private var touches: [(revision: Int, ids: Set<String>?)] = []
+  /// Moves on with every change to how many requests a session waits with, one that is undone in
+  /// the same moment too, since another request may then wait in place of the one before.
+  public private(set) var requestRounds = RequestRounds()
 
   public init() {}
 
@@ -91,6 +94,14 @@ public struct HostCache: Sendable {
     summaryRevision += 1
     touches.append((summaryRevision, ids))
     if touches.count > 16 { touches.removeFirst(touches.count - 16) }
+  }
+
+  /// The requests of `sessionId`, or of every session, may be others than those read before,
+  /// though nothing in the lists says so: the connection is new, or an answer came too late.
+  public mutating func requestsMayDiffer(_ sessionId: String? = nil) { requestRounds.next(sessionId) }
+
+  private mutating func countRequests(of id: String, now: SessionSummary?) {
+    if summaries[id]?.permissionCount ?? 0 != now?.permissionCount ?? 0 { requestRounds.next(id) }
   }
 
   /// The lists as the host just read them out.
@@ -148,6 +159,7 @@ public struct HostCache: Sendable {
     }
     var next = Dictionary(uniqueKeysWithValues: shown.map { ($0.id, $0) }).merging(kept) { listed, _ in listed }
     reapplyHoldingSessions(into: &next)
+    for id in Set(summaries.keys).union(next.keys) { countRequests(of: id, now: next[id]) }
     summaries = next
     touched(nil)
   }
@@ -165,6 +177,7 @@ public struct HostCache: Sendable {
         guard !isDeletingSession(item.id) else { continue }
         let shown = listed(item)
         updateHoldingSnapshot(shown)
+        countRequests(of: item.id, now: shown)
         summaries[item.id] = shown
         changedIds.insert(item.id)
       }
@@ -447,6 +460,7 @@ public struct HostCache: Sendable {
         guard !isDeletingSession(summary.id) else { return }
         let shown = listed(summary)
         updateHoldingSnapshot(shown)
+        countRequests(of: summary.id, now: shown)
         summaries[summary.id] = shown
         touched([summary.id])
       }
@@ -763,8 +777,11 @@ public struct HostCache: Sendable {
   public mutating func closed(_ reason: ClosingReason) {
     guard reason.forgetsDevice else { return }
     let revision = summaryRevision
+    var rounds = requestRounds
+    rounds.next()
     self = HostCache()
     summaryRevision = revision
+    requestRounds = rounds
     touched(nil)
   }
 }

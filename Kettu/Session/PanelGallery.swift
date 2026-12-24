@@ -10,7 +10,7 @@
   /// `-KettuPanelState you` or `asks` puts the agent's terminal in that state, `device` has the agent
   /// use the device instead, and `-KettuPanelSeed <picture file>` shows that picture on the device's
   /// screen. `-KettuPanelThread <count>` gives the main session that many turns, for the message
-  /// outline, `-KettuPanelThread done`, `running`, `queue`, `stopped`, `failed` or `mentions` that
+  /// outline, `-KettuPanelThread done`, `running`, `queue`, `stopped`, `failed`, `mentions` or `asks` that
   /// thread of `SessionGallery`'s, and `-KettuPanelThread bench` the session benches' thread. None of it is in a Release
   /// build.
   enum PanelGallery {

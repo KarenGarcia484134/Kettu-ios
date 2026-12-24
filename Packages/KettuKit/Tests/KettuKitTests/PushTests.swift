@@ -463,31 +463,31 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
         == ["target": ["apns": ["token": "a1", "environment": "sandbox"]], "choices": ["onlyAway": true]])
   }
 
-  @Test func advertisesLiveActivityV2AndTriggersResyncWhenHostLacksVersion() throws {
+  @Test func advertisesLiveActivityV3AndTriggersResyncWhenHostHasAnOlderVersion() throws {
     let file = try #require(PushVectors.file)
-    // 开启实时活动时应上报 activity.version = 2，避免 0.1.34+ 主机把多态运行活动当成旧版客户端立即结束。
-    let v2Target = PushTarget(
+    // With Live Activities on, the version tells the host which states this app can show.
+    let target = PushTarget(
       token: "a1a1", environment: .production, activityStart: "b2b2", activityUpdate: "c3c3",
       activityVersion: PushTarget.liveActivityVersion)
-    #expect(PushTarget.liveActivityVersion == 2)
+    #expect(PushTarget.liveActivityVersion == 3)
     #expect(
-      v2Target.json
+      target.json
         == [
           "apns": ["token": "a1a1", "environment": "production"],
-          "activity": ["start": "b2b2", "update": "c3c3", "version": 2],
+          "activity": ["start": "b2b2", "update": "c3c3", "version": 3],
         ])
 
     // 仅携带版本号（例如尚未收到 push-to-start 令牌时）也能正确序列化。
     let versionOnly = PushTarget(token: "a1a1", environment: .sandbox, activityVersion: PushTarget.liveActivityVersion)
     #expect(
       versionOnly.json
-        == ["apns": ["token": "a1a1", "environment": "sandbox"], "activity": ["version": 2]])
+        == ["apns": ["token": "a1a1", "environment": "sandbox"], "activity": ["version": 3]])
 
     // 关闭实时活动时省略 activity 字段。
     let disabled = PushTarget(token: "a1a1", environment: .production)
     #expect(disabled.json == ["apns": ["token": "a1a1", "environment": "production"]])
 
-    // 主机此前只存了旧客户端无 version 的目标时，matches 必须返回 false 以触发重新上报 version = 2。
+    // A host that keeps an older app's target, without a version, is sent the new one.
     let legacyHostState = try #require(
       NotificationsState(json: [
         "choices": [
@@ -499,24 +499,28 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
         "host": ["id": .string(file.keys.hostId), "key": .string(file.keys.hostPublicKey)],
       ]))
     #expect(legacyHostState.activityVersion == nil)
-    #expect(!legacyHostState.matches(.set(v2Target)))
+    #expect(!legacyHostState.matches(.set(target)))
 
-    // 主机记录 activityVersion = 2 后，状态与本地期望目标匹配，不再重复发送 notifications.set。
-    let v2HostState = try #require(
-      NotificationsState(json: [
-        "choices": [
-          "permission": true, "turnEnded": true, "errors": true, "routines": false, "onlyAway": true,
-          "details": true, "muted": [],
-        ],
-        "target": ["apns": true, "activityStart": true, "activityUpdate": true, "activityVersion": 2],
-        "signedIn": true,
-        "host": ["id": .string(file.keys.hostId), "key": .string(file.keys.hostPublicKey)],
-      ]))
-    #expect(v2HostState.activityVersion == 2)
-    #expect(v2HostState.matches(.set(v2Target)))
-    #expect(!v2HostState.matches(.set(disabled)))
-    #expect(v2HostState.matches(.keep))
-    #expect(!v2HostState.matches(.clear))
+    // So is one that keeps the version 2 this app sent before its update; with 3 nothing is sent again.
+    func hostState(version: Int) throws -> NotificationsState {
+      try #require(
+        NotificationsState(json: [
+          "choices": [
+            "permission": true, "turnEnded": true, "errors": true, "routines": false, "onlyAway": true,
+            "details": true, "muted": [],
+          ],
+          "target": ["apns": true, "activityStart": true, "activityUpdate": true, "activityVersion": .int(version)],
+          "signedIn": true,
+          "host": ["id": .string(file.keys.hostId), "key": .string(file.keys.hostPublicKey)],
+        ]))
+    }
+    #expect(!(try hostState(version: 2)).matches(.set(target)))
+    let current = try hostState(version: 3)
+    #expect(current.activityVersion == 3)
+    #expect(current.matches(.set(target)))
+    #expect(!current.matches(.set(disabled)))
+    #expect(current.matches(.keep))
+    #expect(!current.matches(.clear))
 
     // 主机无活动令牌且未声明版本时，与本地关闭实时活动目标匹配。
     let clearedActivityState = try #require(
@@ -542,13 +546,13 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
 
-    // 模拟 0.1.34 主机返回带 activityVersion = 2 的状态。
+    // The host answers with the version it was sent.
     let hostState: JSONValue = [
       "choices": [
         "permission": true, "turnEnded": true, "errors": true, "routines": false, "onlyAway": true,
         "details": true, "muted": [],
       ],
-      "target": ["apns": true, "activityStart": true, "activityUpdate": true, "activityVersion": 2],
+      "target": ["apns": true, "activityStart": true, "activityUpdate": true, "activityVersion": 3],
       "signedIn": true,
       "host": ["id": .string(file.keys.hostId), "key": .string(file.keys.hostPublicKey)],
     ]
@@ -565,10 +569,10 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
         == [
           "target": [
             "apns": ["token": "a1a1", "environment": "production"],
-            "activity": ["start": "b2b2", "update": "c3c3", "version": 2],
+            "activity": ["start": "b2b2", "update": "c3c3", "version": 3],
           ]
         ])
-    #expect(replied.activityVersion == 2)
+    #expect(replied.activityVersion == 3)
     #expect(replied.matches(.set(target)))
     await channel.stop()
   }

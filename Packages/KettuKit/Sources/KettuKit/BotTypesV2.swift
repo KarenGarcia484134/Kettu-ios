@@ -1942,6 +1942,11 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
       case .url(let server, _, let url): AskedElicitation(server: server, kind: "url", url: url)
       default: nil
       }
+    // Why the request came to this chat is not the work session's agent speaking.
+    var asked = permission
+    if let reason, !reason.isEmpty, reason != permission?.reason {
+      asked?.reason = [permission?.reason, reason].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
     return ToolEntry(
       id: id,
       title: toolTitle,
@@ -1949,11 +1954,11 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
       status: permission != nil ? .pending : .completed,
       content: [],
       locations: locations,
-      permission: permission,
+      permission: asked,
       permissionResult: permissionResult,
       rawInput: rawInput,
       rawInputDigest: nil,
-      description: reason,
+      description: nil,
       label: nil,
       question: nil,
       planVersion: permission?.plan != nil ? 1 : nil,

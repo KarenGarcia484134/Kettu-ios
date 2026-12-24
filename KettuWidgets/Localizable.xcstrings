@@ -3261,6 +3261,16 @@
         }
       }
     },
+    "The agent says: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体说：%@"
+          }
+        }
+      }
+    },
     "Push a branch to GitHub": {
       "localizations": {
         "zh-Hans": {

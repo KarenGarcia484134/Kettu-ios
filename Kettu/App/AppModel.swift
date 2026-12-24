@@ -7,7 +7,7 @@ import UIKit
 import os
 
 /// A session on one of the hosts, as the list and the navigation name it.
-struct SessionRef: Hashable, Codable {
+nonisolated struct SessionRef: Hashable, Codable {
   var hostId: String
   var sessionId: String
 }
@@ -127,6 +127,9 @@ final class AppModel {
   var usesSplitSelection = false
   /// The pairing page over the tabs, when it is open.
   var pairing: PairingStart?
+  /// Counts the computers added, as Done on the page that says so is tapped, so the page the scanner
+  /// was opened from can close too.
+  var addedComputers = 0
   /// The full-screen Remote Desktop viewer over the tabs, when it is open.
   var remoteDesktop: RemoteDesktopTarget?
   /// A pairing link another app opened Kettu with, until the welcome page or the tabs open it.
@@ -781,6 +784,7 @@ final class AppModel {
     allHosts.forEach { $0.setForeground(foreground) }
     Task { [regions = account.regions] in await regions.setForeground(foreground) }
     if foreground {
+      allHosts.forEach { $0.requestsMayDiffer() }
       startHosts()
       receiveShares()
       if account.isSignedIn { Task { await account.refresh() } }

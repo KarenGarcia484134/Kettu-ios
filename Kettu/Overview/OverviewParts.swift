@@ -72,7 +72,7 @@ enum InboxCopy {
     case .memory:
       return (String(localized: "Memory"), .wait)
     case .control:
-      return (String(localized: "Control"), .wait)
+      return (String(localized: LocalizedStringResource("Remote control: Control", defaultValue: "Control")), .wait)
     case .hostRequest(let e):
       switch e.subject {
       case .site: return (String(localized: "Browser"), .wait)
@@ -106,9 +106,8 @@ enum InboxCopy {
     }
     switch ask {
     case .permission(let tool):
-      let subject = AskedSubject(tool, folder: item.folder)
-      if tool.toolKind == .execute { return subject.line }
-      return tool.title.isEmpty ? subject.line : tool.title
+      if tool.toolKind == .execute { return AskedSubject(tool, folder: item.folder).line }
+      return tool.askedLine(folder: item.folder)
     case .decision(let entry):
       return entry.title.isEmpty ? String(localized: "Decision") : entry.title
     case .questions(let tool):

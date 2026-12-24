@@ -77,8 +77,8 @@ struct SubSessionDetail {
     }
     for entry in entries.reversed() {
       if result == nil, case .agent(let reply) = entry, !reply.markdown.isEmpty { result = reply.markdown }
-      if plan == nil, case .plan(let found) = entry { plan = found }
     }
+    plan = TurnPlan.ofLatestTurn(entries)
   }
 }
 
@@ -192,6 +192,7 @@ func answerElsewhere(
     do {
       try await host.client.respondToPermission(sessionId, requestId: requestId, optionId: option.id)
     } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
+      host.requestsMayDiffer(sessionId)
     } catch {
       failed()
       host.actionError = host.words(for: error)

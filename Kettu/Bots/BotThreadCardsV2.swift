@@ -749,10 +749,13 @@ struct BotWorkRequestCard: View {
     .padding(.horizontal, 4)
   }
 
-  /// 命令用 Kettu 自己的话作标题，其他请求用工具名。
+  /// 命令和文件用 Kettu 自己的话作标题，其他请求用工具名。
   private var cardTitle: Text {
-    if entry.toolKind == .execute { return Text("Run a command") }
-    return Text(verbatim: entry.toolTitle.isEmpty ? entry.workSessionTitle : entry.toolTitle)
+    switch entry.toolKind {
+    case .execute: Text("Run a command")
+    case .read, .edit, .delete, .move, .fetch: PermissionWords.of(entry.syntheticToolEntry, folder: nil).title
+    default: Text(verbatim: entry.toolTitle.isEmpty ? entry.workSessionTitle : entry.toolTitle)
+    }
   }
 
   private var permissionSummaryCard: some View {
@@ -790,7 +793,10 @@ struct BotWorkRequestCard: View {
         AskFact(icon: .alertCircle, text: Text(verbatim: subject.missingWords))
       }
 
-      if let reason = subject.reason { AskFact(icon: .shield, text: Text("Why it asks: \(reason)")) }
+      // An answered request keeps its reason, though not its permission.
+      if let reason = subject.reason ?? entry.reason, !reason.isEmpty {
+        AskFact(icon: .shield, text: Text("Why it asks: \(reason)"))
+      }
       AgentWords(words: subject.agentWords)
 
       if let perm = entry.permission, entry.permissionResult == nil {
@@ -1024,7 +1030,9 @@ struct BotWorkReadOnlyPermissionCard: View {
               .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
               .foregroundStyle(Palette.ink)
           }
-          let asked = tool.permission != nil && tool.toolKind == .execute ? AskedSubject(tool).line : tool.title
+          let asked =
+            tool.permission == nil
+            ? tool.title : tool.toolKind == .execute ? AskedSubject(tool).line : tool.askedLine(folder: nil)
           if !asked.isEmpty {
             Text(verbatim: asked)
               .font(Typography.scaled(12, relativeTo: .caption))

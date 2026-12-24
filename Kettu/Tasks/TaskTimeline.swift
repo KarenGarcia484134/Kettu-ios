@@ -301,7 +301,7 @@ struct TaskRoundCard: View {
           .lineLimit(1)
         Spacer(minLength: 4)
         TimelineView(.periodic(from: .now, by: round.endedAt == nil ? 15 : 3600)) { context in
-          if let took = TaskWords.short(round, now: context.date) {
+          if let took = TaskWords.short(round, now: host.clock.hostTime(context.date)) {
             Text(took).font(.system(size: 12.5)).foregroundStyle(Palette.ink3).monospacedDigit().fixedSize()
           }
         }

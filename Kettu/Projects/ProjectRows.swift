@@ -72,8 +72,9 @@ struct ProjectSessionRow: View, Equatable {
     switch part {
     case .running:
       guard host.state.isConnected, let started else { fallthrough }
+      let since = host.clock.local(started) / 1000
       return RowClock(every: 1) { now in
-        let seconds = max(0, Int(now.timeIntervalSince1970 - started / 1000))
+        let seconds = max(0, Int(now.timeIntervalSince1970 - since))
         return seconds < 60 ? Text("\(seconds)s") : Text("\(seconds / 60) min")
       }
     case .needsYou: return RowClock(every: 30) { Text(verbatim: RelativeTime.short(summary.updatedAt, now: $0)) }

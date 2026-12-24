@@ -282,7 +282,7 @@ struct SubSessionRow: View {
   /// How long its turn has run while it runs, else how long it took.
   private func time(at now: Date) -> Text {
     if summary.runs {
-      let start = (detail?.turnStartedAt ?? summary.turnStartedAt ?? summary.createdAt) / 1000
+      let start = host.clock.local(detail?.turnStartedAt ?? summary.turnStartedAt ?? summary.createdAt) / 1000
       return Text(verbatim: Elapsed.text(now.timeIntervalSince1970 - start))
     }
     return Text(verbatim: Elapsed.text((summary.updatedAt - summary.createdAt) / 1000))

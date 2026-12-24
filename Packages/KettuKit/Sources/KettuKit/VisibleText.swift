@@ -1,13 +1,21 @@
 /// A command as a card draws it: characters that draw nothing or turn the direction of what follows
 /// stand as marks, such as `⟨U+202E⟩`. For display only; what is copied or sent is the text itself.
 public enum VisibleText {
-  public static func marked(_ text: String) -> String {
+  public static func marked(_ text: String) -> String { marked(text, strict: false) }
+
+  /// `strict` is for what may run just as it is drawn: spaces that look like the ordinary one, a lone
+  /// carriage return and characters joined to those beside them are marked too.
+  public static func marked(_ text: String, strict: Bool) -> String {
     let scalars = Array(text.unicodeScalars)
     var out = String.UnicodeScalarView()
     for (index, scalar) in scalars.enumerated() {
       let before = index > 0 ? scalars[index - 1] : nil
       let after = index + 1 < scalars.count ? scalars[index + 1] : nil
-      if isUnseen(scalar), !joins(scalar, before, after) {
+      let isMarked =
+        strict
+        ? (isUnseen(scalar) || isLookalike(scalar)) && !isEmojiStyle(scalar, before)
+        : isUnseen(scalar) && !joins(scalar, before, after)
+      if isMarked {
         let code = String(scalar.value, radix: 16, uppercase: true)
         out.append(contentsOf: "⟨U+\(String(repeating: "0", count: max(0, 4 - code.count)))\(code)⟩".unicodeScalars)
       } else {
@@ -29,6 +37,16 @@ public enum VisibleText {
     // The direction controls are among these; the few format characters that draw are not.
     default: return scalar.properties.isDefaultIgnorableCodePoint
     }
+  }
+
+  /// Drawn as an ordinary space or a line's end, which a shell does not take it for.
+  private static func isLookalike(_ scalar: Unicode.Scalar) -> Bool {
+    scalar == "\r" || (scalar != " " && scalar.properties.generalCategory == .spaceSeparator)
+  }
+
+  /// Asks for the colored form of the emoji before it.
+  private static func isEmojiStyle(_ scalar: Unicode.Scalar, _ before: Unicode.Scalar?) -> Bool {
+    scalar == "\u{FE0F}" && before.map(isPicture) == true
   }
 
   /// Part of how the characters beside it are drawn: within an emoji, after a character that has

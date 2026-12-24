@@ -190,7 +190,7 @@ struct BoardList: View {
     } label: {
       HStack(spacing: 11) {
         Tile(icon: .subagent, size: .small)
-        let start = (details[agent.id]?.turnStartedAt ?? agent.createdAt) / 1000
+        let start = host.clock.local(details[agent.id]?.turnStartedAt ?? agent.createdAt) / 1000
         TimelineView(.periodic(from: .now, by: 1)) { context in
           let took = Elapsed.text(context.date.timeIntervalSince1970 - start)
           let note =
@@ -215,7 +215,8 @@ struct BoardList: View {
         Tile(icon: .terminal, size: .small)
         TimelineView(.periodic(from: .now, by: 30)) { context in
           rowText(
-            Text(verbatim: task.command ?? task.title), Text("Running \(task.took(now: context.date))"), mono: true)
+            Text(verbatim: task.command ?? task.title),
+            Text("Running \(task.took(now: host.clock.hostTime(context.date)))"), mono: true)
         }
         StopTask(session: session, task: task, failure: $failure)
       }
@@ -445,7 +446,7 @@ struct BackgroundTaskPage: View {
           .minimumScaleFactor(0.8)
           Spacer(minLength: 8)
           TimelineView(.periodic(from: .now, by: live ? 30 : 3600)) { context in
-            statePill(task, now: context.date)
+            statePill(task, now: session.host.clock.hostTime(context.date))
           }
           .fixedSize()
         }
@@ -605,7 +606,7 @@ extension View {
 }
 
 extension KettuKit.BackgroundTask {
-  /// How long it ran, or has run so far: "12m", "6s".
+  /// How long it ran, or has run so far by the host's clock: "12m", "6s".
   func took(now: Date) -> String {
     Elapsed.text(((endedAt ?? now.timeIntervalSince1970 * 1000) - startedAt) / 1000)
   }
