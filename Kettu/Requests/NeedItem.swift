@@ -163,9 +163,17 @@ extension NeedItem {
   /// Non-nil only for connected, unflagged permissions eligible for Inbox batch actions.
   func batchPermission(_ asks: PendingAsks) -> (sessionId: String, entryId: String, tool: ToolEntry)? {
     guard host.state.isConnected, let sessionId, case .permission(let tool)? = ask(asks),
-      tool.isBatchSafePermission
+      tool.isBatchSafePermission(folder: folder)
     else { return nil }
     return (sessionId, entryId ?? tool.id, tool)
+  }
+
+  /// What it asks for in the batch's list, all of it: its command, file or address.
+  func batchLine(_ asks: PendingAsks) -> String {
+    guard let tool = batchPermission(asks)?.tool else { return "" }
+    let line = AskedSubject(tool, folder: folder).line
+    return tool.toolKind == .execute || tool.title.isEmpty || tool.title.contains(line)
+      ? line : "\(tool.title): \(line)"
   }
 
   /// Whether this row can be selected in Inbox batch mode.

@@ -79,15 +79,6 @@ public enum InboxRequestRowKind: Equatable, Sendable {
 
 /// Pure formatting helpers for single-line Inbox request titles.
 public enum InboxRequestFormatter {
-  /// Returns the first non-empty line of a shell command for single-line mono display.
-  public static func commandTitle(_ raw: String) -> String {
-    for line in raw.split(whereSeparator: \.isNewline) {
-      let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !trimmed.isEmpty { return trimmed }
-    }
-    return raw.trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
   /// Extracts a plan's heading from its Markdown, falling back to the first meaningful line.
   public static func planTitle(markdown: String?) -> String? {
     guard let markdown else { return nil }
@@ -215,10 +206,10 @@ public struct InboxRequestRow: Equatable, Sendable {
       let risk = tool.effectivePermissionRisk
       let command =
         tool.toolKind == .execute
-        ? InboxRequestFormatter.commandTitle(tool.rawInput ?? tool.title)
+        ? AskedSubject(tool).line
         : nil
       return InboxRequestRow(
-        entryId: tool.id, kind: .permission(risk), askedAt: at, isBatchEligible: tool.isBatchSafePermission,
+        entryId: tool.id, kind: .permission(risk), askedAt: at, isBatchEligible: tool.isBatchSafePermission(),
         commandTitle: command)
     }
 

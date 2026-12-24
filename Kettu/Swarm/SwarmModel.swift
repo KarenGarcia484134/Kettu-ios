@@ -417,14 +417,6 @@ final class SwarmSessionModel {
     return !req.calm
   }
 
-  private static func pickAllowOption(_ options: [PendingPermission.Option]) -> PendingPermission.Option? {
-    options.first { $0.kind == .allowOnce } ?? options.first { $0.kind == .allowAlways }
-  }
-
-  private static func pickRejectOption(_ options: [PendingPermission.Option]) -> PendingPermission.Option? {
-    options.first { $0.kind == .rejectOnce } ?? options.first { $0.kind == .rejectAlways }
-  }
-
   private static func extractApproval(
     entry: ThreadEntry,
     binding: MemberBinding,
@@ -434,55 +426,11 @@ final class SwarmSessionModel {
     guard isWaitingEntry(entry) else { return nil }
     let requestedAt = askedAtMs ?? binding.summary.updatedAt
 
-    if case .tool(let tool) = entry,
-      let permission = tool.permission,
-      permission.plan == nil,
-      permission.elicitation == nil,
-      permission.questions == nil,
-      tool.question == nil
+    if let plain = SwarmPendingApproval(
+      entry: entry, memberName: binding.memberName, sessionId: binding.sessionId, requestedAt: requestedAt,
+      fallbackTitle: fallbackTitle)
     {
-      let trimmedTitle = tool.title.trimmingCharacters(in: .whitespacesAndNewlines)
-      let title = trimmedTitle.isEmpty ? fallbackTitle : trimmedTitle
-      let rawDetail =
-        permission.reason?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? (tool.toolKind == .execute ? tool.rawInput?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty : nil)
-      let ask = (rawDetail != nil && rawDetail != title) ? rawDetail : nil
-      return SwarmPendingApproval(
-        memberName: binding.memberName,
-        sessionId: binding.sessionId,
-        entryId: tool.id,
-        requestId: permission.requestId,
-        title: title,
-        ask: ask,
-        requestedAt: requestedAt,
-        approveOptionId: pickAllowOption(permission.options)?.id,
-        rejectOptionId: pickRejectOption(permission.options)?.id)
-    }
-
-    if case .botWorkRequest(let work) = entry,
-      work.waits,
-      let permission = work.permission,
-      permission.plan == nil,
-      permission.elicitation == nil,
-      permission.questions == nil
-    {
-      let trimmedTitle = work.toolTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-      let title = trimmedTitle.isEmpty ? fallbackTitle : trimmedTitle
-      let rawDetail =
-        permission.reason?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? work.reason?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        ?? work.rawInput?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-      let ask = (rawDetail != nil && rawDetail != title) ? rawDetail : nil
-      return SwarmPendingApproval(
-        memberName: binding.memberName,
-        sessionId: binding.sessionId,
-        entryId: work.id,
-        requestId: permission.requestId,
-        title: title,
-        ask: ask,
-        requestedAt: requestedAt,
-        approveOptionId: pickAllowOption(permission.options)?.id,
-        rejectOptionId: pickRejectOption(permission.options)?.id)
+      return plain
     }
 
     let genericTitle: String

@@ -117,11 +117,14 @@ final class RequestStore {
 }
 
 extension AppModel {
-  /// A tab's root is in front, with no page pushed over it, where the request bar shows.
-  var tabRootInFront: Bool {
-    if regular { return selection == nil && (paths[.home]?.isEmpty ?? true) }
-    return paths[.home]?.isEmpty ?? true
+  /// A tab's root is on screen, where the request bar shows: with no page pushed over it on a
+  /// compact width, and in the list on a regular one, whatever is open beside it.
+  var tabRootShows: Bool {
+    regular ? splitShowsTabRoot : paths[.home]?.isEmpty ?? true
   }
+
+  /// No page is open, over the tabs or beside the list.
+  var nothingOpen: Bool { selection == nil && (paths[.home]?.isEmpty ?? true) }
 
   /// Inbox list or detail page is currently in front, so waiting requests stay refreshed.
   var isOverviewInFront: Bool {
@@ -150,7 +153,7 @@ struct RequestReads: ViewModifier {
   func body(content: Content) -> some View {
     let store = app.requests
     let active = phase == .active
-    let reading = active && (app.tabRootInFront || app.isOverviewInFront || store.sheet)
+    let reading = active && (app.tabRootShows || app.isOverviewInFront || store.sheet)
     let sources = reading ? store.sources(in: app) : []
     let tasks = reading ? store.tasks(on: app.hosts) : []
     let connected = active ? app.hosts.filter { $0.state.isConnected } : []

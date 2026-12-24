@@ -35,6 +35,31 @@ private final class RemoteDesktopStubChannel: HostChannel {
 }
 
 @Suite struct RemoteDesktopProtocolTests {
+  @Test func saysNothingOfTheSpeedOnceTheScreenEnded() {
+    func line(ended: Bool) -> String? {
+      RemoteDesktopMetricsLine.text(ended: ended, rttMs: 12, decodeMs: 3, fps: 18)
+    }
+    #expect(line(ended: false) == "12 ms · 18 fps")
+    #expect(line(ended: true) == nil)
+    #expect(
+      RemoteDesktopMetricsLine.text(
+        ended: false, rttMs: nil, decodeMs: 0.2, fps: nil, connecting: "Connecting…", jpeg: true)
+        == "1 ms · Connecting… · JPEG")
+    #expect(RemoteDesktopMetricsLine.text(ended: false, rttMs: nil, decodeMs: nil, fps: 0) == nil)
+    // Nor that the computer is locked; only what can be why it ended stays.
+    #expect(!RemoteDesktopNoticeCode.screenLocked.staysAfterEnd)
+    #expect(RemoteDesktopNoticeCode.permissionLost.staysAfterEnd)
+  }
+
+  @Test func keepsWhereThePointerIsDrawn() throws {
+    let name = "kettu-pointer-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    #expect(RemoteDesktopPointerPreference.current(in: defaults))
+    RemoteDesktopPointerPreference.store(false, in: defaults)
+    #expect(!RemoteDesktopPointerPreference.current(in: defaults))
+  }
+
   @Test func decodesStatusAndOpenResults() async throws {
     let channel = RemoteDesktopStubChannel { method, _ in
       switch method {
@@ -541,6 +566,33 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(legacy == RemoteDesktopViewport.Rect(x: 181.5, y: 306.25, width: 32, height: 32))
   }
 
+  /// The computer's own close ends the screen, which clears the buffer the event came out of. While
+  /// events were handled from inside `push` and `resolve`, that crashed the app.
+  @Test func endsTheScreenFromAnEventOfItsOwnBuffer() {
+    final class Screen {
+      var buffer = RemoteDesktopOpenEventBuffer()
+      var ended = 0
+      func handle(_ event: RemoteDesktopEvent) {
+        guard case .closed = event else { return }
+        ended += 1
+        buffer.clear()
+      }
+    }
+    let closed = RemoteDesktopEvent.closed(viewerId: "v-1", reason: .disabled, rawReason: "disabled")
+
+    let open = Screen()
+    #expect(open.buffer.resolve(viewerId: "v-1").isEmpty)
+    for _ in 0..<2 {
+      if let event = open.buffer.push(closed) { open.handle(event) }
+    }
+    #expect(open.ended == 1)
+
+    let opening = Screen()
+    #expect(opening.buffer.push(closed) == nil)
+    for event in opening.buffer.resolve(viewerId: "v-1") { opening.handle(event) }
+    #expect(opening.ended == 1)
+  }
+
   @Test func requestKeyframeSendsViewerIdAndOpenEventBufferReplaysMatchingPreOpenEvents() async throws {
     let channel = RemoteDesktopStubChannel { _, _ in ["ok": true] }
     let client = RemoteDesktopClient(channel: channel)
@@ -560,7 +612,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
         permissionsReady: true, hardwareEncoder: true
       )
     )
-    buffer.push(statusEvent) { delivered.append($0) }
+    if let event = buffer.push(statusEvent) { delivered.append(event) }
     #expect(delivered.count == 1)
     #expect(buffer.pendingCount == 0)
 
@@ -578,15 +630,16 @@ private final class RemoteDesktopStubChannel: HostChannel {
       RemoteDesktopFrame(
         viewerId: "v-1", kind: .key, displayIndex: 0, seq: 2, timestampUs: 200, width: 64, height: 48, data: rdH264Key)
     )
-    buffer.push(cfg) { delivered.append($0) }
-    buffer.push(otherViewer) { delivered.append($0) }
-    buffer.push(key) { delivered.append($0) }
+    if let event = buffer.push(cfg) { delivered.append(event) }
+    if let event = buffer.push(otherViewer) { delivered.append(event) }
+    if let event = buffer.push(key) { delivered.append(event) }
     #expect(delivered.count == 1)
     #expect(buffer.pendingCount == 3)
 
     // Resolving replays only matching viewerId events synchronously.
-    let replayed = buffer.resolve(viewerId: "v-1") { delivered.append($0) }
-    #expect(replayed == 2)
+    let replayed = buffer.resolve(viewerId: "v-1")
+    delivered += replayed
+    #expect(replayed.count == 2)
     #expect(buffer.pendingCount == 0)
     #expect(delivered == [statusEvent, cfg, key])
 
@@ -596,20 +649,21 @@ private final class RemoteDesktopStubChannel: HostChannel {
         viewerId: "v-1", kind: .delta, displayIndex: 0, seq: 3, timestampUs: 300, width: 64, height: 48,
         data: Data([1, 2]))
     )
-    buffer.push(delta) { delivered.append($0) }
-    buffer.push(otherViewer) { delivered.append($0) }
+    if let event = buffer.push(delta) { delivered.append(event) }
+    if let event = buffer.push(otherViewer) { delivered.append(event) }
     #expect(delivered == [statusEvent, cfg, key, delta])
 
     // Clear stops forwarding until reset re-arms the buffer for a reconnect.
     buffer.clear()
-    buffer.push(delta) { delivered.append($0) }
+    if let event = buffer.push(delta) { delivered.append(event) }
     #expect(delivered.count == 4)
 
     buffer.reset()
-    buffer.push(cfg) { delivered.append($0) }
+    if let event = buffer.push(cfg) { delivered.append(event) }
     #expect(buffer.pendingCount == 1)
-    let replayedAfterReset = buffer.resolve(viewerId: "v-1") { delivered.append($0) }
-    #expect(replayedAfterReset == 1)
+    let replayedAfterReset = buffer.resolve(viewerId: "v-1")
+    delivered += replayedAfterReset
+    #expect(replayedAfterReset.count == 1)
     #expect(delivered.count == 5)
   }
 

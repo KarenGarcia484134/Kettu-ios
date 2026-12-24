@@ -38,7 +38,9 @@ private struct AboveTabBar: ViewModifier {
   @Environment(BottomBars.self) private var bars: BottomBars?
 
   func body(content: Content) -> some View {
-    let room = app.tabRootInFront ? (bars?.height(app.section) ?? 0) + 12 : otherwise
+    let overBars = (bars?.height(app.section) ?? 0) + 12
+    // Beside a page it stands over both the list's bars and the page.
+    let room = !app.tabRootShows ? otherwise : app.nothingOpen ? overBars : max(overBars, otherwise)
     // The springs the system folds and unfolds the tab bar with, so the two move as one.
     let spring: Animation =
       bars?.folding == true
@@ -62,9 +64,36 @@ private struct TabRootBottom: ViewModifier {
   }
 }
 
+/// Has the list of a tab's root take its bottom inset again when the bars under it change height.
+/// As the tab bar folds and takes the request bar into its row, this view's safe area is right at
+/// once, but the scroll view inside is left one row short until the next touch, so a list flung to
+/// its end came to rest with its last row under the folded bar. Unfolding leaves it one row over.
+private struct FoldedBarInset: ViewModifier {
+  @State private var nudged = false
+
+  func body(content: Content) -> some View {
+    content
+      .safeAreaPadding(.bottom, nudged ? 1 : 0)
+      .onGeometryChange(for: CGFloat.self) {
+        $0.safeAreaInsets.bottom
+      } action: { old, new in
+        guard #available(iOS 26.0, *), new != old else { return }
+        // Any change of the safe area makes the scroll view read it again; this one is gone by the
+        // next turn.
+        nudged = true
+        DispatchQueue.main.async { nudged = false }
+      }
+  }
+}
+
 extension View {
+  /// Keeps the end of this tab root's list right over the tab bar as it folds and unfolds.
+  func clearsFoldedTabBar() -> some View {
+    modifier(FoldedBarInset())
+  }
+
   /// Keeps this, at the bottom of the window, right above the tab bar and the request bar while a
-  /// tab's root is in front, and `otherwise` above the bottom edge on every other page.
+  /// tab's root shows, and at least `otherwise` above the bottom edge while a page is open.
   func aboveTabBar(otherwise: CGFloat) -> some View {
     modifier(AboveTabBar(otherwise: otherwise))
   }

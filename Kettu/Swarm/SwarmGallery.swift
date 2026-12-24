@@ -431,7 +431,10 @@
                 ],
               ],
               "permissionResult": .null,
-              "rawInput": "pnpm vitest --project acp-integration",
+              "rawInput":
+                UserDefaults.standard.string(forKey: "KettuSwarmCommand") == "short"
+                ? "pnpm vitest --project acp-integration"
+                : "# Run the suite\npnpm vitest --project acp-integration\nnode scripts/upload-report.mjs --to staging",
             ]
           ],
           "askedAt": ["perm-verifier-1": .double(m(1.3))],

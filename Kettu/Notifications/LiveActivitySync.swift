@@ -177,7 +177,7 @@ enum LiveActivityPicker {
                     fields["denyOnly"] = deny
                   }
                 }
-              } else if let perm = tool.permission, fitsInlineApproval(tool) {
+              } else if let perm = tool.permission, fitsInlineApproval(tool, folder: latest.folder) {
                 fields["requestId"] = .string(perm.requestId)
                 if requireFaceIDToAllow {
                   // Face ID approval lock hides Allow while keeping Deny available without unlocking.
@@ -564,15 +564,10 @@ enum LiveActivityPicker {
 
   /// Aligns local inline-approval eligibility with desktop `allowOnceOption` so buttons never
   /// appear locally and vanish when background APNs takes over.
-  private static func fitsInlineApproval(_ tool: ToolEntry) -> Bool {
+  private static func fitsInlineApproval(_ tool: ToolEntry, folder: String?) -> Bool {
     switch tool.toolKind {
-    case .execute:
-      let raw = (tool.rawInput ?? tool.title).trimmingCharacters(in: .whitespacesAndNewlines)
-      return !raw.isEmpty && !raw.contains("\n") && raw.count <= 100
-    case .edit, .delete, .move:
-      return true
-    default:
-      return false
+    case .execute, .edit, .delete, .move: AskedSubject(tool, folder: folder).isWholeInLine
+    default: false
     }
   }
 
@@ -586,8 +581,9 @@ enum LiveActivityPicker {
 
   private static func requestLine(_ ask: OpenRequest, folder: String?) -> String? {
     guard case .permission(let tool) = ask else { return nil }
-    let subject = PermissionSubject.of(tool, folder: folder)
-    if tool.toolKind != .execute ? tool.locations.isEmpty : tool.rawInput == nil { return tool.title }
+    let request = AskedSubject(tool, folder: folder)
+    if request.isMissing { return request.missingWords }
+    let subject = request.line
     switch tool.toolKind {
     case .execute: return "Run \(subject)"
     case .edit: return "Edit \(subject)"

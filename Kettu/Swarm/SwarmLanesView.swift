@@ -468,15 +468,18 @@ struct SwarmLanesView: View {
 
   private func approvalPopover(_ task: SwarmLaneTask) -> some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(verbatim: task.title)
-        .font(Typography.scaled(13.5, .medium, relativeTo: .subheadline))
-        .foregroundStyle(Palette.ink)
-        .fixedSize(horizontal: false, vertical: true)
-
-      if let ask = task.ask, !ask.isEmpty {
-        Text(verbatim: ask)
-          .font(Typography.scaled(12.5, relativeTo: .caption))
-          .foregroundStyle(Palette.ink2)
+      if let subject = task.approval?.subject {
+        subjectTitle(subject)
+          .font(Typography.scaled(13.5, .medium, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+        AskSubject(subject: subject, indent: 0)
+        if let reason = subject.reason { AskFact(icon: .shield, text: Text("Why it asks: \(reason)"), lines: 4) }
+        AgentWords(words: subject.agentWords)
+      } else {
+        Text(verbatim: task.title)
+          .font(Typography.scaled(13.5, .medium, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink)
           .fixedSize(horizontal: false, vertical: true)
       }
 
@@ -488,17 +491,34 @@ struct SwarmLanesView: View {
         }
         .buttonStyle(KettuButtonStyle(kind: .deny, size: .small))
 
-        Button("Approve") {
-          openedTaskId = nil
-          onApprove(task)
+        // Without an answer that approves from here, approving opens the member's session instead.
+        if task.approval?.approveOptionId != nil {
+          Button("Approve") {
+            openedTaskId = nil
+            onApprove(task)
+          }
+          .buttonStyle(KettuButtonStyle(kind: .allow, size: .small))
+        } else {
+          Button("Open request") {
+            openedTaskId = nil
+            onApprove(task)
+          }
+          .buttonStyle(KettuButtonStyle(kind: .secondary, size: .small))
         }
-        .buttonStyle(KettuButtonStyle(kind: .allow, size: .small))
       }
       .padding(.top, 6)
     }
     .padding(14)
     .frame(width: 276, alignment: .leading)
     .background(Palette.card)
+  }
+
+  /// What kind of thing it asks for, in Kettu's words; a tool by its name.
+  private func subjectTitle(_ subject: AskedSubject) -> Text {
+    switch subject.kind {
+    case .command: Text("Run a command")
+    case .file, .address, .input: Text(verbatim: subject.agentTitle ?? String(localized: "Approval requested"))
+    }
   }
 
   private func detailsTooltip(_ task: SwarmLaneTask, agent: SwarmLaneAgent, endTs: Double) -> some View {

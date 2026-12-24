@@ -178,7 +178,7 @@ struct BoardList: View {
   /// What a waiting sub-agent asks, in a line.
   private func wants(_ agent: SessionSummary) -> Text {
     guard let ask = asks.ask(host, agent.id) else { return Text("Waiting for you (board)") }
-    if case .permission(let tool) = ask, tool.toolKind == .execute, let command = tool.rawInput {
+    if case .permission(let tool) = ask, tool.toolKind == .execute, let command = AskedSubject(tool).preview {
       return Text("Wants to run \(Text(verbatim: command).font(Typography.mono(13, relativeTo: .footnote)))")
     }
     return ask.headline(computer: host.displayName, folder: agent.projectPath, mono: 13)

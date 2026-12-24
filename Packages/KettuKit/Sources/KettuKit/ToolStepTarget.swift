@@ -63,6 +63,16 @@ public enum ToolStepTarget {
     }
   }
 
+  /// The query, address or thought a call's input names; nil when its input names none.
+  static func semanticInput(for tool: ToolEntry) -> String? {
+    switch tool.toolKind {
+    case .search: resolveSemanticInput(tool.rawInput, keys: searchKeys)
+    case .fetch: resolveSemanticInput(tool.rawInput, keys: fetchKeys)
+    case .think: resolveSemanticInput(tool.rawInput, keys: thinkKeys)
+    default: nil
+    }
+  }
+
   private static func resolveExecuteInput(_ rawInput: String?) -> String? {
     guard let raw = rawInput else { return nil }
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

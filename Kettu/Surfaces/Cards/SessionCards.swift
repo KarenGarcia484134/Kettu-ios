@@ -15,6 +15,9 @@ extension SessionsSnapshot.Row {
     guard waits, !isTask, isQuestion != true, let line, !line.isEmpty, line != heading else { return nil }
     return line
   }
+
+  /// How far the command may shrink: one that is allowed from the card is drawn whole.
+  var commandScale: CGFloat { allowOptionId != nil ? 0.6 : 1 }
 }
 
 /// Who a row is about: a Bot's face, a Workflow's ring or the agent's mark.
@@ -154,7 +157,8 @@ struct RequestBox: View {
       RequestHead(row: row, count: count)
       Text(verbatim: row.heading).cardText(.title).lineLimit(row.command == nil ? 2 : 1).padding(.top, 7)
       if let command = row.command {
-        Text(verbatim: command).cardText(row.isCommand == true ? .code : .small).lineLimit(1).padding(.top, 1)
+        Text(verbatim: command).cardText(row.isCommand == true ? .code : .small).lineLimit(1)
+          .minimumScaleFactor(row.commandScale).padding(.top, 1)
       }
       if caution, let words = row.caution {
         Text(verbatim: words).cardText(.caution).lineLimit(1).padding(.top, 2)
@@ -322,9 +326,7 @@ struct SessionsMediumCard: View {
         FaceView(key: request.faceKey, mood: .needs, size: 54)
         VStack(alignment: .leading, spacing: 1) {
           Text(verbatim: request.heading).cardText(.title, size: 17).lineLimit(1)
-          if let command = request.command {
-            Text(verbatim: command).cardText(request.isCommand == true ? .code : .small).lineLimit(1)
-          } else if let name = request.botName {
+          if let name = request.botName {
             Text(verbatim: name).cardText(.small).lineLimit(1)
           }
         }
@@ -333,6 +335,10 @@ struct SessionsMediumCard: View {
       }
       .padding(.top, -7)
       .padding(.leading, -7)
+      if let command = request.command {
+        Text(verbatim: command).cardText(request.isCommand == true ? .code : .small).lineLimit(1)
+          .minimumScaleFactor(request.commandScale)
+      }
       HStack(spacing: 8) {
         if let project = request.projectName { FolderName(name: project, repo: request.projectIsRepo == true) }
         if let computer = request.hostName { ComputerName(name: computer, platform: request.platform) }
@@ -343,7 +349,8 @@ struct SessionsMediumCard: View {
       Text(verbatim: request.heading).cardText(.title, size: 17).lineLimit(request.command == nil ? 2 : 1).padding(
         .top, 8)
       if let command = request.command {
-        Text(verbatim: command).cardText(request.isCommand == true ? .code : .small).lineLimit(1).padding(.top, 2)
+        Text(verbatim: command).cardText(request.isCommand == true ? .code : .small).lineLimit(1)
+          .minimumScaleFactor(request.commandScale).padding(.top, 2)
       }
       HStack(spacing: 8) {
         if let project = request.projectName { FolderName(name: project, repo: request.projectIsRepo == true) }

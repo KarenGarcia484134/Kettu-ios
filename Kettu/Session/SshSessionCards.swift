@@ -172,11 +172,11 @@ private struct SshWaitingPill: View {
   }
 }
 
-/// SSH 命令代码块：支持等宽展示、横向/纵向限高滚动与一键复制按钮。
+/// SSH 命令代码块：等宽展示，截断处有「…」并可「显示全部」，附一键复制按钮。
 private struct SshCommandBlock: View {
   let command: String
   var cwd: String?
-  var maxHeight: CGFloat = 140
+  var lines = 8
   var onCopied: (() -> Void)?
   @State private var copied = false
 
@@ -184,16 +184,7 @@ private struct SshCommandBlock: View {
     let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
     VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .top, spacing: 8) {
-        ScrollView {
-          Text(verbatim: command)
-            .font(Typography.mono(13, relativeTo: .footnote))
-            .foregroundStyle(Palette.threadInk)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .textSelection(.enabled)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: maxHeight)
-        .fixedSize(horizontal: false, vertical: true)
+        AskCode(text: command, lines: lines, indent: 0).padding(.top, -7)
 
         Button(action: copyCommand) {
           Image(icon: copied ? .check : .copy)
@@ -1474,7 +1465,7 @@ struct SshExecDock<Trail: View>: View {
             SshHighRiskBanner(matches: entry.highRiskMatches)
           }
 
-          SshCommandBlock(command: entry.command, cwd: entry.cwd, maxHeight: 110)
+          SshCommandBlock(command: entry.command, cwd: entry.cwd, lines: 6)
 
           SshTargetListView(targets: entry.targets)
 

@@ -57,7 +57,8 @@ struct RequestCard: View {
       VStack(spacing: 14) {
         RequestAsk(request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts)
         RequestAnswers(
-          answers: request.answers(answerer, drafts: drafts), askedEveryTime: request.asksEveryTime
+          answers: request.answers(answerer, drafts: drafts), askedEveryTime: request.asksEveryTime,
+          open: request.isMissing ? open : nil
         ) { answered += 1 }
       }
     }
@@ -87,6 +88,12 @@ extension OpenRequest {
     case .routineChange(let e): e.action == .delete ? .destructive : .safe
     default: .safe
     }
+  }
+
+  /// The computer did not send what it asks for, so it is allowed only on its own card.
+  var isMissing: Bool {
+    if case .permission(let tool) = self { return AskedSubject(tool).isMissing }
+    return false
   }
 
   /// A permission that offers nothing wider than this one time, because of what it destroys.
@@ -285,9 +292,10 @@ struct RequestAsk: View {
 
   @ViewBuilder private func permission(_ tool: ToolEntry) -> some View {
     let words = PermissionWords.of(tool, folder: folder)
+    let subject = AskedSubject(tool, folder: folder)
     let risk = request.risk
     if let diff = tool.firstDiff {
-      let path = PermissionSubject.of(tool, folder: folder)
+      let path = VisibleText.marked(subject.line)
       let counts = tool.diffCounts
       Button {
         wholeDiff = WholeDiff(id: tool.id, path: path, edits: tool.edits)
@@ -315,13 +323,13 @@ struct RequestAsk: View {
       .accessibilityLabel(Text(verbatim: path))
       .accessibilityHint(Text("Show full diff"))
     } else {
-      AskCode(text: PermissionSubject.of(tool, folder: folder))
+      AskSubject(subject: subject)
     }
     if risk != .safe, let truth = words.truth { AskFact(icon: truth.icon, text: truth.text) }
-    if let why = tool.permission?.reason, !why.isEmpty, why != tool.description {
-      AskFact(icon: risk == .safe ? .shield : .alert, text: Text(verbatim: why), lines: 4)
+    if let why = subject.reason {
+      AskFact(icon: risk == .safe ? .shield : .alert, text: Text("Why it asks: \(why)"), lines: 4)
     }
-    reason(tool.description ?? "")
+    AgentWords(words: subject.agentWords)
   }
 
   /// The agent's own reason, never in the color of the risk.
@@ -366,7 +374,7 @@ struct RequestAsk: View {
       icon: e.canaryFailed ? .alert : .checkCircle,
       text: Text("exit \(code) · \(time) ms · \(e.remainingAfterCanary) remaining"))
     let output = canary?.error.flatMap { $0.isEmpty ? nil : $0 } ?? SshSessionCopy.nodeOutputPreview(canary)
-    if !output.isEmpty { AskCode(text: output, lines: 4) }
+    if !output.isEmpty { AskCode(text: output, marks: false, lines: 4) }
   }
 
   @ViewBuilder private func routine(_ e: RoutineChangeEntry) -> some View {

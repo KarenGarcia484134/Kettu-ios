@@ -27,7 +27,7 @@ struct SplitMain: View {
     if case .artifact = stack.last { return true }
     return false
   }
-  private var nothingOpen: Bool { app.selection == nil && stack.isEmpty }
+  private var nothingOpen: Bool { app.nothingOpen }
   /// The list fills a window with no room for two columns while nothing is open.
   private var listAlone: Bool { nothingOpen && !plan.canDockTwoColumns }
 
@@ -159,6 +159,9 @@ struct SplitMain: View {
     .onChange(of: plan.showsDockedColumn3) { sidebarToggle.action = toggleList }
     .onChange(of: plan.detailSizeClass) { _, next in detailSizeClass = next }
     .onChange(of: column3Context) { _, next in workbench.resetForContextChange(isOverview: next == .overview) }
+    .onChange(
+      of: TabletSplitLayout.showsTabRoot(in: plan, nothingOpen: nothingOpen, youInList: app.youInList), initial: true
+    ) { _, shows in app.splitShowsTabRoot = shows }
     .onChange(of: app.youAsks) {
       if !plan.sidebarVisible && !listAlone { toggleList() }
     }

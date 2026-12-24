@@ -81,7 +81,7 @@ final class RemoteDesktopStream {
   private(set) var agentOperator: RemoteDesktopAgentOperator?
   private(set) var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
   private(set) var cursorIncluded = true
-  private(set) var localCursorEnabled = true
+  private(set) var localCursorEnabled = RemoteDesktopPointerPreference.current()
   private(set) var hardwareEncoded = false
   private(set) var pictureSize: CGSize?
   private(set) var fallbackImage: UIImage?
@@ -490,6 +490,7 @@ final class RemoteDesktopStream {
   func setLocalCursor(_ enabled: Bool) {
     guard localCursorEnabled != enabled else { return }
     localCursorEnabled = enabled
+    RemoteDesktopPointerPreference.store(enabled)
     binarySession?.send(.sessionSetLocalCursor(localCursor: enabled))
   }
 
@@ -741,15 +742,7 @@ final class RemoteDesktopStream {
     usingJpegFallback = false
     fallbackImage = nil
     notice = nil
-    sessionStats = nil
-    e2eRttMs = nil
-    localFps = nil
-    localBitrateBps = nil
-    localIdrPerMin = 0
-    localDroppedFrames = 0
-    recentFrameTimes.removeAll()
-    recentByteSamples.removeAll()
-    recentIdrTimes.removeAll()
+    clearNumbers()
     agentOperator = nil
     resetCursorForDisplayChange()
 
@@ -849,8 +842,7 @@ final class RemoteDesktopStream {
         return
       }
       let finalReason = reason ?? .hostDisconnected
-      teardownActiveSession(closeRemoteViewer: false)
-      phase = .closed(finalReason, finalReason.rawValue)
+      end(.closed(finalReason, finalReason.rawValue))
     }
   }
 
@@ -917,8 +909,7 @@ final class RemoteDesktopStream {
       hardwareEncoded = stats.hardware
 
     case .sessionClosed(_, let reason, let rawReason):
-      teardownActiveSession(closeRemoteViewer: false)
-      phase = .closed(reason, rawReason)
+      end(.closed(reason, rawReason))
 
     case .sessionPong(_, let sentAtMs, _):
       let rtt = Double(max(0, Self.monotonicMillis() - sentAtMs))
@@ -1045,7 +1036,7 @@ final class RemoteDesktopStream {
         } else {
           self.scheduleFirstFrameWatchdog(for: result.viewerId, generation: gen)
         }
-        self.openBuffer.resolve(viewerId: result.viewerId) { event in
+        for event in self.openBuffer.resolve(viewerId: result.viewerId) {
           self.apply(event)
         }
       } catch is CancellationError {
@@ -1108,9 +1099,7 @@ final class RemoteDesktopStream {
         }
         return
       }
-      openBuffer.push(event) { event in
-        apply(event)
-      }
+      if let event = openBuffer.push(event) { apply(event) }
 
     case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .resync, .waiting:
       break
@@ -1166,8 +1155,7 @@ final class RemoteDesktopStream {
 
     case .closed(let eventViewerId, let reason, let rawReason):
       guard eventViewerId == viewerId else { return }
-      teardownActiveSession(closeRemoteViewer: false)
-      phase = .closed(reason, rawReason)
+      end(.closed(reason, rawReason))
 
     case .other:
       break
@@ -1432,19 +1420,40 @@ final class RemoteDesktopStream {
   }
 
   private func failStream(with error: any Error) {
-    generation += 1
-    teardownActiveSession(closeRemoteViewer: false)
     if let hostErr = error as? HostRequestError, hostErr.isOfficialRelayRestricted {
-      phase = .restricted(
-        RestrictionInfo(
-          officialRelayRestricted: true,
-          p2pReason: hostErr.p2pReason,
-          retryAfterMs: hostErr.retryAfterMs,
-          rawMessage: hostErr.message
-        ))
+      end(
+        .restricted(
+          RestrictionInfo(
+            officialRelayRestricted: true,
+            p2pReason: hostErr.p2pReason,
+            retryAfterMs: hostErr.retryAfterMs,
+            rawMessage: hostErr.message
+          )))
       return
     }
-    phase = .failed(host.words(for: error) ?? error.localizedDescription)
+    end(.failed(host.words(for: error) ?? error.localizedDescription))
+  }
+
+  /// Ends the screen. A frame still being decoded belongs to an earlier generation, so it cannot
+  /// bring the picture or its numbers back.
+  private func end(_ next: Phase) {
+    generation += 1
+    teardownActiveSession(closeRemoteViewer: false)
+    clearNumbers()
+    phase = next
+  }
+
+  private func clearNumbers() {
+    sessionStats = nil
+    e2eRttMs = nil
+    averageDecodeMs = nil
+    localFps = nil
+    localBitrateBps = nil
+    localIdrPerMin = 0
+    localDroppedFrames = 0
+    recentFrameTimes.removeAll()
+    recentByteSamples.removeAll()
+    recentIdrTimes.removeAll()
   }
 
   /// Rate-limited keyframe recovery: `>= 300ms` over binary `rd/control`, or pause/resume fallback

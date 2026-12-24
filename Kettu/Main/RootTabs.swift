@@ -78,7 +78,7 @@ struct RootTabs: View {
   /// iOS 26.1+ tab root lists.
   @ViewBuilder
   private func root<Content: View>(_ section: AppSection, @ViewBuilder _ content: () -> Content) -> some View {
-    let page = content().tint(Palette.control).measuresTabBar(section)
+    let page = content().tint(Palette.control).clearsFoldedTabBar().measuresTabBar(section)
     if barless {
       page.requestBarInset(true)
         .toolbar(.hidden, for: .tabBar)

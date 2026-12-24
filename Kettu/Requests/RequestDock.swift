@@ -28,6 +28,7 @@ struct RequestDock: View {
   /// The dock of a request that brings its own, such as an MCP server's form; the screen draws it.
   var own: ((OpenRequest) -> AnyView?)?
   @State private var answered = 0
+  @State private var shownSubject: AskedSubject?
 
   var body: some View {
     Group {
@@ -53,7 +54,17 @@ struct RequestDock: View {
       default:
         AnswerDock(waiting: !request.calm) {
           DockHead(icon: icon) {
-            headline
+            if case .permission(let tool) = request {
+              Button {
+                shownSubject = AskedSubject(tool, folder: folder)
+              } label: {
+                headline.frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .accessibilityHint(Text("Shows all of it"))
+            } else {
+              headline
+            }
           } trail: {
             trail
           }
@@ -65,6 +76,12 @@ struct RequestDock: View {
       }
     }
     .disabled(!connected)
+    .drawer(item: $shownSubject) { subject in
+      SubjectDrawer(subject: subject, answers: subject.isMissing ? request.answers(answerer, drafts: drafts) : []) {
+        shownSubject = nil
+        answered += 1
+      }
+    }
     .sensoryFeedback(.success, trigger: answered)
     .gesture(swipe, including: (page?.count ?? 0) > 1 ? .all : .subviews)
     .accessibilityElement(children: .contain)
@@ -157,44 +174,26 @@ struct RequestDock: View {
   /// What is asked, short enough for one line.
   private var headline: Text { request.short ?? request.headline(computer: computer, folder: folder, mono: 14.5) }
 
+  /// Shows all of a request that is not allowed on the line itself.
+  private var openMissing: (() -> Void)? {
+    guard request.isMissing, case .permission(let tool) = request else { return nil }
+    return { shownSubject = AskedSubject(tool, folder: folder) }
+  }
+
   private var actions: some View {
     RequestAnswers(
-      answers: request.answers(answerer, drafts: drafts), askedEveryTime: request.asksEveryTime
+      answers: request.answers(answerer, drafts: drafts), askedEveryTime: request.asksEveryTime,
+      open: openMissing
     ) { answered += 1 }
   }
 }
 
 extension OpenRequest {
-  /// A command by its name alone, `git push` or `rm -rf`, where the card in the thread shows all
-  /// of it.
+  /// A command by its name alone, `git push …` or `rm -rf …`; a tap on it shows all of it.
   fileprivate var short: Text? {
-    guard case .permission(let tool) = self, tool.toolKind == .execute, let command = tool.rawInput else { return nil }
-    let words = command.split(whereSeparator: \.isWhitespace)
-    guard words.count > 1, let first = words.first else { return nil }
-    let isPart = words[1].allSatisfy { $0.isLetter || $0 == "-" }
-    let name = isPart ? "\(first) \(words[1])" : String(first)
+    guard case .permission(let tool) = self, let name = AskedSubject(tool).name else { return nil }
     return Text(
       "Run \(Text(verbatim: name).font(Typography.mono(14.5, relativeTo: .subheadline)).foregroundStyle(Palette.ink))")
-  }
-}
-
-/// What a permission asks about: the command as typed, or the file named within the project.
-enum PermissionSubject {
-  static func of(_ tool: ToolEntry, folder: String?) -> String {
-    switch tool.toolKind {
-    case .read, .edit, .delete, .move:
-      guard let path = tool.locations.first?.path else { return tool.title }
-      // macOS reports /tmp as /private/tmp on one side or the other.
-      let unprivate = { (p: String) in p.hasPrefix("/private/") ? String(p.dropFirst(8)) : p }
-      let root = unprivate(folder ?? "")
-      let file = unprivate(path)
-      return !root.isEmpty && file.hasPrefix(root + "/") ? String(file.dropFirst(root.count + 1)) : path
-    case .search, .fetch, .think:
-      let subject = tool.semanticSubject
-      return subject.isEmpty ? tool.title : subject
-    default:
-      return tool.rawInput ?? tool.title
-    }
   }
 }
 

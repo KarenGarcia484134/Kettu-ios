@@ -446,7 +446,8 @@
           "kind": "tool", "id": "t-bot-ship", "title": "Run fastlane beta", "toolKind": "execute",
           "status": "pending", "content": [], "locations": [],
           "permission": ["requestId": "r-bot-ship", "options": permissionOptions], "permissionResult": nil,
-          "rawInput": "fastlane beta", "description": "Uploads build 0.0.11 to TestFlight.",
+          "rawInput": "# Upload the build\nfastlane beta\nnode scripts/announce.mjs --channel beta",
+          "description": "Uploads build 0.0.11 to TestFlight.",
         ])
     }
 

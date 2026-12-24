@@ -8,6 +8,8 @@ struct SheetArtifactView: View {
   let workbook: Workbook
   /// Top inset reserved for the viewer's glass navigation bar.
   let top: CGFloat
+  /// Whether the window lies on its side, for the button that turns it; nil where none is needed.
+  var rotated: Bool?
 
   @State private var activeSheetIndex = 0
   @State private var selectedCell: CellAt?
@@ -110,6 +112,20 @@ struct SheetArtifactView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Copy"))
+      }
+
+      if let rotated {
+        Button {
+          OrientationLock.toggleOrientation()
+        } label: {
+          Image(icon: .screenRotate)
+            .font(Typography.icon(16))
+            .foregroundStyle(rotated ? Palette.control : Palette.ink2)
+            .frame(width: 28, height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(rotated ? Text("Portrait view") : Text("Landscape view"))
       }
     }
     .padding(.horizontal, 12)

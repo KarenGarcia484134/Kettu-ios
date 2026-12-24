@@ -218,6 +218,15 @@ public enum TabletSplitLayout {
     )
   }
 
+  /// Whether a tab's root is on screen, whatever is open beside it: in the list, docked or slid over
+  /// the page, or in the page's own place while nothing is open. You covers the list's root.
+  public static func showsTabRoot(in plan: Plan, nothingOpen: Bool, youInList: Bool) -> Bool {
+    if plan.sidebarVisible { return !youInList }
+    guard nothingOpen else { return false }
+    // With no room for two columns the list itself fills the window, and You can cover it there too.
+    return plan.canDockTwoColumns || !youInList
+  }
+
   /// Resolves the state transition for tapping the toolbar's sidebar button or `⌘B`.
   public static func toggleSidebar(
     containerWidth: Double,

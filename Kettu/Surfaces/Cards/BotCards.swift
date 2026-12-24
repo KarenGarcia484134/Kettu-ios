@@ -203,7 +203,7 @@ struct BotMediumCard: View {
   @ViewBuilder private var right: some View {
     VStack(alignment: .leading, spacing: 0) {
       if let request = bot.request {
-        RequestWords(row: request, title: 16, line: 13)
+        RequestWords(row: request, title: 16, line: 13, codeLines: request.allowOptionId == nil ? 1 : 3)
         Spacer(minLength: 4)
         InlineAnswers(row: request, gap: 6, font: 14.5)
       } else {
@@ -327,6 +327,8 @@ struct RequestWords: View {
   let title: CGFloat
   let line: CGFloat
   var lines = 1
+  /// The lines a command may take, when not `lines`: one that is allowed from here is drawn whole.
+  var codeLines: Int?
   @Environment(\.inks) private var inks
 
   var body: some View {
@@ -336,7 +338,8 @@ struct RequestWords: View {
         Text(verbatim: command).cardText(
           row.isCommand == true ? .code : .small, size: row.isCommand == true ? nil : line
         )
-        .lineLimit(lines).padding(.top, 3)
+        .lineLimit(row.isCommand == true ? codeLines ?? lines : lines).minimumScaleFactor(row.commandScale).padding(
+          .top, 3)
       }
       if let caution = row.caution {
         Text(verbatim: caution).cardText(.caution).lineLimit(1).padding(.top, 3)

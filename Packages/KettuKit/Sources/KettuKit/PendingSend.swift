@@ -129,9 +129,11 @@ public final class SendOnce {
   /// Runs `send` with the message's `requestId`. `place` is the control it is sent from, `scope`
   /// the id of what it is to, and `sent` holds everything that decides what runs. `arrived` is
   /// called when the send failed for want of an answer and the host said later that it had come.
+  /// With `untilAnswered` the id stays until an answer comes, for a send whose answer the caller
+  /// needs, such as the session it made: the host gives it to the same send again.
   public func callAsFunction<T>(
     from place: String, on hostId: String, to scope: String, sent: some Encodable, client: HostClient,
-    arrived: @escaping @MainActor () -> Void = {},
+    untilAnswered: Bool = false, arrived: @escaping @MainActor () -> Void = {},
     send: @MainActor (_ requestId: String) async throws -> T
   ) async throws -> T {
     let message = PendingSend.fingerprint(sent)
@@ -143,9 +145,28 @@ public final class SendOnce {
       return result
     } catch {
       kept[key] = made.failed(with: error)
-      if let pending = kept[key], !made.unsure { ask(pending, key, client, arrived) }
+      if let pending = kept[key], !made.unsure, !untilAnswered { ask(pending, key, client, arrived) }
       throw error
     }
+  }
+
+  /// Hands work from the session `origin` to a new one on `hostId`, in a new worktree when one is
+  /// given. The same work handed over again after a lost answer gets the session and the worktree
+  /// the first try made.
+  public func startSession(
+    from origin: String, on hostId: String, agentId: String, projectPath: String?, prompt: [UserContent],
+    worktree: NewWorktree?, client: HostClient
+  ) async throws -> SessionSummary {
+    let sent: JSONValue = [
+      "origin": .string(origin), "agentId": .string(agentId), "projectPath": projectPath.map(JSONValue.string) ?? .null,
+      "prompt": try JSONValue(encoding: prompt), "worktree": worktree?.json ?? .null,
+    ]
+    return try await self(
+      from: "delegate", on: hostId, to: "sessions.create", sent: sent, client: client, untilAnswered: true,
+      send: {
+        try await client.createSession(
+          agentId: agentId, projectPath: projectPath, prompt: prompt, worktree: worktree, requestId: $0)
+      })
   }
 
   private func ask(

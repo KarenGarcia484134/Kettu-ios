@@ -537,7 +537,8 @@
         ]
         : [
           "id": "e-work", "toolTitle": "Run npm test", "toolKind": "execute",
-          "rawInput": "npm test -- streak --runInBand --repeat 200 && git push origin fix/flaky-streak",
+          "rawInput":
+            "npm test -- streak --runInBand --repeat 200\nnode scripts/report.mjs --out report.json\ngit add report.json\ngit push origin fix/flaky-streak",
           "reason": "Runs the streak test 200 times, then pushes the fix.",
           "permission": [
             "requestId": "r-work",

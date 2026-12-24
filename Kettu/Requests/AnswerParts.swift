@@ -119,10 +119,14 @@ struct RequestAnswers: View {
   let answers: [RequestAnswer]
   /// Says why nothing wider is offered.
   var askedEveryTime = false
+  /// Opens the request where it may be allowed; what would allow it is then not here.
+  var open: (() -> Void)?
   /// Right as an answer is given.
   var given: () -> Void = {}
+  @State private var confirming: RequestAnswer?
 
   var body: some View {
+    let answers = open == nil ? answers : answers.filter { $0.missing == nil }
     let stops = answers.filter { $0.role == .decline }
     let allows = answers.filter { $0.role == .main }
     let wider = answers.filter { $0.role == .more || $0.role == .extra }
@@ -130,11 +134,12 @@ struct RequestAnswers: View {
       AnswerRow {
         ForEach(stops) { capsule($0) }
         ForEach(allows) { capsule($0) }
+        if let open { OpenCapsule(title: Text("Open"), action: open) }
       }
       ForEach(wider) { answer in
         AnswerLine(title: answer.title, icon: answer.icon) { give(answer) }
       }
-      if askedEveryTime, wider.isEmpty {
+      if askedEveryTime, wider.isEmpty, open == nil {
         Text("Asked every time. It can’t be always allowed.")
           .font(Typography.facts)
           .foregroundStyle(Palette.ink3)
@@ -142,6 +147,7 @@ struct RequestAnswers: View {
           .frame(maxWidth: .infinity, minHeight: 44)
       }
     }
+    .confirmsMissing($confirming, given: given)
   }
 
   private func capsule(_ answer: RequestAnswer) -> some View {
@@ -154,8 +160,28 @@ struct RequestAnswers: View {
   }
 
   private func give(_ answer: RequestAnswer) {
+    guard answer.missing == nil else { return confirming = answer }
     given()
     answer.action()
+  }
+}
+
+extension View {
+  /// Asks once more before allowing what the computer did not send.
+  func confirmsMissing(_ answer: Binding<RequestAnswer?>, given: @escaping () -> Void = {}) -> some View {
+    alert(
+      Text(verbatim: answer.wrappedValue?.missing?.missingWords ?? ""),
+      isPresented: Binding(get: { answer.wrappedValue != nil }, set: { if !$0 { answer.wrappedValue = nil } }),
+      presenting: answer.wrappedValue
+    ) { answer in
+      Button("Cancel", role: .cancel) {}
+      Button("Allow anyway") {
+        given()
+        answer.action()
+      }
+    } message: { _ in
+      Text("You can't see what it will do.")
+    }
   }
 }
 
@@ -223,20 +249,150 @@ struct RiskTag: View {
   }
 }
 
-/// The command or path a request is about, as it will run.
+/// The command or path a request is about, as it will run. What is cut ends in "…", and Show all
+/// under it opens the rest in place.
 struct AskCode: View {
   let text: String
+  /// Marks what would not show; off for an output, which allows nothing.
+  var marks = true
   var lines = 6
+  var size: CGFloat = 13
+  var indent: CGFloat = 26
+  @State private var open = false
+  @State private var shown: CGFloat = 0
+  @State private var whole: CGFloat = 0
+
+  /// Text this long is cut for sure, so it is not laid out whole to find out.
+  private var isLong: Bool { text.count > 4000 }
+  private var isCut: Bool { isLong || whole > shown + 1 }
 
   var body: some View {
-    Text(verbatim: text)
-      .font(Typography.mono(13, relativeTo: .footnote))
+    let drawn = marks ? VisibleText.marked(text) : text
+    let words = words(drawn)
+    VStack(alignment: .leading, spacing: 0) {
+      words.lineLimit(open ? nil : lines)
+        .copies(text, drawnAs: drawn)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self, of: \.size.height) { shown = $0 }
+        .background(alignment: .top) {
+          if !isLong {
+            words.fixedSize(horizontal: false, vertical: true)
+              .onGeometryChange(for: CGFloat.self, of: \.size.height) { whole = $0 }
+              .hidden()
+              .accessibilityHidden(true)
+          }
+        }
+      if isCut || open {
+        Button {
+          withAnimation(.easeOut(duration: 0.2)) { open.toggle() }
+        } label: {
+          HStack(spacing: 4) {
+            open ? Text("Show less") : Text("Show all")
+            Image(icon: .chevronDown).font(Typography.icon(12)).rotationEffect(.degrees(open ? 180 : 0))
+          }
+          .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink)
+          .frame(minHeight: 36)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .padding(.leading, indent)
+    .padding(.top, 7)
+  }
+
+  private func words(_ drawn: String) -> some View {
+    Text(verbatim: drawn)
+      .font(Typography.mono(size, relativeTo: .footnote))
       .foregroundStyle(Palette.ink2)
-      .lineLimit(lines)
-      .textSelection(.enabled)
-      .fixedSize(horizontal: false, vertical: true)
-      .padding(.leading, 26)
-      .padding(.top, 7)
+  }
+}
+
+extension View {
+  /// Lets the text be selected; where marks stand in it, it is copied whole, without them.
+  @ViewBuilder func copies(_ text: String, drawnAs drawn: String) -> some View {
+    if text == drawn {
+      textSelection(.enabled)
+    } else {
+      contextMenu {
+        Button("Copy", image: .copy) { UIPasteboard.general.string = text }
+      }
+    }
+  }
+}
+
+/// What a permission asks about, or that the computer did not send it.
+struct AskSubject: View {
+  let subject: AskedSubject
+  var lines = 6
+  var indent: CGFloat = 26
+
+  var body: some View {
+    if let text = subject.text {
+      AskCode(text: text, lines: lines, indent: indent)
+    } else if subject.isMissing {
+      AskFact(icon: .alertCircle, text: Text(verbatim: subject.missingWords))
+    }
+  }
+}
+
+/// What the agent says about its request, on lines that say whose words they are.
+struct AgentWords: View {
+  let words: [String]
+
+  var body: some View {
+    ForEach(Array(words.enumerated()), id: \.offset) { _, said in
+      AskFact(icon: .message, text: Text("The agent says: \(said)"), lines: 4, quiet: true)
+    }
+  }
+}
+
+/// All of what a permission asks about, opened from a line that has no room for it.
+struct SubjectDrawer: View {
+  let subject: AskedSubject
+  /// The request's answers, for one that is not answered on the line itself.
+  var answers: [RequestAnswer] = []
+  var given: () -> Void = {}
+
+  var body: some View {
+    VStack(spacing: 0) {
+      DrawerBar(title: title)
+      ScrollView {
+        VStack(alignment: .leading, spacing: 4) {
+          if let text = subject.text {
+            let drawn = VisibleText.marked(text)
+            Text(verbatim: drawn)
+              .font(Typography.mono(14, relativeTo: .subheadline))
+              .foregroundStyle(Palette.ink)
+              .copies(text, drawnAs: drawn)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(13)
+              .background(Palette.askFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+          } else if subject.isMissing {
+            AskFact(icon: .alertCircle, text: Text(verbatim: subject.missingWords))
+          } else {
+            AskFact(icon: .code, text: Text(verbatim: subject.line))
+          }
+          if let reason = subject.reason { AskFact(icon: .shield, text: Text("Why it asks: \(reason)")) }
+          AgentWords(words: subject.agentWords)
+          if !answers.isEmpty { RequestAnswers(answers: answers, given: given).padding(.top, 14) }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 24)
+      }
+    }
+    .drawerHeight(.half(380, tall: 620), fill: Palette.panel)
+  }
+
+  private var title: Text {
+    switch subject.kind {
+    case .command: Text("Command")
+    case .file: Text("File")
+    case .address: Text("Address")
+    case .input: Text("Input")
+    }
   }
 }
 
@@ -306,10 +462,11 @@ struct PermissionWords {
   static func of(_ tool: ToolEntry, folder: String?) -> PermissionWords {
     switch tool.toolKind {
     case .execute:
-      return command(tool.rawInput ?? tool.title)
+      return command(tool.rawInput ?? "")
     case .fetch:
-      let subject = PermissionSubject.of(tool, folder: folder)
-      if let host = URL(string: subject)?.host() { return .init(icon: .globe, title: Text("Open \(host)")) }
+      if let host = AskedSubject(tool).text.flatMap(URL.init(string:))?.host() {
+        return .init(icon: .globe, title: Text("Open \(host)"))
+      }
       return .init(icon: .globe, title: Text("Open a page"))
     case .edit: return .init(icon: .fileEdit, title: Text("Edit a file"))
     case .delete:

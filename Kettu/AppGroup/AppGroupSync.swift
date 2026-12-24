@@ -443,7 +443,8 @@ extension SessionsSnapshot.Row {
       isCommand = tool.toolKind == .execute
       caution = words.caution
       destructive = words.destructive ? true : nil
-      guard !words.destructive, !requireFaceIDToAllow, let permission = tool.permission, Self.fitsInlineApproval(tool),
+      guard !words.destructive, !requireFaceIDToAllow, let permission = tool.permission,
+        tool.toolKind != .delete, AskedSubject(tool, folder: folder).isWholeInLine,
         let allow = permission.options.first(where: { $0.kind == .allowOnce })
           ?? permission.options.first(where: { $0.kind.allows })
       else { return }
@@ -462,17 +463,6 @@ extension SessionsSnapshot.Row {
         Option(id: String($0.offset), name: $0.element.label)
       }
     default: break
-    }
-  }
-
-  /// Whether a card can show all of what it would allow: a short command on one line, or a file.
-  private static func fitsInlineApproval(_ tool: ToolEntry) -> Bool {
-    switch tool.toolKind {
-    case .execute:
-      let raw = (tool.rawInput ?? tool.title).trimmingCharacters(in: .whitespacesAndNewlines)
-      return !raw.isEmpty && !raw.contains("\n") && raw.count <= 100
-    case .delete: return false
-    default: return true
     }
   }
 
@@ -541,20 +531,16 @@ struct RequestSummary {
   var destructive = false
 
   init(_ tool: ToolEntry, folder: String?) {
-    let subject = PermissionSubject.of(tool, folder: folder)
-    let title = tool.title.trimmingCharacters(in: .whitespacesAndNewlines)
-    line = subject.split(whereSeparator: \.isNewline).first.map(String.init)
+    let subject = AskedSubject(tool, folder: folder)
+    line = subject.line
     switch tool.toolKind {
-    case .execute:
-      let command = tool.rawInput?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      // Some agents name a command with the command itself.
-      if !title.isEmpty, !command.isEmpty, title != command, !title.contains(command.prefix(24)) { ask = title }
+    case .execute: ask = subject.agentTitle
     case .edit: ask = String(localized: "Change a file")
     case .delete: ask = String(localized: "Delete a file")
     case .move: ask = String(localized: "Move a file")
     case .read: ask = String(localized: "Read a file")
     case .fetch: ask = String(localized: "Open a web page")
-    default: ask = title.isEmpty ? nil : title
+    default: ask = subject.agentTitle
     }
     destructive = tool.effectivePermissionRisk == .destructive || tool.toolKind == .delete
     if destructive {

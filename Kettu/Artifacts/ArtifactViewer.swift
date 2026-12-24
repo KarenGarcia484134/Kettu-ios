@@ -468,7 +468,7 @@ struct ArtifactViewer: View {
       .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.25), value: chromeHidden)
     }
     .overlay(alignment: .topTrailing) {
-      if supportsRotationButton, !chromeHidden, !model.inTrash {
+      if supportsRotationButton, !isWorkbookSheet, !chromeHidden, !model.inTrash {
         rotationButton
           .padding(.trailing, isLandscape ? 6 : 16)
           .padding(.top, isLandscape ? 2 : 4)
@@ -749,7 +749,9 @@ struct ArtifactViewer: View {
       case .slides(let deck):
         SlidesViewer(deck: deck, version: shown.version, files: model.handler, top: topRoom)
       case .sheet(let workbook):
-        SheetArtifactView(workbook: workbook, top: topRoom)
+        SheetArtifactView(
+          workbook: workbook, top: topRoom,
+          rotated: supportsRotationButton && !model.inTrash ? isLandscape : nil)
       case .unknownType:
         ContentUnavailableView {
           Label("This Kettu can't show it yet", image: .alert)
@@ -1109,6 +1111,7 @@ struct ArtifactViewer: View {
   }
 
   /// iPhone 右上角快捷横竖屏切换按钮，系统开启竖排锁定时也能一键横屏预览宽稿。
+  /// A sheet has it at the end of its formula bar instead, which lies in the same corner.
   private var rotationButton: some View {
     Button {
       OrientationLock.toggleOrientation()

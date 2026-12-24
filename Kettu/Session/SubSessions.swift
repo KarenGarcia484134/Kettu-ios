@@ -137,9 +137,15 @@ extension PendingAsk {
   func line(_ host: HostModel, _ summary: SessionSummary) -> Text {
     switch self {
     case .tool(let tool) where plainTool != nil:
-      let subject = Text(verbatim: Self.subject(tool, projectPath: summary.projectPath))
-        .font(Typography.mono(14, relativeTo: .subheadline))
-      return tool.kind == .execute ? Text("Run \(subject)?") : Text("\(Text(tool.permissionTitle)) \(subject)")
+      let request = AskedSubject(tool, folder: summary.projectPath)
+      guard let preview = request.preview else {
+        return Text(verbatim: request.kind == .input ? tool.title : request.missingWords)
+      }
+      let subject = Text(verbatim: preview).font(Typography.mono(14, relativeTo: .subheadline))
+      return tool.kind == .execute
+        ? Text("Run \(subject)?")
+        : request.kind == .input && tool.toolKind != .search
+          ? Text("\(Text(verbatim: tool.title)) \(subject)") : Text("\(Text(tool.permissionTitle)) \(subject)")
     case .tool(let tool):
       if let question = tool.permission?.questions?.first?.question { return Text(question) }
       if tool.permission?.plan != nil { return Text("Plan ready") }
@@ -167,15 +173,6 @@ extension PendingAsk {
     }
   }
 
-  /// The command it runs, or the file it touches, named within the project.
-  private static func subject(_ tool: ToolEntry, projectPath: String) -> String {
-    if tool.kind != .execute, let path = tool.locations.first?.path {
-      let root = projectPath.hasSuffix("/") ? projectPath : projectPath + "/"
-      return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path
-    }
-    let target = tool.target
-    return target.isEmpty ? tool.title : target
-  }
 }
 
 /// Answers a plain permission of a session that is not the one on screen, as Home does; `failed`
@@ -322,7 +319,8 @@ struct StartedSessionCard: View {
       HStack(alignment: .firstTextBaseline, spacing: 7) {
         Image(icon: ask.icon).font(Typography.icon(15)).foregroundStyle(.secondary)
           .accessibilityHidden(true)
-        ask.line(host, summary).threadFont(14.5, relativeTo: .subheadline).foregroundStyle(Palette.ink).lineLimit(2)
+        ask.line(host, summary).threadFont(14.5, relativeTo: .subheadline).foregroundStyle(Palette.ink)
+          .lineLimit(allowable(summary, ask) ? nil : 2)
       }
       HStack(spacing: 7) {
         if let tool = ask.plainTool {
@@ -332,12 +330,19 @@ struct StartedSessionCard: View {
             AnswerLabel(title: Text("Deny"), icon: .close)
           }
           .buttonStyle(RequestButtonStyle(kind: .deny, fill: true))
-          Button {
-            answer(summary, tool, allow: true)
-          } label: {
-            AnswerLabel(title: Text("Allow once"), icon: .check)
+          if allowable(summary, ask) {
+            Button {
+              answer(summary, tool, allow: true)
+            } label: {
+              AnswerLabel(title: Text("Allow once"), icon: .check)
+            }
+            .buttonStyle(RequestButtonStyle(kind: .allow, fill: true))
+          } else {
+            Button(action: open) {
+              AnswerLabel(title: Text("Open request"), icon: .external)
+            }
+            .buttonStyle(RequestButtonStyle(primary: true, fill: true))
           }
-          .buttonStyle(RequestButtonStyle(kind: .allow, fill: true))
         } else {
           Button(action: open) {
             AnswerLabel(title: Text("Answer"), icon: .message)
@@ -348,6 +353,11 @@ struct StartedSessionCard: View {
       .disabled(!host.state.isConnected)
     }
     .padding(10)
+  }
+
+  /// Whether the card's line says all it would allow; else the request is opened to be allowed.
+  private func allowable(_ summary: SessionSummary, _ ask: PendingAsk) -> Bool {
+    ask.plainTool.map { AskedSubject($0, folder: summary.projectPath).isWholeInLine } == true
   }
 
   private func answer(_ summary: SessionSummary, _ tool: ToolEntry, allow: Bool) {

@@ -400,6 +400,56 @@
           }
         }
       }
+    },
+    "The computer didn't send the command": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑没有发来命令内容"
+          }
+        }
+      }
+    },
+    "The computer sent only the size of the command, %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑只发来了命令的大小（%@），没有原文"
+          }
+        }
+      }
+    },
+    "The computer didn't say which file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑没有说明是哪个文件"
+          }
+        }
+      }
+    },
+    "The computer didn't send the address": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑没有发来网址"
+          }
+        }
+      }
+    },
+    "The computer didn't send the input": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑没有发来输入内容"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

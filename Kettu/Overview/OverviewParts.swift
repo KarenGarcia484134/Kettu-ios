@@ -106,11 +106,9 @@ enum InboxCopy {
     }
     switch ask {
     case .permission(let tool):
-      if tool.toolKind == .execute {
-        return InboxRequestFormatter.commandTitle(tool.rawInput ?? tool.title)
-      }
-      if !tool.title.isEmpty { return tool.title }
-      return PermissionSubject.of(tool, folder: item.folder)
+      let subject = AskedSubject(tool, folder: item.folder)
+      if tool.toolKind == .execute { return subject.line }
+      return tool.title.isEmpty ? subject.line : tool.title
     case .decision(let entry):
       return entry.title.isEmpty ? String(localized: "Decision") : entry.title
     case .questions(let tool):
@@ -139,7 +137,7 @@ enum InboxCopy {
     case .botSshAccess(let e):
       return e.alias.isEmpty ? e.endpoint : e.alias
     case .sshExec(let e):
-      return InboxRequestFormatter.commandTitle(e.command)
+      return AskedSubject(command: e.command).line
     case .routineChange(let e):
       return e.routine.name
     default:

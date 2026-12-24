@@ -186,4 +186,62 @@ private let refused = HostRequestError(code: "invalid_params", message: "No")
     try await send(once, host)
     #expect(host.state.withLock { $0.ran.count } == 2)
   }
+
+  @Test func workHandedOverAgainAfterALostAnswerGetsTheFirstWorktree() async throws {
+    let host = StartingHost()
+    let once = SendOnce(wait: { _ in })
+    let client = HostClient(channel: host)
+    func start(_ text: String = "Continue") async throws -> SessionSummary {
+      try await once.startSession(
+        from: "s1", on: "h1", agentId: "codex", projectPath: "/repo", prompt: [.text(text)],
+        worktree: NewWorktree(base: "HEAD", branch: nil), client: client)
+    }
+    host.state.withLock { $0.lost = 2 }
+    for _ in 0..<2 {
+      await #expect(throws: HostRequestError.self) { try await start() }
+      // Whatever the host was asked meanwhile has been answered.
+      for _ in 0..<100 { await Task.yield() }
+    }
+    let first = try await start()
+    #expect(first.id == "made-1")
+    #expect(host.state.withLock { $0.worktrees } == 1)
+    // Other work, or the same once the first was answered, is a start of its own.
+    #expect(try await start("Something else").id == "made-2")
+    #expect(try await start().id == "made-3")
+  }
+}
+
+/// A host that makes one session and worktree for each `requestId` and answers a repeat with them.
+private final class StartingHost: HostChannel {
+  struct State {
+    var made: [String: String] = [:]
+    var worktrees = 0
+    var lost = 0
+  }
+
+  let state = Mutex(State())
+
+  func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    try state.withLock { state in
+      if method == "sessions.checkSend" {
+        return ["sent": .bool(state.made[params["requestId"]?.stringValue ?? ""] != nil)]
+      }
+      let key = params["requestId"]?.stringValue ?? UUID().uuidString
+      if state.made[key] == nil {
+        if params["worktree"] != nil { state.worktrees += 1 }
+        state.made[key] = "made-\(state.made.count + 1)"
+      }
+      if state.lost > 0 {
+        state.lost -= 1
+        throw dropped
+      }
+      return [
+        "id": .string(state.made[key]!), "agentId": "codex", "projectPath": "/repo", "scratch": false,
+        "status": "idle", "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 1, "origin": "user",
+        "missing": false,
+      ]
+    }
+  }
+
+  func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
 }

@@ -52,6 +52,19 @@
       return other
     }
 
+    /// A Bot that asks to run a command, with the answers the app would give the widget.
+    private func asking(_ command: String) -> SessionsSnapshot {
+      var other = snapshot.filtered(bot: dev.id)
+      guard let index = other.rows.firstIndex(where: \.waits) else { return other }
+      other.rows[index].ask = nil
+      other.rows[index].line = command
+      other.rows[index].isCommand = true
+      if !AskedSubject(command: command).isWholeInLine {
+        (other.rows[index].requestId, other.rows[index].allowOptionId, other.rows[index].denyOptionId) = (nil, nil, nil)
+      }
+      return other
+    }
+
     private func bot(_ id: String) -> BotCard { snapshot.bots!.first { $0.botId == id }! }
 
     private var dev: BotCard { bot("dev") }
@@ -192,6 +205,13 @@
         home(.medium) { OverviewMediumCard(snapshot: snapshot, figures: figures) }
       case "lock": lock
       case "live": live(["push", "bot", "question", "destructive"])
+      case "live-commands": live(CardFixtures.commands.indices.map { "command-\($0)" })
+      case "island-commands":
+        ForEach(CardFixtures.commands.indices, id: \.self) { index in openIsland("command-\(index)") }
+      case "sessions-commands":
+        ForEach(CardFixtures.commands, id: \.self) { command in
+          home(.medium) { SessionsMediumCard(snapshot: asking(command)) }
+        }
       case "live-more": live(["face", "error", "ended", "feedback", "limit"])
       case "live-rest": live(["bot-ended", "hidden", "paused", "review"])
       case "live-background": live(["background", "background-bot", "background-open", "background-hidden"])
@@ -384,17 +404,7 @@
     @ViewBuilder private var openIslands: some View {
       ForEach(
         ["push", "background", "bot", "question", "running", "running-many", "running-bot", "bot-ended"], id: \.self
-      ) { state in
-        if let shown = CardFixtures.live(state) {
-          opened {
-            IslandCorner(shown: shown, trailing: false)
-          } _: {
-            IslandCorner(shown: shown, trailing: true)
-          } _: {
-            IslandBody(shown: shown)
-          }
-        }
-      }
+      ) { state in openIsland(state) }
       let (what, state) = CardFixtures.follows[1]
       opened {
         HStack(spacing: 7) {
@@ -404,6 +414,18 @@
         Text("\(state.count) working")
       } _: {
         FollowIslandBody(what: what, state: state)
+      }
+    }
+
+    @ViewBuilder private func openIsland(_ state: String) -> some View {
+      if let shown = CardFixtures.live(state) {
+        opened {
+          IslandCorner(shown: shown, trailing: false)
+        } _: {
+          IslandCorner(shown: shown, trailing: true)
+        } _: {
+          IslandBody(shown: shown)
+        }
       }
     }
 
@@ -515,6 +537,14 @@
         })
     }
 
+    /// Commands at the edge of what one line may allow, and a short one.
+    static let commands = [
+      "cp -R build/web ../shop-live/public --remove-destination -v2",
+      "备份今天的数据并把旧的报告移到归档目录然后通知值班的同事们查",
+      "备份今天的数据并把旧的报告移到归档目录然后通知值班的同事们查看",
+      "npm test",
+    ]
+
     static func live(_ state: String) -> LiveShown? {
       let now = Date.now.timeIntervalSince1970 * 1000
       var json: [String: JSONValue] = [
@@ -527,6 +557,13 @@
         "allow": ["optionId": "allow", "label": "Allow"], "deny": ["optionId": "deny", "label": "Deny"],
       ]
       func add(_ more: [String: JSONValue]) { json.merge(more) { _, new in new } }
+      if let index = state.split(separator: "command-").first.flatMap({ Int($0) }) {
+        add([
+          "kind": "waiting", "count": 1, "sessionId": "bot", "body": .string("Run " + commands[index]),
+          "actionKind": "execute", "requestId": "r", "actions": answers,
+        ])
+        if index == 0 { add(["caution": "Everyone in the repository will see it"]) }
+      }
       switch state {
       case "push", "one":
         add([
@@ -623,7 +660,7 @@
           "resetsAt": .double(now + 1_440_000),
         ])
       case "paused": add(["kind": "running"])
-      default: return nil
+      default: if !state.hasPrefix("command-") { return nil }
       }
       var shown = LiveShown(
         shown: LiveActivityShown(PushContent.unsealed(.object(json))), isStale: state == "paused")

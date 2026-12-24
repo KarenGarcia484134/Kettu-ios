@@ -48,6 +48,39 @@ struct TabletSplitLayoutTests {
     #expect(TabletSplitLayout.workbenchWidth(containerWidth: 669) == 360)
   }
 
+  @Test("A tab's root counts as shown beside an open page, and not once something covers it")
+  func showsTabRootBesideAnOpenPage() {
+    func shows(
+      _ width: Double, open: Bool, wide: Bool = true, over: Bool = false, workbench: Bool = false,
+      artifact: Bool = false, you: Bool = false
+    ) -> Bool {
+      let plan = TabletSplitLayout.resolve(
+        .init(
+          containerWidth: width, sidebarOpenWide: wide, sidebarOpenCompact: over, hasColumn3Context: open,
+          workbenchOpen: workbench, isArtifactFullScreen: artifact))
+      return TabletSplitLayout.showsTabRoot(in: plan, nothingOpen: !open, youInList: you)
+    }
+    // Docked beside the page.
+    for width in [867.0, 1024, 1194, 1366] {
+      #expect(shows(width, open: true))
+      #expect(shows(width, open: false))
+      #expect(!shows(width, open: true, artifact: true))
+      #expect(!shows(width, open: true, you: true))
+      // Put aside, the tabs still fill the page's place while nothing is open.
+      #expect(!shows(width, open: true, wide: false))
+      #expect(shows(width, open: false, wide: false))
+    }
+    // The Workbench takes the list's place with two columns, and stands beside it with three.
+    #expect(!shows(1024, open: true, workbench: true))
+    #expect(shows(1194, open: true, workbench: true))
+    // One column: the page covers the tabs until the list slides over it.
+    #expect(!shows(669, open: true))
+    #expect(shows(834, open: true, over: true))
+    #expect(!shows(834, open: true, over: true, you: true))
+    #expect(shows(669, open: false))
+    #expect(!shows(669, open: false, you: true))
+  }
+
   @Test("Keeps detailSizeClass stable across Workbench and Artifacts toggles on Duo and iPad widths")
   func keepsDetailSizeClassStableOnPanelToggle() {
     // Representative real-world regular widths that previously crossed the 520 pt cliff on toggle:

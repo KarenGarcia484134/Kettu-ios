@@ -451,13 +451,14 @@ extension ToolEntry {
     return .safe
   }
 
-  /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny.
-  public var isBatchSafePermission: Bool {
+  /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny:
+  /// one whose line in the batch's list says all it allows.
+  public func isBatchSafePermission(folder: String? = nil) -> Bool {
     guard let permission, permissionResult == nil else { return false }
     if permission.elicitation != nil || permission.plan != nil || permission.questions?.isEmpty == false {
       return false
     }
-    guard effectivePermissionRisk == .safe else { return false }
+    guard effectivePermissionRisk == .safe, AskedSubject(self, folder: folder).isWholeInLine else { return false }
     return permission.options.contains { $0.kind == .allowOnce }
   }
 }

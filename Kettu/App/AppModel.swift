@@ -117,6 +117,9 @@ final class AppModel {
   private(set) var regular = false
   /// You stands in the list's place beside the page, which its rows open.
   var youInList = false
+  /// A tab's root is on screen in the iPad's layout, beside the page or in its place. `SplitMain`
+  /// keeps it, since it knows which columns there is room for.
+  var splitShowsTabRoot = false
   /// Counts each time You is asked for there, so a list put aside comes back for it.
   private(set) var youAsks = 0
   /// True when `SplitMain` is wide enough (`>= 820pt`) to dock two columns and present sessions

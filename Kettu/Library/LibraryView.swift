@@ -55,9 +55,9 @@ struct LibraryView: View {
     .deskGround()
     .tabTopBar(ground: Palette.desk)
     .modifier(MarketSheets(models: connected.map(MarketplaceModel.of), open: $open))
-    // Read while the tab is in front only, so it takes nothing while a page covers it.
+    // Read while the tab is on screen only, so it takes nothing while a page covers it.
     .task(id: reads(connected)) {
-      guard phase == .active, app.tabRootInFront else { return }
+      guard phase == .active, app.tabRootShows else { return }
       artifacts.seedFromCache(for: connected)
       await artifacts.readCopiesAsync(hosts.filter { !$0.state.isConnected })
       await withTaskGroup(of: Void.self) { group in
@@ -69,7 +69,7 @@ struct LibraryView: View {
   }
 
   private func reads(_ connected: [HostModel]) -> String {
-    "\(phase == .active && app.tabRootInFront)|\(connected.map(\.id).joined(separator: ","))"
+    "\(phase == .active && app.tabRootShows)|\(connected.map(\.id).joined(separator: ","))"
   }
 
   // MARK: The filter

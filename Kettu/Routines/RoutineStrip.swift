@@ -191,7 +191,7 @@ struct RoutineCard: View {
     case .waiting:
       guard let ask else { return (.chatQuestion, Palette.att, Text("Waiting for you")) }
       if case .permission(let tool) = ask, tool.toolKind == .fetch,
-        let site = URL(string: PermissionSubject.of(tool, folder: nil))?.host()
+        let site = AskedSubject(tool).text.flatMap(URL.init(string:))?.host()
       {
         return (.chatQuestion, Palette.att, Text("Waiting for you: may it open \(site)?"))
       }

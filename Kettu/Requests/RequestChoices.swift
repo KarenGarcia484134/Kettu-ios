@@ -15,20 +15,33 @@ struct RequestAnswer: Identifiable {
   var neutral = false
   /// Lets something destructive happen: green without its fill.
   var outlined = false
+  /// What it would allow without the computer having sent it, which is asked once more.
+  var missing: AskedSubject?
   let action: () -> Void
 
   var tone: AnswerCapsule.Tone { neutral ? .plain : role == .decline ? .deny : .allow }
 }
 
 extension OpenRequest {
+  /// Whether `headline` says all that allowing it would allow, so a place that shows no more than
+  /// that may offer to. Only a permission or a command can hold more than its headline.
+  func isWholeInHeadline(folder: String?) -> Bool {
+    switch self {
+    case .permission(let tool): AskedSubject(tool, folder: folder).isWholeInLine
+    case .sshExec(let entry): AskedSubject(command: entry.command).isWholeInLine
+    default: true
+    }
+  }
+
   /// The answers given in place; none for the requests answered in a form of their own (questions,
   /// plans, MCP forms, publishes and reports).
   func answers(_ answerer: RequestAnswerer, drafts: RequestDrafts? = nil) -> [RequestAnswer] {
     func main(
       _ id: String, _ title: Text, icon: ImageResource = .check, outlined: Bool = false,
-      _ action: @escaping () -> Void
+      missing: AskedSubject? = nil, _ action: @escaping () -> Void
     ) -> RequestAnswer {
-      RequestAnswer(id: id, title: title, icon: icon, role: .main, outlined: outlined, action: action)
+      RequestAnswer(
+        id: id, title: title, icon: icon, role: .main, outlined: outlined, missing: missing, action: action)
     }
     func decline(_ id: String, _ title: Text, _ action: @escaping () -> Void) -> RequestAnswer {
       RequestAnswer(id: id, title: title, icon: .close, role: .decline, action: action)
@@ -42,6 +55,8 @@ extension OpenRequest {
       let options = tool.permission?.options ?? []
       let requestId = tool.permission?.requestId ?? ""
       let deny = options.first { $0.kind == .rejectOnce } ?? options.first { !$0.kind.allows }
+      let subject = AskedSubject(tool)
+      let missing = subject.isMissing ? subject : nil
       // Without an answer for this one time, the first that allows says itself what it covers.
       let once = options.first { $0.kind == .allowOnce } ?? options.first { $0.kind.allows }
       var out: [RequestAnswer] = []
@@ -50,7 +65,7 @@ extension OpenRequest {
         out.append(
           main(
             once.id, once.kind == .allowOnce ? Text("Allow once") : once.alwaysWords(),
-            outlined: destroys
+            outlined: destroys, missing: missing
           ) { answerer.permission(requestId, once) })
       }
       for option in options where option.id != deny?.id && option.id != once?.id {
@@ -61,7 +76,7 @@ extension OpenRequest {
             id: option.id, title: wide ? option.alwaysWords() : Text(verbatim: option.name),
             icon: option.id == kettuAllowBotMcpOptionId
               ? .bot : wide ? .checkDouble : option.kind.allows ? .check : .close,
-            role: wide ? .more : .extra
+            role: wide ? .more : .extra, missing: option.kind.allows ? missing : nil
           ) { answerer.permission(requestId, option) })
       }
       return out
@@ -351,11 +366,12 @@ extension OpenRequest {
     }
     switch self {
     case .permission(let tool):
-      let subject = mono(PermissionSubject.of(tool, folder: folder))
-      // Without a path or a command, the step's own title says it all.
-      if tool.toolKind != .execute ? tool.locations.isEmpty : tool.rawInput == nil {
-        return Text(verbatim: tool.title)
+      let request = AskedSubject(tool, folder: folder)
+      guard let preview = request.preview else {
+        // A tool with no input is told by its name; anything else says that nothing was sent.
+        return Text(verbatim: request.kind == .input ? tool.title : request.missingWords)
       }
+      let subject = mono(preview)
       switch tool.toolKind {
       case .execute: return Text("Run \(subject)")
       case .edit: return Text("Edit \(subject)")
@@ -363,7 +379,8 @@ extension OpenRequest {
       case .move: return Text("Move \(subject)")
       case .read: return Text("Read file \(subject)")
       case .fetch: return Text("Fetch \(subject)")
-      default: return Text("\(Text(tool.permissionTitle)) \(subject)")
+      case .search: return Text("\(Text(tool.permissionTitle)) \(subject)")
+      default: return Text("\(Text(verbatim: tool.title)) \(subject)")
       }
     case .settings(let e):
       return Text("Change \(bold(String(localized: "\(e.items.count) settings"))) on \(computer)")
@@ -417,7 +434,7 @@ extension OpenRequest {
       }
       return Text("SSH access to \(bold(String(localized: "\(e.targets.count) servers")))")
     case .sshExec(let e):
-      return Text("Run \(mono(e.command))")
+      return Text("Run \(mono(AskedSubject(command: e.command).line))")
     case .sshRollout(let e):
       let alias = e.canaryResult?.alias ?? e.resolvedCanaryAlias
       return e.canaryFailed

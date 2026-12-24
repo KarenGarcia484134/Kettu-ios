@@ -1512,7 +1512,9 @@ struct BotWorkApprovalDock: View {
         asks.failure(item.homeHost, $0, entryId: item.approvalEntryId)
       }
       let answers = (ask != nil && answerer != nil) ? (ask?.answers(answerer!) ?? []) : []
-      let approve = answers.first { $0.role == .main }
+      // Without room for all it would allow, the chat's own card is where it is allowed.
+      let whole = ask?.isWholeInHeadline(folder: item.summary?.projectPath) == true
+      let approve = whole ? answers.first { $0.role == .main } : nil
       let reject = answers.first { $0.role == .decline }
       let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
 
@@ -1542,7 +1544,7 @@ struct BotWorkApprovalDock: View {
             ask.headline(computer: item.hostName, folder: item.summary?.projectPath, mono: 13)
               .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
               .foregroundStyle(Palette.ink)
-              .lineLimit(2)
+              .lineLimit(whole ? nil : 2)
             if !item.title.isEmpty {
               Text(verbatim: item.title)
                 .font(Typography.scaled(12, relativeTo: .caption))

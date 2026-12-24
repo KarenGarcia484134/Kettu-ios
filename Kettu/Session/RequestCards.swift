@@ -28,8 +28,9 @@ struct PermissionCard: View {
         request: request, host: model.host, computer: model.host.displayName, folder: model.folder, drafts: drafts)
       if !answersInDock {
         RequestAnswers(
-          answers: request.answers(envAnswerer ?? model.answerer), askedEveryTime: request.asksEveryTime
-        ) { answered += 1 }
+          answers: request.answers(envAnswerer ?? model.answerer), askedEveryTime: request.asksEveryTime,
+          given: { answered += 1 }
+        )
         // A saved copy shown offline can't answer; the request may be gone by now.
         .disabled(!connected)
       }

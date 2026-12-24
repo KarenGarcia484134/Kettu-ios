@@ -8,10 +8,118 @@
     private let host = HostModel(
       info: HostInfo(id: "gallery", name: "MacBook Pro", kind: .laptop), channel: GalleryChannel())
     private let drafts = RequestDrafts()
-    @State private var page = 0
+    /// `-KettuRequestPage <n>` starts at that page.
+    @State private var page = UserDefaults.standard.integer(forKey: "KettuRequestPage")
 
     private var pages: [(String, ThreadEntry)] {
       [
+        (
+          "command-long",
+          Self.entry(
+            """
+            {"kind": "tool", "id": "command-long", "title": "Update the notes", "toolKind": "execute", "status": "pending",
+              "content": [], "locations": [], "permissionResult": null,
+              "rawInput": "cat > notes.md <<'END'\\nWeek 1: streaks\\nWeek 2: reminders\\nWeek 3: sharing\\nWeek 4: export\\nWeek 5: widgets\\nWeek 6: polish\\nEND\\nnode scripts/publish-notes.mjs notes.md --channel beta",
+              "description": "Writes the notes and shares them",
+              "permission": {"requestId": "r-command-long",
+                "reason": "It reaches a server",
+                "options": [
+                  {"id": "once", "name": "Allow once", "kind": "allow_once"},
+                  {"id": "deny", "name": "Deny", "kind": "reject_once"}
+                ]}}
+            """)
+        ),
+        (
+          "command-comment",
+          Self.entry(
+            """
+            {"kind": "tool", "id": "command-comment", "title": "Run the tests", "toolKind": "execute", "status": "pending",
+              "content": [], "locations": [], "permissionResult": null,
+              "rawInput": "# Run the tests\\nnode scripts/reset-samples.mjs",
+              "description": "Runs the tests",
+              "permission": {"requestId": "r-command-comment",
+                "options": [
+                  {"id": "once", "name": "Allow once", "kind": "allow_once"},
+                  {"id": "deny", "name": "Deny", "kind": "reject_once"}
+                ]}}
+            """)
+        ),
+        (
+          "command-missing",
+          Self.entry(
+            """
+            {"kind": "tool", "id": "command-missing", "title": "Run the tests", "toolKind": "execute", "status": "pending",
+              "content": [], "locations": [], "permissionResult": null,
+              "description": "Runs the tests",
+              "permission": {"requestId": "r-command-missing",
+                "options": [
+                  {"id": "once", "name": "Allow once", "kind": "allow_once"},
+                  {"id": "deny", "name": "Deny", "kind": "reject_once"}
+                ]}}
+            """)
+        ),
+        (
+          "command-hidden",
+          Self.entry(
+            """
+            {"kind": "tool", "id": "command-hidden", "title": "Run the tests", "toolKind": "execute", "status": "pending",
+              "content": [], "locations": [], "permissionResult": null,
+              "rawInput": "npm\\u200B test -- \\u202Enigol\\u202C",
+              "permission": {"requestId": "r-command-hidden",
+                "options": [
+                  {"id": "once", "name": "Allow once", "kind": "allow_once"},
+                  {"id": "deny", "name": "Deny", "kind": "reject_once"}
+                ]}}
+            """)
+        ),
+        (
+          "command-spaces",
+          Self.entry(
+            """
+            {"kind": "tool", "id": "command-spaces", "title": "Run the tests", "toolKind": "execute", "status": "pending",
+              "content": [], "locations": [], "permissionResult": null,
+              "rawInput": "npm test                                                            node scripts/report.mjs",
+              "permission": {"requestId": "r-command-spaces",
+                "options": [
+                  {"id": "once", "name": "Allow once", "kind": "allow_once"},
+                  {"id": "deny", "name": "Deny", "kind": "reject_once"}
+                ]}}
+            """)
+        ),
+        (
+          "tool-no-input",
+          Self.entry(
+            """
+            {"kind": "tool", "id": "tool-no-input", "title": "tracker: list", "toolKind": "other", "status": "pending",
+              "content": [], "locations": [], "permissionResult": null,
+              "permission": {"requestId": "r-tool-no-input",
+                "options": [
+                  {"id": "once", "name": "Allow once", "kind": "allow_once"},
+                  {"id": "deny", "name": "Deny", "kind": "reject_once"}
+                ]}}
+            """)
+        ),
+        (
+          "command-size",
+          Self.entry(
+            """
+            {"kind": "tool", "id": "command-size", "title": "Run the tests", "toolKind": "execute", "status": "pending",
+              "content": [], "locations": [], "permissionResult": null,
+              "rawInputDigest": {"size": 48200, "lines": 900},
+              "permission": {"requestId": "r-command-size",
+                "options": [
+                  {"id": "once", "name": "Allow once", "kind": "allow_once"},
+                  {"id": "deny", "name": "Deny", "kind": "reject_once"}
+                ]}}
+            """)
+        ),
+        (
+          "ssh-long",
+          Self.ssh((1...60).map { $0 == 40 ? "rm -rf old-releases" : "echo step \($0)" }.joined(separator: "\n"))
+        ),
+        ("ssh-line", Self.ssh("cp -R build/web ../shop-live/public --remove-destination -v2")),
+        ("ssh-wide", Self.ssh("备份今天的数据并把旧的报告移到归档目录然后通知值班的同事们查看")),
+        ("ssh-short", Self.ssh("npm test")),
         ("question", Self.entry(Self.question)),
         ("question-last", Self.entry(Self.question)),
         ("plan", Self.entry(Self.plan)),
@@ -176,13 +284,24 @@
         }
       case .tool(let tool) where tool.permission?.questions != nil:
         QuestionCard(tool: tool, model: host.session("gallery"))
+      case .tool(let tool) where tool.permission?.plan == nil:
+        PermissionCard(tool: tool, model: host.session("gallery")).environment(\.answersInDock, true)
       case .tool:
         Text(verbatim: "The plan's paper is the thread's card, drawn in a live session.")
           .font(.footnote).foregroundStyle(Palette.ink3)
       case .settingsChange(let e): SettingsChangeCard(entry: e, agentName: "Claude Code", computer: "MacBook Pro")
+      case .sshExec(let e):
+        SshExecEntryView(entry: e, model: host.session("gallery")).environment(\.answersInDock, true)
       case .surfaceAccess(let e): SurfaceAccessCard(entry: e, agentId: "claude-code", agentName: "Claude Code")
       default: EmptyView()
       }
+    }
+
+    private static func ssh(_ command: String) -> ThreadEntry {
+      .sshExec(
+        SshExecEntry(
+          id: "ssh", targets: [SshEntryTarget(id: "web-1", alias: "web-1", endpoint: "deploy@192.0.2.10")],
+          command: command))
     }
 
     private static func entry(_ json: String) -> ThreadEntry {

@@ -165,7 +165,10 @@ struct BotTasksView: View {
       }
       .buttonStyle(.plain)
       if let ask, let session = target.chatSessionId {
-        answers(ask, asks.answerer(host, session, entryId: target.entryId))
+        let whole = ask.isWholeInHeadline(folder: request.projectPath)
+        answers(ask, asks.answerer(host, session, entryId: target.entryId), allows: whole) {
+          openChat(target.chatId)
+        }
         if let failure = asks.failure(host, session, entryId: target.entryId) {
           Text(verbatim: failure).foregroundStyle(Palette.danger)
         }
@@ -182,8 +185,12 @@ struct BotTasksView: View {
   }
 
   /// Deny, then what allows, then the rest; the answers of the chat's own request.
-  @ViewBuilder private func answers(_ ask: OpenRequest, _ answerer: RequestAnswerer) -> some View {
-    let all = ask.answers(answerer)
+  /// Where the card does not show all it would allow, only Deny is here, with the way to the chat
+  /// that does.
+  @ViewBuilder private func answers(
+    _ ask: OpenRequest, _ answerer: RequestAnswerer, allows: Bool = true, review: @escaping () -> Void = {}
+  ) -> some View {
+    let all = ask.answers(answerer).filter { allows || $0.role == .decline }
     let order =
       all.filter { $0.role == .decline } + all.filter { $0.role == .main }
       + all.filter { $0.role != .decline && $0.role != .main }
@@ -191,6 +198,9 @@ struct BotTasksView: View {
       ForEach(order) { answer in
         Button(action: answer.action) { answer.title }
           .buttonStyle(BotAnswerStyle(role: answer.role))
+      }
+      if !allows {
+        Button("Review", action: review).buttonStyle(.secondary(.small))
       }
     }
     .disabled(!online)

@@ -355,17 +355,16 @@ struct SessionDelegateSheet: View {
           let agentId = selectedAgentId
           created = try await SendOnce.shared(
             from: "delegate", on: model.host.id, to: model.id, sent: [agentId, title, promptText], client: client,
+            untilAnswered: true,
             send: {
               try await client.delegate(model.id, agentId: agentId, content: content, title: title, requestId: $0)
             })
         } else {
           let worktree: NewWorktree? =
             (separateWorktree && selectedProjectPath != nil) ? NewWorktree(base: "HEAD", branch: nil) : nil
-          created = try await targetHost.client.createSession(
-            agentId: selectedAgentId,
-            projectPath: selectedProjectPath,
-            prompt: content,
-            worktree: worktree)
+          created = try await SendOnce.shared.startSession(
+            from: model.id, on: targetHost.id, agentId: selectedAgentId, projectPath: selectedProjectPath,
+            prompt: content, worktree: worktree, client: targetHost.client)
           if model.host.state.isConnected {
             let record = RemoteDelegationRecord(
               sessionId: model.id,

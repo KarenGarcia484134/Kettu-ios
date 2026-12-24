@@ -264,7 +264,7 @@ struct RemoteDesktopView: View {
           .transition(.move(edge: .top).combined(with: .opacity))
       }
 
-      if let notice = stream.notice {
+      if let notice = stream.notice, !stream.phase.isEnded || notice.code.staysAfterEnd {
         noticeBanner(notice)
           .transition(.move(edge: .top).combined(with: .opacity))
       }
@@ -542,21 +542,10 @@ struct RemoteDesktopView: View {
   }
 
   private var metricsLine: String? {
-    var parts: [String] = []
-    if let rtt = stream.displayRttMs {
-      parts.append(String(format: "%.0f ms", max(1, rtt.rounded())))
-    } else if let decode = stream.displayDecodeMs {
-      parts.append(String(format: "%.0f ms", max(1, decode.rounded())))
-    }
-    if let fps = stream.displayFps, fps > 0 {
-      parts.append(String(format: "%.0f fps", fps.rounded()))
-    } else if stream.phase == .connecting || stream.phase == .connectingP2p || stream.phase == .reconnectingP2p {
-      parts.append(String(localized: "Connecting…"))
-    }
-    if stream.usingJpegFallback {
-      parts.append("JPEG")
-    }
-    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    let connecting = [.connecting, .connectingP2p, .reconnectingP2p].contains(stream.phase)
+    return RemoteDesktopMetricsLine.text(
+      ended: stream.phase.isEnded, rttMs: stream.displayRttMs, decodeMs: stream.displayDecodeMs, fps: stream.displayFps,
+      connecting: connecting ? String(localized: "Connecting…") : nil, jpeg: stream.usingJpegFallback)
   }
 
   private func routeDisplayName(_ route: RemoteDesktopRouteKind?) -> String {

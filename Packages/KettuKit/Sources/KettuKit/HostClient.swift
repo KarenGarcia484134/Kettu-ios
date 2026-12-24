@@ -98,7 +98,7 @@ public struct HostClient: Sendable {
   public func createSession(
     agentId: String, projectPath: String?, options: [String: ConfigValue] = [:], prompt: [UserContent]?,
     preparedId: String? = nil, parentId: String? = nil, worktree: NewWorktree? = nil, role: String? = nil,
-    provider: SessionProviderArg? = nil
+    provider: SessionProviderArg? = nil, requestId: String? = nil
   ) async throws -> SessionSummary {
     var params: JSONObject = [
       "agentId": .string(agentId),
@@ -113,6 +113,8 @@ public struct HostClient: Sendable {
     // A role to start as, by its `ref`; hosts before roles drop it.
     if let role { params["role"] = .string(role) }
     if let provider { params["provider"] = provider.json }
+    // A repeat gets the session the first one made or is making, with its worktree.
+    if let requestId { params["requestId"] = .string(requestId) }
     return try await call("sessions.create", .object(params))
   }
 
