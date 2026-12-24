@@ -149,15 +149,21 @@ struct LimitAccount: AppEntity {
   }
 
   init(_ account: UsageSnapshot.Account) {
-    id = account.key
+    self.init(account, id: account.key)
+  }
+
+  /// `id` is the one a widget saved, which may be from before its account had its own.
+  init(_ account: UsageSnapshot.Account, id: String) {
+    self.id = id
     name = account.agentName
-    detail = [account.tier, account.account].compactMap(\.self).filter { $0 != account.agentName }.first
+    detail = [account.badge, account.account].compactMap(\.self).filter { $0 != account.agentName }.first
   }
 }
 
 struct LimitAccountQuery: EntityQuery {
   func entities(for identifiers: [LimitAccount.ID]) async throws -> [LimitAccount] {
-    try await suggestedEntities().filter { identifiers.contains($0.id) }
+    let usage = Glance.usage() ?? UsageSnapshot()
+    return identifiers.compactMap { id in usage.account(id).map { LimitAccount($0, id: id) } }
   }
 
   func suggestedEntities() async throws -> [LimitAccount] {

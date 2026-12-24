@@ -23,7 +23,7 @@ final class ArtifactViewerModel {
       case document(String)
       case slides(SlideDeck)
       case sheet(Workbook)
-      /// Made from a type, or a format of one, this app has no viewer for.
+      /// Made from a type, or a format of one, this app has no viewer for, named by the host or not.
       case unknownType
       /// Its content does not read as its format says.
       case unreadable
@@ -258,8 +258,8 @@ final class ArtifactViewerModel {
   /// What the version is, from its files: a type's content, a canvas document, or pages its entry
   /// marks. Content that does not read as its format is said so, as the desktop's viewers do.
   private func kind(of content: ArtifactContent) async throws -> Shown.Kind {
-    if let type = content.type {
-      guard let name = ArtifactTypeName(rawValue: type.name), type.format == name.format else { return .unknownType }
+    if content.isUnknown { return .unknownType }
+    if let name = content.type.flatMap({ ArtifactTypeName(rawValue: $0.name) }) {
       let data = try await handler.file(content.version, path: name.entry)
       switch name {
       case .document: return .document(String(decoding: data, as: UTF8.self))
@@ -754,7 +754,7 @@ struct ArtifactViewer: View {
         ContentUnavailableView {
           Label("This Kettu can't show it yet", image: .alert)
         } description: {
-          Text("It was made with a newer Kettu. Update this app to see it.")
+          Text("It was made with a newer Kettu. Update this app to see it, or open it on your computer.")
         }
       case .unreadable:
         ContentUnavailableView {
@@ -947,7 +947,7 @@ struct ArtifactViewer: View {
         } lead: {
           MenuIcon(.history)
         }
-        exports(summary)
+        if model.shown?.kind != .unknownType { exports(summary) }
         MenuRule()
         MenuButton(title: Text("Rename…")) {
           closeMenu()
@@ -963,15 +963,17 @@ struct ArtifactViewer: View {
             MenuIcon(.chat)
           }
         }
-        MenuButton(title: Text("Reload")) {
-          closeMenu()
-          if model.shown?.kind == .page || model.canvas != nil {
-            model.reload()
-          } else {
-            Task { await model.retry() }
+        if model.shown?.kind != .unknownType {
+          MenuButton(title: Text("Reload")) {
+            closeMenu()
+            if model.shown?.kind == .page || model.canvas != nil {
+              model.reload()
+            } else {
+              Task { await model.retry() }
+            }
+          } lead: {
+            MenuIcon(.refresh)
           }
-        } lead: {
-          MenuIcon(.refresh)
         }
         MenuRule()
         MenuButton(title: Text("Move to Recently deleted"), tint: Palette.dangerStrong) {

@@ -300,19 +300,22 @@ struct ComposerPop: View {
 }
 
 /// A request of the session's that failed, over the composer or the dock where it was made: why,
-/// and for a message that did not go, that it is back in the box.
+/// and for a message that did not go, or that may have, that it is back in the box.
 struct FailurePop: View {
   let failure: ActionFailure
   let close: () -> Void
 
   var body: some View {
     ComposerPop(
-      icon: .alert, tint: Palette.dangerStrong, title: failure.notSent ? Text("Message not sent") : nil,
+      icon: .alert, tint: failure.unsure ? Palette.att : Palette.dangerStrong,
+      title: failure.unsure ? Text("Not sure it arrived") : failure.notSent ? Text("Message not sent") : nil,
       text: Text(verbatim: failure.words), close: close
     )
     .task(id: failure.id) {
       AccessibilityNotification.Announcement(
-        failure.notSent ? String(localized: "Message not sent. \(failure.words)") : failure.words
+        failure.unsure
+          ? String(localized: "Not sure it arrived. \(failure.words)")
+          : failure.notSent ? String(localized: "Message not sent. \(failure.words)") : failure.words
       ).post()
     }
   }

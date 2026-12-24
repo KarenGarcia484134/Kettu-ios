@@ -158,7 +158,10 @@ indirect enum ConversationItem: Identifiable, Equatable {
     for entry in entries {
       switch entry {
       case .tool(let tool):
-        if tool.permission != nil {
+        if tool.unanswered != nil {
+          flush()
+          items.append(.answered(tool))
+        } else if tool.permission != nil {
           flush()
           items.append(.permission(tool))
         } else if let card = WorkflowCall.of(tool) {

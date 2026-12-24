@@ -136,7 +136,8 @@ extension HostClient {
 
   /// 向指定 Bot 对话发送消息；首条消息可选指定启动 Agent、模型与推理强度（`bots.sendChat`）。
   public func sendBotChat(
-    botId: String, chatId: String, text: String, content: [UserContent]? = nil, start: BotChatStart? = nil
+    botId: String, chatId: String, text: String, content: [UserContent]? = nil, start: BotChatStart? = nil,
+    requestId: String? = nil
   ) async throws -> BotSendMainResult {
     var params: JSONObject = [
       "botId": .string(botId),
@@ -145,6 +146,8 @@ extension HostClient {
     ]
     if let content { params["content"] = try JSONValue(encoding: content) }
     if let start { params["start"] = try JSONValue(encoding: start) }
+    // The message's own id: the host runs one sent again with it once.
+    if let requestId { params["requestId"] = .string(requestId) }
     return try await call("bots.sendChat", .object(params))
   }
 

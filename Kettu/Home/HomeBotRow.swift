@@ -259,7 +259,7 @@ struct HomeBotMenu: View {
       Button {
         app.open(.botAbout(BotRef(hostId: host.id, botId: bot.id)))
       } label: {
-        Label("About \(bot.name)", image: .info)
+        Label(String(localized: "About Bot %@", defaultValue: "About \(bot.name)"), image: .info)
       }
     }
     Section {

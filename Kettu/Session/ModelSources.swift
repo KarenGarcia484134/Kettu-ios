@@ -193,7 +193,8 @@ struct ModelSources {
 
   /// The agent's own models, without the ones its account is turned off for.
   private var ownChoices: [ConfigOption.Choice] {
-    let choices = modelOption?.choices ?? []
+    let agentOwn = host.agentOptions.first { $0.agentId == agentId }?.config
+    let choices = options.officialModel(own: agentOwn, onProvider: effectiveBaseProvider != nil)?.choices ?? []
     guard providerCapable else { return choices }
     let own = choices.filter { !$0.value.hasPrefix("kettu_") }
     guard officialDisabled else { return own }

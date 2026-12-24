@@ -509,6 +509,15 @@ public enum AgentProviderRouting {
 }
 
 extension [ConfigOption] {
+  /// The model option whose choices are the agent's own account's. On a model provider a session's
+  /// list names the provider's models in their place, so `own`, the agent's options without a
+  /// provider, goes first; the session's stands in while there are none.
+  public func officialModel(own: [ConfigOption]?, onProvider: Bool) -> ConfigOption? {
+    let model = first { $0.category == .model }
+    guard onProvider else { return model }
+    return own?.first { $0.category == .model && $0.choices?.isEmpty == false } ?? model
+  }
+
   /// The options as they show while a custom provider serves the model: the level is the one the
   /// provider's model offers, at the value picked, else the nearest to the one the options hold.
   /// Without a provider they stay as they are, and so do the ones a session reported on it: a

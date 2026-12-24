@@ -206,12 +206,16 @@ enum PullRequestLook {
   }
 }
 
-/// The tools button, with a blue dot when something new landed since they were opened.
+/// The tools button, with a blue dot when something new landed since they were opened: three dots
+/// where it opens a sheet or a menu, the side panel only where it shows and hides a column.
 struct PanelButtonLabel: View {
   let dot: Bool
+  var column = false
 
   var body: some View {
-    Image(icon: .panel)
+    Image(icon: column ? .panel : .more)
+      // The three dots are low, and the blue one would sit beside them as a fourth.
+      .frame(minHeight: 17)
       .overlay(alignment: .topTrailing) {
         if dot { Circle().fill(Palette.control).frame(width: 7, height: 7).offset(x: 6, y: -7) }
       }

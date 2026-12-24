@@ -75,7 +75,7 @@ extension AppGroupFile {
 /// What a followed Bot, project or session is doing, as its Live Activity shows it.
 public struct FollowState: Codable, Hashable, Sendable {
   public enum Phase: String, Codable, Hashable, Sendable {
-    case working, needsYou, done, failed, resting, quiet
+    case working, needsYou, background, done, failed, resting, quiet
   }
 
   /// One session under a followed Bot or project.
@@ -111,7 +111,7 @@ public struct FollowState: Codable, Hashable, Sendable {
   public var phase: Phase
   /// The step or the job at work, or what came of it.
   public var line: String?
-  /// How many run, or wait, in all.
+  /// How many run, or wait, in all; in the background, 0 when nobody can count them.
   public var count: Int
   /// When the work began, for the running clock.
   public var since: Date?

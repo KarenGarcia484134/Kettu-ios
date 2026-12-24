@@ -33,7 +33,11 @@ struct UsageView: View {
     hostId.flatMap(app.host).map { [$0] } ?? app.hosts
   }
 
-  private var order: [String] { savedOrder.isEmpty ? [] : savedOrder.components(separatedBy: "\t") }
+  private var order: [String] {
+    guard !savedOrder.isEmpty else { return [] }
+    return app.planReadings.accounts.current(
+      savedOrder.components(separatedBy: "\t"), prefix: PlanCard.accountPrefix)
+  }
 
   var body: some View {
     let hosts = hosts

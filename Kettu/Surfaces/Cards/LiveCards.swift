@@ -91,7 +91,7 @@ struct LiveShown {
       return .requests
     case .unavailable, .paused:
       return .paused
-    case .error, .running, .ended, .limit, .feedback:
+    case .error, .running, .background, .ended, .limit, .feedback:
       return shown.kind
     }
   }
@@ -102,7 +102,7 @@ struct LiveShown {
     switch effectiveKind {
     case .requests: return shown.text == nil && shown.title == nil
     case .running, .error, .ended: return shown.title == nil && shown.text == nil && shown.facts.agentId == nil
-    case .limit, .feedback, .paused, .unavailable: return false
+    case .background, .limit, .feedback, .paused, .unavailable: return false
     }
   }
 
@@ -175,6 +175,7 @@ struct LiveCard: View {
       case .requests: request
       case .error: failed
       case .running: running
+      case .background: background
       case .ended: ended
       case .limit: limit
       case .feedback: answered
@@ -312,6 +313,34 @@ struct LiveCard: View {
       }
       .liveNote()
       .padding(.top, 3)
+    }
+  }
+
+  /// It replied, and what it left running goes on: not done, and not at work either.
+  @ViewBuilder private var background: some View {
+    let facts = shown.shown.facts
+    let words = BackgroundWords.replied(tasks: facts.backgroundTasks)
+    if shown.isHidden {
+      LiveWho(title: Text(verbatim: "Kettu"), line: Text(verbatim: words), lines: 2) {
+        FoxMark(size: 38)
+      } end: {
+        BackgroundDots()
+      }
+    } else if let bot {
+      LiveWho(title: Text(verbatim: bot.face.name), line: Text(verbatim: words), lines: 2) {
+        FaceView(key: bot.key, mood: .idle, size: 58)
+      } end: {
+        BackgroundDots()
+      }
+    } else {
+      LiveHead(agentId: facts.agentId, title: shown.shown.title ?? String(localized: "A session")) {
+        BackgroundDots()
+      }
+      Text(verbatim: words).liveTitle().lineLimit(2).padding(.top, 7)
+      if let text = shown.shown.text {
+        Text(verbatim: text).font(.system(size: 14)).foregroundStyle(inks.second).lineLimit(1).padding(.top, 1)
+      }
+      place.padding(.top, 3)
     }
   }
 
@@ -680,6 +709,7 @@ struct IslandHow: View {
         } else {
           IslandDots(size: 14)
         }
+      case .background: BackgroundDots(size: 16)
       case .ended: Image(icon: .check).font(.system(size: 17, weight: .bold)).foregroundStyle(inks.done)
       case .error: Image(icon: .alert).font(.system(size: 16, weight: .semibold)).foregroundStyle(inks.danger)
       case .feedback:
@@ -940,6 +970,11 @@ struct IslandBody: View {
         PlanLine(
           line: facts.plan?.current ?? shown.shown.text, done: facts.plan?.done, total: facts.plan?.total,
           isNote: !isNamed)
+      case .background:
+        Text(verbatim: BackgroundWords.replied(tasks: facts.backgroundTasks)).liveTitle().lineLimit(2)
+        if !shown.isHidden {
+          (shown.shown.text ?? shown.shown.title).map { Text(verbatim: $0) }?.liveNote().lineLimit(1)
+        }
       case .ended:
         let bot = shown.shown.sessionId.flatMap { faces.index.face(forSession: $0) }
         (shown.shown.text ?? shown.shown.title).map { Text(verbatim: $0) }?.font(.system(size: 15))
@@ -966,6 +1001,31 @@ struct IslandBody: View {
     .frame(maxWidth: .infinity, minHeight: IslandRoom.leastBody, alignment: .leading)
     .foregroundStyle(inks.ink)
     .dynamicTypeSize(.large)
+  }
+}
+
+// MARK: Background tasks
+
+enum BackgroundWords {
+  /// What stands where "Done" would, while tasks the reply left still run.
+  static func replied(tasks: Int?) -> String {
+    tasks.map { String(localized: "Replied, \($0) background tasks still running") }
+      ?? String(localized: "Replied, still waiting on background tasks")
+  }
+}
+
+/// Three gray dots in a row: work goes on that is not the agent's own.
+struct BackgroundDots: View {
+  var size: CGFloat = 15
+  @Environment(\.inks) private var inks
+
+  var body: some View {
+    HStack(spacing: size * 0.14) {
+      ForEach(0..<3, id: \.self) { _ in Circle().frame(width: size * 0.24, height: size * 0.24) }
+    }
+    .frame(width: size, height: size)
+    .foregroundStyle(inks.second)
+    .accessibilityHidden(true)
   }
 }
 
@@ -998,6 +1058,7 @@ struct FollowCard: View {
     } end: {
       if state.phase == .working { LiveClock(since: state.since, size: 13).foregroundStyle(inks.third) }
       if state.phase == .needsYou { WaitMark() }
+      if state.phase == .background { BackgroundDots() }
     }
     if state.phase != .done { FollowLines(lines: Array(state.lines.prefix(2))).padding(.top, 4) }
   }
@@ -1011,6 +1072,7 @@ struct FollowCard: View {
       case .done: Image(icon: .checkCircle).font(.system(size: 18, weight: .semibold)).foregroundStyle(inks.done)
       case .needsYou: NeedCount(count: max(1, state.count))
       case .working: Text("\(state.count) working").liveNote()
+      case .background: BackgroundDots()
       default: EmptyView()
       }
     }
@@ -1038,6 +1100,7 @@ struct FollowCard: View {
       switch state.phase {
       case .working: LiveClock(since: state.since)
       case .needsYou: WaitMark()
+      case .background: BackgroundDots()
       case .failed: Image(icon: .alert).font(.system(size: 16, weight: .medium)).foregroundStyle(inks.danger)
       default: EmptyView()
       }
@@ -1071,7 +1134,7 @@ extension FollowState {
     case .working: .working
     case .needsYou, .failed: .needs
     case .done: .done
-    case .resting, .quiet: .idle
+    case .background, .resting, .quiet: .idle
     }
   }
 
@@ -1081,6 +1144,7 @@ extension FollowState {
     switch phase {
     case .working: return count > 1 ? Text("Working on \(count)") : Text("Working")
     case .needsYou: return Text("Needs you")
+    case .background: return Text(verbatim: BackgroundWords.replied(tasks: count > 0 ? count : nil))
     case .done: return Text("Done")
     case .failed: return Text("It stopped")
     case .resting: return Text("Nothing running")
@@ -1180,6 +1244,7 @@ struct FollowHow: View {
         } else {
           IslandDots(size: 14)
         }
+      case .background: BackgroundDots(size: 16)
       case .done: Image(icon: .check).font(.system(size: 17, weight: .bold)).foregroundStyle(inks.done)
       case .failed: Image(icon: .alert).font(.system(size: 16, weight: .semibold)).foregroundStyle(inks.danger)
       case .resting: Image(icon: .pause).font(.system(size: 14, weight: .semibold)).foregroundStyle(inks.third)

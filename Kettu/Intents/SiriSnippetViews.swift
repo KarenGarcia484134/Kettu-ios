@@ -245,7 +245,7 @@ private struct SiriLimitRow: View {
           .font(.system(size: 14, weight: .semibold))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
-        if let tier = account.tier, !tier.isEmpty {
+        if let tier = account.badge, !tier.isEmpty {
           Text(verbatim: tier)
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(Palette.ink2)
@@ -296,6 +296,11 @@ enum SiriSnippetFormat {
     if account.agentName == "Google Antigravity" { return "Antigravity" }
     if account.agentName == "Claude Code" { return "Claude" }
     return account.agentName
+  }
+
+  /// The title with what tells its workspace, where no badge shows beside it.
+  static func spokenTitle(_ account: UsageSnapshot.Account) -> String {
+    [accountTitle(account), account.workspace].compactMap(\.self).joined(separator: " · ")
   }
 
   static func windowLabel(_ limit: PlanLimit) -> String {

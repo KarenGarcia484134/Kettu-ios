@@ -6,6 +6,7 @@
   /// Three computers on fixtures for Usage: several accounts, windows for one model, extra usage,
   /// reset credits, two API providers, an offline computer and a year of usage that adds up over
   /// every filter. A Debug build launched with `-KettuGallery usage` opens on them; `usage-out`,
+  /// `usage-workspaces` (one email in two workspaces),
   /// `usage-states`, `usage-calm`, `usage-none`, `usage-first`, `usage-fail` (a reset that fails
   /// once) and `usage-old` (a computer without the newer methods) show the other states. None of
   /// it is in a Release build.
@@ -83,9 +84,10 @@
       return .object(object)
     }
 
-    private static func account(_ label: String, tier: String? = nil, email: String) -> JSONValue {
+    private static func account(_ label: String, tier: String? = nil, email: String, id: String? = nil) -> JSONValue {
       [
-        "kind": "account", "label": .string(label), "tier": tier.map(JSONValue.string) ?? .null,
+        "id": id.map(JSONValue.string) ?? .null, "kind": "account", "label": .string(label),
+        "tier": tier.map(JSONValue.string) ?? .null,
         "email": .string(email),
       ]
     }
@@ -147,6 +149,14 @@
               in: 49 * hour + 19 * minute, now: now),
             limit("five_hour_claude_and_gpt_models", "5-hour · Claude and GPT models", 0, in: nil, now: now),
           ])
+      if page == "usage-workspaces" {
+        return [("codex", "Codex", "a1", 18.0), ("codex~work", "Codex Work", "b2", 91.0)].map {
+          id, name, workspace, used in
+          agent(
+            id, name, account: account("ChatGPT Business", email: "me@example.com", id: workspace),
+            limits: [limit("seven_day", "Weekly", used, in: week, now: now, read: used < 50 ? 2 * minute : minute)])
+        }
+      }
       let opencode = agent("opencode", "OpenCode", extra: ["capabilities": ["reports": false]])
       return box ? [claude, codex, antigravity, work] : [claude, codex, work, opencode]
     }

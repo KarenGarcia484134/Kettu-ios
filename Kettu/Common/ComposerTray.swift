@@ -13,6 +13,7 @@ struct ComposerTray<Field: View, Row: View, Note: View, StateRow: View>: View {
   @ViewBuilder let row: () -> Row
   @ViewBuilder let note: () -> Note
   @ViewBuilder let state: () -> StateRow
+  private var focus: Binding<Bool>?
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.kettuProtectedSurface) private var protectedSurface
 
@@ -27,6 +28,13 @@ struct ComposerTray<Field: View, Row: View, Note: View, StateRow: View>: View {
     self.row = row
     self.note = note
     self.state = state
+  }
+
+  /// Lets a tap on an empty part of the box focus its field. Pass nil while nothing can be typed.
+  func typing(_ focus: Binding<Bool>?) -> Self {
+    var tray = self
+    tray.focus = focus
+    return tray
   }
 
   var body: some View {
@@ -46,6 +54,12 @@ struct ComposerTray<Field: View, Row: View, Note: View, StateRow: View>: View {
         .padding(.horizontal, 7)
         .padding(.top, 13)
         .padding(.bottom, 7)
+        // Behind the field, so its text and buttons keep their own taps.
+        .background {
+          if let focus {
+            Color.clear.contentShape(inner).onTapGesture { focus.wrappedValue = true }
+          }
+        }
         // The shadow is cast by the card's shape, not the field typed into over it.
         .background {
           inner.fill(Palette.composerCard).shadow(color: .black.opacity(0.07), radius: 6, y: 2)

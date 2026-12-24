@@ -47,12 +47,19 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     public var comments: [Comment]
     public var items: [Item]
     public var surfaces: [Surface]
+    /// Its send, so one the app closed on while it was on its way runs once. Messages held before
+    /// sends had ids have none.
+    public var pending: PendingSend?
 
-    public init(text: String, comments: [Comment] = [], items: [Item] = [], surfaces: [Surface] = []) {
+    public init(
+      text: String, comments: [Comment] = [], items: [Item] = [], surfaces: [Surface] = [],
+      pending: PendingSend? = nil
+    ) {
       self.text = text
       self.comments = comments
       self.items = items
       self.surfaces = surfaces
+      self.pending = pending
     }
   }
 
@@ -61,21 +68,27 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   public var surfaces: [Surface]
   /// Oldest first.
   public var held: [Held]
+  /// The send of this draft that got no answer, kept as long as the draft holds something.
+  public var pending: PendingSend?
 
-  public init(text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = []) {
+  public init(
+    text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = [], pending: PendingSend? = nil
+  ) {
     self.text = text
     self.items = items
     self.surfaces = surfaces
     self.held = held
+    self.pending = pending
   }
 
-  /// Drafts saved before messages were held have none.
+  /// Drafts saved before messages were held, or sends had ids, have none.
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     text = try container.decode(String.self, forKey: .text)
     items = try container.decode([Item].self, forKey: .items)
     surfaces = try container.decode([Surface].self, forKey: .surfaces)
     held = try container.decodeIfPresent([Held].self, forKey: .held) ?? []
+    pending = try container.decodeIfPresent(PendingSend.self, forKey: .pending)
   }
 
   public var isEmpty: Bool { text.isEmpty && items.isEmpty && surfaces.isEmpty && held.isEmpty }

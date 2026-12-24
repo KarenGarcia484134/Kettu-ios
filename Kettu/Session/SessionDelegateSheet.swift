@@ -351,8 +351,13 @@ struct SessionDelegateSheet: View {
       do {
         let created: SessionSummary
         if sameHost {
-          created = try await model.host.client.delegate(
-            model.id, agentId: selectedAgentId, content: content, title: title)
+          let client = model.host.client
+          let agentId = selectedAgentId
+          created = try await SendOnce.shared(
+            from: "delegate", on: model.host.id, to: model.id, sent: [agentId, title, promptText], client: client,
+            send: {
+              try await client.delegate(model.id, agentId: agentId, content: content, title: title, requestId: $0)
+            })
         } else {
           let worktree: NewWorktree? =
             (separateWorktree && selectedProjectPath != nil) ? NewWorktree(base: "HEAD", branch: nil) : nil
@@ -383,7 +388,7 @@ struct SessionDelegateSheet: View {
         putAway()
         opened(SessionRef(hostId: targetHost.id, sessionId: created.id))
       } catch {
-        errorText = targetHost.words(for: error)
+        errorText = targetHost.words(forSend: error)
       }
     }
   }

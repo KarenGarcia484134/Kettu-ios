@@ -362,11 +362,18 @@ private struct SuggestionPending: View {
     Task {
       defer { busy = false }
       do {
-        _ = try await host.client.queue(
-          model.id, content: [.text(String(localized: "No workflow for this one: just do it yourself."))])
+        let text = String(localized: "No workflow for this one: just do it yourself.")
+        let client = host.client
+        _ = try await SendOnce.shared(
+          from: "decline:\(tool.id)", on: host.id, to: model.id, sent: text, client: client,
+          arrived: {
+            self.error = nil
+            WorkflowCardAnswers.shared.set(.declined, session: model.id, entry: tool.id)
+          },
+          send: { try await client.queue(model.id, content: [.text(text)], requestId: $0) })
         WorkflowCardAnswers.shared.set(.declined, session: model.id, entry: tool.id)
       } catch {
-        self.error = error.localizedDescription
+        self.error = host.words(forSend: error)
       }
     }
   }

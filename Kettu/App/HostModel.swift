@@ -1331,10 +1331,11 @@ final class HostModel: Identifiable {
 
   /// 向指定 Bot 对话发送消息；首条消息可选携带启动 Agent/模型/推理强度。
   func sendBotChat(
-    botId: String, chatId: String, text: String, content: [UserContent]? = nil, start: BotChatStart? = nil
+    botId: String, chatId: String, text: String, content: [UserContent]? = nil, start: BotChatStart? = nil,
+    requestId: String? = nil
   ) async throws -> BotSendMainResult {
     let result = try await client.sendBotChat(
-      botId: botId, chatId: chatId, text: text, content: content, start: start)
+      botId: botId, chatId: chatId, text: text, content: content, start: start, requestId: requestId)
     cache.applyBotMutation(result.bot)
     saveLists()
     return result

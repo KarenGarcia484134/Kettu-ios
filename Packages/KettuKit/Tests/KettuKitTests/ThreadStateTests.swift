@@ -260,6 +260,43 @@ private func markdown(_ state: ThreadState, _ id: String) -> String? {
   }
 }
 
+@Suite struct QuestionsWithoutAnAnswer {
+  private let open: JSONObject = [
+    "kind": "tool", "id": "q:1", "title": "Ask", "toolKind": "other", "status": "in_progress", "content": [],
+    "locations": [], "question": "\nWhich format?\n1. ISO 8601",
+    "permission": ["requestId": "r1", "options": [["id": "a", "name": "ISO 8601", "kind": "allow_once"]]],
+    "permissionResult": nil,
+  ]
+
+  private func ended(_ changes: JSONObject) throws -> ToolEntry {
+    var thread = try state([open])
+    try thread.apply([.entryUpdate(id: "q:1", changes: changes)])
+    guard case .tool(let tool) = thread.byId["q:1"] else { throw UnknownEntryError(entryId: "q:1") }
+    return tool
+  }
+
+  @Test(arguments: [("cancelled", QuestionEnd.cancelled), ("interrupted", .interrupted), ("replaced", .replaced)])
+  func readsWhyAQuestionEnded(_ word: String, _ end: QuestionEnd) throws {
+    let tool = try ended(["permission": nil, "permissionResult": "withdrawn", "questionEnd": .string(word)])
+    #expect(tool.permission == nil)
+    #expect(tool.unanswered == end)
+    #expect(tool.askedLine == "Which format?")
+  }
+
+  @Test func anUnknownOrMissingReasonIsNone() throws {
+    #expect(try ended(["permission": nil, "permissionResult": "withdrawn", "questionEnd": "later"]).unanswered == nil)
+    #expect(try ended(["permission": nil, "permissionResult": "withdrawn", "questionEnd": nil]).unanswered == nil)
+    #expect(try ended(["permission": nil, "permissionResult": "cancelled"]).unanswered == nil)
+  }
+
+  @Test func anAnswerIsNeverShownAsUnanswered() throws {
+    let tool = try ended([
+      "permission": nil, "permissionResult": ["optionId": "a", "kind": "allow_once"], "questionEnd": "replaced",
+    ])
+    #expect(tool.unanswered == nil)
+  }
+}
+
 @Suite struct Wire {
   @Test func decodesABatchAsTheHostWritesIt() throws {
     let json = """

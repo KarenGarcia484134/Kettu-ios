@@ -655,6 +655,8 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   case screenSaverProtected = "screen_saver_protected"
   case screenSaverActive = "screen_saver_active"
   case screenSaverCleared = "screen_saver_cleared"
+  case screenLocked = "screen_locked"
+  case screenUnlocked = "screen_unlocked"
   case unknown
 
   /// The earlier notices this one ends. Nil for a notice that says something itself.
@@ -662,6 +664,7 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
     switch self {
     case .uipiCleared: [.uipiBlocked]
     case .screenSaverCleared: [.screenSaverViewOnly, .screenSaverProtected, .screenSaverActive]
+    case .screenUnlocked: [.screenLocked]
     default: nil
     }
   }

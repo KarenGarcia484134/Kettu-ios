@@ -58,7 +58,12 @@ struct ConversationItemView: View, Equatable {
       } else {
         PermissionCard(tool: tool, model: model)
       }
-    case .answered(let tool): AnsweredStep(tool: tool, model: model)
+    case .answered(let tool):
+      if let end = tool.unanswered {
+        UnansweredQuestion(end: end, question: tool.askedLine)
+      } else {
+        AnsweredStep(tool: tool, model: model)
+      }
     case .workflowSuggestion(let tool): WorkflowSuggestionCard(tool: tool, model: model)
     case .workflowCreated(let tool): WorkflowCreatedCard(tool: tool, model: model)
     case .subagent(let entry): ThreadSessionCard(entry: entry, host: model.host)

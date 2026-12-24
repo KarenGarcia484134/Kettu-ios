@@ -41,6 +41,10 @@ struct BotChatView: View {
   /// The chat `firstDraft` and `firstAttachments` were written for, which they are kept under.
   @State private var firstDraftTarget: BotFirstMessageTarget?
   @State private var firstAttachments: DraftAttachments?
+  /// The send of `firstDraft` that got no answer, kept with it as long as it holds something.
+  @State private var firstPending: PendingSend?
+  /// The same for a starter card, which leaves the draft alone.
+  @State private var starterPending: PendingSend?
   @State private var firstChoosingPhotos = false
   @State private var firstTakingPhoto = false
   @State private var firstChoosingFiles = false
@@ -131,6 +135,8 @@ struct BotChatView: View {
 
   private var sendError: String? {
     firstSendState.sendError(for: currentFirstMessageTarget)
+      ?? (firstPending?.unsure == true
+        ? host.unsureWords : starterPending?.unsure == true ? host.unsureSentWords : nil)
   }
 
   private var resolvedSessionId: String? {
@@ -243,14 +249,13 @@ struct BotChatView: View {
             )
             .id("\(host.id)/\(sessionId)")
             .onAppear { applyQuoteIfNeeded(sessionId: sessionId) }
-            .onScrollGeometryChange(for: [Bool].self) { scroll in
-              // Up from the end by more than a glance; a thread that fits is always at its end.
-              [
-                scroll.contentSize.height + scroll.contentInsets.bottom - scroll.visibleRect.maxY > 120,
-                scroll.contentOffset.y + scroll.contentInsets.top < 24,
-              ]
-            } action: { _, now in
-              header.setAway(now[0], atTop: now[1])
+            .onScrollGeometryChange(for: Bool.self) { scroll in
+              // A thread that fits stays at its top, however far a finger pulls it.
+              let insets = scroll.contentInsets.top + scroll.contentInsets.bottom
+              let room = scroll.contentSize.height + insets - scroll.containerSize.height
+              return min(scroll.contentOffset.y + scroll.contentInsets.top, room) < 24
+            } action: { _, atTop in
+              header.setAtTop(atTop)
             }
           } else {
             emptyChatView(bot)
@@ -264,6 +269,7 @@ struct BotChatView: View {
           }
         }
         .environment(\.botHeader, header)
+        .onChange(of: resolvedSessionId) { header.startOver() }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
           header.setTyping(true)
         }
@@ -379,6 +385,15 @@ struct BotChatView: View {
       moveFirstDraft(to: next)
     }
     .modifier(FirstDraftKeeper(text: firstDraft, attachments: activeFirstAttachments, keep: keepFirstDraft))
+    .task(id: FirstSendCheck(pending: firstPending, connected: host.state.isConnected)) {
+      await checkFirstSend()
+    }
+    .task(id: FirstSendCheck(pending: starterPending, connected: host.state.isConnected)) {
+      guard let pending = starterPending, pending.unsure else { return }
+      let arrived = await pending.confirm(
+        with: host.client, isCurrent: { starterPending?.requestId == pending.requestId })
+      if arrived { starterPending = nil }
+    }
     .attachmentPickers(
       activeFirstAttachments, photos: $firstChoosingPhotos, camera: $firstTakingPhoto, files: $firstChoosingFiles
     )
@@ -400,9 +415,36 @@ struct BotChatView: View {
 
   private func keepFirstDraft() {
     guard let target = firstDraftTarget else { return }
+    if firstDraft.isEmpty, firstAttachments?.isEmpty ?? true { firstPending = nil }
     app.draftStore.save(
-      SessionDraft(text: firstDraft, items: firstAttachments?.saved.items ?? []),
+      SessionDraft(text: firstDraft, items: firstAttachments?.saved.items ?? [], pending: firstPending),
       for: Self.draftKey(target), on: target.hostId)
+  }
+
+  /// What is written for an empty chat now, by the fingerprint a send of it has.
+  private var firstMessage: String {
+    PendingSend.message(
+      text: firstDraft,
+      attachments: (firstAttachments?.items ?? []).map { $0.record?.id ?? $0.id.uuidString },
+      surfaces: (firstAttachments?.surfaces ?? []).map(\.token))
+  }
+
+  /// Asks the computer whether a first message without an answer arrived. The draft then goes if it
+  /// still is what was sent, and stays as it is otherwise.
+  private func checkFirstSend() async {
+    guard let pending = firstPending, pending.unsure else { return }
+    let arrived = await pending.confirm(
+      with: host.client, isCurrent: { firstPending?.requestId == pending.requestId })
+    guard arrived else { return }
+    let untouched = firstMessage == pending.message
+    firstPending = nil
+    if untouched {
+      firstDraft = ""
+      firstCaret = 0
+      firstMoveCaret = nil
+      firstAttachments?.sent()
+    }
+    keepFirstDraft()
   }
 
   /// Puts what was written for an empty chat and not sent back in its box.
@@ -413,6 +455,8 @@ struct BotChatView: View {
     firstDraftTarget = target
     firstDraft = saved?.text ?? ""
     firstAttachments = attachments
+    firstPending = saved?.pending
+    starterPending = nil
     firstCaret = (firstDraft as NSString).length
     firstMoveCaret = saved == nil ? nil : firstCaret
   }
@@ -521,6 +565,7 @@ struct BotChatView: View {
     BotChatHeaderContext(
       bot: bot,
       host: host,
+      head: header,
       chatCeiling: bot.chatCeiling(for: chat),
       isOutsideGroup: chat?.isOutsideGroup == true,
       hasNewElsewhere: hasNewElsewhere(bot),
@@ -1136,6 +1181,7 @@ struct BotChatView: View {
     } row: {
       EmptyView()
     }
+    .typing(connected ? $firstFocused : nil)
   }
 
   private func firstModeItems(for bot: BotView, header: BotChatHeaderContext) -> [PopItem] {
@@ -1271,7 +1317,17 @@ struct BotChatView: View {
       ? nil
       : (trimmed.isEmpty ? [] : [.text(trimmed)]) + attachmentBlocks
     let previousDraft = firstDraft
+    let chosenStart = pendingModel.map {
+      BotChatStart(agentId: $0.agentId, model: $0.model, effort: $0.effort, mode: $0.mode)
+    }
+    let made = PendingSend.next(
+      after: includeAttachments ? firstPending : starterPending, scope: target.botId,
+      message: PendingSend.message(
+        text: trimmed, attachments: taken.records, surfaces: taken.saved.surfaces.map(\.token)),
+      options: PendingSend.fingerprint(chosenStart))
+    starterPending = nil
     if includeAttachments {
+      firstPending = nil
       firstDraft = ""
       firstCaret = 0
       firstMoveCaret = nil
@@ -1279,10 +1335,8 @@ struct BotChatView: View {
       firstSlashPopover = SlashPopoverState()
       firstCompletedSlash = nil
     }
-    let chosenStart = pendingModel.map {
-      BotChatStart(agentId: $0.agentId, model: $0.model, effort: $0.effort, mode: $0.mode)
-    }
-    let isMainRoute = isDefaultChat && target.chatId == "main"
+    // `bots.sendMain` keeps no ids of messages, so it is only for hosts that list no chats.
+    let isMainRoute = isDefaultChat && target.chatId == "main" && bot.chats?.contains { $0.id == "main" } != true
     let requestHost = host
     Task {
       do {
@@ -1292,23 +1346,31 @@ struct BotChatView: View {
             botId: target.botId, text: trimmed, content: content, start: chosenStart)
         } else {
           result = try await requestHost.sendBotChat(
-            botId: target.botId, chatId: target.chatId, text: trimmed, content: content, start: chosenStart)
+            botId: target.botId, chatId: target.chatId, text: trimmed, content: content, start: chosenStart,
+            requestId: made.requestId)
         }
         firstSendState.completeSend(token, sessionId: result.sessionId)
       } catch {
-        let errorMessage = requestHost.words(for: error)
-        let shown = firstSendState.failSend(token, message: errorMessage)
-        guard includeAttachments else { return }
+        let pending = made.failed(with: error)
+        let unsure = PendingSend.mayHaveArrived(error) || pending != nil && !requestHost.state.isConnected
+        // While its send is kept, the page says so by itself, until the computer tells.
+        let shown = firstSendState.failSend(token, message: unsure ? nil : requestHost.words(for: error))
+        guard includeAttachments else {
+          if shown { starterPending = pending }
+          return
+        }
         // Kept first, since the chat may have been left while the message was on its way.
         let key = Self.draftKey(target)
         let free = app.draftStore.draft(key, on: target.hostId) == nil
         if free {
           app.draftStore.save(
-            SessionDraft(text: previousDraft, items: taken.saved.items), for: key, on: target.hostId)
+            SessionDraft(text: previousDraft, items: taken.saved.items, pending: pending), for: key,
+            on: target.hostId)
         }
         if shown {
           if firstDraft.isEmpty {
             firstDraft = previousDraft
+            firstPending = pending
             let restoredEnd = (previousDraft as NSString).length
             firstCaret = restoredEnd
             firstMoveCaret = restoredEnd
@@ -1322,6 +1384,13 @@ struct BotChatView: View {
       }
     }
   }
+}
+
+/// When the computer is asked about a first message without an answer: once there is one, and again
+/// each time the computer is back.
+private struct FirstSendCheck: Hashable {
+  let pending: PendingSend?
+  let connected: Bool
 }
 
 /// Keeps an empty chat's draft as it changes, and asks the computer whether it still holds the
@@ -1345,6 +1414,7 @@ private struct FirstDraftKeeper: ViewModifier {
 struct BotChatHeaderContext {
   let bot: BotView
   let host: HostModel
+  let head: BotHeaderState
   var chatCeiling: BotGrantLevel = .full
   var isOutsideGroup = false
   var hasNewElsewhere = false

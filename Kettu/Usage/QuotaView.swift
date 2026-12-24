@@ -949,7 +949,7 @@ private struct QuotaSourceView: View {
       }
       if let key = source.ringKey {
         QuotaLine(
-          title: Text("Include in main ring"), note: Text("Count it on Home and in Plan quota")
+          title: Text("Include in main ring"), note: Text("Count it in Plan quota")
         ) {
           Toggle(
             "Include in main ring",

@@ -379,6 +379,7 @@ struct ComposerArea: View {
           cacheNoticeRow(cacheNotice).transition(.opacity)
         }
       }
+      .typing(!historyOpen && (connected || reconnecting) ? $focused : nil)
       .onGeometryChange(for: CGFloat?.self) {
         let frame = $0.frame(in: .global)
         return GeometrySafety.isValidRect(frame) ? frame.minY : nil

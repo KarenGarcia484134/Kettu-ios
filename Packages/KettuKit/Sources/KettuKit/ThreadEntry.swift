@@ -340,6 +340,22 @@ public struct ThoughtEntry: Codable, Hashable, Sendable {
   public var durationMs: Double?
 }
 
+/// Why a question ended before the user answered it.
+public enum QuestionEnd: String, Codable, Sendable {
+  /// The user stopped the turn or the question.
+  case cancelled
+  /// The agent or the computer's Kettu stopped or restarted first.
+  case interrupted
+  /// A new message took its place.
+  case replaced
+  /// A reason of a newer host, which counts as none.
+  case unknown
+
+  public init(from decoder: any Decoder) throws {
+    try self.init(lenient: decoder, or: .unknown)
+  }
+}
+
 public struct ToolEntry: Codable, Hashable, Sendable {
   public enum Kind: String, Codable, Sendable {
     case read, edit, delete, move, search, execute, think, fetch
@@ -382,6 +398,8 @@ public struct ToolEntry: Codable, Hashable, Sendable {
   public var label: String?
   /// The agent's question, when the call asks the user to pick an answer rather than to allow it.
   public var question: String?
+  /// Why its question ended with no answer; read it through `unanswered`.
+  public var questionEnd: QuestionEnd?
   /// A plan to approve: its number since the last approved plan, from 1.
   public var planVersion: Int?
   /// What a call of one of Kettu's workflow tools returned beside its text, which its card draws;
@@ -395,6 +413,20 @@ extension ToolEntry {
   public struct InputDigest: Codable, Hashable, Sendable {
     public var size: Int
     public var lines: Int
+  }
+
+  /// Why its question is over without an answer; nil while it is open, once the user answered it,
+  /// and when the agent went on without one.
+  public var unanswered: QuestionEnd? {
+    if case .answered = permissionResult { return nil }
+    return questionEnd == .unknown ? nil : questionEnd
+  }
+
+  /// The first line of what its question asked.
+  public var askedLine: String {
+    let asked = question ?? title
+    let lines = asked.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }
+    return lines.first { !$0.isEmpty } ?? asked
   }
 
   /// The host left long parts out, which `sessions.entry` reads whole.

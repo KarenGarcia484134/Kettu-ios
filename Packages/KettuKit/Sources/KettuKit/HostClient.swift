@@ -189,17 +189,31 @@ public struct HostClient: Sendable {
     try await send("sessions.show", ["sessionIds": .array(sessionIds.map(JSONValue.string))])
   }
 
-  public func prompt(_ sessionId: String, content: [UserContent]) async throws {
-    try await send("sessions.prompt", ["sessionId": .string(sessionId), "content": try JSONValue(encoding: content)])
+  /// `requestId` is this message's own id: the host runs one sent again with it once. Hosts before
+  /// they know it drop it.
+  public func prompt(_ sessionId: String, content: [UserContent], requestId: String? = nil) async throws {
+    var params: JSONObject = ["sessionId": .string(sessionId), "content": try JSONValue(encoding: content)]
+    if let requestId { params["requestId"] = .string(requestId) }
+    try await send("sessions.prompt", .object(params))
+  }
+
+  /// Whether a message sent with `requestId` ran, for one that got no answer. `scope` is the id of
+  /// the session or the Bot it was to. Older hosts throw `unknown_method`.
+  public func checkSend(_ requestId: String, to scope: String) async throws -> Bool {
+    let result = try await channel.request(
+      "sessions.checkSend", ["scope": .string(scope), "requestId": .string(requestId)])
+    return result["sent"]?.boolValue ?? false
   }
 
   /// Queues a prompt behind the running turn; nil when the host sent it at once. `comments` marks
   /// a message built from comments on passages, for its queue row; hosts before 0.1.15 drop it.
-  public func queue(_ sessionId: String, content: [UserContent], comments: QueuedComments? = nil) async throws
-    -> String?
-  {
+  /// `requestId` is as in `prompt`; a repeat gets the first one's answer.
+  public func queue(
+    _ sessionId: String, content: [UserContent], comments: QueuedComments? = nil, requestId: String? = nil
+  ) async throws -> String? {
     var params: JSONObject = ["sessionId": .string(sessionId), "content": try JSONValue(encoding: content)]
     if let comments { params["comments"] = try JSONValue(encoding: comments) }
+    if let requestId { params["requestId"] = .string(requestId) }
     let result = try await channel.request("sessions.queue", .object(params))
     return result["itemId"]?.stringValue
   }
@@ -330,7 +344,7 @@ public struct HostClient: Sendable {
   /// model, and `summarize` has it sum up the earlier conversation first.
   public func switchAgent(
     _ sessionId: String, agentId: String, content: [UserContent], options: [String: ConfigValue] = [:],
-    summarize: Bool = false, provider: SessionProviderArg? = nil
+    summarize: Bool = false, provider: SessionProviderArg? = nil, requestId: String? = nil
   ) async throws {
     var params: JSONObject = [
       "sessionId": .string(sessionId), "agentId": .string(agentId), "content": try JSONValue(encoding: content),
@@ -338,6 +352,7 @@ public struct HostClient: Sendable {
     if !options.isEmpty { params["options"] = .object(options.mapValues(\.json)) }
     if summarize { params["summarize"] = .bool(true) }
     if let provider { params["provider"] = provider.json }
+    if let requestId { params["requestId"] = .string(requestId) }
     try await send("sessions.switchAgent", .object(params))
   }
 

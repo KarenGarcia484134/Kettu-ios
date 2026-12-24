@@ -909,12 +909,21 @@ private struct TaskCommentsSheet: View {
     let threads = pending
     let text = Comments.prompt(
       artifactId: artifact.id, title: artifact.title, version: model.head ?? artifact.version, threads: threads)
+    let client = host.client
+    let markSent = {
+      try await client.markSent(artifact.id, threadIds: threads.map(\.id), sessionId: session.id)
+    }
     sending = true
     Task {
       defer { sending = false }
       await model.comments {
-        _ = try await host.client.queue(session.id, content: [.text(text)])
-        try await host.client.markSent(artifact.id, threadIds: threads.map(\.id), sessionId: session.id)
+        try await SendOnce.shared(
+          from: "comments:\(artifact.id)", on: host.id, to: session.id, sent: text, client: client,
+          arrived: { Task { await model.comments { try await markSent() } } },
+          send: {
+            _ = try await client.queue(session.id, content: [.text(text)], requestId: $0)
+            try await markSent()
+          })
       }
       UINotificationFeedbackGenerator().notificationOccurred(.success)
     }

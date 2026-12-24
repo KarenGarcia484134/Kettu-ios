@@ -76,7 +76,9 @@ final class Following {
       let before = shown[subject]
       var state = now
       // Work that stopped by itself after the card showed it is done, not idle.
-      if state.phase == .resting, before?.phase == .working || before?.phase == .needsYou { state.phase = .done }
+      if state.phase == .resting, before.map({ [.working, .needsYou, .background].contains($0.phase) }) == true {
+        state.phase = .done
+      }
       let isOld = Date.now.timeIntervalSince(updatedAt[subject] ?? .distantPast) > Self.staleAfter / 3
       guard state != before || isOld else { continue }
       shown[subject] = state
@@ -224,6 +226,16 @@ final class Following {
     return what
   }
 
+  /// What the sessions of something followed left running once none of them works.
+  private func background(of subject: Follow.Subject, in app: AppModel) -> SessionWork {
+    if case .session(let hostId, let id) = subject { return app.host(hostId)?.summaries[id]?.work ?? .ended }
+    return .together(
+      app.hosts.filter { !$0.wasRemoved && $0.loaded }.flatMap { host in
+        host.summaries.values.filter { $0.archivedAt == nil && $0.prepared == nil && subject.covers($0, on: host.id) }
+          .map(\.work).filter(\.isBackground)
+      })
+  }
+
   private func state(of subject: Follow.Subject, in app: AppModel) -> FollowState? {
     guard let host = app.host(subject.hostId), host.loaded else { return nil }
     let state: FollowState? =
@@ -235,7 +247,7 @@ final class Following {
         host.summaries[id].map { summary in
           if let row = waiting.first(where: { $0.hostId == host.id && $0.itemId == id }) { return FollowState(row) }
           if summary.waits { return FollowState(phase: .needsYou, count: 1) }
-          if summary.status.isRunning { return FollowState(SessionsSnapshot.Row(running: summary, on: host)) }
+          if summary.work == .running { return FollowState(SessionsSnapshot.Row(running: summary, on: host)) }
           return SessionsSnapshot.Row(ended: summary, on: host).map(FollowState.init) ?? FollowState(phase: .resting)
         }
       case .task(_, let id):
@@ -247,6 +259,9 @@ final class Following {
           }
       }
     guard var state else { return FollowState(phase: .resting) }
+    if state.phase == .resting, case .background(let tasks) = background(of: subject, in: app) {
+      state = FollowState(phase: .background, count: tasks ?? 0)
+    }
     if !NotificationsModel.shared.showDetails {
       state.line = nil
       state.lines = []

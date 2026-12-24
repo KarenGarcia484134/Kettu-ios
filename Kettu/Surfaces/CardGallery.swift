@@ -194,6 +194,7 @@
       case "live": live(["push", "bot", "question", "destructive"])
       case "live-more": live(["face", "error", "ended", "feedback", "limit"])
       case "live-rest": live(["bot-ended", "hidden", "paused", "review"])
+      case "live-background": live(["background", "background-bot", "background-open", "background-hidden"])
       case "live-running": live(["running", "running-plain", "running-many", "running-bot", "running-hidden"])
       case "siri":
         snippet {
@@ -347,8 +348,9 @@
     @ViewBuilder private var islands: some View {
       ForEach(
         [
-          "one", "one-bot", "push", "running", "running-plain", "running-many", "running-bot", "ended", "bot-ended",
-          "error", "limit", "paused",
+          "one", "one-bot", "push", "running", "running-plain", "running-many", "running-bot", "background",
+          "background-bot",
+          "ended", "bot-ended", "error", "limit", "paused",
         ],
         id: \.self
       ) { state in
@@ -380,7 +382,9 @@
     }
 
     @ViewBuilder private var openIslands: some View {
-      ForEach(["push", "bot", "question", "running", "running-many", "running-bot", "bot-ended"], id: \.self) { state in
+      ForEach(
+        ["push", "background", "bot", "question", "running", "running-many", "running-bot", "bot-ended"], id: \.self
+      ) { state in
         if let shown = CardFixtures.live(state) {
           opened {
             IslandCorner(shown: shown, trailing: false)
@@ -601,6 +605,16 @@
         if state == "bot-ended" {
           add(["sessionId": "bot", "body": "The flaky test is fixed. It ran 200 times without failing."])
         }
+      case "background", "background-bot":
+        add([
+          "kind": "turn-ended", "title": "JSON flag for habits report", "body": "The report prints JSON now",
+          "backgroundTasks": 2,
+        ])
+        if state == "background-bot" { add(["sessionId": "bot", "backgroundTasks": 1]) }
+      case "background-open": add(["kind": "turn-ended", "waitsOnBackground": true])
+      case "background-hidden":
+        json = json.filter { ["v", "host", "hostName", "at", "tag", "sessionId"].contains($0.key) };
+        add(["kind": "turn-ended", "backgroundTasks": 2, "redacted": true])
       case "error":
         add(["kind": "error", "title": "Speed up the sync job", "agentId": "codex", "body": "the disk is full"])
       case "limit":
@@ -655,6 +669,12 @@
             projectName: "habit-tracker", isRepo: true),
           FollowState(
             phase: .done, line: "Done. The report prints JSON now", files: 4, added: 86, removed: 19, pullRequest: 208)
+        ),
+        (
+          FollowAttributes(
+            subject: .session(hostId: "sample-mac", sessionId: "b"), name: "Speed up the sync job", agentId: "codex",
+            projectName: "notes-api", isRepo: true, hostName: "MacBook Pro", platform: "macOS"),
+          FollowState(phase: .background, count: 2)
         ),
         (
           FollowAttributes(subject: .project(hostId: "sample-mac", path: "~/relay-node"), name: "relay-node"),

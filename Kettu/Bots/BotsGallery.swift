@@ -7,6 +7,7 @@
   /// Bot can be in, `-KettuGallery bots-empty` none. The whole-app demo takes its Bots from here.
   /// `-KettuBotsAsk YES` has Dev ask for a project instead of working on, and `-KettuBotsAsk work`
   /// pass on what a work session of its asks, after a question answered before.
+  /// `-KettuBotsLong YES` gives Dev's main chat earlier turns, so it scrolls.
   /// `-KettuBotsMacs YES` makes every computer a Mac, whose marks are told apart by dots.
   enum BotsGallery {
     static var page: String? {
@@ -347,7 +348,7 @@
       ]
       memories["b-dev"] = Self.memories(now)
       routines = Self.routines(now)
-      add("s-dev", "Main chat", bot: bots[0], working: true, asks: asks, entries: dev(asks: asks))
+      add("s-dev", "Main chat", bot: bots[0], working: true, asks: asks, entries: earlier() + dev(asks: asks))
       add(
         "s-widget", "Widget ideas", bot: bots[0], unread: true,
         entries: [
@@ -442,6 +443,19 @@
     }
 
     // MARK: Threads
+
+    /// Turns before the ones on screen, so the chat has something to scroll.
+    private func earlier() -> [JSONValue] {
+      guard UserDefaults.standard.bool(forKey: "KettuBotsLong") else { return [] }
+      return (180..<192).flatMap { number in
+        [
+          said("Take #\(number) next. Tell me what changed before you open a pull request."),
+          wrote(
+            "#\(number) is done on a branch of its own.\n\n- The streak counts days, not weeks, so a late Sunday no longer breaks it.\n- The export writes one row for each day, with the habit’s name first.\n- Two tests cover a change of time zone.\n\nNothing else in the app reads that count, so I left the widget as it is. Shall I open the pull request?"
+          ),
+        ]
+      }
+    }
 
     private func said(_ text: String) -> JSONValue {
       ["kind": "user", "id": .string("u-\(text.hashValue)"), "content": [["type": "text", "text": .string(text)]]]

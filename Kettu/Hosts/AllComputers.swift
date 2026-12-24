@@ -106,7 +106,6 @@ struct AllComputersSections: View {
   let discovery: ComputerDiscovery
   let choose: (String) -> Void
   @Environment(AppModel.self) private var app
-  @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
 
   var body: some View {
     let hosts = app.hosts
@@ -175,16 +174,8 @@ struct AllComputersSections: View {
         }
       }
       NavigationLink(value: AppRoute.usage(hostId: nil)) {
-        LabeledContent {
-          TimelineView(.periodic(from: .now, by: 60)) { context in
-            let limits = hosts.flatMap { host in host.setUpAgents.flatMap { host.planLimits(of: $0) } }
-            if let window = limits.tightest(now: context.date.timeIntervalSince1970 * 1000) {
-              ComputerLimitFigure(window: window, mode: displayMode)
-            }
-          }
-        } label: {
-          TwoLineLabel(title: Text("Usage"), note: Text("Every account and its limits"), icon: .usage)
-        }
+        // No figure: one number cannot stand for limits of separate accounts.
+        TwoLineLabel(title: Text("Usage"), note: Text("Every account and its limits"), icon: .usage)
       }
       NavigationLink(value: AppRoute.network) {
         LabeledContent {

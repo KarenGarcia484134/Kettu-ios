@@ -17,6 +17,8 @@ struct HomeView: View {
   @State private var board = HomeBoard()
   /// The row held and moved while the list is in the order the user gave it.
   @State private var dragging: String?
+  /// A computer's heading is in the air.
+  @State private var movingComputer = false
 
   /// The computer the list is narrowed to, while it is still paired.
   private var filtered: HostModel? { app.hostFilter.flatMap(app.host) }
@@ -48,6 +50,7 @@ struct HomeView: View {
       guard !inSplitLayout else { return }
       onScreen = false
       dragging = nil
+      movingComputer = false
       board.setCovered(true)
     }
     .task(id: onScreen ? runs.key(followed) : nil) {
@@ -171,7 +174,8 @@ struct HomeView: View {
 
   @ViewBuilder private func computer(_ group: HomeContent.Group, first: Bool, open: [String: Bool]) -> some View {
     let key = homeHostFoldKey(group.host.id)
-    let unfolded = app.folds.isOpen(key: key, defaultOpen: true)
+    // While a computer is moved only the headings stand, close enough to reach.
+    let unfolded = !movingComputer && app.folds.isOpen(key: key, defaultOpen: true)
     Section {
       ListGapNotice(group.host)?.plainRow()
       if unfolded {
@@ -187,6 +191,12 @@ struct HomeView: View {
           host: group.host, folded: !unfolded, first: first, waiting: group.waiting, running: group.running
         ) {
           withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: key, open: !unfolded) }
+        }
+        .background {
+          HomeComputerDrag(
+            hostId: group.host.id, enabled: app.homeProjectSort == .custom && app.homeOnly == .all,
+            moving: $movingComputer
+          ) { moveComputer($0, to: group.host.id) }
         }
       }
     }
@@ -365,6 +375,15 @@ struct HomeView: View {
   private func movable(_ item: HomeProject, across: Bool) -> Bool {
     guard app.homeProjectSort == .custom, app.homeOnly == .all, let project = item.project else { return false }
     return across || (item.host.state.isConnected && project.movable)
+  }
+
+  /// Moves a computer to another's place in the order kept on this device.
+  private func moveComputer(_ source: String, to target: String) {
+    let ids = app.hosts.map(\.id)
+    guard let from = ids.firstIndex(of: source), let to = ids.firstIndex(of: target), from != to else { return }
+    withAnimation(.snappy(duration: 0.2)) {
+      app.moveHosts(from: IndexSet(integer: from), to: to > from ? to + 1 : to)
+    }
   }
 
   /// Moves a project to another's place: pinned ones among pinned ones, the others among

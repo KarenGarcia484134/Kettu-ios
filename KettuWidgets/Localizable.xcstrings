@@ -3321,6 +3321,44 @@
         }
       }
     },
+    "Replied, %lld background tasks still running": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Replied, %lld background task still running"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Replied, %lld background tasks still running"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本轮已回复，还有 %lld 个后台任务"
+          }
+        }
+      }
+    },
+    "Replied, still waiting on background tasks": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本轮已回复，还在等后台任务"
+          }
+        }
+      }
+    },
     "Reply": {
       "localizations": {
         "zh-Hans": {

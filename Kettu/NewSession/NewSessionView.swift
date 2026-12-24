@@ -536,6 +536,7 @@ struct NewSessionView: View {
     } row: {
       tray
     }
+    .typing($focused)
     .keyboardAway(while: choosingAgent || choosingProject || choosingWorktree, focused: $focused)
   }
 

@@ -9,6 +9,7 @@ import KettuKit
 /// 3. `running` (active session, 30m rolling stale horizon; hidden in needs-you-only mode)
 /// 4. `turn-ended` (recently completed unread turn, 2m TTL; hidden in needs-you-only mode)
 /// 5. `limit` (only when at least one session was paused by a reached limit within 30m; hidden in needs-you-only mode)
+/// 6. a session waiting on background tasks (as long as they run; right after its reply it stands at 4)
 enum LiveActivityPicker {
   private static let activeStaleHorizon: TimeInterval = 30 * 60
   private static let errorMaxAge: TimeInterval = 15 * 60
@@ -30,6 +31,7 @@ enum LiveActivityPicker {
     carded: [Follow.Subject] = [],
     requireFaceIDToAllow: Bool,
     dismissed: LocalActivitySnapshot,
+    waits: BackgroundWaits = BackgroundWaits(),
     now: Date = .now
   ) -> LocalActivityDraft? {
     let liveHosts = hosts.filter { !$0.wasRemoved && $0.isLive }
@@ -49,7 +51,7 @@ enum LiveActivityPicker {
         totalWaiting += visible.filter { $0.origin != .botWork }.reduce(0) { $0 + $1.permissionCount }
       }
       if includeProgress {
-        totalRunning += visible.count { $0.status.isRunning }
+        totalRunning += visible.count { $0.work == .running }
       }
     }
 
@@ -69,6 +71,7 @@ enum LiveActivityPicker {
           carded: carded,
           requireFaceIDToAllow: requireFaceIDToAllow,
           dismissed: dismissed,
+          waits: waits,
           globalWaitingCount: totalWaiting,
           globalRunningCount: totalRunning,
           now: now
@@ -111,6 +114,7 @@ enum LiveActivityPicker {
     carded: [Follow.Subject],
     requireFaceIDToAllow: Bool,
     dismissed: LocalActivitySnapshot,
+    waits: BackgroundWaits,
     globalWaitingCount: Int,
     globalRunningCount: Int,
     now: Date
@@ -300,7 +304,7 @@ enum LiveActivityPicker {
     guard includeProgress else { return nil }
 
     // P3: running session (prefer focused session or its running child, then top-level session).
-    let running = visible.filter { $0.status.isRunning }
+    let running = visible.filter { $0.work == .running }
     let uncarded = running.filter { summary in !carded.contains { $0.covers(summary, on: host.id) } }
     if let picked = LiveActivitySessionPicker.pickRunning(
       uncarded, focusedSessionId: focusedSessionId, id: \.id, parentId: \.parentId,
@@ -360,78 +364,24 @@ enum LiveActivityPicker {
         dismissKey: nil, soundState: soundState, alertTitle: "", alertBody: "")
     }
 
-    // P4: recently finished unread turn within the 2-minute window (outranks plan limits)
-    if choices.turnEnded {
-      let ended = visible.filter { summary in
-        guard summary.attention == .unread,
-          let last = summary.lastTurn,
-          last.reason != .failed && last.reason != .limit && last.reason != .cancelled,
-          (nowMs - last.endedAt) <= endedMaxAge * 1000,
-          !carded.contains(.session(hostId: host.id, sessionId: summary.id))
-        else { return false }
-        let key = "ended:\(host.id):\(summary.id):\(Int(last.endedAt))"
-        return !dismissed.isDismissed(key, now: now)
-      }
-      if let picked = LiveActivitySessionPicker.pickByTimestamp(
-        ended, focusedSessionId: focusedSessionId, id: \.id, timestamp: { $0.lastTurn?.endedAt ?? 0 }),
-        let last = picked.session.lastTurn
-      {
-        let latest = picked.session
-        let dismissKey = "ended:\(host.id):\(latest.id):\(Int(last.endedAt))"
-        var fields: [String: JSONValue] = [
-          "kind": "turn-ended",
-          "sessionId": .string(latest.id),
-          "dismissKey": .string(dismissKey),
-        ]
-        if showDetails {
-          fields["agentId"] = .string(latest.agentId)
-          fields["title"] = .string(latest.shownTitle)
-          if let workedMs = last.workedMs, workedMs >= 0 {
-            fields["workedMs"] = .double(workedMs)
-          }
-          if let changed = last.changedFiles, changed > 0 {
-            fields["changedFiles"] = .int(changed)
-          }
-          if let number = latest.openPullRequest { fields["pullRequest"] = .int(number) }
-          if let summary = last.summary, !summary.isEmpty {
-            fields["body"] = .string(summary)
-          } else if let changed = last.changedFiles, changed > 0 {
-            fields["body"] = .string(
-              changed == 1 ? String(localized: "1 file changed") : String(localized: "\(changed) files changed"))
-          }
-          let project = projectName(of: latest, on: host)
-          if !project.isEmpty {
-            fields["project"] = .string(project)
-            fields["repo"] = .bool(host.isRepository(latest.projectPath) == true)
-          }
-        } else {
-          fields["redacted"] = .bool(true)
-        }
-        let stale = Date(timeIntervalSince1970: (last.endedAt / 1000) + endedMaxAge)
-        let scenario =
-          KettuNotificationSoundScenario.scenario(
-            for: .turnEnded,
-            sessionOrigin: latest.origin,
-            hasParentSession: latest.parentId != nil) ?? .turnEnded
-        fields["soundScenario"] = .string(scenario.rawValue)
-        let alertTitle = showDetails ? latest.shownTitle : String(localized: "Turn finished")
-        let alertBody =
-          showDetails
-          ? (fields["body"]?.stringValue ?? String(localized: "Turn finished"))
-          : hostName
-        let soundState = LiveActivitySoundState(
-          kind: .ended,
-          host: signingId,
-          sessionId: latest.id,
-          agentId: latest.agentId,
-          dismissKey: dismissKey,
-          scenario: scenario)
-        return makeDraft(
-          priority: 4, sortTimestamp: last.endedAt, isFocused: picked.isFocused,
-          hostId: host.id, signingId: signingId, hostName: hostName, platform: platform,
-          fields: fields, nowMs: nowMs, staleDate: stale, dismissKey: dismissKey,
-          soundState: soundState, alertTitle: alertTitle, alertBody: alertBody)
-      }
+    // P4: recently finished unread turn within the 2-minute window (outranks plan limits). A reply
+    // that left background tasks is as new, and says that they still run.
+    let doneAt = { (summary: SessionSummary) in waits.endedAt(summary, host: host.id) ?? summary.updatedAt }
+    let replied = visible.filter { summary in
+      guard choices.turnEnded, summary.attention == .unread,
+        let last = summary.lastTurn,
+        last.reason != .failed && last.reason != .limit && last.reason != .cancelled,
+        !carded.contains(.session(hostId: host.id, sessionId: summary.id))
+      else { return false }
+      return !dismissed.isDismissed(replyKey(summary, last, on: host), now: now)
+    }
+    if let picked = LiveActivitySessionPicker.pickByTimestamp(
+      replied.filter { (nowMs - doneAt($0)) <= endedMaxAge * 1000 },
+      focusedSessionId: focusedSessionId, id: \.id, timestamp: doneAt)
+    {
+      return replyDraft(
+        of: picked.session, on: host, priority: 4, at: doneAt(picked.session), isFocused: picked.isFocused,
+        signingId: signingId, showDetails: showDetails, now: now)
     }
 
     // P5 (D3): plan limit ONLY when at least one session was recently paused by a reached limit (30m cap).
@@ -486,7 +436,96 @@ enum LiveActivityPicker {
       }
     }
 
+    // P6: a session that waits on background tasks, for as long as they run: one whose reply is not
+    // read yet, or one that keeps its turn open meanwhile. Anything newer goes first.
+    let background = visible.filter { summary in
+      guard summary.work.isBackground else { return false }
+      if summary.lastTurn != nil { return replied.contains { $0.id == summary.id } }
+      return summary.status.isRunning && !carded.contains { $0.covers(summary, on: host.id) }
+    }
+    if let picked = LiveActivitySessionPicker.pickByTimestamp(
+      background, focusedSessionId: focusedSessionId, id: \.id, timestamp: doneAt)
+    {
+      return replyDraft(
+        of: picked.session, on: host, priority: 6, at: doneAt(picked.session), isFocused: picked.isFocused,
+        signingId: signingId, showDetails: showDetails, now: now)
+    }
+
     return nil
+  }
+
+  /// One reply keeps its key while its background tasks run and once they are done, so that it
+  /// alerts once and stays away when the user put it away.
+  @MainActor
+  private static func replyKey(_ summary: SessionSummary, _ last: LastTurn, on host: HostModel) -> String {
+    "ended:\(host.id):\(summary.id):\(Int(last.endedAt))"
+  }
+
+  /// A session that replied: done, or still waiting on background tasks.
+  @MainActor
+  private static func replyDraft(
+    of latest: SessionSummary, on host: HostModel, priority: Int, at: Double, isFocused: Bool, signingId: String,
+    showDetails: Bool, now: Date
+  ) -> LocalActivityDraft {
+    let last = latest.lastTurn
+    let dismissKey = last.map { replyKey(latest, $0, on: host) }
+    var fields: [String: JSONValue] = [
+      "kind": "turn-ended",
+      "sessionId": .string(latest.id),
+    ]
+    if let dismissKey { fields["dismissKey"] = .string(dismissKey) }
+    var stale = Date(timeIntervalSince1970: (at / 1000) + endedMaxAge)
+    var status = String(localized: "Turn finished")
+    if case .background(let tasks) = latest.work {
+      fields["waitsOnBackground"] = .bool(true)
+      if let tasks { fields["backgroundTasks"] = .int(tasks) }
+      stale = now.addingTimeInterval(activeStaleHorizon)
+      status = BackgroundWords.replied(tasks: tasks)
+    }
+    if showDetails {
+      fields["agentId"] = .string(latest.agentId)
+      fields["title"] = .string(latest.shownTitle)
+      if let workedMs = last?.workedMs, workedMs >= 0 {
+        fields["workedMs"] = .double(workedMs)
+      }
+      let changed = last?.changedFiles ?? 0
+      if changed > 0 { fields["changedFiles"] = .int(changed) }
+      if let number = latest.openPullRequest { fields["pullRequest"] = .int(number) }
+      if let summary = last?.summary, !summary.isEmpty {
+        fields["body"] = .string(summary)
+      } else if changed > 0 {
+        fields["body"] = .string(
+          changed == 1 ? String(localized: "1 file changed") : String(localized: "\(changed) files changed"))
+      }
+      let project = projectName(of: latest, on: host)
+      if !project.isEmpty {
+        fields["project"] = .string(project)
+        fields["repo"] = .bool(host.isRepository(latest.projectPath) == true)
+      }
+    } else {
+      fields["redacted"] = .bool(true)
+    }
+    let scenario =
+      KettuNotificationSoundScenario.scenario(
+        for: .turnEnded,
+        sessionOrigin: latest.origin,
+        hasParentSession: latest.parentId != nil) ?? .turnEnded
+    fields["soundScenario"] = .string(scenario.rawValue)
+    let body = latest.work.isBackground ? nil : fields["body"]?.stringValue
+    // An open turn has not replied yet, so it makes no sound.
+    let soundState = LiveActivitySoundState(
+      kind: last == nil ? .running : .ended,
+      host: signingId,
+      sessionId: latest.id,
+      agentId: latest.agentId,
+      dismissKey: dismissKey,
+      scenario: last == nil ? nil : scenario)
+    return makeDraft(
+      priority: priority, sortTimestamp: at, isFocused: isFocused,
+      hostId: host.id, signingId: signingId, hostName: host.displayName, platform: host.info.system,
+      fields: fields, nowMs: now.timeIntervalSince1970 * 1000, staleDate: stale, dismissKey: dismissKey,
+      soundState: soundState, alertTitle: showDetails ? latest.shownTitle : status,
+      alertBody: showDetails ? (body ?? status) : host.displayName)
   }
 
   private static func makeDraft(

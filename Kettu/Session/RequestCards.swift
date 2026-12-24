@@ -97,6 +97,34 @@ extension ToolEntry {
   }
 }
 
+/// A question that ended with no answer: why, over the question alone, since its choices are gone.
+struct UnansweredQuestion: View {
+  let end: QuestionEnd
+  let question: String
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      DoneLine(mark: .quiet(.xCircle), answer: reason) { EmptyView() }
+      Text(verbatim: question)
+        .threadFont(14, relativeTo: .subheadline)
+        .foregroundStyle(Palette.threadMuted)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, Typography.iconSpace(16) + 7)
+    }
+    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .combine)
+  }
+
+  private var reason: String {
+    switch end {
+    case .cancelled, .unknown: String(localized: "You cancelled this question")
+    case .interrupted: String(localized: "Interrupted: the agent or Kettu stopped before an answer")
+    case .replaced: String(localized: "Replaced by a new message")
+    }
+  }
+}
+
 /// A request once answered, folded to one line: a green check or a red cross, the answer in ink,
 /// Allowed once, Denied, the plan's mode, and what it was about; an answer given on another device names it. A question's
 /// answers open under it.

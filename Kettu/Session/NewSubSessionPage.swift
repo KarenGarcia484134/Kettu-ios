@@ -175,6 +175,7 @@ struct NewSubSessionPage: View {
         Text(verbatim: branch).lineLimit(1).truncationMode(.middle)
       }
     }
+    .typing($focused)
     .keyboardAway(while: choosingModel, focused: $focused)
   }
 

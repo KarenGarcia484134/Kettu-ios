@@ -507,6 +507,7 @@ private struct TaskComposer: View {
       Spacer(minLength: 6)
       Text("Adding doesn't advance the flow").foregroundStyle(.tertiary).lineLimit(1).minimumScaleFactor(0.8)
     }
+    .typing(connected ? $focused : nil)
   }
 
   private func send() {

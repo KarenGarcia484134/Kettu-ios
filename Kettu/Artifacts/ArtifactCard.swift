@@ -455,6 +455,8 @@ struct ArtifactThumbnail: View {
           .transition(.blurRise(reduceMotion: reduceMotion))
       case .typed(let preview):
         TypedThumbnail(preview: preview).transition(.blurRise(reduceMotion: reduceMotion))
+      case .unknown:
+        Image(icon: .artifacts).font(Typography.icon(20)).foregroundStyle(Palette.ink3)
       case .failed:
         VStack(spacing: 6) {
           Image(icon: .image).font(Typography.icon(15)).accessibilityHidden(true)

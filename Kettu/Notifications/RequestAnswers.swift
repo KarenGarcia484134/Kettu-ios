@@ -147,14 +147,21 @@ extension NotificationsModel {
     let background = UIApplication.shared.beginBackgroundTask(withName: "Reply to a Bot")
     defer { UIApplication.shared.endBackgroundTask(background) }
     do {
-      try await BackgroundResponder.withHostClient(
-        signingHostId: notice.host, app: app, timeout: Self.answerLimit
-      ) { client, _ in
-        _ = try await client.queue(sessionId, content: [.text(text)])
+      try await BackgroundResponder.sendMessage(
+        signingHostId: notice.host, app: app, timeout: Self.answerLimit, to: sessionId
+      ) { client, requestId in
+        _ = try await client.queue(sessionId, content: [.text(text)], requestId: requestId)
       }
       await removeDelivered(tag: notice.tag)
     } catch {
       Logger.notifications.error("Could not send a reply to a Bot: \(error.localizedDescription)")
+      if PendingSend.mayHaveArrived(error) {
+        return await couldNotAnswer(
+          notice, title: String(localized: "Your reply may have arrived"),
+          because: String(
+            localized: "\(notice.hostName) didn't answer. Look in the chat before you send it again. You wrote: \(text)"
+          ))
+      }
       await couldNotAnswer(
         notice, title: String(localized: "Your reply wasn't sent"),
         because: String(localized: "\(notice.hostName) didn't get it. You wrote: \(text)"))

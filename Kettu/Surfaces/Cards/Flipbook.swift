@@ -50,33 +50,37 @@ struct Flipbook<Picture: View, Still: View>: View {
       let round = TimeInterval(IslandMotion.round)
       let start = Date(
         timeIntervalSinceReferenceDate: (Date.now.timeIntervalSinceReferenceDate / round).rounded(.down) * round - 60)
-      // A mask stays open for one second, half a round. The second half lies over the first as one
-      // sheet, and is taken away when the round starts over.
       ZStack {
-        page(0)
-        ForEach(1..<half, id: \.self) { turn(to: $0, from: start) }
-        if !covers {
-          // Inside the sheet's second at both ends, or the first page would be cut when it is due.
-          beat(half, from: start, late: Self.overlap).mask { beat(half, from: start, late: -Self.overlap) }
-            .blendMode(.destinationOut)
+        if covers {
+          page(0)
+          ForEach(1..<half, id: \.self) { turn(to: $0, from: start) }
+          // A mask stays open for one second, half a round. The second half lies over the first as one
+          // sheet, and is taken away when the round starts over.
+          ZStack {
+            page(half)
+            ForEach((half + 1)..<(half * 2), id: \.self) { turn(to: $0, from: start) }
+          }
+          .compositingGroup()
+          .mask { beat(half, from: start) }
+        } else {
+          ForEach(0..<pages, id: \.self) { alone($0, from: start) }
         }
-        ZStack {
-          page(half)
-          ForEach((half + 1)..<(half * 2), id: \.self) { turn(to: $0, from: start) }
-        }
-        .compositingGroup()
-        .mask { beat(half, from: start) }
       }
       .compositingGroup()
       .frame(width: size, height: size)
     }
   }
 
-  /// Shows a page and cuts away the one before, which needs no ground that way: the island is not
-  /// black everywhere it is shown.
-  @ViewBuilder private func turn(to index: Int, from start: Date) -> some View {
-    if !covers { beat(index, from: start, late: Self.overlap).blendMode(.destinationOut) }
+  private func turn(to index: Int, from start: Date) -> some View {
     page(index).mask { beat(index, from: start) }
+  }
+
+  /// A page that does not cover the others goes when the next one has come: its second mask is the
+  /// next page's beat a second early, so it shuts just as that one opens. Nothing here is cut with a
+  /// blend mode. A Mac draws the closed island in its menu bar, and a cut it leaves out shows the
+  /// beat's squares as they are, solid white and blinking.
+  private func alone(_ index: Int, from start: Date) -> some View {
+    turn(to: index, from: start).mask { beat(index + 1, from: start, late: Self.overlap - 1) }
   }
 
   private func page(_ index: Int) -> some View {

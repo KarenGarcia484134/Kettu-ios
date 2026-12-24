@@ -551,6 +551,9 @@ public struct AgentAccount: Codable, Hashable, Sendable {
   public var label: String
   public var email: String?
   public var tier: String?
+  /// The vendor's own id for the account as a hash, which tells workspaces of one email apart; nil
+  /// from older hosts. Only for comparing: never shown, logged or reported.
+  public var id: String?
 }
 
 /// The part of an agent's status the app shows.

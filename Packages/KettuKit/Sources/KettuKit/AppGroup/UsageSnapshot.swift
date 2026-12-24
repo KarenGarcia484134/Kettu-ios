@@ -14,6 +14,10 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
     public var account: String?
     /// 跨电脑唯一账号键，旧版本快照中可能为空。
     public var accountKey: String?
+    /// The key by email, which older apps and widgets went by; nil in older snapshots.
+    public var emailKey: String?
+    /// What tells it from another workspace of its email, such as "Business 2"; nil when it is the only one.
+    public var workspace: String?
     /// 完整套餐名称（如 "Claude Max"）；无订阅或旧快照中为空。
     public var plan: String?
     /// 精简套餐档位胶囊（如 "Max"、"Plus"、"Pro"），旧快照中为空。
@@ -62,11 +66,22 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
       let account = agent.account.map { $0.email ?? $0.label }
       let all = agent.limits.filter { $0.usedPercent != nil }
       let resets = agent.resets.flatMap { $0.count > 0 ? $0.count : nil }
+      let identity = agent.accountIdentity
       self.init(
         hostId: hostId, agentId: agent.id, agentName: agent.name, harnessId: agent.harnessId, account: account,
-        accountKey: agent.accountKey, plan: agent.account?.planName, tier: agent.account?.planTier, limit: limit,
+        accountKey: identity.key, plan: agent.account?.planName, tier: agent.account?.planTier, limit: limit,
         limits: all.isEmpty ? nil : all, resetsCount: resets)
+      emailKey = identity.byEmail
     }
+
+    /// Its keys as they were read, without another computer's.
+    var identity: AccountIdentity {
+      AccountIdentity(
+        byId: accountKey == emailKey || emailKey == nil ? nil : accountKey, byEmail: emailKey ?? accountKey)
+    }
+
+    /// The badge beside its name: its workspace among several of its email, else its plan.
+    public var badge: String? { workspace ?? tier }
 
     /// 同一账号在多台电脑上视为同一项；缺乏账号键时按主机加智能体区分。
     public var key: String { accountKey ?? "\(agentId)\n\(account ?? "host:" + hostId)" }
@@ -125,9 +140,17 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
       } else {
         accounts
       }
-    guard let chosen, let index = ordered.firstIndex(where: { $0.key == chosen }) else { return ordered }
+    guard let key = chosen.flatMap(account)?.key, let index = ordered.firstIndex(where: { $0.key == key }) else {
+      return ordered
+    }
     ordered.insert(ordered.remove(at: index), at: 0)
     return ordered
+  }
+
+  /// The account picked by its key, also one saved while only its email told it.
+  public func account(_ chosen: String) -> Account? {
+    accounts.first { $0.key == chosen }
+      ?? accounts.filter { $0.emailKey == chosen }.min { $0.key < $1.key }
   }
 
   /// Collects plan limits across enabled agents on all hosts, keeping the newest reading for
@@ -138,6 +161,7 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
     now: Double = Date.now.timeIntervalSince1970 * 1000
   ) {
     var latest: [String: Account] = [:]
+    var read: [Account] = []
     for host in hosts {
       let kept = previous?.accounts.filter { $0.hostId == host.id } ?? []
       let accounts =
@@ -152,13 +176,22 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
             return account
           }
         } ?? kept
-      for account in accounts {
-        let keptAt = latest[account.key].map { $0.allLimits.map(\.observedAt).max() ?? $0.limit.observedAt }
-        let nextAt = account.allLimits.map(\.observedAt).max() ?? account.limit.observedAt
-        if let keptAt, keptAt >= nextAt { continue }
-        latest[account.key] = account
-      }
+      read += accounts
     }
+    let keys = AccountKeys(
+      hosts.lazy.flatMap { $0.agents ?? [] }.map(\.accountIdentity) + read.map(\.identity))
+    for var account in read {
+      account.accountKey = keys.key(of: account.identity)
+      let keptAt = latest[account.key].map { $0.allLimits.map(\.observedAt).max() ?? $0.limit.observedAt }
+      let nextAt = account.allLimits.map(\.observedAt).max() ?? account.limit.observedAt
+      if let keptAt, keptAt >= nextAt { continue }
+      latest[account.key] = account
+    }
+    let marks = WorkspaceEntry.marks(
+      latest.values.map {
+        WorkspaceEntry(key: $0.key, identity: $0.identity, name: $0.account ?? $0.agentName, plan: $0.tier)
+      })
+    for key in latest.keys { latest[key]?.workspace = marks[key] }
     accounts = latest.values.sorted { Self.tighter($0, $1, now: now) }
     todayTokens = previous?.todayTokens
     spend = previous?.spend

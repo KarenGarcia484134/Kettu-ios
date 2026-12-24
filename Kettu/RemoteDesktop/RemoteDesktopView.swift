@@ -667,7 +667,9 @@ struct RemoteDesktopView: View {
         localized:
           "The screen saver on \(host.displayName) is on and Kettu couldn’t close it. The picture appears by itself when it ends."
       )
-    case .uipiCleared, .screenSaverCleared, .unknown:
+    case .screenLocked:
+      return String(localized: "\(host.displayName) is locked. Unlock it at the computer itself.")
+    case .uipiCleared, .screenSaverCleared, .screenUnlocked, .unknown:
       return notice.message
     }
   }

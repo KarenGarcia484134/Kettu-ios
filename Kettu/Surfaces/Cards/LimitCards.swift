@@ -108,7 +108,7 @@ struct LimitSmallCard: View {
           HStack(alignment: .top) {
             LimitRings(figure: figure, size: 58, width: 5, left: left)
             Spacer(minLength: 0)
-            if let tier = figure.account.tier { Text(verbatim: tier).cardText(.faint).lineLimit(1).padding(.top, 2) }
+            if let tier = figure.account.badge { Text(verbatim: tier).cardText(.faint).lineLimit(1).padding(.top, 2) }
           }
           Spacer(minLength: 0)
           if figure.signedOut {
@@ -181,7 +181,8 @@ struct LimitsMediumCard: View {
               }
               .cardText(.name, ink: figure.signedOut ? inks.second : inks.level(used))
               .padding(.top, 7)
-              Text(verbatim: figure.name(among: accounts)).cardText(.small, size: 12).lineLimit(1).frame(maxWidth: 80)
+              Text(verbatim: figure.account.workspace ?? figure.name(among: accounts)).cardText(.small, size: 12)
+                .lineLimit(1).frame(maxWidth: 80)
             }
             .frame(maxWidth: .infinity)
           }
@@ -243,7 +244,7 @@ struct LimitMediumCard: View {
         HStack(spacing: 8) {
           AgentIcon(agentId: figure.account.markAgentId, size: 21)
           Text(verbatim: figure.account.agentName).cardText(.title).lineLimit(1)
-          if let tier = figure.account.tier { Text(verbatim: tier).cardText(.faint) }
+          if let tier = figure.account.badge { Text(verbatim: tier).cardText(.faint) }
         }
         Spacer(minLength: 0)
         ForEach(Array(figure.limits.detailWindows.prefix(2).enumerated()), id: \.offset) { index, window in
@@ -290,7 +291,7 @@ struct LimitsLargeCard: View {
               AgentIcon(agentId: figure.account.markAgentId, size: 17)
               Text(verbatim: figure.name(among: accounts)).font(.system(size: 14.5, weight: .semibold)).tracking(-0.2)
                 .foregroundStyle(inks.ink)
-              if let tier = figure.account.tier { Text(verbatim: tier).cardText(.faint) }
+              if let tier = figure.account.badge { Text(verbatim: tier).cardText(.faint) }
               Spacer(minLength: 0)
               if figure.signedOut { Text("Sign in again").cardText(.caution) }
             }

@@ -1040,6 +1040,10 @@ struct SessionScreen: View {
     let side = threadHorizontalInset
     switch item {
     case .work: return EdgeInsets(top: 3, leading: side, bottom: 3, trailing: side)
+    // The user's own bubble gets more room above and below, so a turn reads apart from the last reply
+    // and the bubble does not touch the answer under it.
+    case .user(let entry) where isOwnBubble(entry):
+      return EdgeInsets(top: 14, leading: side, bottom: 12, trailing: side)
     // The parts of a reply read as one: the space between them is the text's own.
     case .replyPart(let part):
       return EdgeInsets(
@@ -1047,6 +1051,11 @@ struct SessionScreen: View {
         trailing: side)
     default: return rowInsets
     }
+  }
+
+  /// A message drawn as the user's own bubble, not a sender's card, an event line or a sub-agent's brief.
+  private func isOwnBubble(_ entry: UserEntry) -> Bool {
+    entry.kettuEvent == nil && entry.from == nil && entry.kettu != true && model.origin != .subagent
   }
 
   private var hasStepSentBack: Bool {
@@ -2705,8 +2714,13 @@ private struct SessionListScrollModifier: ViewModifier {
   let reachUp: () -> Void
   let rested: () -> Void
 
+  @Environment(\.botHeader) private var botHeader
+
   func body(content: Content) -> some View {
     content
+      .onChange(of: botHeader.map(ObjectIdentifier.init), initial: true) {
+        listScroller.drag.moved = botHeader.map { header in { header.dragged($0, began: $1) } }
+      }
       // One rounded reading for both the distance to the end and the outline: to 2 pt within 160 pt of
       // the end, to 12 pt further up, so most scrolling changes nothing.
       .onScrollGeometryChange(for: ThreadOutlineScroll.self) { geometry in
@@ -2859,7 +2873,7 @@ private struct SessionToolsButton: View {
   var body: some View {
     if !(tabletWorkbench?.isOpen == true && tabletWorkbench?.isDocked == true) {
       Button(action: open) {
-        PanelButtonLabel(dot: panelSummary.hasNew)
+        PanelButtonLabel(dot: panelSummary.hasNew, column: tabletWorkbench != nil)
       }
       .simultaneousGesture(
         LongPressGesture(minimumDuration: 0.5).onEnded { _ in openLast() }

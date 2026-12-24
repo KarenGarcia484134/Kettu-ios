@@ -497,6 +497,50 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(cursorScreenAfter.x <= container.width)
   }
 
+  @Test func cursorOverlayScalesWithDesktopDisplaySizeWithinBounds() {
+    // A whole 1920 pt desktop on a 402 pt phone: clearly smaller than the old fixed size.
+    let whole = RemoteDesktopCursorMetrics.scale(videoRectWidth: 402, desktopLogicalWidth: 1920)
+    #expect(whole > 0.6 && whole < 0.65)
+    // Zooming in 2.5x makes the pointer visibly bigger, not pinned at the floor.
+    let zoomed = RemoteDesktopCursorMetrics.scale(videoRectWidth: 1005, desktopLogicalWidth: 1920)
+    #expect(zoomed > whole + 0.1 && zoomed < 1)
+    // At real size on screen the pointer is drawn at real size.
+    #expect(RemoteDesktopCursorMetrics.scale(videoRectWidth: 1440, desktopLogicalWidth: 1440) == 1)
+    // Zoomed far past real size: clamp to the ceiling.
+    #expect(RemoteDesktopCursorMetrics.scale(videoRectWidth: 4000, desktopLogicalWidth: 1000) == 1.25)
+    // A desktop drawn very small stops at the floor.
+    #expect(RemoteDesktopCursorMetrics.scale(videoRectWidth: 100, desktopLogicalWidth: 3840) == 0.6)
+    // Invalid inputs fall back to real size.
+    #expect(RemoteDesktopCursorMetrics.scale(videoRectWidth: 0, desktopLogicalWidth: 1440) == 1)
+    #expect(RemoteDesktopCursorMetrics.scale(videoRectWidth: 400, desktopLogicalWidth: .nan) == 1)
+    #expect(RemoteDesktopCursorMetrics.clamp(.infinity) == 1)
+
+    // Strokes never get thinner than 1 pt, and follow the scale once it is large enough.
+    #expect(RemoteDesktopCursorMetrics.lineWidth(base: 1.6, scale: 0.6) == 1.0)
+    #expect(abs(RemoteDesktopCursorMetrics.lineWidth(base: 1.6, scale: 1.25) - 2.0) < 1e-9)
+  }
+
+  @Test func cursorOverlayFramePutsHotspotOnTheProjectedPointForEveryShapeAndScale() {
+    let shapes: [RemoteDesktopCursorState.Shape] = [
+      .arrow, .ibeam, .pointingHand, .crosshair, .resizeHorizontal, .resizeVertical,
+    ]
+    let point = RemoteDesktopViewport.Point(x: 187.5, y: 311.25)
+    for shape in shapes {
+      for scale in [0.2, 0.6, 0.9, 1.0, 1.25, 3.0] {
+        let frame = RemoteDesktopCursorMetrics.frame(hotspotAt: point, shape: shape, scale: scale)
+        let applied = RemoteDesktopCursorMetrics.clamp(scale)
+        let hotspot = RemoteDesktopCursorMetrics.artHotspot(for: shape)
+        // The hotspot, scaled inside the frame, lands exactly on the projected point.
+        #expect(abs(frame.x + hotspot.x * applied - point.x) < 1e-9)
+        #expect(abs(frame.y + hotspot.y * applied - point.y) < 1e-9)
+        #expect(abs(frame.width - 32 * applied) < 1e-9 && frame.width == frame.height)
+      }
+    }
+    // Scale 1 keeps the previous layout: 32 pt box with the arrow tip at (6, 5).
+    let legacy = RemoteDesktopCursorMetrics.frame(hotspotAt: point, shape: .arrow, scale: 1)
+    #expect(legacy == RemoteDesktopViewport.Rect(x: 181.5, y: 306.25, width: 32, height: 32))
+  }
+
   @Test func requestKeyframeSendsViewerIdAndOpenEventBufferReplaysMatchingPreOpenEvents() async throws {
     let channel = RemoteDesktopStubChannel { _, _ in ["ok": true] }
     let client = RemoteDesktopClient(channel: channel)

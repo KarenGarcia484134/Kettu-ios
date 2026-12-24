@@ -110,7 +110,7 @@ enum LiveGround {
 extension FollowState {
   /// The app has not said anything for too long.
   var gone: FollowState {
-    guard phase == .working || phase == .needsYou else { return self }
+    guard phase == .working || phase == .needsYou || phase == .background else { return self }
     var state = self
     state.phase = .quiet
     state.lines = []

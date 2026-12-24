@@ -86,12 +86,20 @@ struct ProjectSessionsIntent: AppIntent {
 @MainActor
 enum HostActions {
   enum Failure: LocalizedError {
-    case gone(String), offline(String)
+    case gone(String), offline(String), unsure(String)
+
+    /// Why a message did not go, or that it may have.
+    init(_ error: any Error, to name: String) {
+      self = PendingSend.mayHaveArrived(error) ? .unsure(name) : .offline(name)
+    }
 
     var errorDescription: String? {
       switch self {
       case .gone(let name): String(localized: "Kettu can't find \(name). Open Kettu once, then try again.")
       case .offline(let name): String(localized: "\(name) didn't answer. Check that its computer is on.")
+      case .unsure(let name):
+        String(
+          localized: "\(name) didn't answer, so your message may have arrived. Look in Kettu before you send it again.")
       }
     }
   }
@@ -104,14 +112,14 @@ enum HostActions {
     guard place.count == 2, let signingId = signingId(place[0]) else { throw Failure.gone(bot.name) }
     let botId = place[1]
     do {
-      return try await BackgroundResponder.withHostClient(
-        signingHostId: signingId, app: NotificationsModel.shared.app, timeout: .seconds(27)
+      return try await BackgroundResponder.sendMessage(
+        signingHostId: signingId, app: NotificationsModel.shared.app, timeout: .seconds(27), to: botId
       ) { client, _ in
         let sent = try await client.sendBotMain(botId: botId, text: text)
         return await answer(in: sent.sessionId, client: client)
       }
     } catch {
-      throw Failure.offline(bot.name)
+      throw Failure(error, to: bot.name)
     }
   }
 
@@ -124,13 +132,13 @@ enum HostActions {
     else { throw Failure.gone(project.name) }
     let path = place[1]
     do {
-      _ = try await BackgroundResponder.withHostClient(
-        signingHostId: signingId, app: NotificationsModel.shared.app, timeout: .seconds(25)
+      _ = try await BackgroundResponder.sendMessage(
+        signingHostId: signingId, app: NotificationsModel.shared.app, timeout: .seconds(25), to: path
       ) { client, _ in
         try await client.createSession(agentId: agentId, projectPath: path, prompt: [.text(text)]).id
       }
     } catch {
-      throw Failure.offline(project.name)
+      throw Failure(error, to: project.name)
     }
   }
 

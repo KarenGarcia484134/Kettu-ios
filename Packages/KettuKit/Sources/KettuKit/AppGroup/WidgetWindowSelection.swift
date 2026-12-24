@@ -206,7 +206,7 @@ extension UsageSnapshot {
   /// Returns the cascading window options available for `accountKey` (or generic defaults when
   /// no specific account is picked).
   public func widgetWindowOptions(accountKey: String?, now: Double) -> [WidgetWindowSelection] {
-    if let accountKey, let account = accounts.first(where: { $0.key == accountKey }) {
+    if let accountKey, let account = account(accountKey) {
       let options = account.widgetWindowOptions(now: now)
       if !options.isEmpty { return options }
     }

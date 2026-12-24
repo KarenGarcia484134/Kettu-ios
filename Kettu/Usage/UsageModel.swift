@@ -306,11 +306,14 @@ final class UsagePageModel {
   private func readLimits(_ hosts: [HostModel], only: (String, String) -> Bool = { _, _ in true }) async {
     var own: [(key: String, client: HostClient, agentId: String)] = []
     var accounts: [(key: String, through: [(running: Bool, client: HostClient, agentId: String)])] = []
+    let keys =
+      hosts.first?.app?.planReadings.accounts ?? AccountKeys(hosts.flatMap(\.agents).map(\.accountIdentity))
     for host in hosts {
       for agent in host.agents.listedAgents where only(host.id, agent.id) {
         if agent.providers != nil {
           own.append((PlanCard.readKey(host.id, agent.id), host.client, agent.id))
-        } else if let account = agent.accountKey, agent.state == "ready" || agent.state == "available",
+        } else if let account = keys.key(of: agent.accountIdentity),
+          agent.state == "ready" || agent.state == "available",
           !agent.limits.isEmpty || agent.capabilities?.reports == true
         {
           let key = PlanCard.accountPrefix + account

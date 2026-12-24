@@ -410,7 +410,7 @@ extension HostClient {
   /// Spawns a delegated child session under `sessionId` on the same host (`sessions.delegate`).
   public func delegate(
     _ sessionId: String, agentId: String, content: [UserContent], mode: String? = nil,
-    title: String? = nil, language: String? = nil
+    title: String? = nil, language: String? = nil, requestId: String? = nil
   ) async throws -> SessionSummary {
     var params: JSONObject = [
       "sessionId": .string(sessionId),
@@ -420,6 +420,7 @@ extension HostClient {
     if let mode { params["mode"] = .string(mode) }
     if let title { params["title"] = .string(title) }
     if let language { params["language"] = .string(language) }
+    if let requestId { params["requestId"] = .string(requestId) }
     return try await call("sessions.delegate", .object(params))
   }
 

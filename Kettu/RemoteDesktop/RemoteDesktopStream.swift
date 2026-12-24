@@ -122,6 +122,8 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var acks = RemoteDesktopAcks()
   @ObservationIgnored private var ackScheduler = RemoteDesktopReceiveAckScheduler()
   @ObservationIgnored private var inputs = RemoteDesktopInputQueue()
+  @ObservationIgnored private var clipboard = RemoteDesktopClipboardShare()
+  @ObservationIgnored private var sharesClipboard = false
   @ObservationIgnored private var started = false
   @ObservationIgnored private var sceneActive = true
   @ObservationIgnored private var pausedByScene = false
@@ -495,6 +497,27 @@ final class RemoteDesktopStream {
     notice = nil
   }
 
+  private func sayTextIsTooLong() {
+    notice = Notice(
+      code: .unknown, rawCode: "clipboard_long",
+      message: String(localized: "The text you copied is too long to carry over. The limit is a million characters."))
+  }
+
+  /// Pastes what was copied on this device since the last time. False when there is no such text, and
+  /// the computer is to paste what its own clipboard holds.
+  private func pasteFromHere() -> Bool {
+    guard sharesClipboard, let session = binarySession else { return false }
+    let pasteboard = UIPasteboard.general
+    switch clipboard.paste(change: pasteboard.hasStrings ? pasteboard.changeCount : nil, read: { pasteboard.string }) {
+    case .shortcut: return false
+    case .tooLong: sayTextIsTooLong()
+    case .carry(let parts):
+      flushPendingBinaryInputs()
+      for part in parts { session.send(.clipboard(part)) }
+    }
+    return true
+  }
+
   /// Shows what the host says, or takes away what is over.
   private func take(_ code: RemoteDesktopNoticeCode, _ rawCode: String, _ message: String) {
     switch code.effect(on: notice?.code, message: message) {
@@ -671,6 +694,7 @@ final class RemoteDesktopStream {
     case .copy:
       sendKey(code: "KeyC", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
     case .paste:
+      if pasteFromHere() { return }
       sendKey(code: "KeyV", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
     case .undo:
       sendKey(code: "KeyZ", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
@@ -744,10 +768,13 @@ final class RemoteDesktopStream {
         displayIndex: desiredDisplay,
         mapPrimaryModifier: true,
         localCursor: localCursorEnabled,
+        clipboard: true,
         bypassP2pBackoff: bypassBackoff
       )
       let session = RemoteDesktopBinarySession.open(via: remote, params: params)
       binarySession = session
+      clipboard = RemoteDesktopClipboardShare()
+      sharesClipboard = false
       viewerId = session.viewerId
 
       binaryTask = Task { [weak self] in
@@ -839,8 +866,10 @@ final class RemoteDesktopStream {
       let readyWidth,
       let readyHeight,
       let controller,
-      let operatorInfo
+      let operatorInfo,
+      let readyClipboard
     ):
+      sharesClipboard = readyClipboard
       viewerId = readyViewerId
       if let readyMode { mode = readyMode }
       displays = readyDisplays
@@ -898,6 +927,14 @@ final class RemoteDesktopStream {
       } else {
         e2eRttMs = rtt
       }
+
+    case .clipboard(let part):
+      guard let text = clipboard.receive(part) else { return }
+      UIPasteboard.general.string = text
+      clipboard.took(change: UIPasteboard.general.changeCount)
+
+    case .clipboardLong:
+      sayTextIsTooLong()
 
     case .unknown:
       break

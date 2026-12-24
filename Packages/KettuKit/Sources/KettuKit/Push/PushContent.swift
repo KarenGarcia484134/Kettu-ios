@@ -287,6 +287,9 @@ public struct ActivityFacts: Hashable, Sendable {
   public var phase: String?
   /// 运行中会话当前工具类型（如 execute / edit / read / search / fetch）。
   public var activityKind: String?
+  /// The ended turn left work running in the background, and how much when its host counts it.
+  public var waitsOnBackground = false
+  public var backgroundTasks: Int?
   /// Number of concurrent running sessions across visible hosts (>1 shows "+N running").
   public var runningCount: Int?
   /// Permission risk rating when carried by the host push or local Live Activity snapshot.
@@ -351,6 +354,8 @@ public struct ActivityFacts: Hashable, Sendable {
     limitLevel = json["limitLevel"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     phase = json["phase"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     activityKind = json["activityKind"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    backgroundTasks = json["backgroundTasks"]?.intValue.flatMap { $0 > 0 ? $0 : nil }
+    waitsOnBackground = backgroundTasks != nil || json["waitsOnBackground"]?.boolValue == true
     runningCount = json["runningCount"]?.intValue.flatMap { $0 > 0 ? $0 : nil }
     soundScenario = json["soundScenario"]?.stringValue.flatMap(KettuNotificationSoundScenario.init(rawValue:))
   }

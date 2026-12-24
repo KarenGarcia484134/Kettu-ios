@@ -19,28 +19,11 @@ struct AttachmentTray: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      ScrollView(.horizontal) {
-        HStack(spacing: 10) {
-          ForEach(attachments.items.filter { $0.mention == nil }) { attachment in
-            if attachment.pasted != nil {
-              PopButton(items: { menu(attachment) }) {
-                AttachmentTile(attachment: attachment) { attachments.remove(attachment.id) }
-              }
-              .buttonStyle(.plain)
-            } else if attachment.thumb != nil {
-              AttachmentTile(attachment: attachment, open: { previewing = attachment }) {
-                attachments.remove(attachment.id)
-              }
-            } else {
-              AttachmentTile(attachment: attachment) { attachments.remove(attachment.id) }
-            }
-          }
-        }
-        // Room for each tile's remove button.
-        .padding(.top, 8)
-        .padding(.trailing, 8)
+      // A row that fits does not scroll, so a tap beside its tiles reaches the box behind it.
+      ViewThatFits(in: .horizontal) {
+        tiles
+        ScrollView(.horizontal) { tiles }.scrollIndicators(.hidden)
       }
-      .scrollIndicators(.hidden)
       .drawer(item: $previewing) { attachment in
         if let pasted = attachment.pasted {
           VStack(spacing: 0) {
@@ -62,6 +45,28 @@ struct AttachmentTray: View {
           .fixedSize(horizontal: false, vertical: true)
       }
     }
+  }
+
+  private var tiles: some View {
+    HStack(spacing: 10) {
+      ForEach(attachments.items.filter { $0.mention == nil }) { attachment in
+        if attachment.pasted != nil {
+          PopButton(items: { menu(attachment) }) {
+            AttachmentTile(attachment: attachment) { attachments.remove(attachment.id) }
+          }
+          .buttonStyle(.plain)
+        } else if attachment.thumb != nil {
+          AttachmentTile(attachment: attachment, open: { previewing = attachment }) {
+            attachments.remove(attachment.id)
+          }
+        } else {
+          AttachmentTile(attachment: attachment) { attachments.remove(attachment.id) }
+        }
+      }
+    }
+    // Room for each tile's remove button.
+    .padding(.top, 8)
+    .padding(.trailing, 8)
   }
 
   /// What a long paste kept as a file can do.

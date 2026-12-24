@@ -17,7 +17,7 @@ struct TabTopBar<Actions: View>: View {
   typealias Search = TabBarSearch
 
   var search = Search.app
-  /// The computer switcher and the usage ring, which only Home carries.
+  /// The computer switcher and the usage button, which only Home carries.
   var home = false
   /// Actions before search, such as Home's Overview.
   @ViewBuilder var actions: Actions
@@ -66,8 +66,8 @@ extension TabTopBar where Actions == EmptyView {
   }
 }
 
-/// The tightest plan window of the computers shown as a ring, which opens Usage, and search, in
-/// one capsule.
+/// Usage and search in one capsule. Usage shows no figure here: one number cannot stand for limits
+/// of separate accounts.
 struct UsageAndSearch: View {
   @Environment(AppModel.self) private var app
 
@@ -76,10 +76,7 @@ struct UsageAndSearch: View {
       Button {
         app.open(.usage(hostId: nil))
       } label: {
-        UsageRing()
-          .task(id: app.hosts.count { $0.state.isConnected }) { await QuotaSources.shared.readForRing(app.hosts) }
-          .padding(.leading, 14).padding(.trailing, 6).frame(minWidth: 44, minHeight: 44)
-          .contentShape(Rectangle())
+        GlassGroupIcon(.usage)
       }
       .accessibilityLabel("Usage")
       Button {
@@ -88,42 +85,6 @@ struct UsageAndSearch: View {
         GlassGroupIcon(.search)
       }
       .accessibilityLabel("Search")
-    }
-  }
-}
-
-/// The ring's mark: how full the tightest plan window is, amber from 70 % and red from 90 %, with
-/// its number; the usage icon alone while no plan reports one.
-struct UsageRing: View {
-  /// Without its number, where the bar stands upright.
-  var bare = false
-  @Environment(AppModel.self) private var app
-
-  var body: some View {
-    let hosts = app.hostFilter.flatMap(app.host).map { [$0] } ?? app.hosts
-    // With the API providers and plugins that Usage was told to count here.
-    let used = (hosts.flatMap(\.agents).flatMap(\.limits) + QuotaSources.shared.ringLimits(hosts))
-      .tightest(now: Date.now.timeIntervalSince1970 * 1000)?.percent
-    if let used {
-      HStack(spacing: 5) {
-        ZStack {
-          Circle().stroke(Palette.ringTrack, lineWidth: 3)
-          Circle().trim(from: 0, to: min(1, max(0.02, Double(used) / 100)))
-            .stroke(
-              used >= 90 ? Palette.limitBad : used >= 70 ? Palette.limitWarn : Palette.limitOk,
-              style: StrokeStyle(lineWidth: 3, lineCap: .round)
-            )
-            .rotationEffect(.degrees(-90))
-        }
-        .frame(width: 15, height: 15)
-        if !bare {
-          Text(verbatim: "\(used)%").font(Typography.scaled(15, .medium, relativeTo: .subheadline)).monospacedDigit()
-        }
-      }
-      .accessibilityElement(children: .ignore)
-      .accessibilityValue(Text(verbatim: "\(used)%"))
-    } else {
-      Image(icon: .usage).font(Typography.icon(19))
     }
   }
 }
@@ -187,7 +148,7 @@ struct TitlePill: View {
 
 extension View {
   /// Puts `TabTopBar` over a tab's root page in place of the navigation bar. `home` adds the
-  /// computer switcher and the usage ring; `ground` is the page's own, which its edges fade into.
+  /// computer switcher and the usage button; `ground` is the page's own, which its edges fade into.
   func tabTopBar(search: TabBarSearch = .app, home: Bool = false, ground: Color = Palette.app) -> some View {
     modifier(TabTopBarModifier(search: search, home: home, ground: ground) { EmptyView() })
   }

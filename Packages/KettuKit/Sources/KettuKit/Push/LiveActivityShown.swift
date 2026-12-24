@@ -1,12 +1,13 @@
 import Foundation
 
 /// What the Live Activity shows of a state its host sealed: the requests that wait, which always
-/// come first, else the running session the device follows, its ended turn, a used-up limit, a
+/// come first, else the running session the device follows, its ended turn, with or without tasks
+/// left in the background, a used-up limit, a
 /// brief local optimistic feedback confirmation, a paused/stale sync notice, or a neutral
 /// unavailable state when the payload could not be opened or carries zero waiting requests.
 public struct LiveActivityShown: Hashable, Sendable {
   public enum Kind: Hashable, Sendable {
-    case requests, error, running, ended, limit, feedback, paused, unavailable
+    case requests, error, running, background, ended, limit, feedback, paused, unavailable
   }
 
   public var kind: Kind
@@ -80,7 +81,7 @@ public struct LiveActivityShown: Hashable, Sendable {
       facts = content.facts
       sessionId = content.sessionId
     case .turnEnded:
-      kind = .ended
+      kind = content.facts.waitsOnBackground ? .background : .ended
       title = content.title
       text = content.body
       facts = content.facts
@@ -110,7 +111,7 @@ public struct LiveActivityShown: Hashable, Sendable {
     switch kind {
     case .requests: count.map { $0 > 0 } ?? false
     case .error: sessionId != nil || text != nil
-    case .running, .ended: sessionId != nil
+    case .running, .background, .ended: sessionId != nil
     case .limit: facts.resetsAt != nil || facts.window != nil
     case .feedback: title != nil || text != nil
     case .paused, .unavailable: false

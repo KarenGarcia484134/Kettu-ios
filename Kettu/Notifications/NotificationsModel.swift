@@ -159,6 +159,7 @@ final class NotificationsModel {
   @ObservationIgnored private var deviceToken: String?
   @ObservationIgnored let activities = LiveActivities()
   @ObservationIgnored private var lastAsks: PendingAsks?
+  @ObservationIgnored private var backgroundWaits = BackgroundWaits()
   @ObservationIgnored private var lastControlNeedsCount: Int?
   /// The target last sent to each host since launch, so a connection sends it only when it changed.
   @ObservationIgnored private var sent: [String: NotificationsUpdate.Target] = [:]
@@ -589,6 +590,7 @@ final class NotificationsModel {
     let requireFaceID = UserDefaults.standard.bool(forKey: AppLock.allowKey)
     let knownById = Dictionary(app.knownHosts.hosts.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     let dismissed = AppGroup.container.flatMap { AppGroupFile.liveActivity(in: $0).read() } ?? LocalActivitySnapshot()
+    for host in activeHosts where host.isLive { backgroundWaits.note(host.summaries.values, host: host.id) }
     let draft: LocalActivityDraft? =
       liveActivity
       ? LiveActivityPicker.pickGlobal(
@@ -601,7 +603,8 @@ final class NotificationsModel {
         includeProgress: liveActivityProgress,
         carded: Following.shared.carded,
         requireFaceIDToAllow: requireFaceID,
-        dismissed: dismissed)
+        dismissed: dismissed,
+        waits: backgroundWaits)
       : nil
     activities.syncGlobal(
       draft: draft, liveHostIds: liveIds, activeHostIds: activeIds, enabled: liveActivity, force: force)

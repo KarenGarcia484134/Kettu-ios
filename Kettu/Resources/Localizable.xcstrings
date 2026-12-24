@@ -297,6 +297,16 @@
         }
       }
     },
+    "%@ is locked. Unlock it at the computer itself.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已锁屏，请到那台电脑前解锁。"
+          }
+        }
+      }
+    },
     "%@ is not installed": {
       "localizations": {
         "zh-Hans": {
@@ -983,6 +993,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 没有及时回应，请稍后再试。"
+          }
+        }
+      }
+    },
+    "%@ didn't answer, so the message may have arrived.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 没有回应，消息可能已经送到。"
+          }
+        }
+      }
+    },
+    "%@ didn't answer, so this message may have arrived. It stays here for now.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 没有回应，这条消息可能已经送到，先留在这里。"
+          }
+        }
+      }
+    },
+    "%@ didn't answer, so your message may have arrived. Look in Kettu before you send it again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 没有回应，你的消息可能已经送到。再发之前先到 Kettu 里看一下。"
           }
         }
       }
@@ -10250,6 +10290,22 @@
         }
       }
     },
+    "About Bot %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "About %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关于 %@"
+          }
+        }
+      }
+    },
     "About Kettu": {
       "localizations": {
         "zh-Hans": {
@@ -14858,6 +14914,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "第 %lld 次尝试"
+          }
+        }
+      }
+    },
+    "Audio file name": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sound"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音频"
           }
         }
       }
@@ -30093,7 +30165,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "跟随"
+            "value": "关注"
           }
         }
       }
@@ -35322,12 +35394,12 @@
         }
       }
     },
-    "It was made with a newer Kettu. Update this app to see it.": {
+    "It was made with a newer Kettu. Update this app to see it, or open it on your computer.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "它是用更新的 Kettu 做的，更新这个 App 后就能看到。"
+            "value": "它是用更新的 Kettu 做的。更新这个 App 后就能看到，也可以在电脑上打开。"
           }
         }
       }
@@ -44796,6 +44868,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "不支持 — Codex 无法连接此服务商"
+          }
+        }
+      }
+    },
+    "Not sure it arrived": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还不知道有没有送到"
+          }
+        }
+      }
+    },
+    "Not sure it arrived. %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还不知道有没有送到。%@"
           }
         }
       }
@@ -62477,7 +62569,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "音频"
+            "value": "声音"
           }
         }
       }
@@ -67508,6 +67600,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "结束时需求的分支没能合并"
+          }
+        }
+      }
+    },
+    "The text you copied is too long to carry over. The limit is a million characters.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制的文字太长，带不过去，最多一百万字。"
           }
         }
       }
@@ -77844,6 +77946,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "自建中继"
+          }
+        }
+      }
+    },
+    "Your reply may have arrived": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的回复可能已经送到"
           }
         }
       }
@@ -89698,6 +89810,16 @@
         }
       }
     },
+    "Replaced by a new message": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提问已被新消息取代"
+          }
+        }
+      }
+    },
     "Return key": {
       "localizations": {
         "zh-Hans": {
@@ -91054,6 +91176,44 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 秒回应"
+          }
+        }
+      }
+    },
+    "Replied, %lld background tasks still running": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Replied, %lld background task still running"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Replied, %lld background tasks still running"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本轮已回复，还有 %lld 个后台任务"
+          }
+        }
+      }
+    },
+    "Replied, still waiting on background tasks": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本轮已回复，还在等后台任务"
           }
         }
       }
@@ -102236,6 +102396,16 @@
         }
       }
     },
+    "Interrupted: the agent or Kettu stopped before an answer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提问已中断：智能体或服务在回答前停止或重启"
+          }
+        }
+      }
+    },
     "It could not be installed.": {
       "localizations": {
         "zh-Hans": {
@@ -103146,6 +103316,16 @@
         }
       }
     },
+    "You cancelled this question": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用户已取消提问"
+          }
+        }
+      }
+    },
     "You enter a short code at %@. Agents never see the sign-in.": {
       "localizations": {
         "zh-Hans": {
@@ -103362,6 +103542,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 没有回应。请检查它所在的电脑是否开着。"
+          }
+        }
+      }
+    },
+    "%@ didn't answer. Look in the chat before you send it again. You wrote: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 没有回应。再发之前先到对话里看一下。你写的是：%2$@"
           }
         }
       }
@@ -105694,12 +105884,12 @@
         }
       }
     },
-    "Count it on Home and in Plan quota": {
+    "Count it in Plan quota": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "计入首页和套餐额度里的圆环"
+            "value": "计入套餐额度里的圆环"
           }
         }
       }

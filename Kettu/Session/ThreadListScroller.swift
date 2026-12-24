@@ -35,13 +35,18 @@ final class ThreadListScroller {
   private static let settleTolerance: Double = 2
   private static let requiredSettledChecks = 2
 
-  private weak var collectionView: UICollectionView?
+  /// Follows the finger that moves the thread, such as for the header over a Bot's chat.
+  let drag = ThreadDrag()
+  private weak var collectionView: UICollectionView? {
+    didSet { drag.follow(collectionView) }
+  }
   private weak var containerProbeView: UIView?
   private var requestGeneration: UInt64 = 0
   private var pendingRequest: Request?
   private var pendingTask: Task<Void, Never>?
 
   isolated deinit {
+    drag.follow(nil)
     pendingTask?.cancel()
     pendingTask = nil
   }
@@ -428,6 +433,26 @@ final class ThreadListScroller {
       pendingRequest = nil
       pendingTask = nil
     }
+  }
+}
+
+/// Says how far the finger that moves the thread is from where it went down, as the list's own pan
+/// has it. That is the finger's way alone, whatever else moves the thread.
+final class ThreadDrag: NSObject {
+  var moved: ((_ y: CGFloat, _ began: Bool) -> Void)?
+  private weak var pan: UIPanGestureRecognizer?
+
+  fileprivate func follow(_ list: UICollectionView?) {
+    let next = list?.panGestureRecognizer
+    guard next !== pan else { return }
+    pan?.removeTarget(self, action: #selector(panned))
+    next?.addTarget(self, action: #selector(panned))
+    pan = next
+  }
+
+  @objc private func panned(_ pan: UIPanGestureRecognizer) {
+    guard pan.state == .began || pan.state == .changed else { return }
+    moved?(pan.translation(in: pan.view?.window).y, pan.state == .began)
   }
 }
 
