@@ -331,10 +331,23 @@ struct TaskScreen: View {
   /// it runs and Delete once it ended.
   private func titleButton(_ summary: TaskSummary) -> some View {
     PopButton {
-      [
-        summary.pinnedAt == nil
-          ? .row(String(localized: "Pin"), icon: .pin) { Task { await model.update(pinned: true) } }
-          : .row(String(localized: "Unpin"), icon: .unpin) { Task { await model.update(pinned: false) } },
+      let scratch = host.homeTree.first(where: { $0.task?.id == summary.id })?.scratch ?? false
+      let pinModel = PinMenuModel.build(
+        PinMenuInput(
+          kind: .task(scratch: scratch),
+          current: summary.effectivePinScope,
+          showsComputerLevel: app.showsComputerLevel,
+          supportsSidebarPins: host.supportsSidebarPins,
+          computerName: host.displayName
+        )
+      )
+      return [
+        PinPopMenuItems.item(
+          model: pinModel,
+          disabled: !host.state.isConnected,
+          onPick: { app.pinTask(host, summary, to: $0) },
+          onUnpin: { app.pinTask(host, summary, to: nil) }
+        ),
         .row(
           summary.unread ? String(localized: "Mark as read") : String(localized: "Mark as unread"),
           icon: summary.unread ? .circle : .mailOpen
@@ -388,11 +401,13 @@ struct TaskScreen: View {
 
   private func archive(_ summary: TaskSummary) {
     let model = model
+    let host = host
+    let previousPin = summary.effectivePinScope
     Task {
       await model.update(archived: true)
       guard model.actionError == nil else { return }
       app.toast = Toast(message: String(localized: "Archived \u{201C}\(summary.title)\u{201D}")) {
-        Task { await model.update(archived: false) }
+        host.unarchiveTask(summary.id, restorePin: previousPin)
       }
       dismiss()
     }

@@ -758,8 +758,8 @@ struct TurnFooter: View {
   }
 }
 
-/// A subagent as one card that opens its own page: its agent, what it was asked, and whether it
-/// runs, failed or is done.
+/// A sub-agent as one card that opens its own page: the agent that runs it, its title over its
+/// model, effort, tools and time, and its state.
 struct SubagentCard: View {
   let entry: SubagentEntry
   let host: HostModel
@@ -768,60 +768,64 @@ struct SubagentCard: View {
   var body: some View {
     let summary = host.summary(entry.sessionId)
     let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-    let running = summary?.status.isRunning == true
-    let failed = summary?.attention == .error || summary?.status == .failed
-    let waiting = summary?.attention == .permission
     Button {
       app.open(.session(SessionRef(hostId: host.id, sessionId: entry.sessionId)))
     } label: {
-      HStack(spacing: 11) {
-        SessionCardMark { Image(icon: .subagent).font(Typography.icon(17)).foregroundStyle(Palette.iconInk) }
-        VStack(alignment: .leading, spacing: 2) {
-          Text(summary?.title ?? summary?.description ?? String(localized: "Subagent"))
-            .threadFont(15, .medium, relativeTo: .subheadline)
-            .foregroundStyle(Palette.threadInk)
-            .lineLimit(1)
-          HStack(spacing: 6) {
-            if waiting {
-              NeedsApprovalTag()
-            } else if running {
-              DotMatrix(phase: .chase, size: 11)
-              Text("Running")
-            } else if failed {
-              Image(icon: .alertCircle).font(Typography.icon(12)).foregroundStyle(Palette.dangerStrong)
-              Text("Failed").foregroundStyle(Palette.dangerStrong)
-            } else {
-              Image(icon: .check).font(Typography.icon(12)).foregroundStyle(Palette.ok)
-              Text("Done")
+      Group {
+        if let summary {
+          let facts = SubagentFacts(host: host, summary: summary, detail: host.subSessionDetails[summary.id])
+          SubagentClock(facts: facts) { now in
+            row(title: facts.title, state: facts.state) {
+              SubagentMark(host: host, agentId: summary.agentId, size: 17)
+            } line: {
+              line(facts.line(at: now))
             }
-            if let detail = detail(summary, waiting: waiting) {
-              if !waiting { Text(verbatim: "·") }
-              Text(verbatim: detail).lineLimit(1)
-            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(facts.spoken(at: now))
           }
-          .threadFont(13, relativeTo: .footnote)
-          .foregroundStyle(Palette.threadMuted)
+        } else {
+          row(title: String(localized: "Subagent"), state: nil) {
+            Image(icon: .subagents).font(Typography.icon(17)).foregroundStyle(Palette.iconInk)
+          } line: {
+            EmptyView()
+          }
         }
-        Spacer(minLength: 2)
-        Image(icon: .chevronRight).font(Typography.icon(16)).foregroundStyle(Palette.threadFaint)
       }
       .padding(.leading, 12)
       .padding(.trailing, 10)
       .padding(.vertical, 10)
-      .sessionCard(attention: waiting, in: shape)
+      .sessionCard(attention: summary?.needsAnswer == true, in: shape)
       .contentShape(shape)
     }
     .buttonStyle(.plain)
+    .task(id: summary.map { SubSessionDetails.key(host, [$0]) }) {
+      if let summary { await host.subSessionDetails.refresh(host, [summary]) }
+    }
   }
 
-  /// Its steps, counted only from a thread this device already holds, else what it was asked.
-  private func detail(_ summary: SessionSummary?, waiting: Bool) -> String? {
-    if let thread = host.loadedThread(entry.sessionId) {
-      let steps = thread.entries.count { if case .tool = $0 { true } else { false } }
-      if steps > 0 { return String(localized: "\(steps) steps") }
+  private func line(_ line: SubagentLine) -> some View {
+    var line = line
+    line.ink = Palette.threadInk
+    line.quiet = Palette.threadMuted
+    return line.threadFont(13, relativeTo: .footnote)
+  }
+
+  private func row(
+    title: String, state: SubagentState?, @ViewBuilder mark: () -> some View, @ViewBuilder line: () -> some View
+  ) -> some View {
+    let mark = mark()
+    return HStack(spacing: 11) {
+      SessionCardMark { mark }
+      VStack(alignment: .leading, spacing: 2) {
+        SubagentTitle(title)
+          .threadFont(15, .medium, relativeTo: .subheadline)
+          .foregroundStyle(Palette.threadInk)
+        line()
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      if let state { SubagentStateMark(state: state, live: host.state.isConnected) }
+      Image(icon: .chevronRight).font(Typography.icon(16)).foregroundStyle(Palette.threadFaint)
     }
-    guard let summary, summary.title != nil else { return nil }
-    return summary.description
   }
 }
 

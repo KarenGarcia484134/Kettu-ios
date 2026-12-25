@@ -10,6 +10,8 @@ import SwiftUI
 struct SwarmLanesView: View {
   let title: String
   let lanes: SwarmLanesResult
+  /// What each member runs, by its id.
+  let models: [String: RanModel]
   let spanMs: Double
   let availableWidth: CGFloat
   let focusMemberId: String?
@@ -37,6 +39,12 @@ struct SwarmLanesView: View {
       case .wide: 200
       }
     }
+  }
+
+  /// Room for the source before a model's name.
+  private var nameColumnWidth: CGFloat {
+    let named = layout != .compact && models.values.contains { $0.title.origin != nil }
+    return layout.nameColumnWidth + (named ? 58 : 0)
   }
 
   private var layout: ColumnLayout {
@@ -158,7 +166,7 @@ struct SwarmLanesView: View {
       VStack(spacing: 0) {
         ForEach(lanes.agents) { agent in
           agentLabelRow(agent)
-            .frame(width: layout.nameColumnWidth, height: Self.rowHeight)
+            .frame(width: nameColumnWidth, height: Self.rowHeight)
         }
       }
       .padding(.top, 26)
@@ -248,12 +256,15 @@ struct SwarmLanesView: View {
                 .fixedSize()
             }
           }
-          if let model = agent.model, !model.isEmpty {
-            Text(verbatim: model)
-              .font(Typography.scaled(12, relativeTo: .caption))
-              .foregroundStyle(Palette.ink3)
-              .lineLimit(1)
-              .truncationMode(.tail)
+          if let model = models[agent.id] {
+            OriginLead(origin: model.title.origin, quiet: Palette.ink3) { _ in
+              Text(verbatim: model.title.name).foregroundStyle(Palette.ink2)
+            }
+            .font(Typography.scaled(12, relativeTo: .caption))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: model.words))
           }
         }
         Spacer(minLength: 0)

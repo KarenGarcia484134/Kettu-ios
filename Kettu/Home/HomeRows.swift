@@ -41,12 +41,9 @@ struct HomeSessionRow<Label: View>: View {
       }
       .swipeActions(edge: .leading) {
         if swipes {
-          if summary.parentId == nil && !summary.isBotWork {
-            let pinned = summary.pinnedAt != nil
-            SwipeButton(
-              title: pinned ? Text("Unpin") : Text("Pin"), icon: pinned ? .unpin : .pin, color: Palette.usageOrange
-            ) {
-              host.pin(summary.id, !pinned)
+          if summary.parentId == nil && !summary.isBotWork && host.state.isConnected {
+            SwipeButton(title: Text("Pin"), icon: .pin, color: Palette.usageOrange) {
+              app.pinning = PinPickerTarget(subject: .session(host, summary))
             }
           }
           let unread = summary.attention == .unread

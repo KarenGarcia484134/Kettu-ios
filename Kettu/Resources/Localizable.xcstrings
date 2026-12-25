@@ -25360,6 +25360,56 @@
         }
       }
     },
+    "Curled Fox": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卷尾狐"
+          }
+        }
+      }
+    },
+    "Curled Ink": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卷尾墨狐"
+          }
+        }
+      }
+    },
+    "Curled Night": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卷尾夜橙"
+          }
+        }
+      }
+    },
+    "Curled Snow": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卷尾白狐"
+          }
+        }
+      }
+    },
+    "Curled Warm": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "卷尾暖橙"
+          }
+        }
+      }
+    },
     "Current": {
       "localizations": {
         "zh-Hans": {
@@ -38286,12 +38336,12 @@
         }
       }
     },
-    "Kettu follows the Home Screen's dark and tinted icon styles. The plain and origami ones stay as they are.": {
+    "Kettu follows the Home Screen's dark and tinted icon styles. The other icons stay as they are.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kettu 图标会跟随主屏幕的深色和着色样式，其余纯色和折纸图标保持不变。"
+            "value": "Kettu 图标会跟随主屏幕的深色和着色样式，其他图标保持不变。"
           }
         }
       }
@@ -44700,6 +44750,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "已不在目录里"
+          }
+        }
+      }
+    },
+    "No longer offered": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上游已下架"
           }
         }
       }
@@ -51759,7 +51819,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已置顶"
+            "value": "置顶"
           }
         }
       }
@@ -79830,12 +79890,12 @@
         }
       }
     },
-    "Your Kettu account has reached its signed-in device limit. Sign out an unused device or upgrade your plan to add this host.": {
+    "Your Kettu account has reached its signed-in device limit. Sign out an unused device to add this host.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你的 Kettu 账号已达到设备数量上限。请先移除不用的设备或升级套餐后再添加这台主机。"
+            "value": "你的 Kettu 账号已达到设备数量上限。请先移除不用的设备，再添加这台主机。"
           }
         }
       }
@@ -80240,12 +80300,12 @@
         }
       }
     },
-    "Your plan allows up to %lld signed-in devices (%lld used). Sign out an unused device or upgrade your plan to add this host.": {
+    "Your account allows up to %lld signed-in devices (%lld used). Sign out an unused device to add this host.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your plan allows up to %#@n@ (%2$lld used). Sign out an unused device or upgrade your plan to add this host."
+            "value": "Your account allows up to %#@n@ (%2$lld used). Sign out an unused device to add this host."
           },
           "substitutions": {
             "n": {
@@ -80273,7 +80333,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当前套餐最多支持 %1$lld 台已登录设备（已使用 %2$lld 台）。请先移除不用的设备或升级套餐后再添加这台主机。"
+            "value": "你的账号最多支持 %1$lld 台已登录设备（已使用 %2$lld 台）。请先移除不用的设备，再添加这台主机。"
           }
         }
       }
@@ -88222,16 +88282,6 @@
         }
       }
     },
-    "Enable Official Relay (Pro) on the host for cross-network streaming.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在主机端开启官方中继（Pro）以支持跨网远程桌面串流。"
-          }
-        }
-      }
-    },
     "Enabled relays": {
       "localizations": {
         "zh-Hans": {
@@ -88298,16 +88348,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "免费 · 不限节点"
-          }
-        }
-      }
-    },
-    "Kettu Pro required · supports Remote Desktop": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "需要 Kettu Pro · 支持远程桌面"
           }
         }
       }
@@ -88492,16 +88532,6 @@
         }
       }
     },
-    "Official Relay (Pro)": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "官方中继（Pro）"
-          }
-        }
-      }
-    },
     "Official Relay regions": {
       "localizations": {
         "zh-Hans": {
@@ -88622,32 +88652,12 @@
         }
       }
     },
-    "Prefers Official Relay (Pro) on this %@ and falls back automatically if unavailable.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本 %@ 优先使用官方中继（Pro），不可用时自动切换至备用路线。"
-          }
-        }
-      }
-    },
     "Priority": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "按优先级"
-          }
-        }
-      }
-    },
-    "Pro": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pro"
           }
         }
       }
@@ -88692,12 +88702,12 @@
         }
       }
     },
-    "Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay.": {
+    "Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay, or a self-hosted relay.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "远程桌面无法通过社区赞助池或主中继传输。请在同一局域网、VPN、P2P、官方中继（Pro）或自建中继下连接。"
+            "value": "远程桌面无法通过社区赞助池或主中继传输。请在同一局域网、VPN、P2P、官方中继或自建中继下连接。"
           }
         }
       }
@@ -88752,12 +88762,12 @@
         }
       }
     },
-    "Requires Kettu Pro. Supports Remote Desktop video streaming.": {
+    "Supports Remote Desktop. Unlock it with points or by sponsoring a quality server.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要 Kettu Pro 订阅，支持远程桌面视频流。"
+            "value": "支持远程桌面。可用积分兑换，或赞助优质节点解锁。"
           }
         }
       }
@@ -99732,12 +99742,12 @@
         }
       }
     },
-    "Needs Kettu Pro": {
+    "Unlock it with points": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要 Kettu Pro"
+            "value": "可用积分兑换解锁"
           }
         }
       }
@@ -100940,12 +100950,12 @@
         }
       }
     },
-    "Turn on the official relay on the computer. It comes with Pro.": {
+    "Turn on the official relay on the computer.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在电脑上开启官方中继（Pro 包含）。"
+            "value": "在电脑上开启官方中继。"
           }
         }
       }
@@ -110276,6 +110286,96 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 个请求已在别处处理，或已撤回。"
+          }
+        }
+      }
+    },
+    "Pin in project": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目内置顶"
+          }
+        }
+      }
+    },
+    "Pin on this computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑内置顶"
+          }
+        }
+      }
+    },
+    "Pin globally": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全局置顶"
+          }
+        }
+      }
+    },
+    "Update %@ first": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要先更新 %@"
+          }
+        }
+      }
+    },
+    "Pinned in project": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已项目内置顶"
+          }
+        }
+      }
+    },
+    "Pinned on this computer": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已电脑内置顶"
+          }
+        }
+      }
+    },
+    "Pinned globally": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已全局置顶"
+          }
+        }
+      }
+    },
+    "Unpinned": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消置顶"
+          }
+        }
+      }
+    },
+    "Everything here is in Pinned above.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "都在上面的「置顶」里。"
           }
         }
       }

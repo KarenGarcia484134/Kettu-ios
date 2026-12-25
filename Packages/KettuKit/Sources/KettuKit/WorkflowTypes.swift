@@ -730,6 +730,8 @@ public struct TaskSummary: Codable, Hashable, Sendable, Identifiable {
   public var worktreePath: String?
   public var agents: [String]
   public var pinnedAt: Double?
+  /// Where this task is pinned (`'project'`, `'global'`, or `'sidebar'`); nil reads as `'global'` when pinned.
+  public var pinScope: PinScope? = nil
   public var archivedAt: Double?
   public var unread: Bool
   public var createdAt: Double
@@ -738,6 +740,44 @@ public struct TaskSummary: Codable, Hashable, Sendable, Identifiable {
   public var endedAt: Double?
   /// The session whose suggestion card started it; nil from an older host.
   public var from: TaskView.From?
+
+  /// Effective pin place when pinned (`nil` when unpinned; absent or unknown `pinScope` reads as `.global`).
+  public var effectivePinScope: PinScope? {
+    guard pinnedAt != nil else { return nil }
+    return pinScope ?? .global
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, projectPath, title, workflowId, workflowName, status, end, steps, at, needsYou, error, running
+    case branch, worktreePath, agents, pinnedAt, pinScope, archivedAt, unread, createdAt, updatedAt, endedAt, from
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decode(String.self, forKey: .id)
+    projectPath = try container.decode(String.self, forKey: .projectPath)
+    title = try container.decode(String.self, forKey: .title)
+    workflowId = try container.decode(String.self, forKey: .workflowId)
+    workflowName = try container.decode(String.self, forKey: .workflowName)
+    status = try container.decode(TaskStatus.self, forKey: .status)
+    end = try container.decodeIfPresent(TaskEnd.self, forKey: .end)
+    steps = try container.decode([TaskStepSummary].self, forKey: .steps)
+    at = try container.decodeIfPresent(Int.self, forKey: .at)
+    needsYou = try container.decode(Bool.self, forKey: .needsYou)
+    error = try container.decode(Bool.self, forKey: .error)
+    running = try container.decode(Bool.self, forKey: .running)
+    branch = try container.decodeIfPresent(String.self, forKey: .branch)
+    worktreePath = try container.decodeIfPresent(String.self, forKey: .worktreePath)
+    agents = try container.decode([String].self, forKey: .agents)
+    pinnedAt = try container.decodeIfPresent(Double.self, forKey: .pinnedAt)
+    pinScope = PinScope.decodeLenient(from: container, forKey: .pinScope)
+    archivedAt = try container.decodeIfPresent(Double.self, forKey: .archivedAt)
+    unread = try container.decode(Bool.self, forKey: .unread)
+    createdAt = try container.decode(Double.self, forKey: .createdAt)
+    updatedAt = try container.decode(Double.self, forKey: .updatedAt)
+    endedAt = try container.decodeIfPresent(Double.self, forKey: .endedAt)
+    from = try container.decodeIfPresent(TaskView.From.self, forKey: .from)
+  }
 }
 
 /// A task with everything its page shows; its summary's fields read through it.

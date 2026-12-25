@@ -144,8 +144,10 @@ struct SessionExportSheet: View {
     lines.append("")
     let agentName = model.agentName
     lines.append("- Agent: \(agentName)")
-    if let modelName = model.config.first(where: { $0.category == .model })?.valueName, !modelName.isEmpty {
-      lines.append("- Model: \(modelName)")
+    if let session = model.session,
+      let title = model.host.modelTitle(model.config, provider: model.effectiveProvider, agentId: session.agentId)
+    {
+      lines.append("- Model: \(title.words)")
     }
     if let projectPath = model.projectPath, model.summary?.scratch != true {
       lines.append("- Project: \(model.host.projectName(projectPath))")

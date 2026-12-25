@@ -565,7 +565,7 @@ public final class ClientDataLane: Sendable {
     HostRequestError(
       code: "restricted",
       message:
-        "Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay.",
+        "Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay, or a self-hosted relay.",
       key: "remoteDesktop.officialRelayRestricted",
       officialRelayRestricted: true,
       p2pReason: p2pReason,

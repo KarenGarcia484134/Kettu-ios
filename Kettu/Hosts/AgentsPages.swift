@@ -186,7 +186,7 @@ struct AgentsPage: View {
       if let model = settings.general.lightModel {
         SetMenu(
           Text("Model for lightweight tasks"), note: Text("Titles, summaries, commit messages"),
-          value: Text(verbatim: lightName(model))
+          value: Text(verbatim: lightName(model)), cut: .head
         ) { lightItems(model) }
       }
       if let commands {
@@ -204,7 +204,7 @@ struct AgentsPage: View {
     switch model {
     case .small: String(localized: "A small one")
     case .session: String(localized: "The session's")
-    case .pinned(let agentId, let model): models(agentId).first { $0.value == model }?.name ?? model
+    case .pinned(let agentId, let model): host.modelTitle(model, agentId: agentId).words
     case .other(let mode): mode
     }
   }
@@ -220,11 +220,7 @@ struct AgentsPage: View {
       let chosen: String? = if case .pinned(agent.agentId, let model) = model { model } else { nil }
       var item = PopItem.more(
         agent.name,
-        models(agent.agentId).map { choice in
-          .row(choice.name, on: choice.value == chosen) {
-            setLight(.pinned(agentId: agent.agentId, model: choice.value))
-          }
-        })
+        host.modelItems(of: agent.agentId, on: chosen) { setLight(.pinned(agentId: agent.agentId, model: $0)) })
       item.art = AnyView(AgentMark(agent.agentId, size: 19))
       items.append(item)
     }

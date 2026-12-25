@@ -20,6 +20,28 @@ extension HostClient {
     }
   }
 
+  /// Reads per-Bot pin state kept beside the Bots' definitions (`bots.groups`).
+  /// Older hosts without `bots.groups` return an empty state.
+  public func botGroups() async throws -> BotGroupsState {
+    do {
+      return try await call("bots.groups")
+    } catch let error as HostRequestError where error.isMethodUnavailable {
+      return BotGroupsState()
+    }
+  }
+
+  /// Pins or unpins a Bot on its host (`bots.pin`). Refused locally when `sidebarPins` is false.
+  public func pinBot(
+    _ botId: String,
+    pinned: Bool,
+    scope: PinScope? = nil,
+    sidebarPins: Bool
+  ) async throws {
+    let params = try PinWireParams.botPin(
+      botId: botId, pinned: pinned, scope: scope, sidebarPins: sidebarPins)
+    try await send("bots.pin", .object(params))
+  }
+
   /// 读取单个 Bot 的最新完整视图（`bots.get`）。
   public func bot(_ botId: String) async throws -> BotView {
     try await call("bots.get", ["botId": .string(botId)])

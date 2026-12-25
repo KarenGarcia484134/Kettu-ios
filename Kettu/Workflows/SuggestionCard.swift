@@ -711,7 +711,9 @@ private struct SuggestionDetails: View {
   /// steps are theirs, and the rest are picked when they start.
   private var steps: some View {
     let workflow = card.workflow
-    let model = self.model.session?.config.first { $0.category == .model }?.valueName
+    let model = self.model.session.flatMap {
+      self.model.host.modelTitle($0.config, provider: $0.provider, agentId: $0.agentId)?.words
+    }
     return VStack(alignment: .leading, spacing: 0) {
       Text("Who does each step")
         .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))

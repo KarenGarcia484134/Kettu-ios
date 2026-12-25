@@ -82,6 +82,9 @@ struct SwarmPanelView: View {
       panelSettled = true
     }
     .task(id: swarm.waitingRequestsKey) { await swarm.refreshPendingApprovals() }
+    .task(id: session.host.state.isConnected ? swarm.resolvedCoordinatorId : nil) {
+      if let id = swarm.resolvedCoordinatorId { await session.host.subSessionDetails.readMenus(session.host, of: id) }
+    }
   }
 
   @ViewBuilder
@@ -150,12 +153,14 @@ struct SwarmPanelView: View {
     let messages = deriveSwarmBoardMessages(snapshot: snapshot, pendingApprovals: approvals)
     let swarmTitle = snapshot.title.isEmpty ? String(localized: "Untitled Swarm") : snapshot.title
     let isLive = lanes.workingCount > 0 || lanes.needsYouCount > 0
+    let models = swarm.models(of: lanes.agents)
 
     return ScrollView {
       VStack(alignment: .leading, spacing: 14) {
         SwarmLanesView(
           title: swarmTitle,
           lanes: lanes,
+          models: models,
           spanMs: spanMs,
           availableWidth: innerWidth,
           focusMemberId: uiState.focus(for: swarm.swarmKey),
@@ -172,6 +177,7 @@ struct SwarmPanelView: View {
 
         SwarmBoardView(
           agents: lanes.agents,
+          models: models,
           messages: messages,
           live: isLive,
           wide: wide,

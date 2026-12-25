@@ -27,25 +27,6 @@ struct ContextSheet: View {
   private var cacheSnapshot: PromptCacheSnapshot {
     PromptCacheSnapshot.resolve(session: view, summary: session.summary, account: account)
   }
-  private var isScratchSession: Bool {
-    session.summary?.scratch == true
-  }
-
-  private var location: SessionLocationInfo {
-    let rawProjectPath = view?.projectPath ?? session.summary?.projectPath ?? session.projectPath
-    let resolvedName =
-      isScratchSession
-      ? String(localized: "No project")
-      : rawProjectPath.map { session.host.projectName($0) }
-    return SessionLocationInfo.resolve(
-      hostName: session.host.displayName,
-      projectName: resolvedName,
-      projectPath: isScratchSession ? nil : rawProjectPath,
-      folderPath: isScratchSession ? nil : session.folder,
-      branch: session.summary?.branch
-    )
-  }
-
   var body: some View {
     NavigationStack {
       ScrollView {
@@ -60,7 +41,7 @@ struct ContextSheet: View {
             DrawerClose()
           }
           .padding(.bottom, 4)
-          locationSection
+          SessionPlace(session: session)
           if let view, let usage = view.usage {
             ContextSection(
               title: Text("Context"), detail: contextDetail(usage)
@@ -101,67 +82,6 @@ struct ContextSheet: View {
     .task { await readExtras() }
   }
 
-  /// Full computer name, project name, full project path, and optional worktree/branch details so
-  /// tapping a truncated composer tray item always reveals the complete workspace context.
-  @ViewBuilder private var locationSection: some View {
-    if location.hasAnyDetail {
-      Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 18, verticalSpacing: 9) {
-        if !location.hostName.isEmpty {
-          place(Text("Computer"), location.hostName) {
-            HostIcon(session.host.info, size: 13, relativeTo: .footnote)
-          }
-        }
-        if let name = location.projectName {
-          place(Text("Project"), name) {
-            if isScratchSession {
-              DashedFolder(size: 13)
-            } else {
-              ProjectIconMark(
-                icon: location.projectPath.flatMap { session.host.projectIcon($0) }, size: 14, fallback: .folder(),
-                dynamicType: false)
-            }
-          }
-        }
-        if let path = location.worktreePath {
-          folder(Text("Worktree"), path)
-        } else if let path = location.projectPath {
-          folder(Text("Folder"), path)
-        }
-        if let branch = location.branch {
-          place(Text("Branch"), branch) {
-            Image(icon: .branch).font(Typography.icon(14)).foregroundStyle(Palette.ink2)
-          }
-        }
-      }
-      .font(.system(size: rowSize))
-      .padding(.top, 8)
-      .padding(.bottom, 20)
-    }
-  }
-
-  /// Where the session is, one line each: the gray name and what it is, whole.
-  private func place(_ label: Text, _ value: String, @ViewBuilder mark: () -> some View) -> some View {
-    GridRow {
-      label.foregroundStyle(Palette.ink3)
-      HStack(spacing: 6) {
-        mark().fixedSize().accessibilityHidden(true)
-        Text(verbatim: value).foregroundStyle(Palette.ink).textSelection(.enabled)
-      }
-      .fixedSize(horizontal: false, vertical: true)
-    }
-    .accessibilityElement(children: .combine)
-  }
-
-  private func folder(_ label: Text, _ path: String) -> some View {
-    GridRow {
-      label.foregroundStyle(Palette.ink3)
-      Text(verbatim: path).font(Typography.mono(12.5, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
-        .fixedSize(horizontal: false, vertical: true)
-        .textSelection(.enabled)
-    }
-    .accessibilityElement(children: .combine)
-  }
-
   /// The context the breakdown was read for; a new one reads it again once the turn is over.
   private var readKey: String {
     guard let view, let usage = view.usage else { return "" }
@@ -184,7 +104,7 @@ struct ContextSheet: View {
   /// "Claude Code · Fable 5.2 High · 42 requests".
   private var heading: String? {
     guard let view else { return nil }
-    let model = view.config.first { $0.category == .model }?.valueName
+    let model = session.host.modelTitle(view.config, provider: view.provider, agentId: view.agentId)?.words
     let effort = view.config.first { $0.category == .thoughtLevel && !$0.isBoolean }?.shownEffortName
     let requests = overview?.requests.map { String(localized: "\($0) requests") }
     let parts: [String?] = [
@@ -436,6 +356,96 @@ struct ContextSheet: View {
   }
 }
 
+/// Full computer name, project name, full project path, and optional worktree/branch details so
+/// tapping a truncated composer tray item always reveals the complete workspace context.
+struct SessionPlace: View {
+  let session: SessionModel
+  /// Whether the folder's or the worktree's path shows as well.
+  var paths = true
+  /// The branch when the session itself names none.
+  var fallbackBranch: String?
+  @ScaledMetric(relativeTo: .subheadline) private var rowSize = 14.5
+
+  private var isScratchSession: Bool { session.summary?.scratch == true }
+
+  private var location: SessionLocationInfo {
+    let rawProjectPath = session.session?.projectPath ?? session.summary?.projectPath ?? session.projectPath
+    let resolvedName =
+      isScratchSession
+      ? String(localized: "No project")
+      : rawProjectPath.map { session.host.projectName($0) }
+    return SessionLocationInfo.resolve(
+      hostName: session.host.displayName,
+      projectName: resolvedName,
+      projectPath: isScratchSession ? nil : rawProjectPath,
+      folderPath: isScratchSession ? nil : session.folder,
+      branch: session.summary?.branch ?? fallbackBranch
+    )
+  }
+
+  var body: some View {
+    let location = location
+    if location.hasAnyDetail {
+      Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 18, verticalSpacing: 9) {
+        if !location.hostName.isEmpty {
+          place(Text("Computer"), location.hostName) {
+            HostIcon(session.host.info, size: 13, relativeTo: .footnote)
+          }
+        }
+        if let name = location.projectName {
+          place(Text("Project"), name) {
+            if isScratchSession {
+              DashedFolder(size: 13)
+            } else {
+              ProjectIconMark(
+                icon: location.projectPath.flatMap { session.host.projectIcon($0) }, size: 14, fallback: .folder(),
+                dynamicType: false)
+            }
+          }
+        }
+        if paths {
+          if let path = location.worktreePath {
+            folder(Text("Worktree"), path)
+          } else if let path = location.projectPath {
+            folder(Text("Folder"), path)
+          }
+        }
+        if let branch = location.branch {
+          place(Text("Branch"), branch) {
+            Image(icon: .branch).font(Typography.icon(14)).foregroundStyle(Palette.ink2)
+          }
+        }
+      }
+      .font(.system(size: rowSize))
+      .padding(.top, 8)
+      .padding(.bottom, 20)
+    }
+  }
+
+  /// Where the session is, one line each: the gray name and what it is, whole.
+  private func place(_ label: Text, _ value: String, @ViewBuilder mark: () -> some View) -> some View {
+    GridRow {
+      label.foregroundStyle(Palette.ink3)
+      HStack(spacing: 6) {
+        mark().fixedSize().accessibilityHidden(true)
+        Text(verbatim: value).foregroundStyle(Palette.ink).textSelection(.enabled)
+      }
+      .fixedSize(horizontal: false, vertical: true)
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  private func folder(_ label: Text, _ path: String) -> some View {
+    GridRow {
+      label.foregroundStyle(Palette.ink3)
+      Text(verbatim: path).font(Typography.mono(12.5, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
+    }
+    .accessibilityElement(children: .combine)
+  }
+}
+
 /// A section of the sheet: a gray title, then its rows.
 /// A part of the sheet under a hairline that runs across it: its icon, title and a detail or an
 /// action at the end, then its rows.
@@ -626,10 +636,12 @@ private struct ContextListView: View {
 /// The prompt cache in Session info: how long it lasts and what it holds, its hit rate,
 /// a drop in its hit rate, token counts, how long it is kept, the last request and what a reply in
 /// time saves.
-private struct PromptCacheRows: View {
+struct PromptCacheRows: View {
   let snapshot: PromptCacheSnapshot
   let clock: HostClock
   let running: Bool
+  /// Only how long it lasts and what it holds, on the title's line.
+  var brief = false
 
   var body: some View {
     PromptCacheClock(expiry: snapshot.expiry, clock: clock) { nowMs in
@@ -653,51 +665,53 @@ private struct PromptCacheRows: View {
       title: Text("Prompt cache"),
       detail: detailText(nowMs: nowMs, expired: expired, warn: warnDetail)
     ) {
-      VStack(alignment: .leading, spacing: 9) {
-        if expired, let summary = resendNote {
-          summary
-            .font(.footnote)
-            .foregroundStyle(running ? Palette.ink2 : Palette.warning)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        if let drop {
-          dropCallout(drop)
-        }
-        VStack(alignment: .leading, spacing: 0) {
-          if let hit {
-            let hitLabel: Text =
-              hit.source == .sessionTotals ? Text("Session cache hit") : Text("Cache hit")
-            ContextValue(label: hitLabel) {
-              Text(
-                verbatim: "\(hit.percent)%"
-              )
-            }
-            ContextValue(label: Text("Cache read")) {
-              Text(verbatim: UsageFormat.tokens(hit.cacheRead))
-            }
-            if let cacheWrite = hit.cacheWrite, cacheWrite > 0 {
-              ContextValue(label: Text("Cache write")) {
-                Text(verbatim: UsageFormat.tokens(cacheWrite))
+      if !brief {
+        VStack(alignment: .leading, spacing: 9) {
+          if expired, let summary = resendNote {
+            summary
+              .font(.footnote)
+              .foregroundStyle(running ? Palette.ink2 : Palette.warning)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          if let drop {
+            dropCallout(drop)
+          }
+          VStack(alignment: .leading, spacing: 0) {
+            if let hit {
+              let hitLabel: Text =
+                hit.source == .sessionTotals ? Text("Session cache hit") : Text("Cache hit")
+              ContextValue(label: hitLabel) {
+                Text(
+                  verbatim: "\(hit.percent)%"
+                )
+              }
+              ContextValue(label: Text("Cache read")) {
+                Text(verbatim: UsageFormat.tokens(hit.cacheRead))
+              }
+              if let cacheWrite = hit.cacheWrite, cacheWrite > 0 {
+                ContextValue(label: Text("Cache write")) {
+                  Text(verbatim: UsageFormat.tokens(cacheWrite))
+                }
+              }
+              ContextValue(label: Text("Uncached input")) {
+                Text(verbatim: UsageFormat.tokens(hit.uncachedInput))
               }
             }
-            ContextValue(label: Text("Uncached input")) {
-              Text(verbatim: UsageFormat.tokens(hit.uncachedInput))
+            ContextValue(label: Text("Retention")) {
+              retentionValue(expiry)
+            }
+            if let lastAt = snapshot.lastRequestAt, lastAt > 0 {
+              ContextValue(label: Text("Last request")) {
+                Text(verbatim: PromptCacheFormatting.clockTime(lastAt))
+              }
             }
           }
-          ContextValue(label: Text("Retention")) {
-            retentionValue(expiry)
+          if let note = footnote(expired: expired) {
+            note
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
           }
-          if let lastAt = snapshot.lastRequestAt, lastAt > 0 {
-            ContextValue(label: Text("Last request")) {
-              Text(verbatim: PromptCacheFormatting.clockTime(lastAt))
-            }
-          }
-        }
-        if let note = footnote(expired: expired) {
-          note
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
         }
       }
     }
@@ -796,8 +810,10 @@ private struct PromptCacheRows: View {
 /// The output speed: the latest request's in tokens a second over a bar for each of the last 12,
 /// then first token, this turn and this session. A reading timed from when the request was sent,
 /// waiting included, is marked approximate.
-private struct OutputSpeedRows: View {
+struct OutputSpeedRows: View {
   let speed: OutputSpeed
+  /// Only the latest requests, without the first token, the turn and the session.
+  var brief = false
 
   var body: some View {
     let last = speed.last.ms > 0 ? Double(speed.last.tokens) * 1000 / speed.last.ms : 0
@@ -824,14 +840,16 @@ private struct OutputSpeedRows: View {
         .frame(height: 26, alignment: .bottom)
         .accessibilityHidden(true)
       }
-      HStack(alignment: .top) {
-        if let first = speed.last.firstTokenMs {
-          stat(Text(verbatim: Self.seconds(first)), Text("First token"))
+      if !brief {
+        HStack(alignment: .top) {
+          if let first = speed.last.firstTokenMs {
+            stat(Text(verbatim: Self.seconds(first)), Text("First token"))
+            Spacer()
+          }
+          stat(rate(speed.turn), Text("This turn"))
           Spacer()
+          stat(rate(speed.session), Text("This session"))
         }
-        stat(rate(speed.turn), Text("This turn"))
-        Spacer()
-        stat(rate(speed.session), Text("This session"))
       }
     }
     .accessibilityElement(children: .combine)

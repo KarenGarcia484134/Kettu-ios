@@ -102,7 +102,7 @@ struct YouView: View {
       .formBareRow()
     }
     Section {
-      row(.you(.account), Text("Account"), .user, plan(account))
+      row(.you(.account), Text("Account"), .user, devices(account))
     }
   }
 
@@ -161,11 +161,9 @@ struct YouView: View {
     }
   }
 
-  /// "Free · 3 of 5 devices".
-  private func plan(_ account: SignedInAccount) -> Text? {
-    guard let plan = account.plan else { return nil }
-    guard let limits = PlanLimits(account: account) else { return Text(verbatim: plan.name) }
-    return Text("\(plan.name) · \(Text(limits.devicesLine))")
+  /// "3 of 5 devices".
+  private func devices(_ account: SignedInAccount) -> Text? {
+    PlanLimits(account: account).map { Text($0.devicesLine) }
   }
 
   /// Which relay this device uses now.
@@ -267,7 +265,8 @@ extension UNAuthorizationStatus {
   }
 }
 
-/// The plan's two limits, devices and cloud storage, as the account service sends them.
+/// The account's two limits, devices and cloud storage, as the account service sends them. The app
+/// shows them without naming the plan they come from.
 struct PlanLimits {
   let plan: AccountPlan
   let usage: AccountUsage

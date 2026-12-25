@@ -174,14 +174,15 @@ private struct BotWorkMenu: View {
 }
 
 extension AppModel {
-  /// Archives several sessions of a computer at once, with one Undo for all.
+  /// Archives several sessions of a computer at once, with one Undo for all (restoring any pins).
   func archive(_ host: HostModel, _ summaries: [SessionSummary]) {
+    let items = summaries.map { ($0.id, $0.effectivePinScope) }
     for summary in summaries {
       host.archive(summary.id)
       if selection == SessionRef(hostId: host.id, sessionId: summary.id) { selection = nil }
     }
     toast = Toast(message: String(localized: "Archived \(summaries.count) sessions")) {
-      for summary in summaries { host.unarchive(summary.id) }
+      for (id, pin) in items { host.unarchive(id, restorePin: pin) }
     }
   }
 

@@ -2,7 +2,7 @@ import AuthenticationServices
 import KettuKit
 import SwiftUI
 
-/// The Kettu account: who it is, the plan with its two limits, every app signed in to it, and signing
+/// The Kettu account: who it is, its two limits, every app signed in to it, and signing
 /// out, switching or deleting it. The app sells nothing and links to no purchase.
 struct AccountView: View {
   @Environment(AppModel.self) private var app
@@ -27,15 +27,10 @@ struct AccountView: View {
           ) { AccountAvatar(name: account.profile.displayName, url: account.profile.avatarURL, size: 76) }
           .formBareRow()
         }
-        if let plan = account.plan {
+        if let limits = PlanLimits(account: account) {
           Section {
-            SetRow(Text(verbatim: plan.name)) {}
-            if let limits = PlanLimits(account: account) {
-              limit(Text("Devices"), Text(limits.devicesCount), limits.devicesFraction)
-              limit(Text("Cloud storage"), Text(verbatim: limits.storageInPlanUnit), limits.storageFraction)
-            }
-          } header: {
-            Text(LocalizedStringResource("Subscription plan", defaultValue: "Plan"))
+            limit(Text("Devices"), Text(limits.devicesCount), limits.devicesFraction)
+            limit(Text("Cloud storage"), Text(verbatim: limits.storageInPlanUnit), limits.storageFraction)
           }
         }
       }

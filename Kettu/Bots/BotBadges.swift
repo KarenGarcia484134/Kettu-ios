@@ -274,9 +274,7 @@ enum BotDisplay {
     guard let model = bot.model, !model.isEmpty else {
       return host.agentName(bot.agentId)
     }
-    let entry = host.agentOptions.first { $0.agentId == bot.agentId }
-    let choices = entry?.config.first { $0.category == .model && !$0.isBoolean }?.choices ?? []
-    return choices.first { $0.value == model }?.name ?? model
+    return host.modelTitle(model, agentId: bot.agentId).words
   }
 
   /// Human-readable reasoning effort label for a Bot (`nil` when model default).

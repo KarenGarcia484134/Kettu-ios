@@ -226,7 +226,7 @@ struct StepCheckCard: View {
 
   private func pickHead(_ item: Pick, several: Bool) -> some View {
     let names = host.pickNames(item.pick)
-    let rest = [names.model, names.effort].compactMap(\.self).joined(separator: " · ")
+    let rest = [names.model?.words, names.effort].compactMap(\.self).joined(separator: " · ")
     return HStack(alignment: .firstTextBaseline, spacing: 7) {
       AgentMark(item.pick.agentId, size: 16).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
       Text(host.agentName(item.pick.agentId))
@@ -255,7 +255,8 @@ struct StepCheckCard: View {
     case "agent": return String(localized: "\(who) is there and on")
     case "allowed": return String(localized: "Auto can pick \(who)")
     case "model":
-      return names.model.map { String(localized: "\(who) lists \($0)") } ?? String(localized: "\(who) lists the model")
+      return names.model.map { String(localized: "\(who) lists \($0.words)") }
+        ?? String(localized: "\(who) lists the model")
     case "effort":
       return names.effort.map { String(localized: "\($0) is one of its efforts") }
         ?? String(localized: "It takes the effort")

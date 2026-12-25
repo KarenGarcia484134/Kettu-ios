@@ -88,17 +88,6 @@ struct ComposerArea: View {
       && model.host.isOfficialDisabled(for: agentId)
       && (switchingOtherAgent || !model.hasTurns)
   }
-  private var activeProviderName: String? {
-    activeProvider.map { view in
-      model.host.provider(id: view.providerId)?.name ?? view.providerId
-    }
-  }
-  private var activeProviderModelName: String? {
-    guard let activeProvider else { return nil }
-    let record = model.host.provider(id: activeProvider.providerId)
-    let entry = record?.models.first { $0.id == activeProvider.model }
-    return AgentProviderRouting.displayModelName(modelId: activeProvider.model, modelName: entry?.name)
-  }
 
   /// The options the controls show: the picked agent's as they will start, or the session's.
   private var options: [ConfigOption] {
@@ -548,18 +537,13 @@ struct ComposerArea: View {
           .offline(!connected)
       }
       Spacer(minLength: 0)
+      let chip = ModelChipLabel(
+        host: model.host, agentId: agentId, options: options, provider: activeProvider, online: connected,
+        hideOfficialModel: hideOfficialModel)
       Button {
         openModelMenu()
       } label: {
-        ModelChipLabel(
-          agentId: agentId,
-          options: options,
-          fallback: agentName,
-          online: connected,
-          providerName: activeProviderName,
-          modelOverride: activeProviderModelName,
-          hideOfficialModel: hideOfficialModel
-        )
+        chip
       }
       .buttonStyle(ComposerChipStyle(open: modelSheetOpen, inset: 10))
       .drawer(isPresented: $modelSheetOpen) {
@@ -578,14 +562,7 @@ struct ComposerArea: View {
       }
       .layoutPriority(2)
       .offline(!connected)
-      .accessibilityLabel(
-        ComposerOptions.modelLabel(
-          options,
-          fallback: agentName,
-          providerName: activeProviderName,
-          modelOverride: activeProviderModelName,
-          hideOfficialModel: hideOfficialModel
-        ))
+      .accessibilityLabel(chip.words)
       // While the computer is reached again only Send works, and what it sends is held here.
       actionControls
         .layoutPriority(3)
@@ -1172,7 +1149,7 @@ private struct ProviderSwitchTab: View {
   let undo: () -> Void
 
   var body: some View {
-    let targetLabel = "\(notice.targetProviderName) \u{00B7} \(notice.targetModelName)"
+    let targetLabel = notice.targetTitle.words
     HStack(spacing: 9) {
       AgentMark(agentId, size: 16)
       Group {

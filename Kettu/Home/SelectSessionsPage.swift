@@ -53,6 +53,7 @@ struct SelectSessionsPage: View {
       }
       .tint(Palette.ink)
     }
+    .popHost()
     .alert("Delete \(picked.count) sessions?", isPresented: $deleting) {
       Button("Delete", role: .destructive) {
         for (host, summary) in picked { host.delete(summary.id) }
@@ -137,7 +138,7 @@ struct SelectSessionsPage: View {
           }
         }
         .frame(width: 22, height: 22)
-        HomeNodeLabel(node: node, run: nil)
+        HomeNodeLabel(node: node, run: nil, counts: false)
       }
       .homeRow()
     }
@@ -147,13 +148,51 @@ struct SelectSessionsPage: View {
   }
 
   @ViewBuilder private func actions(_ picked: [(HostModel, SessionSummary)]) -> some View {
-    let pinned = !picked.isEmpty && picked.allSatisfy { $0.1.pinnedAt != nil }
-    Button {
-      act(picked) { $0.pin($1.id, !pinned) }
-    } label: {
-      Image(icon: pinned ? .unpin : .pin)
+    PopButton(items: {
+      let model = PinMenuModel.buildMultiSession(
+        sessions: picked.map { host, summary in
+          (
+            scratch: summary.scratch,
+            current: summary.effectivePinScope,
+            supportsSidebarPins: host.supportsSidebarPins,
+            computerName: host.displayName
+          )
+        },
+        showsComputerLevel: app.showsComputerLevel
+      )
+      return PinPopMenuItems.subItems(
+        model: model,
+        onPick: { scope in
+          if picked.count == 1 {
+            act(picked) { host, summary in app.pinSession(host, summary, to: scope) }
+          } else {
+            let previous = picked.map { ($0.0, $0.1.id, $0.1.effectivePinScope) }
+            act(picked) { host, summary in app.pinSession(host, summary, to: scope, showToast: false) }
+            app.toast = Toast(message: scope.pinnedNotice) {
+              for (host, id, prior) in previous {
+                if let current = host.summary(id) { app.pinSession(host, current, to: prior, showToast: false) }
+              }
+            }
+          }
+        },
+        onUnpin: {
+          if picked.count == 1 {
+            act(picked) { host, summary in app.pinSession(host, summary, to: nil) }
+          } else {
+            let previous = picked.map { ($0.0, $0.1.id, $0.1.effectivePinScope) }
+            act(picked) { host, summary in app.pinSession(host, summary, to: nil, showToast: false) }
+            app.toast = Toast(message: String(localized: "Unpinned")) {
+              for (host, id, prior) in previous {
+                if let current = host.summary(id) { app.pinSession(host, current, to: prior, showToast: false) }
+              }
+            }
+          }
+        }
+      )
+    }) {
+      Image(icon: .pin)
     }
-    .accessibilityLabel(pinned ? Text("Unpin") : Text("Pin"))
+    .accessibilityLabel(Text("Pin"))
     .disabled(picked.isEmpty)
     Spacer()
     Button {
@@ -165,9 +204,10 @@ struct SelectSessionsPage: View {
     .disabled(!picked.contains { $0.1.attention == .unread })
     Spacer()
     Button {
+      let undoItems = picked.map { ($0.0, $0.1.id, $0.1.effectivePinScope) }
       act(picked) { $0.archive($1.id) }
       app.toast = Toast(message: String(localized: "Archived \(picked.count) sessions")) {
-        for (host, summary) in picked { host.unarchive(summary.id) }
+        for (host, id, pin) in undoItems { host.unarchive(id, restorePin: pin) }
       }
     } label: {
       Image(icon: .archiveBox)

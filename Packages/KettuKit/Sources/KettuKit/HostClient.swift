@@ -167,6 +167,15 @@ public struct HostClient: Sendable {
       call("sessions.snapshot", ["sessionId": .string(sessionId), "from": end]))
   }
 
+  /// What names a session's models, read without its entries: from a position past its last one.
+  public func modelMenus(_ sessionId: String) async throws -> ModelMenus {
+    let end: JSONValue = .int(Int(Int32.max))
+    let read: SessionSnapshot = try await timed(
+      call("sessions.snapshot", ["sessionId": .string(sessionId), "from": end]))
+    return ModelMenus(
+      config: try (read.session["config"] ?? []).decode(), provider: try? read.session["provider"]?.decode())
+  }
+
   private func timed(_ snapshot: SessionSnapshot) async -> SessionSnapshot {
     await clock.read(hostNow: snapshot.hostNow, at: .now)
     return snapshot
@@ -288,8 +297,15 @@ public struct HostClient: Sendable {
     try await send("sessions.rename", ["sessionId": .string(sessionId), "title": title.map(JSONValue.string) ?? .null])
   }
 
-  public func pin(_ sessionId: String, pinned: Bool) async throws {
-    try await send("sessions.pin", ["sessionId": .string(sessionId), "pinned": .bool(pinned)])
+  public func pin(
+    _ sessionId: String,
+    pinned: Bool,
+    scope: PinScope? = nil,
+    sidebarPins: Bool = false
+  ) async throws {
+    let params = try PinWireParams.sessionPin(
+      sessionId: sessionId, pinned: pinned, scope: scope, sidebarPins: sidebarPins)
+    try await send("sessions.pin", .object(params))
   }
 
   /// Archives the session with its sub-sessions, or with `subSessions` false only it and its

@@ -252,10 +252,64 @@ struct HomeComputerHeader: View {
   }
 }
 
+/// Home's Pinned section heading: matches `HomeComputerHeader` in by-computer mode and
+/// `HomePartHeader` in flat / single-computer mode, with item count and fold state.
+struct HomePinnedHeader: View {
+  let count: Int
+  let folded: Bool
+  let byComputer: Bool
+  let waiting: Int
+  let running: Int
+  let toggle: () -> Void
+
+  var body: some View {
+    Button(action: toggle) {
+      HStack(spacing: byComputer ? 10 : 8) {
+        if byComputer {
+          Image(icon: .pin).font(Typography.icon(18)).frame(width: HomeSize.mark)
+          Text("Pinned").font(Typography.scaled(16, .semibold, relativeTo: .callout))
+        } else {
+          Text("Pinned").font(Typography.scaled(15, .medium, relativeTo: .subheadline))
+        }
+        Text(count, format: .number)
+          .font(Typography.scaled(15, relativeTo: .subheadline))
+          .monospacedDigit()
+          .foregroundStyle(Palette.faint)
+        Spacer(minLength: 8)
+        if folded {
+          HStack(spacing: 5) {
+            if waiting > 0 {
+              WaitDot(size: 9, still: true).frame(width: 18)
+              Text(waiting, format: .number)
+            }
+            if running > 0 {
+              DotMatrix(phase: .chase, size: 14, tint: Palette.attDot, live: true).frame(width: 18)
+                .padding(.leading, waiting > 0 ? 6 : 0)
+              Text(running, format: .number)
+            }
+          }
+          .font(Typography.scaled(15, relativeTo: .subheadline)).monospacedDigit().foregroundStyle(Palette.ink2)
+          .padding(.trailing, 6)
+          Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.faint).frame(width: 18)
+        }
+      }
+      .foregroundStyle(byComputer ? Palette.ink : Palette.ink3)
+      .frame(minHeight: byComputer ? HomeSize.row : HomeSize.part)
+      .padding(.horizontal, HomeSize.edge)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(.isHeader)
+    .accessibilityHint(folded ? Text("Double-tap to expand") : Text("Double-tap to collapse"))
+  }
+}
+
 /// A part's heading in a list without computer headings, such as Bots or Projects, with what adds
 /// to it on the computer shown, or on one of several.
 struct HomePartHeader: View {
   let title: Text
+  var count: Int? = nil
   var hosts: [HostModel] = []
   var add: (HostModel) -> Void = { _ in }
 
@@ -263,6 +317,12 @@ struct HomePartHeader: View {
     HStack(spacing: 8) {
       title.font(Typography.scaled(15, .medium, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
         .accessibilityAddTraits(.isHeader)
+      if let count, count > 0 {
+        Text(count, format: .number)
+          .font(Typography.scaled(15, relativeTo: .subheadline))
+          .monospacedDigit()
+          .foregroundStyle(Palette.faint)
+      }
       Spacer(minLength: 8)
       if !hosts.isEmpty {
         PopButton(

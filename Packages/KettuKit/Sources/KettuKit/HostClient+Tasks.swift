@@ -79,14 +79,19 @@ extension HostClient {
   }
 
   /// The changes given, applied together; the others stay as they are.
+  /// `pinScope` is sent only together with `pinned == true` and `sidebarPins == true`.
   public func updateTask(
-    _ taskId: String, title: String? = nil, pinned: Bool? = nil, archived: Bool? = nil, unread: Bool? = nil
+    _ taskId: String,
+    title: String? = nil,
+    pinned: Bool? = nil,
+    pinScope: PinScope? = nil,
+    archived: Bool? = nil,
+    unread: Bool? = nil,
+    sidebarPins: Bool = false
   ) async throws -> TaskView {
-    var params: JSONObject = ["taskId": .string(taskId)]
-    if let title { params["title"] = .string(title) }
-    if let pinned { params["pinned"] = .bool(pinned) }
-    if let archived { params["archived"] = .bool(archived) }
-    if let unread { params["unread"] = .bool(unread) }
+    let params = try PinWireParams.taskUpdatePin(
+      taskId: taskId, title: title, pinned: pinned, pinScope: pinScope, archived: archived, unread: unread,
+      sidebarPins: sidebarPins)
     return try await call("tasks.update", .object(params))
   }
 

@@ -15,6 +15,8 @@ public struct HostCache: Sendable {
   public private(set) var bots: [String: BotView] = [:]
   public private(set) var botRequests: [String: BotRequest] = [:]
   public private(set) var botChannels: [BotChannelView] = []
+  /// Bots pinned on this host (`BotGroupsState.pins`), kept beside the Bots' definitions.
+  public private(set) var botPins: [String: BotPin] = [:]
   /// 按 Bot ID 索引的外部会话待确认记忆提议列表。
   public private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// This connection's prepared session, which the host sends to this device alone.
@@ -25,8 +27,8 @@ public struct HostCache: Sendable {
   public var loaded: Bool { known.contains(.sessions) }
   /// 主机会话列表的增量同步修订号（仅在收到支持 `session-list-delta` 的响应或带 `rev` 的事件后维护）。
   public private(set) var sessionsRevision: Int?
-  /// Sessions archived here that the host has not answered for yet, with when.
-  private var archiving: [String: Double] = [:]
+  /// Sessions archived here that the host has not answered for yet, with when and any cleared pin.
+  private var archiving: [String: (at: Double, pinnedAt: Double?, pinScope: PinScope?)] = [:]
   /// Sub-sessions an archive here leaves in the list, by that archive's time, with their parent and
   /// the parent the host last reported for them.
   private var leaving: [String: (at: Double, parentId: String, reported: String?)] = [:]
@@ -374,6 +376,141 @@ public struct HostCache: Sendable {
     botChannels = channels
   }
 
+  /// Replaces cached per-Bot pin records read from `bots.groups` or `bot.groupsChanged`.
+  public mutating func load(botPins pins: [String: BotPin]) {
+    botPins = pins
+  }
+
+  // MARK: - Optimistic pin mutations & rollback
+
+  /// Optimistically updates a session's pin state and returns its previous values for rollback.
+  @discardableResult
+  public mutating func setSessionPin(
+    _ id: String,
+    pinnedAt: Double?,
+    pinScope: PinScope?
+  ) -> (pinnedAt: Double?, pinScope: PinScope?)? {
+    guard var summary = summaries[id] else { return nil }
+    let previous = (summary.pinnedAt, summary.pinScope)
+    summary.pinnedAt = pinnedAt
+    summary.pinScope = pinnedAt != nil ? pinScope : nil
+    summaries[id] = summary
+    touched([id])
+    return previous
+  }
+
+  /// Restores a session's previous pin state after a refused optimistic pin, unless a newer pin changed it.
+  public mutating func restoreSessionPin(
+    _ id: String,
+    previous: (pinnedAt: Double?, pinScope: PinScope?),
+    ifTimestamp appliedAt: Double?
+  ) {
+    guard var summary = summaries[id], summary.pinnedAt == appliedAt else { return }
+    summary.pinnedAt = previous.pinnedAt
+    summary.pinScope = previous.pinScope
+    summaries[id] = summary
+    touched([id])
+  }
+
+  /// Optimistically updates a task's pin state and returns its previous values for rollback.
+  @discardableResult
+  public mutating func setTaskPin(
+    _ id: String,
+    pinnedAt: Double?,
+    pinScope: PinScope?
+  ) -> (pinnedAt: Double?, pinScope: PinScope?)? {
+    guard var task = tasks[id] else { return nil }
+    let previous = (task.pinnedAt, task.pinScope)
+    task.pinnedAt = pinnedAt
+    task.pinScope = pinnedAt != nil ? pinScope : nil
+    tasks[id] = task
+    return previous
+  }
+
+  /// Restores a task's previous pin state after a refused optimistic pin, unless a newer pin changed it.
+  public mutating func restoreTaskPin(
+    _ id: String,
+    previous: (pinnedAt: Double?, pinScope: PinScope?),
+    ifTimestamp appliedAt: Double?
+  ) {
+    guard var task = tasks[id], task.pinnedAt == appliedAt else { return }
+    task.pinnedAt = previous.pinnedAt
+    task.pinScope = previous.pinScope
+    tasks[id] = task
+  }
+
+  /// Optimistically updates a task's archived state (clearing any pin when archiving) and returns its previous state.
+  @discardableResult
+  public mutating func setTaskArchived(_ id: String, archivedAt: Double?) -> TaskSummary? {
+    guard var task = tasks[id] else { return nil }
+    let previous = task
+    task.archivedAt = archivedAt
+    if archivedAt != nil {
+      task.pinnedAt = nil
+      task.pinScope = nil
+    }
+    tasks[id] = task
+    return previous
+  }
+
+  /// Optimistically updates a project's (or No project's, when `path == nil`) pin state and returns previous values.
+  @discardableResult
+  public mutating func setProjectPin(
+    _ path: String?,
+    pinnedAt: Double?,
+    pinScope: PinScope?
+  ) -> (pinnedAt: Double?, pinScope: PinScope?)? {
+    let normalizedScope: PinScope? = (pinnedAt != nil && pinScope == .sidebar) ? .sidebar : nil
+    if let path {
+      guard let index = projects.firstIndex(where: { $0.path == path }) else { return nil }
+      let previous = (projects[index].pinnedAt, projects[index].pinScope)
+      projects[index].pinnedAt = pinnedAt
+      projects[index].pinScope = normalizedScope
+      return previous
+    } else {
+      var current = noProject ?? NoProject()
+      let previous = (current.pinnedAt, current.pinScope)
+      current.pinnedAt = pinnedAt
+      current.pinScope = normalizedScope
+      noProject = current
+      return previous
+    }
+  }
+
+  /// Restores a project's (or No project's) previous pin state after a refused optimistic pin.
+  public mutating func restoreProjectPin(
+    _ path: String?,
+    previous: (pinnedAt: Double?, pinScope: PinScope?),
+    ifTimestamp appliedAt: Double?
+  ) {
+    if let path {
+      guard let index = projects.firstIndex(where: { $0.path == path }),
+        projects[index].pinnedAt == appliedAt
+      else { return }
+      projects[index].pinnedAt = previous.pinnedAt
+      projects[index].pinScope = previous.pinScope
+    } else {
+      guard var current = noProject, current.pinnedAt == appliedAt else { return }
+      current.pinnedAt = previous.pinnedAt
+      current.pinScope = previous.pinScope
+      noProject = current
+    }
+  }
+
+  /// Optimistically updates a Bot's pin record and returns the previous record for rollback.
+  @discardableResult
+  public mutating func setBotPin(_ botId: String, pin: BotPin?) -> BotPin? {
+    let previous = botPins[botId]
+    botPins[botId] = pin
+    return previous
+  }
+
+  /// Restores a Bot's previous pin record after a refused optimistic pin, unless a newer pin changed it.
+  public mutating func restoreBotPin(_ botId: String, previous: BotPin?, ifTimestamp appliedAt: Double?) {
+    guard botPins[botId]?.pinnedAt == appliedAt else { return }
+    botPins[botId] = previous
+  }
+
   /// Upserts a single updated plugin Bot channel snapshot in place.
   public mutating func upsert(botChannel channel: BotChannelView) {
     if let index = botChannels.firstIndex(where: { $0.channelKey == channel.channelKey }) {
@@ -435,6 +572,14 @@ public struct HostCache: Sendable {
       noProject = NoProject(pinnedProjectOrder: order)
     }
     return true
+  }
+
+  /// Restores `noProject.pinnedProjectOrder` after a refused `projects.setPinnedOrder`, without
+  /// overwriting concurrent pin-scope or `sidebarPins` updates on `noProject`.
+  public mutating func restorePinnedProjectOrder(_ previous: [String]?, ifOrder applied: [String]) {
+    guard var current = noProject, current.pinnedProjectOrder == applied else { return }
+    current.pinnedProjectOrder = previous
+    noProject = current
   }
 
   public mutating func upsert(project: Project) {
@@ -516,6 +661,7 @@ public struct HostCache: Sendable {
       bots[bot.id] = reconcileIncomingBot(bot, startedAtEpoch: nil)
     case .botRemoved(let id):
       bots[id] = nil
+      botPins[id] = nil
       pendingCreatedBotChats[id] = nil
       botRequests = botRequests.filter { $0.value.botId != id }
       botMemoryProposals[id] = nil
@@ -525,19 +671,27 @@ public struct HostCache: Sendable {
       botMemoryProposals[botId] = proposals
     case .botChannelsChanged(let channels):
       botChannels = channels
+    case .botGroupsChanged(let state):
+      botPins = state.pins
     case .botTargetsChanged, .botHostOnline, .agentInboxChanged, .providersChanged, .agentProvidersChanged,
       .sessionPatches, .sshLeases, .other:
       break
     }
   }
 
-  /// Shows a session archived before the host has closed it, with the sub-sessions it leaves in the
-  /// list on their own when `subSessions` is false; `archiveSettled` says how the host's went.
+  /// Shows a session archived before the host has closed it, clearing any pin and with the
+  /// sub-sessions it leaves in the list on their own when `subSessions` is false; `archiveSettled`
+  /// says how the host's went.
   public mutating func archiveNow(_ id: String, subSessions: Bool, at: Double) {
-    archiving[id] = at
+    let previousPin = (pinnedAt: summaries[id]?.pinnedAt, pinScope: summaries[id]?.pinScope)
+    archiving[id] = (at, previousPin.pinnedAt, previousPin.pinScope)
     var ids: Set<String> = [id]
     defer { touched(ids) }
-    if summaries[id]?.archivedAt == nil { summaries[id]?.archivedAt = at }
+    if summaries[id]?.archivedAt == nil {
+      summaries[id]?.archivedAt = at
+      summaries[id]?.pinnedAt = nil
+      summaries[id]?.pinScope = nil
+    }
     guard !subSessions else { return }
     for kid in listedSubSessions(of: id) {
       guard let parentId = kid.parentId else { continue }
@@ -547,13 +701,17 @@ public struct HostCache: Sendable {
     }
   }
 
-  /// How the host's archive asked for `at` went; one that failed brings the session back.
+  /// How the host's archive asked for `at` went; one that failed brings the session and its pin back.
   public mutating func archiveSettled(_ id: String, at: Double, archived: Bool) {
-    guard archiving[id] == at else { return }
+    guard let entry = archiving[id], entry.at == at else { return }
     archiving[id] = nil
     var ids: Set<String> = [id]
     defer { touched(ids) }
-    if !archived && summaries[id]?.archivedAt == at { summaries[id]?.archivedAt = nil }
+    if !archived && summaries[id]?.archivedAt == at {
+      summaries[id]?.archivedAt = nil
+      summaries[id]?.pinnedAt = entry.pinnedAt
+      summaries[id]?.pinScope = entry.pinScope
+    }
     for (kidId, left) in leaving where left.at == at {
       leaving[kidId] = nil
       // A host from before archiving alone archives the whole tree and keeps its sub-sessions
@@ -569,7 +727,11 @@ public struct HostCache: Sendable {
   /// stays on its own, until the host answers.
   private mutating func listed(_ summary: SessionSummary) -> SessionSummary {
     var shown = summary
-    if let at = archiving[summary.id], shown.archivedAt == nil { shown.archivedAt = at }
+    if let entry = archiving[summary.id], shown.archivedAt == nil {
+      shown.archivedAt = entry.at
+      shown.pinnedAt = nil
+      shown.pinScope = nil
+    }
     if leaving[summary.id] != nil {
       leaving[summary.id]?.reported = summary.parentId
       shown.parentId = nil

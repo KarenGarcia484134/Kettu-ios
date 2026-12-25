@@ -273,7 +273,7 @@ struct NewBotPage: View {
     let models = entry?.config.first { $0.category == .model && !$0.isBoolean }
     let current = model ?? models?.stringValue
     let stops = entry?.effortOption(for: current)
-    let modelName = models?.choices?.first { $0.value == current }?.name ?? host.agentName(agent)
+    let modelName = current.map { host.modelTitle($0, agentId: agent).words } ?? host.agentName(agent)
     let effortValue = effort ?? stops?.stringValue
     let effortName = stops?.effortStops.first { $0.value == effortValue }?.name
     return BotChoiceRow(
@@ -294,11 +294,9 @@ struct NewBotPage: View {
         items.append(
           .more(
             String(localized: "Model"), icon: .cpu, value: modelName,
-            choices.map { choice in
-              .row(choice.name, on: choice.value == current) {
-                model = choice.value
-                effort = nil
-              }
+            host.modelItems(of: agent, on: current) {
+              model = $0
+              effort = nil
             }))
       }
       if let steps = stops?.effortStops, !steps.isEmpty {
@@ -309,6 +307,7 @@ struct NewBotPage: View {
       }
       return items
     }
+    .truncationMode(.head)
   }
 
   // MARK: Can touch

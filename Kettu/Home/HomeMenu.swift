@@ -38,15 +38,8 @@ struct HomeSessionMenu: View {
     Section {
       // The computer pins and archives only top-level user sessions; sub-sessions and read-only bot_work cannot be pinned.
       if summary.parentId == nil && !summary.isBotWork {
-        Button {
-          host.pin(summary.id, summary.pinnedAt == nil)
-        } label: {
-          Label {
-            summary.pinnedAt == nil ? Text("Pin") : Text("Unpin")
-          } icon: {
-            Image(icon: summary.pinnedAt == nil ? .pin : .unpin)
-          }
-        }
+        PinSystemMenuItem(
+          target: PinPickerTarget(subject: .session(host, summary)), disabled: !host.state.isConnected)
       }
       Button {
         host.markUnread(summary.id, summary.attention != .unread)

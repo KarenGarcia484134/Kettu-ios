@@ -1689,13 +1689,26 @@ struct SessionScreen: View {
 
   private func namesAndPins(_ summary: SessionSummary) -> [PopItem] {
     var items = [PopItem.row(String(localized: "Rename…"), icon: .edit, action: startRename)]
-    // The computer pins and archives only top-level sessions; a sub-session goes with its parent.
-    if !isStep, summary.parentId == nil {
-      let pinned = summary.pinnedAt != nil
+    // Only top-level user sessions can be pinned; sub-sessions, task steps, routines, and Bot work cannot.
+    if !isStep, summary.parentId == nil, summary.origin == .user {
+      let host = model.host
+      let pinModel = PinMenuModel.build(
+        PinMenuInput(
+          kind: .session(scratch: summary.scratch),
+          current: summary.effectivePinScope,
+          showsComputerLevel: app.showsComputerLevel,
+          supportsSidebarPins: host.supportsSidebarPins,
+          computerName: host.displayName
+        )
+      )
       items.append(
-        .row(pinned ? String(localized: "Unpin") : String(localized: "Pin"), icon: pinned ? .unpin : .pin) {
-          model.host.pin(summary.id, !pinned)
-        })
+        PinPopMenuItems.item(
+          model: pinModel,
+          disabled: !host.state.isConnected,
+          onPick: { app.pinSession(host, summary, to: $0) },
+          onUnpin: { app.pinSession(host, summary, to: nil) }
+        )
+      )
     }
     if let muted = NotificationsModel.shared.states[model.host.id]?.choices.muted.contains(summary.id) {
       items.append(

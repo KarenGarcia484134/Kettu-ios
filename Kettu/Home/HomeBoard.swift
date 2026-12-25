@@ -20,16 +20,20 @@ final class HomeBoard {
     let sort: HomeProjectSort
     let showEmpty: Bool
     let projectOrder: [String]
+    let pinnedProjectOrder: [String]
     let botOrder: String
+    let pinnedBotOrder: String
 
-    init(_ app: AppModel, hosts: [HostModel], botOrder: String) {
+    init(_ app: AppModel, hosts: [HostModel], botOrder: String, pinnedBotOrder: String = "") {
       self.hosts = hosts.map(ObjectIdentifier.init)
       only = app.homeOnly
       layout = app.homeProjectLayout
       sort = app.homeProjectSort
       showEmpty = app.homeShowEmptyProjects
       projectOrder = app.homeFlatProjectOrder
+      pinnedProjectOrder = app.homePinnedProjectOrder
       self.botOrder = botOrder
+      self.pinnedBotOrder = pinnedBotOrder
     }
   }
 

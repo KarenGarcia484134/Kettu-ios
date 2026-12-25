@@ -317,8 +317,7 @@ struct WorkflowPage: View {
     } else if let pin = entry.pins[step.id] {
       parts.append(host.agentName(pin.agentId))
       if let model = pin.model {
-        let option = host.agentOptions.first { $0.agentId == pin.agentId }?.modelOption
-        parts.append(option?.choices?.first { $0.value == model }?.name ?? model)
+        parts.append(host.modelTitle(model, agentId: pin.agentId).words)
       }
     } else if !step.reviewOf.isEmpty {
       let others = step.reviewOf.map { workflow.shownName($0) }.formatted(.list(type: .or))

@@ -326,10 +326,13 @@ struct HomeBotMenu: View {
       }
     }
     Section {
-      Button {
-        HomeBotOrder.lead(item, among: app.hosts)
-      } label: {
-        Label("Move to top", image: .pin)
+      PinSystemMenuItem(target: PinPickerTarget(subject: .bot(host, bot)), disabled: !live)
+      if !host.supportsSidebarPins {
+        Button {
+          HomeBotOrder.lead(item, among: app.hosts)
+        } label: {
+          Label("Move to top", image: .arrowUp)
+        }
       }
       FollowMenuItem(subject: .bot(hostId: host.id, botId: bot.id))
       if bot.unread {

@@ -271,9 +271,7 @@ final class ThreadRefDirectory {
       }
     let agentId = session?.agentId ?? request?.agentId ?? ""
     let modelId = session?.model ?? request?.model
-    let choices = computer?.agentOptions.first { $0.agentId == agentId }?.config.first { $0.category == .model }?
-      .choices
-    let model = choices?.first { $0.value == modelId }?.name ?? modelId
+    let model = modelId.map { computer?.modelTitle($0, agentId: agentId).words ?? $0 }
     let state: [String?] = [
       Self.state(record, record.mark), record.archived ? String(localized: "Archived") : nil,
       computer?.state.isConnected == true ? nil : String(localized: "Computer offline"),

@@ -91,9 +91,20 @@ final class TaskPageModel {
     }
   }
 
-  func update(title: String? = nil, pinned: Bool? = nil, archived: Bool? = nil, unread: Bool? = nil) async {
+  func update(
+    title: String? = nil,
+    pinned: Bool? = nil,
+    pinScope: PinScope? = nil,
+    archived: Bool? = nil,
+    unread: Bool? = nil
+  ) async {
     let id = taskId
-    await run { try await $0.updateTask(id, title: title, pinned: pinned, archived: archived, unread: unread) }
+    let supportsSidebar = host.supportsSidebarPins
+    await run {
+      try await $0.updateTask(
+        id, title: title, pinned: pinned, pinScope: pinScope, archived: archived, unread: unread,
+        sidebarPins: supportsSidebar)
+    }
   }
 
   func cancel() async {

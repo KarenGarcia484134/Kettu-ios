@@ -480,14 +480,16 @@ struct ProjectPage: View {
 
   /// The agent New session starts with here and its model: the last session's on this computer,
   /// else the first in its menu, as New session picks it.
-  private var startAgent: (id: String, model: String)? {
+  private var startAgent: (id: String, model: ModelTitle)? {
     let agents = host.agents.menuAgents
     let last = app.lastSessionPlace
     let wanted = last?.host === host ? last?.agentId ?? "claude-code" : "claude-code"
     guard let id = agents.contains(where: { $0.id == wanted }) ? wanted : agents.first?.id else { return nil }
-    let options = host.agentOptions.first { $0.agentId == id }?.startConfig(picks: [:]) ?? []
-    let model = options.first { $0.category == .model && !$0.isBoolean }?.valueName
-    return (id, model ?? host.agentName(id))
+    let provider = host.defaultProviderView(for: id)
+    let options = host.startOptions(of: id, picks: [:], provider: provider)
+    return (
+      id, host.modelTitle(options, provider: provider, agentId: id) ?? ModelTitle(name: host.agentName(id))
+    )
   }
 
   // MARK: What the rows read
@@ -568,7 +570,7 @@ struct ProjectPage: View {
 /// model New session starts with.
 private struct ProjectNewSessionBar: View {
   let title: Text
-  let agent: (id: String, model: String)?
+  let agent: (id: String, model: ModelTitle)?
   let enabled: Bool
   let action: () -> Void
 
@@ -585,9 +587,8 @@ private struct ProjectNewSessionBar: View {
         if let agent {
           HStack(spacing: 6) {
             AgentMark(agent.id, size: 15)
-            Text(verbatim: agent.model)
-              .font(Typography.scaled(14.5, .medium, relativeTo: .subheadline))
-              .foregroundStyle(Palette.ink)
+            ModelName(model: agent.model, ink: Palette.ink)
+              .font(Typography.scaled(14.5, relativeTo: .subheadline))
               .lineLimit(1)
           }
         }

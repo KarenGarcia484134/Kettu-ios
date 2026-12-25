@@ -163,6 +163,12 @@ final class SwarmSessionModel {
     countSwarmActivity(snapshot: effectiveSnapshot, pendingApprovals: pendingApprovals, badge: effectiveBadge)
   }
 
+  /// What each member runs as its Coordinator's menus name it, by member id.
+  func models(of agents: [SwarmLaneAgent]) -> [String: RanModel] {
+    guard let coordinator = resolvedCoordinatorId else { return [:] }
+    return agents.reduce(into: [:]) { $0[$1.id] = host.ranModel(swarm: $1.model, coordinator: coordinator) }
+  }
+
   /// Turn start timestamps keyed by lowercased member name, for running block anchoring.
   var memberTurnStartedAt: [String: Double] {
     var map: [String: Double] = [:]

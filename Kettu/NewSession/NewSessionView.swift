@@ -629,24 +629,17 @@ struct NewSessionView: View {
 
   private func agentButton(_ agent: String, on place: HostModel) -> some View {
     let provider = effectiveProviderArg(for: agent, on: place)?.view
-    let providerName = providerName(for: provider, on: place)
-    let providerModel = providerModelName(for: provider, on: place)
-    let hideOfficial = provider == nil && place.isOfficialDisabled(for: agent)
+    let chip = ModelChipLabel(
+      host: place, agentId: agent, options: options, provider: provider, role: role?.title,
+      hideOfficialModel: provider == nil && place.isOfficialDisabled(for: agent))
     return Button {
       choosingAgent = true
     } label: {
-      ModelChipLabel(
-        agentId: agent, options: options, fallback: place.agentName(agent), role: role?.title,
-        providerName: providerName, modelOverride: providerModel, hideOfficialModel: hideOfficial
-      )
+      chip
     }
     .buttonStyle(ComposerChipStyle(open: choosingAgent, inset: 10))
     .layoutPriority(2)
-    .accessibilityLabel(
-      ComposerOptions.modelLabel(
-        options, fallback: place.agentName(agent), providerName: providerName, modelOverride: providerModel,
-        hideOfficialModel: hideOfficial)
-    )
+    .accessibilityLabel(chip.words)
     .drawer(isPresented: $choosingAgent) {
       AgentPanel(
         host: place, agentId: agent, options: options, activeProvider: provider, baseProvider: provider,
@@ -836,16 +829,6 @@ struct NewSessionView: View {
       return draftProvider
     }
     return host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
-  }
-
-  private func providerName(for view: SessionProviderView?, on host: HostModel) -> String? {
-    view.map { host.provider(id: $0.providerId)?.name ?? $0.providerId }
-  }
-
-  private func providerModelName(for view: SessionProviderView?, on host: HostModel) -> String? {
-    guard let view else { return nil }
-    let entry = host.provider(id: view.providerId)?.models.first { $0.id == view.model }
-    return AgentProviderRouting.displayModelName(modelId: view.model, modelName: entry?.name)
   }
 
   private func pickProvider(_ selection: ModelMenuProviderSelection, agent: String, host: HostModel) {

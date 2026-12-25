@@ -1066,15 +1066,11 @@ struct BotChatView: View {
 
           Spacer(minLength: 0)
 
+          let chip = ModelChipLabel(host: host, agentId: agentId, options: options, online: connected)
           Button {
             choosingFirstModel = true
           } label: {
-            ModelChipLabel(
-              agentId: agentId,
-              options: options,
-              fallback: host.agentName(agentId),
-              online: connected
-            )
+            chip
           }
           .buttonStyle(ComposerChipStyle(open: choosingFirstModel, inset: 10))
           .drawer(isPresented: $choosingFirstModel) {
@@ -1089,7 +1085,7 @@ struct BotChatView: View {
           .layoutPriority(2)
           .disabled(!connected)
           .opacity(connected ? 1 : 0.38)
-          .accessibilityLabel(ComposerOptions.modelLabel(options, fallback: host.agentName(agentId)))
+          .accessibilityLabel(chip.words)
 
           Button {
             sendFirstMessage(bot: bot, text: trimmed)

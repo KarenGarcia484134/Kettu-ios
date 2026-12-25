@@ -206,6 +206,7 @@ struct MainView: View {
     .environment(bars)
     .popHost()
     .drawer(isPresented: $requests.sheet) { NeedDrawer() }
+    .drawer(item: $app.pinning) { PinPlaceDrawer(target: $0) }
     .modifier(RequestReads())
     .pairingRequestSheet(app.pairingRequests)
     .fullScreenCover(item: $app.pairing) { request in
