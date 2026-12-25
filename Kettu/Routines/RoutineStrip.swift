@@ -162,8 +162,10 @@ struct RoutineCard: View {
   private func when(_ now: Date) -> Text {
     if routine.state == .done { return Text("Done") }
     if off { return Text("Off") }
+    if case .owed(let wait, _) = routine.activity { return Text(verbatim: RoutineFormat.waitingTitle(wait)) }
     guard let at = routine.nextRunAt else { return Text(verbatim: "") }
-    return Text(verbatim: "\(RoutineFormat.soon(at, now: now)) · \(RoutineFormat.away(at, now: now))")
+    let away = RoutineFormat.away(at, now: host.clock.hostTime(now))
+    return Text(verbatim: "\(RoutineFormat.soon(at, now: now)) · \(away)")
   }
 
   private func caption(_ now: Date) -> some View {
@@ -210,6 +212,11 @@ struct RoutineCard: View {
         .pause, Palette.warning,
         pause?.resetsAt.map { Text("Paused near the plan limit until \(RoutineFormat.resume($0, now: now))") }
           ?? Text("Paused near the plan limit")
+      )
+    case .owed(let wait, let pause):
+      return (
+        .clock, Palette.warning,
+        Text(verbatim: RoutineFormat.waitingNotice(wait, pause: pause, on: host, now: now))
       )
     default: break
     }

@@ -218,3 +218,22 @@ struct RemoteFilesAndSyncTests {
     #expect(!state.effectiveRequireExecutableGate)
   }
 }
+
+/// Answers one byte of a four byte file, then what a file deleted on the computer answers.
+private struct VanishingFileChannel: HostChannel {
+  func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    if params["offset"]?.intValue ?? 0 > 0 { return ["kind": "not_found"] }
+    return ["kind": "granted", "name": "a.txt", "size": 4, "offset": 0, "length": 1, "bytes": .bytes(Data("a".utf8))]
+  }
+
+  func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+}
+
+@Suite struct FileDownload {
+  @Test("A file that goes away mid download fails instead of coming out short")
+  func failsWhenTheFileGoesAway() async {
+    await #expect(throws: HostRequestError.self) {
+      _ = try await HostClient(channel: VanishingFileChannel()).downloadFileToTemp(path: "/tmp/a.txt")
+    }
+  }
+}

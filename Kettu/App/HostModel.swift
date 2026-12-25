@@ -191,6 +191,9 @@ final class HostModel: Identifiable {
   @ObservationIgnored private(set) var deviceCache: DeviceCache?
   /// Where its sessions' drafts are kept; nil once the host is removed, like the cache.
   @ObservationIgnored private var drafts: DraftStore?
+  /// Notes written for tasks' waiting steps, and the steps whose answer is on its way.
+  var taskDrafts: [String: String] = [:]
+  var taskSends: Set<String> = []
   /// The lists went stale only because the connection dropped, so a resumed session makes them
   /// live again.
   @ObservationIgnored private var listsDropped = false
@@ -947,6 +950,22 @@ final class HostModel: Identifiable {
       } catch {
         actionError = words(for: error)
         if let projects = try? await client.projects() { cache.load(projects: projects) }
+      }
+      saveLists()
+    }
+  }
+
+  /// Reorders pinned projects at once here and then on the host; a refusal puts back the previous
+  /// order.
+  func setPinnedProjectOrder(_ order: [String]) {
+    let previous = cache.noProject
+    guard cache.setPinnedProjectOrder(order) else { return }
+    Task {
+      do {
+        try await client.setPinnedProjectOrder(order)
+      } catch {
+        actionError = words(for: error)
+        cache.load(noProject: previous)
       }
       saveLists()
     }
@@ -2041,6 +2060,8 @@ final class HostModel: Identifiable {
       terminalFeed?.yield(.terminal(allowed: allowed))
     case .terminalsRestarted(let ids):
       terminalFeed?.yield(.terminalsRestarted(ids))
+    case .answered(let mark):
+      terminalFeed?.yield(.answered(mark))
     case .closing(let reason):
       closing = reason
       arrival.roundMissed()

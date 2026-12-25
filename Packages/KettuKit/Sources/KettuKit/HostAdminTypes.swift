@@ -1227,6 +1227,9 @@ public struct DiscoveryConfirm: Hashable, Sendable {
   /// Unix milliseconds.
   public var startedAt: Double
   public var expiresAt: Double
+  /// How long it had left when the host sent it, for a reader whose clock is not the host's; nil
+  /// from a host that does not say.
+  public var remainingMs: Double?
   /// The asking device's user confirmed the code; Add waits for it.
   public var deviceConfirmed: Bool
   /// The exchange's hash and nonces, from which a group's code is worked out; nil from a host
@@ -1236,16 +1239,24 @@ public struct DiscoveryConfirm: Hashable, Sendable {
   public var group: PairGroup?
 
   public init(
-    device: PairingRequest, code: String, startedAt: Double, expiresAt: Double, deviceConfirmed: Bool,
-    transcript: DiscoveryTranscript? = nil, group: PairGroup? = nil
+    device: PairingRequest, code: String, startedAt: Double, expiresAt: Double, remainingMs: Double? = nil,
+    deviceConfirmed: Bool, transcript: DiscoveryTranscript? = nil, group: PairGroup? = nil
   ) {
     self.device = device
     self.code = code
     self.startedAt = startedAt
     self.expiresAt = expiresAt
+    self.remainingMs = remainingMs
     self.deviceConfirmed = deviceConfirmed
     self.transcript = transcript
     self.group = group
+  }
+
+  /// When it ends on this device's clock, in milliseconds, for a request that came at `arrived`:
+  /// from the time it had left, or by the host's own time when the host does not say.
+  public func endsAt(arrived: Date) -> Double {
+    guard let remainingMs else { return expiresAt }
+    return arrived.timeIntervalSince1970 * 1000 + min(remainingMs, max(0, expiresAt - startedAt))
   }
 
   init?(json: JSONValue) {
@@ -1255,6 +1266,7 @@ public struct DiscoveryConfirm: Hashable, Sendable {
     else { return nil }
     self.init(
       device: device, code: code, startedAt: startedAt, expiresAt: expiresAt,
+      remainingMs: json["remainingMs"]?.numberValue.flatMap { $0 >= 0 ? $0 : nil },
       deviceConfirmed: json["deviceConfirmed"]?.boolValue ?? false,
       transcript: DiscoveryTranscript(json: json["transcript"]),
       group: json["group"].flatMap { PairGroup(json: $0) })

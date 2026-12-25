@@ -53,6 +53,8 @@ final class TerminalsModel {
   @ObservationIgnored private var task: Task<Void, Never>?
   /// The terminal on screen, which gets the resizes; output to any other marks its tab.
   @ObservationIgnored private(set) var shownId: String?
+  /// The pages that show a terminal and which, the one that came last at the end.
+  @ObservationIgnored private var pages: [(page: UUID, id: String)] = []
   /// Whether typing reaches the host: an offline host is read-only.
   @ObservationIgnored var canType = true
   /// The device's port to the terminal host ended; the next action opens a new one.
@@ -108,6 +110,8 @@ final class TerminalsModel {
       // Ended at once rather than at the next keystroke; the next action opens a new port.
       tabs.restarted(ids)
       portEnded = true
+    case .answered(let mark):
+      sessions.values.forEach { $0.answered(mark) }
     case .resumed: resuming = true
     case .closing, .deviceName, .host, .features, .resync, .reach, .waiting: break
     }
@@ -121,6 +125,7 @@ final class TerminalsModel {
     activity = []
     selection = [:]
     shownId = nil
+    pages = []
     loaded = false
     portEnded = false
     error = nil
@@ -183,13 +188,19 @@ final class TerminalsModel {
   func name(_ info: TerminalInfo) -> String { names[info.id] ?? info.name }
 
   /// Shows a tab: its output counts as seen and it takes the screen's size. `place` is the session
-  /// or the project folder whose tab it is.
-  func show(_ id: String?, in place: String?) {
+  /// or the project folder whose tab it is, and `page` the view it is on. A page built again for a
+  /// turned iPad or a window of another width comes before the old one goes, and what is on the screen
+  /// is then what the page that stays shows.
+  func show(_ id: String?, in place: String?, by page: UUID? = nil) {
     if let id { selection[place ?? ""] = id }
-    shownId = id
-    guard let id else { return }
-    activity.remove(id)
-    sessions[id]?.shown()
+    if let page {
+      pages.removeAll { $0.page == page }
+      if let id { pages.append((page, id)) }
+    }
+    shownId = id ?? (page == nil ? nil : pages.last?.id)
+    guard let shownId else { return }
+    activity.remove(shownId)
+    sessions[shownId]?.shown()
   }
 
   /// Has the session's page turn to a terminal, whichever it showed last, open already or not.
@@ -290,6 +301,7 @@ final class TerminalsModel {
     activity.remove(id)
     names[id] = nil
     for (project, selected) in selection where selected == id { selection[project] = nil }
+    pages.removeAll { $0.id == id }
     if shownId == id { shownId = nil }
   }
 
@@ -309,15 +321,13 @@ final class TerminalsModel {
 /// acknowledgements for what it has drawn, and the keys it sends going to the host in order.
 final class TerminalSession: NSObject, TerminalViewDelegate {
   let id: String
-  let view: TerminalView
+  let view: LockableTerminalView
   private let client: TerminalClient
   private weak var model: TerminalsModel?
   private let inputs: AsyncStream<String>.Continuation
   private let sender: Task<Void, Never>
-  private var replayed = false
-  /// Counts attaches, so a replay that a later attach replaced is dropped.
-  private var attaches = 0
-  private var early: [String] = []
+  /// Joins the host's replay with the output that follows it.
+  private var output = TerminalOutput()
   private var pendingOutput = ""
   private var flushTask: Task<Void, Never>?
   private var resizeTask: Task<Void, Never>?
@@ -347,7 +357,8 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     let options = TerminalOptions(
       cursorStyle: UIAccessibility.isReduceMotionEnabled ? .steadyBlock : .blinkBlock,
       scrollback: TerminalFlow.scrollback)
-    view = TerminalView(frame: CGRect(x: 0, y: 0, width: 360, height: 480), font: Self.font(), options: options)
+    view = LockableTerminalView(
+      frame: CGRect(x: 0, y: 0, width: 360, height: 480), font: Self.font(), options: options)
     super.init()
     Self.applyFonts(to: view)
     view.terminalDelegate = self
@@ -356,7 +367,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     view.inputAssistantItem.trailingBarButtonGroups = []
     TerminalPalette.apply(to: view)
     view.registerForTraitChanges([UITraitUserInterfaceStyle.self, KettuThemeGenerationTrait.self]) {
-      (view: TerminalView, _: UITraitCollection) in
+      (view: LockableTerminalView, _: UITraitCollection) in
       TerminalPalette.apply(to: view)
     }
     observers.append(
@@ -406,57 +417,66 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
       boldItalic: TerminalFontFallback.addingNerdFontFallback(to: boldItalicBase) as UIFont)
   }
 
-  /// Shows the output so far, then what arrived meanwhile; output written before the replay
-  /// arrives would be repeated by it, so it waits.
+  /// Shows the output so far, then what the terminal printed since the host answered. What it
+  /// printed before is in the replay already, and is not drawn again.
   func attach() async {
-    attaches += 1
-    let attach = attaches
+    let mark = output.attach()
     do {
-      let replay = try await client.attach(id)
-      guard attach == attaches else { return }
-      if !replay.isEmpty { view.feed(text: replay) }
+      let (replay, marked) = try await client.attach(id, mark: mark)
+      take(output.attached(mark, replay: replay, marked: marked))
     } catch {
-      guard attach == attaches else { return }
+      guard let step = output.failed(mark) else { return }
       // With the port gone the terminal may well be there; reading the list again tells.
       if (error as? HostRequestError)?.code == "host_restarted" {
         model?.failed(error, quietly: true)
       } else {
         model?.markStale(id)
       }
-    }
-    replayed = true
-    if !early.isEmpty {
-      let joined = early.joined()
-      early = []
-      writeNow(joined)
+      take(step)
     }
   }
 
   /// Draws the screen again from the host's replay, after a time away from the host.
   func reattach() async {
-    replayed = false
-    early = []
+    startOver()
+    await attach()
+  }
+
+  func answered(_ mark: UUID) { output.answered(mark) }
+
+  func receive(_ data: String) { take(output.data(data)) }
+
+  /// Starts the screen again from the host's replay after this device fell behind.
+  func replay(_ replay: String) { take(output.replay(replay)) }
+
+  private func take(_ step: TerminalOutput.Step) {
+    switch step {
+    case .nothing: break
+    case .draw(let data): draw(data)
+    case .replay(let replay, let since):
+      startOver()
+      // Never acknowledged: the host counts from the replay's end.
+      if !replay.isEmpty { view.feed(text: replay) }
+      if !since.isEmpty { writeNow(since) }
+    }
+  }
+
+  private func startOver() {
     pendingOutput = ""
     flushTask?.cancel()
     flushTask = nil
     unacked = 0
     view.getTerminal().resetToInitialState()
-    await attach()
   }
 
-  func receive(_ data: String) {
-    if replayed {
-      // 按 16ms 帧周期合批终端输出再一次性 feed，避免高频日志逐包解析与 CoreText 重绘卡顿。
-      pendingOutput += data
-      if flushTask == nil {
-        flushTask = Task { [weak self] in
-          try? await Task.sleep(for: .milliseconds(16))
-          guard let self else { return }
-          self.flushPending()
-        }
-      }
-    } else {
-      early.append(data)
+  private func draw(_ data: String) {
+    // 按 16ms 帧周期合批终端输出再一次性 feed，避免高频日志逐包解析与 CoreText 重绘卡顿。
+    pendingOutput += data
+    guard flushTask == nil else { return }
+    flushTask = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(16))
+      guard let self else { return }
+      self.flushPending()
     }
   }
 
@@ -466,18 +486,6 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     let chunk = pendingOutput
     pendingOutput = ""
     writeNow(chunk)
-  }
-
-  /// Starts the screen again from the host's replay after this device fell behind; a replay is
-  /// never acknowledged. One that comes while attaching is the attach's own replay's to give.
-  func replay(_ replay: String) {
-    guard replayed else { return }
-    pendingOutput = ""
-    flushTask?.cancel()
-    flushTask = nil
-    unacked = 0
-    view.getTerminal().resetToInitialState()
-    view.feed(text: replay)
   }
 
   private func writeNow(_ data: String) {

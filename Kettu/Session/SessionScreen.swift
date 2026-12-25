@@ -603,6 +603,7 @@ struct SessionScreen: View {
         guard model.finding else { return }
         await finder.search(model)
       }
+      .modifier(KeyboardDismissUnanimated(observer: keyboard))
       .safeAreaInset(edge: .bottom, spacing: 0) { threadBottomInset(session) }
   }
 
@@ -824,6 +825,7 @@ struct SessionScreen: View {
   @ViewBuilder
   private func threadBottomInset(_ session: SessionView) -> some View {
     KeyboardSafeBottomBar(observer: keyboard) {
+      let held = heldAnswers(session)
       Group {
         // A sub-agent takes no messages; its requests are answered on their cards.
         if session.origin == .subagent {
@@ -865,18 +867,23 @@ struct SessionScreen: View {
           botApprovalDock
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } else {
-          ComposerArea(
-            model: model, session: session, botContext: botHeader, keyboard: keyboard,
-            isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720)
+          StepWaitDock(session: model, step: step) {
+            ComposerArea(
+              model: model, session: session, botContext: botHeader, keyboard: keyboard,
+              isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720)
+          }
         }
       }
       .frame(maxWidth: viewportMeasurement.width > 760 ? 760 : .infinity)
       .frame(maxWidth: .infinity)
       .holdsAnswers(
-        heldId(session), chosen: model.dockChosen,
-        place: answersPlace, answeredHere: model.answeredHere
+        held?.id, chosen: held?.isStep == true ? model.stepDock.chosen : model.dockChosen,
+        place: answersPlace,
+        // Answering one here only opens the way to the next of the session's own requests. What a step,
+        // a decision or a Bot's work asks was not in sight, and its Approve stands where that one did.
+        answeredHere: { held?.id == model.dockRequest?.id && model.answeredHere($0) }
       ) {
-        model.dockRequest?.spoken(folder: model.folder)
+        held?.isStep == true ? held?.words : model.dockRequest?.spoken(folder: model.folder)
       }
       .animation(.easeOut(duration: 0.22), value: model.dockRequest?.id)
       .animation(.easeOut(duration: 0.22), value: waitingDecision?.id)
@@ -887,6 +894,7 @@ struct SessionScreen: View {
         if new.contains(where: { !old.contains($0) }) { model.replyingInstead = false }
       }
       .onChange(of: model.dockRequest?.id) { _, id in model.dockShows(id) }
+      .onChange(of: held?.isStep == true ? held?.id : nil) { _, id in model.stepDock.shows(id) }
       .onChange(of: waitingDecision?.id) { old, new in
         if new != nil, new != old { model.replyingInstead = false }
       }
@@ -914,14 +922,28 @@ struct SessionScreen: View {
       live: model.cachedAt == nil && model.host.state.isConnected, writing: model.composing, keyboard: keyboard)
   }
 
-  /// The request whose answers stand at the bottom, nil while the composer or another bar does.
-  private func heldId(_ session: SessionView) -> String? {
+  /// The answers that stand at the bottom: a request's, or those of a step that waits.
+  private struct HeldAnswers {
+    let id: String
+    var isStep = false
+    /// Read out for a step once its answers work.
+    var words: String?
+  }
+
+  /// Nil while the composer or a bar without answers stands there.
+  private func heldAnswers(_ session: SessionView) -> HeldAnswers? {
     guard docks(session), session.heldOutside != true,
       model.host.state.isConnected || model.host.signal != .offline
     else { return nil }
-    if session.origin == .botWork { return botWorkDockRequest?.id }
-    guard !model.replyingInstead else { return nil }
-    return model.dockRequest?.id ?? waitingDecision?.id ?? (botApprovalDock == nil ? nil : "work")
+    if session.origin == .botWork { return botWorkDockRequest.map { HeldAnswers(id: $0.id) } }
+    if !model.replyingInstead,
+      let id = model.dockRequest?.id ?? waitingDecision?.id ?? (botApprovalDock == nil ? nil : "work")
+    {
+      return HeldAnswers(id: id)
+    }
+    return StepWaitAnswers(session: model, step: step).map {
+      HeldAnswers(id: $0.id, isStep: true, words: $0.title)
+    }
   }
 
   /// Whether the session's requests are answered in the dock: not for a sub-agent, whose requests

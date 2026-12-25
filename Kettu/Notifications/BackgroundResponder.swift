@@ -8,7 +8,7 @@ import UIKit
 ///
 /// When iOS wakes a terminated app in the background to perform a `LiveActivityIntent` or
 /// `UNNotificationResponse`, no SwiftUI scene is created, so awaiting `attachedApp()` would hang
-/// indefinitely. This responder reuses an already-connected live `HostModel` when available and
+/// indefinitely. This responder reuses the connection of the app in front when there is one and
 /// otherwise dials a lightweight standalone `RemoteChannel` from persisted `KnownHostStore`,
 /// `DeviceKeyStore`, and `KettuAccount`.
 enum BackgroundResponder {
@@ -16,8 +16,10 @@ enum BackgroundResponder {
     case unknownHost
   }
 
-  /// Runs `operation` against the host identified by `signingHostId`, preferring an already
-  /// connected live host and falling back to an ephemeral standalone `RemoteChannel` on cold wake.
+  /// Runs `operation` against the host identified by `signingHostId`, over the app's connection
+  /// while the app is in front, and over one of its own otherwise. In the background the app's may
+  /// have gone while iOS had the app suspended: it still says connected, so that no screen shows a
+  /// drop, and it is not made again before the app is back.
   @MainActor
   static func withHostClient<T: Sendable>(
     signingHostId: String,
@@ -25,7 +27,7 @@ enum BackgroundResponder {
     timeout: Duration,
     operation: @escaping @Sendable (HostClient, RemoteChannel?) async throws -> T
   ) async throws -> T {
-    if let app,
+    if let app, app.foreground,
       let liveHost = app.hosts.first(where: { host in
         app.knownHosts.hosts.first(where: { $0.id == host.id })?.signingId == signingHostId
       }), liveHost.state == .connected

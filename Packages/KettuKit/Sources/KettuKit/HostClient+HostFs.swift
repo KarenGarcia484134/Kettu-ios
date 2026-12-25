@@ -30,6 +30,17 @@ public enum RawFileRead: Hashable, Sendable {
     default: self = .unsupported(kind: kind)
     }
   }
+
+  /// Why a download stops at an answer that carries no bytes.
+  fileprivate var failure: HostRequestError {
+    switch self {
+    case .isDirectory: HostRequestError(code: "invalid_params", message: t("That path is a folder."))
+    case .forbidden: HostRequestError(code: "forbidden", message: t("Access to this file was refused."))
+    case .unsupported(let kind):
+      HostRequestError(code: "unsupported", message: "Unsupported file read result: \(kind)")
+    case .notFound, .granted: HostRequestError(code: "not_found", message: t("File not found on the host."))
+    }
+  }
 }
 
 /// `file.archive`: live-streamed ZIP archive returned over Control Lane.
@@ -170,21 +181,14 @@ extension HostClient {
     onProgress: (@Sendable (_ received: Int, _ total: Int) -> Void)? = nil
   ) async throws -> (url: URL, name: String, size: Int) {
     let first = try await readRawFile(path: path, projectPath: projectPath, offset: 0, length: chunkSize)
-    guard case .granted(let name, let totalSize, _, _, let firstBytes) = first else {
-      switch first {
-      case .notFound: throw HostRequestError(code: "not_found", message: t("File not found on the host."))
-      case .isDirectory: throw HostRequestError(code: "invalid_params", message: t("That path is a folder."))
-      case .forbidden: throw HostRequestError(code: "forbidden", message: t("Access to this file was refused."))
-      case .unsupported(let kind):
-        throw HostRequestError(code: "unsupported", message: "Unsupported file read result: \(kind)")
-      case .granted: fatalError()
-      }
-    }
+    guard case .granted(let name, let totalSize, _, _, let firstBytes) = first else { throw first.failure }
     let safeName = name.isEmpty ? FilePath.name(path) : name
     let folder = FileManager.default.temporaryDirectory.appending(
       path: "kettu-dl-\(UUID().uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let fileURL = folder.appending(path: safeName)
+    var complete = false
+    defer { if !complete { try? FileManager.default.removeItem(at: folder) } }
     FileManager.default.createFile(atPath: fileURL.path, contents: nil)
     let handle = try FileHandle(forWritingTo: fileURL)
     defer { try? handle.close() }
@@ -194,11 +198,14 @@ extension HostClient {
     while received < totalSize {
       try Task.checkCancellation()
       let next = try await readRawFile(path: path, projectPath: projectPath, offset: received, length: chunkSize)
-      guard case .granted(_, _, _, let got, let bytes) = next, got > 0 else { break }
+      guard case .granted(_, _, _, let got, let bytes) = next else { throw next.failure }
+      // A file cut shorter while it downloads must not pass for the whole of it.
+      guard got > 0 else { throw RawFileRead.notFound.failure }
       try handle.write(contentsOf: bytes)
       received += got
       onProgress?(received, totalSize)
     }
+    complete = true
     return (fileURL, safeName, totalSize)
   }
 

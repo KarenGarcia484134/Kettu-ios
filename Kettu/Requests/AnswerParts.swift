@@ -263,6 +263,8 @@ struct AskCode: View {
   var lines = 6
   var size: CGFloat = 13
   var indent: CGFloat = 26
+  /// The request this is what one asks to run, so Allow elsewhere knows whether all of it is drawn.
+  var requestId: String?
   @State private var open = false
   @State private var shown: CGFloat = 0
   @State private var whole: CGFloat = 0
@@ -270,6 +272,8 @@ struct AskCode: View {
   /// Text this long is cut for sure, so it is not laid out whole to find out.
   private var isLong: Bool { text.count > 4000 }
   private var isCut: Bool { isLong || whole > shown + 1 }
+  /// Not before it is laid out, when nothing says yet whether it is cut.
+  private var isWhole: Bool { open || (!isCut && whole > 0 && shown > 0) }
 
   var body: some View {
     let drawn = marks ? VisibleText.marked(text) : text
@@ -306,6 +310,9 @@ struct AskCode: View {
     }
     .padding(.leading, indent)
     .padding(.top, 7)
+    .background {
+      if let requestId { AskedSpot(requestId: requestId, whole: isWhole) }
+    }
   }
 
   private func words(_ drawn: String) -> some View {
@@ -333,10 +340,11 @@ struct AskSubject: View {
   let subject: AskedSubject
   var lines = 6
   var indent: CGFloat = 26
+  var requestId: String?
 
   var body: some View {
     if let text = subject.text {
-      AskCode(text: text, lines: lines, indent: indent)
+      AskCode(text: text, lines: lines, indent: indent, requestId: requestId)
     } else if subject.isMissing {
       AskFact(icon: .alertCircle, text: Text(verbatim: subject.missingWords))
     }
@@ -382,7 +390,9 @@ struct SubjectDrawer: View {
           }
           if let reason = subject.reason { AskFact(icon: .shield, text: Text("Why it asks: \(reason)")) }
           AgentWords(words: subject.agentWords)
-          if !answers.isEmpty { RequestAnswers(answers: answers, given: given).padding(.top, 14) }
+          if !answers.isEmpty {
+            RequestAnswers(answers: answers, given: given).holdsAnswersWhileOpening().padding(.top, 14)
+          }
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 24)
@@ -583,7 +593,7 @@ extension PendingPermission.Option {
     case "Always reject", "Always deny": Text("Always deny")
     case "Allow once": Text("Allow once")
     case "Reject", "Deny": Text("Deny")
-    default: Text(verbatim: name)
+    default: Text(verbatim: VisibleText.marked(name))
     }
   }
 
@@ -593,10 +603,7 @@ extension PendingPermission.Option {
     if id == kettuAllowSessionOptionId { return Text("Always allow in this session") }
     // An agent that says no more than this says it in English.
     if name == "Always allow" { return Text("Always allow") }
-    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    guard name.contains("`"), var words = try? AttributedString(markdown: name, options: options) else {
-      return Text(verbatim: name)
-    }
+    var words = VisibleText.markedName(name)
     for run in words.runs where run.inlinePresentationIntent?.contains(.code) == true {
       words[run.range].font = Typography.mono(14, relativeTo: .subheadline)
     }

@@ -140,19 +140,52 @@ final class TaskPageModel {
     return await run { try await $0.pinStep(taskId: id, stepId: stepId, pick: pick) }
   }
 
+  /// Answers the step `need` waits at; false when nothing went, with why in `actionError`.
+  @discardableResult
+  private func settle(_ matches: (TaskNeed) -> Bool, _ request: @escaping (HostClient) async throws -> TaskView) async
+    -> Bool
+  {
+    // A second tap comes after the step stopped waiting, or finds its answer on the way.
+    guard let need = view.map(TaskDock.needs)?.first(where: matches) else { return false }
+    switch await host.send(taskId, host.stepKey(taskId, need), request) {
+    case .sent(let next):
+      view = next
+      return true
+    case .handled(let next):
+      view = next
+      actionError = HostModel.stepHandled
+    case .failed(let words):
+      actionError = words
+    case .ignored: break
+    }
+    return false
+  }
+
+  @discardableResult
   func review(_ roundId: String, approve: Bool, note: String?) async -> Bool {
     let id = taskId
-    return await run { try await $0.reviewRound(taskId: id, roundId: roundId, approve: approve, note: note) }
+    return await settle({ if case .review(_, roundId) = $0 { true } else { false } }) {
+      try await $0.reviewRound(taskId: id, roundId: roundId, approve: approve, note: note)
+    }
   }
 
+  @discardableResult
   func answer(_ roundId: String, outcome: String, note: String?) async -> Bool {
     let id = taskId
-    return await run { try await $0.answerStep(taskId: id, roundId: roundId, outcome: outcome, note: note) }
+    return await settle({ if case .person(_, roundId) = $0 { true } else { false } }) {
+      try await $0.answerStep(taskId: id, roundId: roundId, outcome: outcome, note: note)
+    }
   }
 
+  @discardableResult
   func retry(_ stepId: String, note: String?) async -> Bool {
     let id = taskId
-    return await run { try await $0.retryStep(taskId: id, stepId: stepId, note: note) }
+    return await settle({
+      switch $0 {
+      case .stuck(stepId, _, _, _), .blocked(stepId, _), .endMerge(stepId, _, _): true
+      default: false
+      }
+    }) { try await $0.retryStep(taskId: id, stepId: stepId, note: note) }
   }
 
   func addNote(_ text: String) async -> Bool {

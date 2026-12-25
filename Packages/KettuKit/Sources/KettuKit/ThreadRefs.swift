@@ -199,7 +199,7 @@ public enum ThreadRefMark: String, Hashable, Sendable, CaseIterable {
     case .queued, .waitingHost: self = .queued
     case .received, .running: self = .running
     case .failed: self = .failed
-    case .delivered: self = request.delivery?.waitsForUser == true ? .waiting : .done
+    case .delivered: self = request.delivery?.waits == true ? .waiting : .done
     case .cancelled, .expired, .other: self = .idle
     }
   }
@@ -220,17 +220,6 @@ public enum ThreadRefMark: String, Hashable, Sendable, CaseIterable {
     } else {
       self = .idle
     }
-  }
-}
-
-extension BotDelivery {
-  /// Whether the delivery waits for the user: no steps were set for it and the user has not picked
-  /// what happens to the change, or its steps stopped short.
-  var waitsForUser: Bool {
-    guard !isMerged, passedAt == nil else { return false }
-    let undecided =
-      empty != true && choice == nil && cleanedAt == nil && !steps.contains { $0.kind != .cleanup }
-    return undecided || stuckStep != nil
   }
 }
 

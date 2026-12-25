@@ -131,7 +131,7 @@ struct RequestDock: View {
       if let page, page.count > 1 {
         pager
       } else if let expiresAt = request.expiresAt {
-        DockCountdown(expiresAt: expiresAt, closes: isSettings)
+        DockCountdown(expiresAt: expiresAt, clock: answerer.host.clock, closes: isSettings)
       } else if let replyInstead {
         Button(action: replyInstead) {
           HStack(spacing: 6) {
@@ -324,11 +324,12 @@ struct AnswerField: View {
 struct DockCountdown: View {
   /// The host's milliseconds since 1970.
   let expiresAt: Double
+  let clock: HostClock
   var closes = false
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 1)) { context in
-      let left = max(0, Int((expiresAt / 1000 - context.date.timeIntervalSince1970).rounded(.up)))
+      let left = Int(clock.secondsLeft(until: expiresAt, at: context.date).rounded(.up))
       let time = Text(verbatim: String(format: "%d:%02d", left / 60, left % 60)).monospacedDigit()
       Group {
         if closes { Text("Closes in \(time)") } else { Text("Auto-deny in \(time)") }
@@ -594,7 +595,7 @@ private struct PlanDock<Pager: View>: View {
             options: modes.map(\.id)
           ) { id in
             let option = modes.first { $0.id == id }
-            return Text("\(Image(icon: PlanDock.icon(option))) \(option?.name ?? "")")
+            return Text("\(Image(icon: PlanDock.icon(option))) \(VisibleText.marked(option?.name ?? ""))")
           }
           if let description = chosen?.description {
             Text(description).font(Typography.scaled(14, relativeTo: .footnote)).foregroundStyle(Palette.ink2)

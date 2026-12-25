@@ -82,4 +82,18 @@ private func listed(_ sessions: [SessionSummary]) -> HostCache {
     #expect(cache.summaryRevision > start)
     #expect(cache.changedSessions(since: start) == nil)
   }
+
+  @Test func updatesPinnedProjectOrderOptimisticallyWhilePreservingOtherNoProjectFields() {
+    var cache = HostCache()
+    cache.load(
+      noProject: NoProject(
+        pinnedAt: 100, sessionSort: .custom, sessionOrder: ["s1"], pinnedSessionSort: .pin,
+        pinnedProjectOrder: ["/a", "/b"]))
+    #expect(cache.setPinnedProjectOrder(["/b", "/a"]) == true)
+    #expect(cache.noProject?.pinnedProjectOrder == ["/b", "/a"])
+    #expect(cache.noProject?.pinnedAt == 100)
+    #expect(cache.noProject?.sessionSort == .custom)
+    #expect(cache.noProject?.sessionOrder == ["s1"])
+    #expect(cache.setPinnedProjectOrder(["/b", "/a"]) == false)
+  }
 }

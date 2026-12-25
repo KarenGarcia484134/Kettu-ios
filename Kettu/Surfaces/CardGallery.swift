@@ -385,6 +385,9 @@
               .black, in: Circle())
             onDark { IslandHow(shown: shown, counts: true) }.foregroundStyle(.white).frame(width: 64, height: 37)
               .background(.black)
+            // The upright island of iPhone Duo, where iOS does not say that it is narrow.
+            onDark { IslandHow(shown: shown, counts: true) }.foregroundStyle(.white).frame(width: 35, height: 37)
+              .background(.black)
           }
         }
       }
@@ -397,6 +400,8 @@
           }
           onDark { FollowMinimal(what: what, state: state) }.foregroundStyle(.white).frame(width: 37, height: 37)
             .background(.black, in: Circle())
+          onDark { FollowHow(state: state, isSession: what.isSession) }.foregroundStyle(.white)
+            .frame(width: 35, height: 37).background(.black)
         }
       }
     }

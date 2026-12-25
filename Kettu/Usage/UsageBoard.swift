@@ -390,7 +390,11 @@ enum UsageWords {
 
   /// An amount in the metric, compact.
   static func value(_ value: Double, _ kind: UsageMetric.Kind) -> String {
-    kind == .cost ? UsageFormat.usd(value) : UsageFormat.figure(value)
+    switch kind {
+    case .tokens: UsageFormat.tokenFigure(value)
+    case .requests, .turns: UsageFormat.figure(value)
+    case .cost: UsageFormat.usd(value)
+    }
   }
 
   /// "Nov 23 – Dec 22", or one day alone.

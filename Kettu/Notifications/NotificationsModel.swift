@@ -473,6 +473,8 @@ final class NotificationsModel {
       if SystemGallery.isOn { return }
     #endif
     guard let app, let folder = AppGroup.container else { return }
+    // Nothing is known of the hosts while their file is unread; the keys kept before stay.
+    if case .file = app.knownHosts.issue { return }
     let visibleHosts = app.hosts
     let known = app.knownHosts.hosts
     let ids = Set(visibleHosts.map(\.id))
@@ -566,7 +568,7 @@ final class NotificationsModel {
           stale.append(request.identifier)
           continue
         }
-        guard host.isLive, let sessionId = notice.sessionId else { continue }
+        guard host.isLive, let sessionId = notice.sessionId, notice.typed == nil else { continue }
         let summary = host.summaries[sessionId]
         let applies =
           switch notice.kind {
@@ -634,10 +636,11 @@ final class NotificationsModel {
     let removedNotice = await removeDelivered(tag: push.tag)
     var clearedActivity = false
     if let host = host(signedAs: push.host) {
-      if host.isLive {
+      if app?.foreground == true, host.isLive {
         syncLiveActivitiesNow(force: true)
       } else {
-        // When offline in the background, end any active waiting Live Activity matching this withdrawal.
+        // In the background the app's own lists may still have the request, though the host counts as
+        // live. End any active waiting Live Activity matching this withdrawal.
         clearedActivity = await activities.endWaitingActivityIfWithdrawn(hostId: host.id, sessionId: sessionId)
       }
     }
@@ -646,13 +649,16 @@ final class NotificationsModel {
   }
 
   /// Removes the notification of a tag: APNs gives it the tag as its identifier, and the extension
-  /// leaves the tag in the notice too.
+  /// leaves the tag in the notice too. One that keeps what was typed stays.
   @discardableResult
   func removeDelivered(tag: String) async -> Bool {
     let center = UNUserNotificationCenter.current()
     let opener = PushOpener.shared()
     let ids = await center.deliveredNotifications().map(\.request)
-      .filter { $0.identifier == tag || Self.notice(of: $0.content, opener: opener)?.tag == tag }
+      .filter { request in
+        let notice = Self.notice(of: request.content, opener: opener)
+        return notice?.typed == nil && (request.identifier == tag || notice?.tag == tag)
+      }
       .map(\.identifier)
     center.removeDeliveredNotifications(withIdentifiers: ids)
     return !ids.isEmpty
@@ -665,7 +671,7 @@ final class NotificationsModel {
     let ids = await center.deliveredNotifications().map(\.request)
       .filter { request in
         guard let notice = Self.notice(of: request.content, opener: opener) else { return false }
-        guard notice.host == signingHostId, notice.sessionId == sessionId else { return false }
+        guard notice.host == signingHostId, notice.sessionId == sessionId, notice.typed == nil else { return false }
         return kind == nil || notice.kind == kind
       }
       .map(\.identifier)
@@ -766,17 +772,28 @@ extension HostModel {
 
 struct TimedOut: Error {}
 
-/// The work's result, or `TimedOut` once `limit` passes first.
+/// The work's result, or `TimedOut` once `limit` passes first. The work is cancelled then and not
+/// waited for, since a request to a host may go on for as long as it has no answer.
 func withTimeout<T: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
-  try await withThrowingTaskGroup(of: T.self) { group in
-    group.addTask { try await work() }
-    group.addTask {
-      try await Task.sleep(for: limit)
-      throw TimedOut()
+  let (results, first) = AsyncThrowingStream<T, any Error>.makeStream()
+  let working = Task {
+    do {
+      first.yield(try await work())
+      first.finish()
+    } catch {
+      first.finish(throwing: error)
     }
-    defer { group.cancelAll() }
-    return try await group.next()!
   }
+  let timer = Task {
+    try await Task.sleep(for: limit)
+    first.finish(throwing: TimedOut())
+  }
+  defer {
+    working.cancel()
+    timer.cancel()
+  }
+  for try await result in results { return result }
+  throw CancellationError()
 }
 
 extension Logger {

@@ -13,6 +13,7 @@ struct AgentsPage: View {
   @State private var failure: String?
   /// The order shown while a move is being saved.
   @State private var moved: [String]?
+  @State private var dragging: String?
 
   private var admin: HostAdminModel { host.admin }
 
@@ -31,10 +32,24 @@ struct AgentsPage: View {
         }
         ForEach(groups) { group in
           row(group)
-            .draggable(group.id)
-            .dropDestination(for: String.self) { dropped, _ in
-              guard let id = dropped.first else { return false }
-              return move(id, to: group.id, in: groups)
+            .opacity(dragging == group.id ? 0.55 : 1)
+            .background {
+              ListDragReorder(
+                scope: "agents.\(host.id)",
+                id: group.id,
+                enabled: groups.count > 1 && admin.settings != nil,
+                onDragging: { active in
+                  withAnimation(.snappy(duration: 0.2)) {
+                    if active {
+                      dragging = group.id
+                    } else if dragging == group.id {
+                      dragging = nil
+                    }
+                  }
+                }
+              ) { source in
+                _ = move(source, to: group.id, in: groups)
+              }
             }
             .contextMenu { menu(group, in: groups) }
         }

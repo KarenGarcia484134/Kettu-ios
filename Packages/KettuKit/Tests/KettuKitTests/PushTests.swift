@@ -332,6 +332,15 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(freeShown.notice.allowsTextReply == true)
     #expect(PushNotice(userInfo: freeShown.notice.userInfo) == freeShown.notice)
 
+    // An answer that wasn't used keeps what was typed, apart from the request's own notification.
+    let kept = freeShown.notice.unanswered(typed: "Monday")
+    #expect(kept.typed == "Monday")
+    #expect(kept.category == nil)
+    #expect(kept.sessionId == "s-q1")
+    #expect(kept.unansweredId != kept.tag)
+    #expect(PushNotice(userInfo: kept.userInfo) == kept)
+    #expect(freeShown.notice.unanswered().unansweredId == freeShown.notice.tag)
+
     // Redacted questions never expose inline reply or quick choices.
     var redactedQuestion = freeText
     redactedQuestion.title = nil

@@ -1070,7 +1070,7 @@ struct ArtifactViewer: View {
   private var topBars: some View {
     VStack(spacing: isLandscape ? 4 : 8) {
       if model.inTrash, let deletedAt = model.summary?.deletedAt {
-        let days = Artifacts.daysLeft(deletedAt: deletedAt, now: Date.now.timeIntervalSince1970 * 1000)
+        let days = Artifacts.daysLeft(deletedAt: deletedAt, now: host.clock.hostMs())
         StatusCapsule(lead: Text("In Recently deleted · \(days) days left"), action: Text("Restore")) {
           Task { await model.undelete() }
         }

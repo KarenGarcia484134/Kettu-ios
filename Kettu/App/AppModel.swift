@@ -48,6 +48,8 @@ final class AppModel {
   var section: AppSection = .home
   /// 每个 Tab 导航栈当前压入的路由序列（iPhone 按 Tab 分栈，iPad 详情列统一使用 `.sessions`）。
   var paths: [AppSection: [AppRoute]] = [:]
+  /// The Bot chat last archived or deleted from its row on Home, for a page that shows it.
+  var botChatGone: BotChatGone?
   /// 冷启动外部入口因缺少本地缓存而暂以单层打开的会话标记，待拉回归属信息后静默补入父级页。
   private var pendingExternalBackfill: PendingExternalBackfill?
 
@@ -180,6 +182,8 @@ final class AppModel {
 
   @ObservationIgnored private let defaults = UserDefaults.standard
   @ObservationIgnored let knownHosts = KnownHostStore()
+  /// What of the known hosts' file could not be read, for the notice in the lists.
+  private(set) var knownHostsIssue: KnownHostStore.Issue?
   @ObservationIgnored let ownRelayDiscoveryStore = OwnRelayDiscoveryStore()
   @ObservationIgnored private let deviceKeys = DeviceKeyStore.shared
   @ObservationIgnored private var peerSystem: LibDataChannelPeerSystem?
@@ -196,7 +200,7 @@ final class AppModel {
   @ObservationIgnored private var cellularOnly = false
   /// Off until the scene first says the app is in front, so a launch in the background, as for a
   /// push or a notification's action, reaches no host of its own accord.
-  @ObservationIgnored private var foreground = false
+  @ObservationIgnored private(set) var foreground = false
   /// The time iOS gives the app after it leaves the foreground, held until it runs out or the app is back.
   @ObservationIgnored private var backgroundTask = UIBackgroundTaskIdentifier.invalid
   /// Visible `SessionScreen` instances ordered by most recent appearance so Live Activities follow
@@ -253,6 +257,12 @@ final class AppModel {
     ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     if defaults.bool(forKey: "welcomeFinished") { phase = .main }
     startKnownHosts()
+    // A launch before the first unlock could not read the known hosts.
+    NotificationCenter.default.addObserver(
+      forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.readKnownHosts() }
+    }
     followAccount()
     followNetwork()
     Task { await syncAppGroup() }
@@ -466,10 +476,21 @@ final class AppModel {
         return
       }
     #endif
-    let known = knownHosts.hosts
+    knownHostsIssue = knownHosts.issue
+    // Said on the tabs, also when no computer could be read.
+    if knownHostsIssue != nil { phase = .main }
+    addKnownHosts()
+    #if DEBUG
+      MarketplaceGallery.open(in: self)
+    #endif
+  }
+
+  /// Makes a host for each known one that has none yet.
+  private func addKnownHosts() {
+    let known = knownHosts.hosts.filter { known in !allHosts.contains { $0.id == known.id } }
     guard !known.isEmpty else { return }
     let deviceKeys = deviceKeys
-    allHosts = known.map { host in
+    allHosts += known.map { host in
       let channel = RemoteChannel(
         host: host, client: client, deviceKey: { try deviceKeys.key() }, store: knownHosts,
         relay: account.relayAccess, account: account.signedInId.read, cellularOnly: cellularOnly, peers: peerSystem)
@@ -485,9 +506,45 @@ final class AppModel {
     syncOwnRelays()
     phase = .main
     if !localNetworkNoteShown { needsLocalNetworkNote = true }
-    #if DEBUG
-      MarketplaceGallery.open(in: self)
-    #endif
+  }
+
+  /// Reads the known hosts again after the whole file could not be read.
+  func readKnownHosts() {
+    guard case .file = knownHostsIssue else { return }
+    knownHosts.reload()
+    knownHostsIssue = knownHosts.issue
+    if case .file = knownHostsIssue { return }
+    addKnownHosts()
+    startHosts()
+    NotificationsModel.shared.syncAll()
+  }
+
+  /// Starts a new file of known hosts in place of one that does not decode, or takes the old one
+  /// up again if it decodes by now.
+  func startOverKnownHosts() throws {
+    do {
+      try knownHosts.startOver()
+    } catch {
+      knownHostsIssue = knownHosts.issue
+      throw error
+    }
+    knownHostsIssue = knownHosts.issue
+    addKnownHosts()
+    startHosts()
+    // The extensions keep the keys of the computers known now, and none when starting empty.
+    NotificationsModel.shared.flushPushHosts()
+    NotificationsModel.shared.syncAll()
+    // With nothing left to list, the app starts over at the welcome page, as on first launch.
+    if allHosts.isEmpty && !account.isSignedIn && knownHostsIssue == nil {
+      defaults.set(false, forKey: "welcomeFinished")
+      phase = .welcome
+    }
+  }
+
+  /// Removes the records of computers that could not be read.
+  func removeUnreadableHosts() throws {
+    try knownHosts.removeUnreadable()
+    knownHostsIssue = knownHosts.issue
   }
 
   func continueAfterLocalNetworkNote() {
@@ -602,6 +659,8 @@ final class AppModel {
     model.app = self
     model.remember(host)
     allHosts.append(model)
+    // Pairing again replaces a record that could not be read.
+    if case .file = knownHostsIssue { readKnownHosts() } else { knownHostsIssue = knownHosts.issue }
     syncOwnRelays()
     model.start()
     model.setForeground(foreground)
@@ -785,6 +844,7 @@ final class AppModel {
     Task { [regions = account.regions] in await regions.setForeground(foreground) }
     if foreground {
       allHosts.forEach { $0.requestsMayDiffer() }
+      readKnownHosts()
       startHosts()
       receiveShares()
       if account.isSignedIn { Task { await account.refresh() } }
@@ -844,6 +904,13 @@ final class AppModel {
     hostOrder = HomeSequenceOrder.move(from: source, to: destination, shownIds: shownIds, savedOrder: hostOrder)
   }
 
+  /// Moves one computer to another's slot in `hostOrder`.
+  func moveHost(_ sourceId: String, to targetId: String) {
+    let ids = hosts.map(\.id)
+    guard let from = ids.firstIndex(of: sourceId), let to = ids.firstIndex(of: targetId), from != to else { return }
+    moveHosts(from: IndexSet(integer: from), to: to > from ? to + 1 : to)
+  }
+
   /// 在首页平铺模式编辑顺序时跨主机重排项目并写入本机持久化顺序。
   func moveFlatProjects(_ shownIds: [String], from source: IndexSet, to destination: Int) {
     homeFlatProjectOrder = HomeSequenceOrder.move(
@@ -876,6 +943,14 @@ final class AppModel {
     guard var path = paths[stack], !path.isEmpty else { return }
     path.removeLast()
     paths[stack] = path
+  }
+
+  /// Goes back from a page of a Bot's overview to the chat under the overview.
+  func goBackToBotChat() {
+    let path = paths[stack] ?? []
+    let about = path.lastIndex { if case .botAbout = $0 { true } else { false } }
+    guard let about else { return goBack() }
+    paths[stack] = Array(path.prefix(about))
   }
 
   /// Opens a page beside the list in place of the one there. Without a list it goes over the page in
@@ -1398,7 +1473,7 @@ final class AppModel {
     if focusedSession != beforeFocus, foreground {
       NotificationsModel.shared.syncLiveActivitiesNow(force: true)
     }
-    if allHosts.isEmpty && !account.isSignedIn {
+    if allHosts.isEmpty && !account.isSignedIn && knownHostsIssue == nil {
       defaults.set(false, forKey: "welcomeFinished")
       phase = .welcome
     }

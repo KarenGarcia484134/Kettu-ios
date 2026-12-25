@@ -295,6 +295,7 @@ struct McpTargetWords: View {
 /// What the dock shows above its answers, scrolling past 300 points so the answers stay at the
 /// thumb with the keyboard down.
 struct DockScroll<Content: View>: View {
+  var limit: CGFloat = 300
   @ViewBuilder var content: Content
   @State private var height: CGFloat = 0
 
@@ -303,6 +304,6 @@ struct DockScroll<Content: View>: View {
       content.onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
     }
     .scrollBounceBehavior(.basedOnSize)
-    .frame(height: height > 0 ? min(height, 300) : nil)
+    .frame(height: height > 0 ? min(height, limit) : nil)
   }
 }

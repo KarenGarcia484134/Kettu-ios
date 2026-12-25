@@ -128,7 +128,8 @@ struct NewSessionView: View {
     }
     let known = place.agentOptions.first { $0.agentId == agent }
     let shown = config.showing(picks: values, levels: known?.levels ?? [:], noLevels: known?.noLevels ?? [])
-    return place.served(shown, by: provider, agentId: agent, picks: values)
+    return place.served(
+      shown, by: provider, agentId: agent, picks: values, reportedOn: preparedSession?.provider)
   }
   private var mode: ConfigOption? { options.first { $0.category == .mode } }
 

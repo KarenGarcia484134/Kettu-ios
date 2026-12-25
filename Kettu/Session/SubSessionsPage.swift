@@ -101,6 +101,8 @@ struct SubSessionsList: View {
           .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
           .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
           .padding(.horizontal, 8)
+          .holdsAnswers(
+            ofCards: waiting.map { "\(host.id)/\($0.id)\t\(asks.ask(host, $0.id)?.id ?? "")" }, asks: asks)
         }
         group(Text("Running"), running, first: waiting.isEmpty)
         group(Text("Done"), done, first: waiting.isEmpty && running.isEmpty)

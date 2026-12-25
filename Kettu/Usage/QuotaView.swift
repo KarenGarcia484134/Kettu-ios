@@ -795,7 +795,11 @@ struct QuotaWindowRow: View {
       }
       return "\(money(amount.used)) / \(money(amount.total))"
     }
-    let numbers = "\(UsageFormat.whole(amount.used)) / \(UsageFormat.whole(amount.total))"
+    // An account may count its budget in tokens, which then reads in this device's token unit.
+    let number =
+      unit.localizedCaseInsensitiveContains("token")
+      ? { TokenUnitStore.shared.unit.text($0, followingLanguage: UsageFormat.whole) } : UsageFormat.whole
+    let numbers = "\(number(amount.used)) / \(number(amount.total))"
     return unit.isEmpty ? numbers : "\(numbers) \(unit)"
   }
 

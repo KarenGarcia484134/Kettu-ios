@@ -1123,7 +1123,7 @@ final class RemoteDesktopStream {
       }
       if let event = openBuffer.push(event) { apply(event) }
 
-    case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .resync, .waiting:
+    case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .answered, .resync, .waiting:
       break
     }
   }

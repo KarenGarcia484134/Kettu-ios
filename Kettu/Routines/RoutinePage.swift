@@ -177,6 +177,7 @@ struct RoutinePage: View {
   }
 
   private func next(_ routine: Routine, now: Date) -> Text {
+    if case .owed(let wait, _) = routine.activity { return Text(verbatim: RoutineFormat.waitingTitle(wait)) }
     switch routine.state {
     case .off: return Text("Off")
     case .done: return Text("Done")
@@ -188,12 +189,15 @@ struct RoutinePage: View {
   }
 
   private func often(_ routine: Routine, now: Date) -> String {
+    if case .owed(let wait, let pause) = routine.activity {
+      return RoutineFormat.waitingNotice(wait, pause: pause, on: host, now: now)
+    }
     let cadence = RoutineFormat.cadence(routine.schedule)
     if case .paused = routine.state, let until = routine.pause?.resetsAt {
       return String(localized: "until \(RoutineFormat.resume(until, now: now)) · \(cadence)")
     }
     guard routine.enabled, let at = routine.nextRunAt else { return cadence }
-    return "\(RoutineFormat.away(at, now: now)) · \(cadence)"
+    return "\(RoutineFormat.away(at, now: host.clock.hostTime(now))) · \(cadence)"
   }
 
   private func tally(_ runs: ArraySlice<RoutineRun>) -> String {
@@ -230,14 +234,17 @@ struct RoutinePage: View {
       switch run.status {
       case .waiting:
         let items = RoutineNeeds.items(waiting, asks: asks) { open($0) }
-        if items.isEmpty {
-          DeskLoadingRow().padding(.horizontal, -16)
-        } else {
-          ForEach(items) { item in
-            NeedBody(item: item, asks: asks, view: nil) { openRun(routine, run) }
-              .disabled(!live)
+        VStack(alignment: .leading, spacing: 0) {
+          if items.isEmpty {
+            DeskLoadingRow().padding(.horizontal, -16)
+          } else {
+            ForEach(items) { item in
+              NeedBody(item: item, asks: asks, view: nil) { openRun(routine, run) }
+                .disabled(!live)
+            }
           }
         }
+        .holdsAnswers(ofCards: items.map { $0.answersId(nil) }, asks: asks)
       case .failed, .timedOut: failed(routine, run)
       case .queued, .starting, .running: working(run)
       case .succeeded:

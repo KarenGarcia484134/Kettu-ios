@@ -1,3 +1,4 @@
+import CoreText
 import Foundation
 
 /// What a permission request asks about, as the computer sent it: the command to run, the file to
@@ -81,11 +82,12 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   private var told: String? { text ?? (kind == .input ? agentTitle : nil) }
 
   /// One line of it, with "…" wherever something is left out. Comments and empty lines before the
-  /// first line that does something are left out first.
+  /// first line that does something are left out first. What draws nothing stands as a mark.
   public var preview: String? {
     guard let text else { return nil }
     let lines = text.split(whereSeparator: \.isNewline)
-      .map { $0.trimmingCharacters(in: .whitespaces) }
+      // Marked first, since trimming takes some characters that draw nothing for spaces.
+      .map { VisibleText.marked(String($0)).trimmingCharacters(in: .whitespaces) }
       .filter { !$0.isEmpty }
     guard !lines.isEmpty else { return nil }
     // An input laid out over several lines reads as one, with nothing left out.
@@ -102,17 +104,42 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     let shown = preview.hasPrefix("… ") ? String(preview.dropFirst(2)) : preview
     let words = shown.split(whereSeparator: \.isWhitespace)
     guard let first = words.first else { return nil }
-    let named = words.count > 1 && words[1].allSatisfy { $0.isLetter || $0 == "-" }
+    // A second word with a mark in it is named too, or the line would leave out the odd part.
+    let named = words.count > 1 && (words[1].allSatisfy { $0.isLetter || $0 == "-" } || words[1].contains("⟨U+"))
     let name = Self.cut(named ? "\(first) \(words[1])" : String(first))
-    let whole = name == text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let whole = name == VisibleText.marked(text).trimmingCharacters(in: .whitespacesAndNewlines)
     return whole || name.hasSuffix("…") ? name : name + " …"
   }
 
   /// Whether a line has room for all of the text: a full-width character or an emoji takes two
-  /// columns, a mark on the character before it none.
+  /// columns, a mark on the character before it none, and any other as many as it is drawn wide.
   public static func fitsLine(_ text: String) -> Bool {
     // The narrowest text there is has a column to a character.
-    text.count <= lineLength && text.reduce(0) { $0 + columns($1) } <= lineLength
+    text.count <= lineLength && text.reduce(0) { $0 + drawnColumns($1) } <= Double(lineLength)
+  }
+
+  /// A few characters are drawn far wider than a terminal counts them, such as U+2E3B, a dash of
+  /// five columns, or U+FDFD, a whole phrase, and push what follows out of the line.
+  private static func drawnColumns(_ character: Character) -> Double {
+    let counted = columns(character)
+    guard !character.isASCII, counted == 1 else { return Double(counted) }
+    let drawn = width(of: String(character)) / digitWidth
+    // What a font rounds is no column.
+    return drawn > 1.05 ? drawn : 1
+  }
+
+  private static let digitWidth = width(of: "0")
+
+  /// In the fixed-width font of a command, or the font the system falls back to.
+  private static func width(of text: String) -> Double {
+    let font =
+      CTFontCreateUIFontForLanguage(.userFixedPitch, 13, nil) ?? CTFontCreateWithName("Menlo" as CFString, 13, nil)
+    let line = CTLineCreateWithAttributedString(
+      NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]))
+    // The ink may reach further than the advance.
+    return max(
+      CTLineGetTypographicBounds(line, nil, nil, nil),
+      Double(CTLineGetBoundsWithOptions(line, .useGlyphPathBounds).width))
   }
 
   private static func columns(_ character: Character) -> Int {
@@ -139,7 +166,10 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   /// Whether one line shows all of it, so a place with no more room may offer to allow it. The rule
   /// is the desktop's for its notifications: a command of one step, no longer than the line.
   public var isWholeInLine: Bool {
-    guard let text = told?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return false }
+    // Checked before trimming, which takes some characters that draw nothing for spaces.
+    guard let told, VisibleText.marked(told) == told else { return false }
+    let text = told.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return false }
     guard Self.fitsLine(text), !text.contains(where: \.isNewline), !text.contains(Self.gap) else {
       return false
     }

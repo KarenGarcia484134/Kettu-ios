@@ -57,6 +57,14 @@ final class SessionModel {
   private(set) var lastTurnUserId: String?
   /// ID of the latest `turn_end` entry in the thread.
   private(set) var lastTurnEndId: String?
+  /// The entry the latest turn's rows begin at.
+  private(set) var latestTurnStartId: String?
+  /// Turn ends a message steered in after them, which leaves no empty reply to speak of. Each is
+  /// found from the turn before the one that message starts.
+  private(set) var overtakenEndIds: Set<String> = []
+  /// The empty replies whose Retry is on its way, by their turn end, and why one did not go.
+  private(set) var retryingReplies: Set<String> = []
+  private(set) var retryFailures: [String: String] = [:]
   /// What the running turn does, as its status line says it.
   private(set) var runActivity = RunActivity()
   /// What the thread's rows read of the session, kept apart from the thread so that a streaming
@@ -164,8 +172,10 @@ final class SessionModel {
   var replyingInstead = false {
     didSet { if replyingInstead { dockChosen = nil } }
   }
-  /// The request the user turned the dock to, or came back to from the composer.
+  /// The request the user turned the dock to.
   private(set) var dockChosen: String?
+  /// What the user did with the dock of a waiting step, in a step's session.
+  var stepDock = StepDockChoice()
   /// The composer has the keyboard.
   var composing = false
   /// Asks the composer to take the keyboard, with the caret at the end; it clears it once done.
@@ -252,7 +262,6 @@ final class SessionModel {
   /// Takes the user back from the composer to the request that waits.
   func returnToDock() {
     replyingInstead = false
-    dockChosen = dockRequest?.id
   }
 
   /// The requests of the dock answered on this device a moment ago.
@@ -504,6 +513,15 @@ final class SessionModel {
     if lastTurnUserId != lastUser { lastTurnUserId = lastUser }
     let lastEnd = Rewind.lastTurnEndId(in: entries)
     if lastTurnEndId != lastEnd { lastTurnEndId = lastEnd }
+    let latestStart = turns.turns.last.map { entries[$0.entries.lowerBound].id }
+    if latestTurnStartId != latestStart { latestTurnStartId = latestStart }
+    var overtaken: Set<String> = []
+    for (before, turn) in zip(turns.turns, turns.turns.dropFirst()) {
+      guard case .user(let user) = entries[turn.entries.lowerBound], user.steered == true else { continue }
+      let end = entries[before.entries].last { if case .turnEnd = $0 { true } else { false } }
+      if let end { overtaken.insert(end.id) }
+    }
+    if overtakenEndIds != overtaken { overtakenEndIds = overtaken }
     // 当会话中出现已授予的 SSH 访问租约时，按需触发一次租约快照拉取以精确显示「撤销」按钮。
     if host.state.isConnected,
       entries.contains(where: {
@@ -2197,6 +2215,34 @@ final class SessionModel {
   }
 
   func retry() { run { try await self.host.client.retry(self.id) } }
+
+  /// Sends the latest turn's message again after an empty reply. Only the user's press does this,
+  /// since a turn of long thinking costs much of a plan.
+  func retryEmptyReply(_ endId: String) {
+    guard retryingReplies.insert(endId).inserted else { return }
+    retryFailures[endId] = nil
+    let client = host.client
+    let language = AccountModel.language
+    Task { [self] in
+      do {
+        try await SendOnce.shared(
+          from: "empty-reply", on: host.id, to: id, sent: endId, client: client,
+          arrived: { [weak self] in self?.retryFailures[endId] = nil },
+          send: { try await client.retryEmpty(self.id, entryId: endId, language: language, requestId: $0) })
+        // Held: the button goes once the turn that starts reaches the thread.
+      } catch {
+        retryingReplies.remove(endId)
+        if (error as? HostRequestError)?.code == "unknown_method" {
+          retryFailures[endId] = String(
+            localized: "Kettu on that computer is too old to send it again. Update it there.")
+        } else if PendingSend.mayHaveArrived(error) {
+          retryFailures[endId] = host.unsureSentWords
+        } else {
+          retryFailures[endId] = host.words(for: error)
+        }
+      }
+    }
+  }
 
   /// Picks up a turn the agent's exit cut short: "Continue" through the queue, as the desktop's
   /// Resume sends it, which starts the agent again.

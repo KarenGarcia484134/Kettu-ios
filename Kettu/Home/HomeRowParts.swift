@@ -159,6 +159,8 @@ struct HomeComputerHeader: View {
   let running: Int
   /// Its state stands in a row of its own under the heading, which then folds nothing.
   var stateBelow = false
+  /// True when the enclosing section header attaches a native `UIContextMenuInteraction`.
+  var hasHeaderContextMenu = false
   let toggle: () -> Void
   @Environment(AppModel.self) private var app
 
@@ -197,18 +199,22 @@ struct HomeComputerHeader: View {
       }
     }
     .padding(.horizontal, HomeSize.edge)
-    .contextMenu {
-      Button {
-        app.pickComputer(host.id)
-      } label: {
-        Label("Show only \(host.displayName)", image: .filter)
-      }
-      Button {
-        app.open(.host(host.id))
-      } label: {
-        Label("Open \(host.displayName)", image: .laptop)
-      }
-    }
+    .contextMenu(
+      hasHeaderContextMenu
+        ? nil
+        : ContextMenu {
+          Button {
+            app.pickComputer(host.id)
+          } label: {
+            Label("Show only \(host.displayName)", image: .filter)
+          }
+          Button {
+            app.open(.host(host.id))
+          } label: {
+            Label("Open \(host.displayName)", image: .laptop)
+          }
+        }
+    )
     .overlay(alignment: .top) {
       if !first { Palette.line.frame(height: 0.5).padding(.horizontal, HomeSize.edge) }
     }

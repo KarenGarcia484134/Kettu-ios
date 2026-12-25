@@ -2,8 +2,8 @@ import KettuKit
 import SwiftUI
 
 /// A Home row's long-press menu, as the desktop's session menu has it: Stop while it runs, then
-/// pin, read state, rename and notifications, fork and New sub-session, its pull request and the
-/// resume command, the archives and Delete last.
+/// pin, read state, rename and notifications, fork and New sub-session, its pull request, the
+/// resume command and the session ID, the archives and Delete last.
 struct HomeSessionMenu: View {
   let host: HostModel
   let summary: SessionSummary
@@ -95,7 +95,9 @@ struct HomeSessionMenu: View {
     }
     let pr = summary.pr.flatMap { pr in URL(string: pr.url).map { (pr.number, $0) } }
     let resume = ResumeCommand.of(summary)
-    if pr != nil || resume != nil {
+    // A prepared session has had no first message yet, so it has no ID to hand on.
+    let started = summary.prepared == nil
+    if pr != nil || resume != nil || started {
       Section {
         if let (number, url) = pr {
           Button {
@@ -109,6 +111,13 @@ struct HomeSessionMenu: View {
             UIPasteboard.general.string = resume
           } label: {
             Label("Copy resume command", image: .terminal)
+          }
+        }
+        if started {
+          Button {
+            app.copySessionID(summary.copyableID)
+          } label: {
+            Label("Copy session ID", image: .copy)
           }
         }
       }
@@ -133,6 +142,19 @@ struct HomeSessionMenu: View {
       Button("Delete…", image: .trash, role: .destructive, action: delete)
         .destructiveMenuIcon()
     }
+  }
+}
+
+extension SessionSummary {
+  /// The ID the desktop copies, which session tools take: the agent's own once it is known.
+  var copyableID: String { acpSessionId ?? id }
+}
+
+extension AppModel {
+  /// Copies a session ID from a menu that closes on the pick, and says so.
+  func copySessionID(_ id: String) {
+    UIPasteboard.general.string = id
+    toast = Toast(message: String(localized: "Copied the session ID"), action: String(localized: "OK")) {}
   }
 }
 

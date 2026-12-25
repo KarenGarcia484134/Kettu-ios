@@ -1,6 +1,6 @@
 // Sends a build uploaded to App Store Connect to a TestFlight group: waits for it to be processed,
 // sets its What to Test, adds it to the group and, for an external group, submits it for Beta App
-// Review. On Node.js 24 or later, from this repository's root:
+// Review. On Node.js 24.2 or later, from this repository's root:
 //
 //   node tools/testflight.mjs [--group Public] [--version 0.0.9] [--build 5] \
 //     [--notes en-US=notes.en.txt --notes zh-Hans=notes.zh.txt] [--distribute-only] [--dry-run]
@@ -17,7 +17,6 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
 import { readNotes } from './testflight-notes.mjs'
@@ -273,4 +272,4 @@ async function main() {
   })
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main()
+if (import.meta.main) await main()

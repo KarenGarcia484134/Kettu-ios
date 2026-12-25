@@ -383,6 +383,19 @@ public enum AgentProviderRouting {
     }
   }
 
+  /// Whether the name is that of a Claude model with every level, Extra high included: Fable, Opus
+  /// and Sonnet from 4.7 and Haiku from 5.5, as the computer reads it.
+  static func namesAllClaudeLevels(_ modelId: String?) -> Bool {
+    let version = /(?:^|[^a-z0-9])(fable|opus|sonnet|haiku)[\s_-]+(\d{1,2})(?:[.-](\d{1,2})(?![0-9]))?(?![0-9])/
+    guard let match = modelId?.lowercased().firstMatch(of: version), let major = Int(match.2) else { return false }
+    let minor = match.3.flatMap { Int($0) } ?? 0
+    switch match.1 {
+    case "fable": return true
+    case "haiku": return major >= 6 || (major == 5 && minor >= 5)
+    default: return major >= 5 || (major == 4 && minor >= 7)
+    }
+  }
+
   /// Resolves tunable effort levels for a custom provider model on a harness.
   public static func effortLevels(for agentOrHarnessId: String, model: ProviderModel?) -> [String] {
     if model?.reasoning == false { return [] }
@@ -407,7 +420,8 @@ public enum AgentProviderRouting {
         let levels = normalize(raw, claudeEffortLevels, [:])
         if !levels.isEmpty { return levels }
       }
-      return claudeDefaultEffortLevels
+      // A relay lists Claude's own models by their names, mostly without their levels.
+      return namesAllClaudeLevels(model?.id) ? claudeEffortLevels : claudeDefaultEffortLevels
     case "pi":
       if let raw = model?.reasoningLevels, !raw.isEmpty {
         let levels = normalize(raw, piEffortLevels, ["none": "off"])

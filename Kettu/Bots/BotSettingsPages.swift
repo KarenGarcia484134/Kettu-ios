@@ -849,7 +849,7 @@ extension AppModel {
     for (section, path) in paths {
       let index = path.firstIndex { route in
         switch route {
-        case .bot(let ref), .botAbout(let ref): ref.botId == botId
+        case .bot(let ref), .botAbout(let ref, _): ref.botId == botId
         case .botChat(let route): route.botId == botId
         case .botPanel(let route): route.botId == botId
         case .botSettings(let route): route.botId == botId

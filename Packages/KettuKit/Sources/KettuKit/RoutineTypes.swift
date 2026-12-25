@@ -247,6 +247,31 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
     }
   }
 
+  /// Why a one-time routine's run could not start at its time; it runs once when the reason is gone.
+  public enum Wait: Hashable, Sendable, Codable {
+    case planLimit, overlap, botSlots, botDaily
+    /// A reason this version does not know.
+    case other
+
+    private struct Stored: Codable {
+      var `for`: String
+    }
+
+    private static let names: [(Wait, String)] = [
+      (.planLimit, "plan_limit"), (.overlap, "overlap"), (.botSlots, "bot_slots"), (.botDaily, "bot_daily"),
+    ]
+
+    public init(from decoder: any Decoder) throws {
+      // Never throws: a value of another shape must not fail the whole list.
+      let value = (try? Stored(from: decoder))?.for
+      self = Self.names.first { $0.1 == value }?.0 ?? .other
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+      try Stored(for: Self.names.first { $0.0 == self }?.1 ?? "").encode(to: encoder)
+    }
+  }
+
   /// Runs not seen since they ended.
   public struct Unseen: Codable, Hashable, Sendable {
     public var failed: Int
@@ -278,6 +303,8 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
   /// nil while off, done or paused.
   public var nextRunAt: Double?
   public var pause: Pause?
+  /// nil unless a one-time run is owed, and on computers before 0.1.100.
+  public var waiting: Wait?
   public var activeRun: RoutineRun?
   public var lastRun: RoutineRun?
   public var unseen: Unseen
@@ -347,6 +374,8 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
       default: break
       }
     }
+    // Ahead of the state: a wait for plan limits also reads as paused.
+    if enabled, let waiting, waiting != .other { return .owed(waiting, pause) }
     switch state {
     case .off: return .off
     case .done: return .done
@@ -362,6 +391,8 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
     case running(since: Double?)
     case queued, off, done, on
     case paused(Pause?)
+    /// A one-time run that could not start at its time, and the plan limit's window if one holds it.
+    case owed(Wait, Pause?)
     case next(Double)
   }
 

@@ -548,6 +548,8 @@ public enum AccountPairingFailure: String, Hashable, Sendable {
   case otherAccount = "other_account"
   /// The request expired, was closed on the computer, or the codes did not match.
   case void
+  /// The computer added this device, but this device could not keep it.
+  case notSaved = "not_saved"
 }
 
 /// One pairing with a computer of the account: the relay joins this device to it, the discovery
@@ -805,7 +807,7 @@ public actor AccountPairing {
     do {
       try store?.save(known)
     } catch {
-      return fail(.void)
+      return fail(.notSaved)
     }
     done = true
     transport?.close()

@@ -71,7 +71,7 @@ struct ContextSheet: View {
             }
             SessionMcpSection(session: session, leave: putAway)
             if cacheSnapshot.hasAnyData {
-              PromptCacheRows(snapshot: cacheSnapshot, running: view.status.isRunning)
+              PromptCacheRows(snapshot: cacheSnapshot, clock: session.host.clock, running: view.status.isRunning)
             }
             if let speed = view.speed {
               ContextSection(
@@ -83,7 +83,8 @@ struct ContextSheet: View {
             accountSection(usage)
             sessionSection(usage)
           } else if cacheSnapshot.hasAnyData {
-            PromptCacheRows(snapshot: cacheSnapshot, running: view?.status.isRunning ?? false)
+            PromptCacheRows(
+              snapshot: cacheSnapshot, clock: session.host.clock, running: view?.status.isRunning ?? false)
           }
         }
         .padding(.horizontal, 20)
@@ -208,10 +209,10 @@ struct ContextSheet: View {
     if skills + servers > 0 {
       VStack(alignment: .leading, spacing: 2) {
         if skills > 0 {
-          ContextValue(label: Text("Skills, estimated")) { Text(verbatim: "~" + UsageFormat.count(skills)) }
+          ContextValue(label: Text("Skills, estimated")) { Text(verbatim: "~" + UsageFormat.tokens(skills)) }
         }
         if servers > 0 {
-          ContextValue(label: Text("MCP servers, estimated")) { Text(verbatim: "~" + UsageFormat.count(servers)) }
+          ContextValue(label: Text("MCP servers, estimated")) { Text(verbatim: "~" + UsageFormat.tokens(servers)) }
         }
       }
       .padding(.top, 6)
@@ -253,8 +254,8 @@ struct ContextSheet: View {
     guard let value else { return nil }
     switch settings.unit {
     case "percent": return String(localized: "Auto-compacts at \(value)% full")
-    case "tokens": return String(localized: "Auto-compacts at \(UsageFormat.count(value))")
-    default: return String(localized: "Auto-compacts with \(UsageFormat.count(value)) left")
+    case "tokens": return String(localized: "Auto-compacts at \(UsageFormat.tokens(value))")
+    default: return String(localized: "Auto-compacts with \(UsageFormat.tokens(value)) left")
     }
   }
 
@@ -328,7 +329,7 @@ struct ContextSheet: View {
     }
     let share = usage.size > 0 ? Double(usage.used) / Double(usage.size) : 0
     return Text(
-      "\(UsageFormat.count(usage.used)) of \(UsageFormat.count(usage.size)) · \(Text(UsageFormat.wholePercent(share * 100)).foregroundStyle(ContextPie.color(share)))"
+      "\(UsageFormat.tokens(usage.used)) of \(UsageFormat.tokens(usage.size)) · \(Text(UsageFormat.wholePercent(share * 100)).foregroundStyle(ContextPie.color(share)))"
     )
   }
 
@@ -401,11 +402,11 @@ struct ContextSheet: View {
   /// "in" is all of it, as on the desktop.
   private func tokenLine(_ tokens: TokenTotals) -> String {
     let input = tokens.input + (tokens.cacheRead ?? 0) + (tokens.cacheWrite ?? 0)
-    var parts = [String(localized: "\(UsageFormat.count(input)) in")]
+    var parts = [String(localized: "\(UsageFormat.tokens(input)) in")]
     if let cached = tokens.cacheRead, cached > 0 {
-      parts.append(String(localized: "\(UsageFormat.count(cached)) cached"))
+      parts.append(String(localized: "\(UsageFormat.tokens(cached)) cached"))
     }
-    parts.append(String(localized: "\(UsageFormat.count(tokens.output)) out"))
+    parts.append(String(localized: "\(UsageFormat.tokens(tokens.output)) out"))
     return parts.joined(separator: " · ")
   }
 
@@ -506,7 +507,7 @@ private struct ContextRow: View {
         Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(.tertiary)
       }
       Spacer(minLength: 2)
-      Text(UsageFormat.count(tokens))
+      Text(UsageFormat.tokens(tokens))
         .monospacedDigit()
         .foregroundStyle(quiet ? AnyShapeStyle(.secondary) : AnyShapeStyle(Palette.ink))
       Text(UsageFormat.wholePercent(size > 0 ? Double(tokens) / Double(size) * 100 : 0))
@@ -627,10 +628,11 @@ private struct ContextListView: View {
 /// time saves.
 private struct PromptCacheRows: View {
   let snapshot: PromptCacheSnapshot
+  let clock: HostClock
   let running: Bool
 
   var body: some View {
-    PromptCacheClock(expiry: snapshot.expiry) { nowMs in
+    PromptCacheClock(expiry: snapshot.expiry, clock: clock) { nowMs in
       section(nowMs: nowMs)
     }
   }
@@ -671,15 +673,15 @@ private struct PromptCacheRows: View {
               )
             }
             ContextValue(label: Text("Cache read")) {
-              Text(verbatim: UsageFormat.count(hit.cacheRead))
+              Text(verbatim: UsageFormat.tokens(hit.cacheRead))
             }
             if let cacheWrite = hit.cacheWrite, cacheWrite > 0 {
               ContextValue(label: Text("Cache write")) {
-                Text(verbatim: UsageFormat.count(cacheWrite))
+                Text(verbatim: UsageFormat.tokens(cacheWrite))
               }
             }
             ContextValue(label: Text("Uncached input")) {
-              Text(verbatim: UsageFormat.count(hit.uncachedInput))
+              Text(verbatim: UsageFormat.tokens(hit.uncachedInput))
             }
           }
           ContextValue(label: Text("Retention")) {
@@ -708,7 +710,7 @@ private struct PromptCacheRows: View {
         raw = expiry.estimate ? Text("Probably expired") : Text("Expired")
       } else {
         let remaining = formattedRemaining(expiry.remainingMs(now: nowMs))
-        let tokens = UsageFormat.count(snapshot.cachedContextTokens)
+        let tokens = UsageFormat.tokens(snapshot.cachedContextTokens)
         if snapshot.cachedContextTokens > 0 {
           raw =
             expiry.estimate
@@ -729,7 +731,7 @@ private struct PromptCacheRows: View {
   /// What the next message costs once the cache is gone.
   private var resendNote: Text? {
     guard let expiry = snapshot.expiry, snapshot.cachedContextTokens > 0 else { return nil }
-    let tokens = UsageFormat.count(snapshot.cachedContextTokens)
+    let tokens = UsageFormat.tokens(snapshot.cachedContextTokens)
     return expiry.estimate
       ? Text("If it has expired, the next message reads about \(tokens) tokens again at full price.")
       : Text("The next message reads about \(tokens) tokens again at full price.")
@@ -808,7 +810,7 @@ private struct OutputSpeedRows: View {
               .font(.system(size: 26, weight: .semibold, design: .rounded)).foregroundStyle(Palette.ink)
             Text(verbatim: "tok/s").font(.footnote).foregroundStyle(.secondary)
           }
-          Text("\(UsageFormat.count(speed.last.tokens)) tokens in \(Self.seconds(speed.last.ms))")
+          Text("\(UsageFormat.tokens(speed.last.tokens)) tokens in \(Self.seconds(speed.last.ms))")
             .font(.caption).foregroundStyle(.secondary)
         }
         Spacer(minLength: 10)

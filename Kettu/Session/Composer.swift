@@ -436,7 +436,7 @@ struct ComposerArea: View {
       syncSlashPopover(text: input.text, caret: input.caret)
     }
     .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: cacheNotice)
-    .task(id: cacheSnapshot.expiry) { await followCacheExpiry() }
+    .task(id: CacheWait(expiry: cacheSnapshot.expiry, offset: model.host.clock.offset)) { await followCacheExpiry() }
     .keyboardAway(while: modelSheetOpen, focused: $focused)
     .onChange(of: focused, initial: true) { model.composing = focused }
     .onDisappear { model.composing = false }
@@ -860,7 +860,7 @@ struct ComposerArea: View {
       TrayConnectionBadge(signal: model.host.signal)
         .layoutPriority(ComposerTrayPlaceLayout.connectionBadgePriority)
     } else {
-      PromptCacheClock(expiry: cacheSnapshot.expiry) { nowMs in
+      PromptCacheClock(expiry: cacheSnapshot.expiry, clock: model.host.clock) { nowMs in
         let cacheAlert = CacheTrayIndicator.showsAlert(snapshot: cacheSnapshot, running: running, nowMs: nowMs)
         HStack(spacing: 8) {
           let showOfficialLimit =
@@ -872,7 +872,7 @@ struct ComposerArea: View {
           if showOfficialLimit,
             let agent = model.host.agents.first(where: { $0.id == agentId }),
             let window = model.host.planLimits(of: agent).holding(modelOption)
-              .tightest(now: nowMs)
+              .tightest(now: Date.now.timeIntervalSince1970 * 1000)
           {
             Button {
               model.infoOpen = true
@@ -1088,7 +1088,7 @@ struct ComposerArea: View {
       expiredCache = nil
       return
     }
-    let left = expiry.remainingMs(now: Date.now.timeIntervalSince1970 * 1000)
+    let left = expiry.remainingMs(now: model.host.clock.hostMs())
     if left > 0 {
       expiredCache = nil
       // Left to itself, the system may end a long wait up to a minute late.

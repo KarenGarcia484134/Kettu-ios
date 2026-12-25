@@ -83,7 +83,7 @@ struct UsageTiles: View {
     if let tile, let day, tile.spark.indices.contains(day) {
       let bar = tile.spark[day]
       HStack(spacing: 8) {
-        number(UsageFormat.figure(bar.value))
+        number(UsageFormat.tokenFigure(bar.value))
         Text(verbatim: UsageFormat.dayInTwo(bar.from)).modifier(TileWords())
       }
       .frame(minHeight: 34)
@@ -103,9 +103,9 @@ struct UsageTiles: View {
       Group {
         if let cost = tile.cost {
           Text(
-            "30d \(Text.figure(UsageFormat.figure(Double(tile.month)))) · \(Text.figure(UsageFormat.usd(cost)))")
+            "30d \(Text.figure(UsageFormat.tokenFigure(Double(tile.month)))) · \(Text.figure(UsageFormat.usd(cost)))")
         } else {
-          Text("30d \(Text.figure(UsageFormat.figure(Double(tile.month))))")
+          Text("30d \(Text.figure(UsageFormat.tokenFigure(Double(tile.month))))")
         }
       }
       .modifier(TileFoot())
@@ -123,7 +123,7 @@ struct UsageTiles: View {
   }
 
   @ViewBuilder private func today(_ tile: UsageTile, words: String) -> some View {
-    number(UsageFormat.figure(Double(tile.today)))
+    number(UsageFormat.tokenFigure(Double(tile.today)))
     Text(verbatim: words).modifier(TileWords())
   }
 

@@ -1,5 +1,6 @@
 import KettuKit
 import SwiftUI
+import WidgetKit
 
 /// Appearance on this device: light or dark, the theme as a strip of cards with what it lets you
 /// adjust, the text size and the app's icon.
@@ -57,6 +58,7 @@ struct AppearanceView: View {
       Section {
         SetRow(Text("Reduce motion"), value: reduceMotion ? Text("On · follows iOS") : Text("Follows iOS"))
       }
+      tokenUnit
     }
     .formPage(Text("Appearance"), subtitle: Text("On this \(UIDevice.current.model)"))
     .onAppear { icon = AppIconChoice.current }
@@ -67,6 +69,30 @@ struct AppearanceView: View {
   }
 
   // MARK: Sections
+
+  private var tokenUnit: some View {
+    Section {
+      Segmented(
+        selection: Binding {
+          TokenUnitStore.shared.unit
+        } set: { next in
+          TokenUnitStore.shared.unit = next
+          WidgetCenter.shared.reloadTimelines(ofKind: "usage")
+        }, options: TokenUnit.allCases, large: true
+      ) { unit in
+        switch unit {
+        case .locale: Text("Follow language")
+        case .kmb: Text(verbatim: "K / M / B")
+        }
+      }
+      .accessibilityLabel(Text("Token unit"))
+      .formBareRow()
+    } header: {
+      Text("Token unit")
+    } footer: {
+      FormFootnoteMark { Text("How large token counts are shortened.") }
+    }
+  }
 
   private func brokenThemeSection(_ broken: BrokenThemeNotice) -> some View {
     Section {

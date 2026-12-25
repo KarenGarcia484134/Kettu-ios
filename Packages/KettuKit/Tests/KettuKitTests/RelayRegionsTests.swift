@@ -1274,9 +1274,17 @@ private final class FakeRegionRelays: Sendable {
     var access = RemoteChannel.RelayAccess(
       main: main, token: { await service.token(refused: $0) }, regions: service, open: relays.open)
     access.stagger = .milliseconds(50)
+    // On a busy machine every step of a round waits its turn. A round cut short starts over from
+    // the first relay, so with little time for each the channel comes back only once the machine is
+    // free again. Nothing here waits for a round to run out.
+    var timing = fastTiming
+    timing.attempt = patience
+    timing.probe = patience
     let channel = RemoteChannel(
       host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { [setup] in setup.device },
-      store: setup.store, relay: access, timing: fastTiming)
+      store: setup.store, relay: access, timing: timing,
+      // The welcome names an address on the local network, which a test must not dial.
+      connect: { _ in throw TransportError.closed })
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
     #expect(recorder.reaches == [.relay(origin: main, region: nil, own: false)])
@@ -1295,6 +1303,9 @@ private final class FakeRegionRelays: Sendable {
     relays.set(.down, for: regions.origin("hk-1"))
     relays.set(.down, for: main)
     await setup.host.drop()
+    // Step by step, so each has its own time and a failure says how far the channel came.
+    try await waitFor { relays.opened.last?.host() == "203.0.113.7" }
+    try await waitFor { await setup.host.hellos.count >= 2 }
     try await recorder.until { $0.reaches.count == 2 && $0.states.last == .connected }
     #expect(recorder.reaches.last == .relay(origin: regions.origin("sh-1"), region: "Shanghai", own: false))
     let pinned = try #require(relays.opened.last)

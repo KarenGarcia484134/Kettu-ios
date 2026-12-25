@@ -150,6 +150,8 @@ public struct PushContent: Hashable, Sendable {
   /// Present only while the device wants details.
   public var title: String?
   public var body: String?
+  /// What they are made of; nil where only the text is known.
+  public var parts: AttentionParts?
   public var kind: Kind
   /// What a Live Activity's state says beyond its kind, from hosts that send it.
   public var facts = ActivityFacts()
@@ -183,6 +185,18 @@ public struct PushContent: Hashable, Sendable {
     body = json["body"]?.stringValue
     self.kind = kind
     facts = ActivityFacts(json: json)
+    parts = Self.parts(json, of: kind)
+  }
+
+  /// The parts of a text of this kind; those of another kind say something else than the text.
+  private static func parts(_ json: JSONValue, of kind: Kind) -> AttentionParts? {
+    guard let parts = AttentionParts(json: json["parts"]) else { return nil }
+    let endsTurn = if case .turnEnded = parts { true } else { false }
+    switch kind {
+    case .permission, .waiting: return endsTurn ? nil : parts
+    case .turnEnded: return endsTurn ? parts : nil
+    default: return nil
+    }
   }
 
   private static func kind(_ json: JSONValue) -> Kind? {

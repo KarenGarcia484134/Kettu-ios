@@ -1,11 +1,10 @@
 // The check a build's What to Test has to pass, for the TestFlight workflow's first step and for
 // tools/testflight.mjs. App Store Connect refuses such notes only once the build is uploaded and
-// processed. On Node.js 24 or later:
+// processed. On Node.js 24.2 or later:
 //
 //   node tools/testflight-notes.mjs en-US=notes.en.txt zh-Hans=notes.zh.txt
 
 import { readFileSync } from 'node:fs'
-import { pathToFileURL } from 'node:url'
 
 export const MAX_LENGTH = 4000
 
@@ -54,9 +53,12 @@ export function readNotes(entries) {
   return notes.map(({ locale, text }) => ({ locale, whatsNew: text.trim() }))
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   try {
-    for (const { locale, whatsNew } of readNotes(process.argv.slice(2)))
+    const entries = process.argv.slice(2)
+    // Checking nothing must not look like notes that passed.
+    if (entries.length === 0) throw new Error('No notes to check: give each as <locale>=<file>')
+    for (const { locale, whatsNew } of readNotes(entries))
       console.log(`What to Test (${locale}): ${whatsNew.length} characters, fine`)
   } catch (error) {
     // Each line of its own, as an annotation ends with its line.

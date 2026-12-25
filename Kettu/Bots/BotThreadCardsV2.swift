@@ -83,7 +83,7 @@ struct BotDeliveryCard: View {
       HStack(spacing: 8) {
         Image(icon: .pr)
           .font(Typography.icon(15, .medium))
-          .foregroundStyle(delivery.awaitsChoice || delivery.isUnfinished ? Palette.att : Palette.primaryInk)
+          .foregroundStyle(delivery.waits ? Palette.att : Palette.primaryInk)
         VStack(alignment: .leading, spacing: 1) {
           Text(verbatim: entry.title.isEmpty ? entry.projectName : entry.title)
             .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
@@ -125,7 +125,7 @@ struct BotDeliveryCard: View {
     .background(Palette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     .overlay {
       RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .strokeBorder(delivery.awaitsChoice || delivery.isUnfinished ? Palette.attRing : Palette.line, lineWidth: 0.7)
+        .strokeBorder(delivery.waits ? Palette.attRing : Palette.line, lineWidth: 0.7)
     }
     .deliveryAnswer(answer, delivery: delivery)
   }
@@ -369,8 +369,8 @@ struct BotTargetAccessCard: View {
         } label: {
           Label {
             reads
-              ? Text("Always let \(entry.botName) read \(targetLabel)")
-              : Text("Always let \(entry.botName) change \(targetLabel)")
+              ? Text("Always let \(VisibleText.marked(entry.botName)) read \(VisibleText.marked(targetLabel))")
+              : Text("Always let \(VisibleText.marked(entry.botName)) change \(VisibleText.marked(targetLabel))")
           } icon: {
             Image(icon: .checkDouble)
           }
@@ -468,7 +468,7 @@ struct BotSshAccessCard: View {
         Button("Allow once", image: .check) { answer(.allowOnce) }
           .buttonStyle(BotAnswerStyle(role: .main, large: true))
       }
-      Button("Always allow SSH to \(server)", image: .checkDouble) { answer(.allowPermanent) }
+      Button("Always allow SSH to \(VisibleText.marked(server))", image: .checkDouble) { answer(.allowPermanent) }
         .buttonStyle(.ghost(.small))
     }
     .disabled(busy || !model.host.state.isConnected)
@@ -867,13 +867,14 @@ struct BotWorkRequestCard: View {
     }
     guard subject.isMissing, option.kind.allows else { return send() }
     confirming = RequestAnswer(
-      id: option.id, title: Text(verbatim: option.name), icon: .check, role: .main, missing: subject, action: send)
+      id: option.id, title: Text(verbatim: workOptionLabel(option)), icon: .check, role: .main, missing: subject,
+      action: send)
   }
 
   private func workOptionLabel(_ option: PendingPermission.Option) -> String {
     if option.id == kettuAllowBotMcpOptionId { return String(localized: "Always allow for this Bot") }
     if option.id == kettuAllowSessionOptionId { return String(localized: "Always allow in this session") }
-    return option.name
+    return VisibleText.marked(option.name)
   }
 }
 

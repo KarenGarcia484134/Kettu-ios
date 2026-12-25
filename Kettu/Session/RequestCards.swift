@@ -31,6 +31,7 @@ struct PermissionCard: View {
           answers: request.answers(envAnswerer ?? model.answerer), askedEveryTime: request.asksEveryTime,
           given: { answered += 1 }
         )
+        .holdsNewAnswers()
         // A saved copy shown offline can't answer; the request may be gone by now.
         .disabled(!connected)
       }
@@ -264,7 +265,7 @@ struct AnsweredLine: View {
     } else if answer?.optionId == kettuAllowSessionOptionId {
       words = String(localized: "Always allowed in this session")
     } else if let name = answer?.details?.name {
-      words = name
+      words = VisibleText.marked(name)
     } else {
       switch answer?.kind {
       case .allowOnce: words = String(localized: "Allowed once")

@@ -191,6 +191,32 @@ struct BotTypesV2Tests {
     #expect(failedStep.stuckStep?.step.kind == .ci)
   }
 
+  @Test("What a Bot's chat offers follows whether it is the main, a channel's, archived or the only empty one")
+  func botChatChoices() {
+    let main = BotChat(id: "main", kind: .main, sessionId: "s-main", updatedAt: 1)
+    let other = BotChat(id: "c-1", kind: .user, sessionId: "s-1", updatedAt: 2)
+    let empty = BotChat(id: "c-2", kind: .user, updatedAt: 3)
+    let channel = BotChat(
+      id: "c-3", kind: .channel, sessionId: "s-3", updatedAt: 4,
+      channel: BotChatChannel(channelKey: "telegram", chatId: "1"))
+    let away = BotChat(id: "c-4", kind: .user, sessionId: "s-4", archived: true, updatedAt: 5)
+    let bot = BotView(
+      id: "b1", name: "Dev", handle: "dev", mainSessionId: "s-main", defaultChatId: "main",
+      chats: [main, other, empty, channel, away])
+    func offers(_ chat: BotChat) -> BotChatChoices { bot.choices(for: chat, sessionId: chat.sessionId) }
+
+    #expect(offers(main) == BotChatChoices(rename: true, archive: true, delete: true))
+    #expect(offers(other) == BotChatChoices(rename: true, makeMain: true, archive: true, delete: true))
+    #expect(offers(empty) == BotChatChoices(rename: true, makeMain: true, archive: true, delete: true))
+    #expect(offers(channel) == BotChatChoices(rename: true, archive: true, delete: true))
+    #expect(offers(away) == BotChatChoices(rename: true, delete: true))
+
+    // The only open chat offers nothing until something was said in it.
+    let sole = BotView(id: "b1", name: "Dev", handle: "dev", defaultChatId: "c-2", chats: [empty, away])
+    #expect(sole.choices(for: empty, sessionId: nil) == BotChatChoices())
+    #expect(sole.choices(for: empty, sessionId: "s-2") == BotChatChoices(rename: true, archive: true, delete: true))
+  }
+
   @Test func resolvesDynamicDefaultChatAndExcludesChannelChats() throws {
     let channelChat = BotChat(
       id: "c-tg", kind: .channel, sessionId: "s-tg", title: "Telegram DM", archived: false,

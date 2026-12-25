@@ -1463,6 +1463,16 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     allChats.first { $0.id == chatId }
   }
 
+  /// What can be done with one of its chats. `sessionId` is the chat's session, which a chat whose
+  /// first message is on its way has before the computer says so. The only open chat, with nothing
+  /// said in it, is the empty place every Bot has, so there is nothing to do with it.
+  public func choices(for chat: BotChat, sessionId: String?) -> BotChatChoices {
+    let open = allChats.count { !$0.archived }
+    if sessionId?.isEmpty ?? true, open <= 1 { return BotChatChoices() }
+    return BotChatChoices(
+      rename: true, makeMain: chat.isDefaultCandidate && !isDefaultChat(chat), archive: !chat.archived, delete: true)
+  }
+
   /// 按 `sessionId` 查找所属对话。
   public func chat(forSessionId sessionId: String?) -> BotChat? {
     guard let sessionId, !sessionId.isEmpty else { return nil }

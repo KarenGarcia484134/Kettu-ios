@@ -22,6 +22,12 @@ final class TabletWorkbenchState {
   var selectedPanel: WorkbenchPanel? = nil
   /// Active Inbox item displayed in Column 3 when Inbox is open in Column 2.
   var overviewDetail: InboxDetailRoute? = nil
+  /// The Bot chat in Column 2, whose terminals the Bot's overview in Column 3 leads to.
+  private(set) var botChat: ShownBotChat? = nil
+
+  func show(_ chat: ShownBotChat) {
+    if botChat != chat { botChat = chat }
+  }
 
   func setCanDock(_ next: Bool) {
     if canDock != next { canDock = next }
@@ -160,6 +166,14 @@ struct TabletWorkbenchHost<Content: View>: View {
   var body: some View {
     content()
       .environment(\.tabletWorkbenchGridBuilder, gridBuilder)
+  }
+}
+
+extension AppRoute {
+  /// Whether it shows the terminals of another Bot chat than this one.
+  fileprivate func isTerminals(besides chat: ShownBotChat) -> Bool {
+    guard case .botTerminals(let ref) = self else { return false }
+    return ref != SessionRef(hostId: chat.hostId, sessionId: chat.sessionId ?? "")
   }
 }
 
@@ -376,11 +390,19 @@ struct TabletWorkbenchColumn: View {
     case .bot(let hostId, let botId):
       if let host = app.host(hostId) {
         NavigationStack(path: $botPath) {
-          BotAboutView(host: host, botId: botId) { state.close() }
-            .navigationDestination(for: AppRoute.self) { RouteView(route: $0) }
+          BotAboutView(
+            host: host, botId: botId, chatSessionId: state.botChat?.session(hostId: hostId, botId: botId),
+            close: { state.close() }
+          )
+          .navigationDestination(for: AppRoute.self) { RouteView(route: $0) }
         }
         .environment(\.openBotPage) { botPath.append($0) }
         .onChange(of: "\(hostId)/\(botId)") { botPath = [] }
+        // Another chat of the Bot took the place of the one these terminals belong to.
+        .onChange(of: state.botChat) { _, chat in
+          guard let chat, let index = botPath.firstIndex(where: { $0.isTerminals(besides: chat) }) else { return }
+          botPath = Array(botPath.prefix(index))
+        }
       } else {
         placeholder(icon: .bot, text: "Bot unavailable")
       }

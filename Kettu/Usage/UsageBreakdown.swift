@@ -114,7 +114,7 @@ struct UsageBreakdownCard: View {
         Group {
           if chosen { Text("of \(UsageWords.value(total, kind))") } else { count(rows.count) }
           if kind == .cost {
-            Text("\(Text.figure(UsageFormat.figure(Double(tokens)))) tokens")
+            Text("\(Text.figure(UsageFormat.tokenFigure(Double(tokens)))) tokens")
           } else if group == .type {
             if let cost = board.parts.cost { Text("\(Text.figure(UsageFormat.usd(cost))) at API prices") }
           } else if !costs.isEmpty {
@@ -220,9 +220,12 @@ struct UsageBreakdownCard: View {
     return HStack(spacing: 9) {
       RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 9, height: 9)
       name().foregroundStyle(Palette.ink).frame(maxWidth: .infinity, alignment: .leading)
-      Text(verbatim: UsageFormat.figure(Double(amount)))
-        .fontWeight(kind == .cost ? .regular : .medium).foregroundStyle(kind == .cost ? Palette.ink3 : Palette.ink)
-        .frame(minWidth: amountWidth, alignment: .trailing).fixedSize()
+      Text(
+        verbatim: kind == .requests || kind == .turns
+          ? UsageFormat.figure(Double(amount)) : UsageFormat.tokenFigure(Double(amount))
+      )
+      .fontWeight(kind == .cost ? .regular : .medium).foregroundStyle(kind == .cost ? Palette.ink3 : Palette.ink)
+      .frame(minWidth: amountWidth, alignment: .trailing).fixedSize()
       if showsCost {
         Text(verbatim: cost.map(UsageFormat.usdShort) ?? "–")
           .fontWeight(kind == .cost ? .medium : .regular).foregroundStyle(kind == .cost ? Palette.ink : Palette.ink3)

@@ -37,8 +37,11 @@ enum AppRoute: Hashable {
   case task(TaskRef)
   /// A Bot, open on its main chat.
   case bot(BotRef)
-  /// What a Bot is and can do: its tasks, memory, files and settings, from its picture.
-  case botAbout(BotRef)
+  /// What a Bot is and can do: its tasks, memory, files and settings, from its picture. Opened from
+  /// a chat it has that chat's session, whose terminals it leads to.
+  case botAbout(BotRef, chatSessionId: String?)
+  /// The terminals of a Bot's chat, from the Bot's overview.
+  case botTerminals(SessionRef)
   /// A specific chat (main, parallel, or channel) of a Bot.
   case botChat(BotChatRoute)
   /// A Bot's three-tab work panel (Tasks / Memory / Space).
@@ -344,8 +347,15 @@ struct RouteView: View {
       if let host = app.host(ref.hostId) {
         BotChatView(host: host, botId: ref.botId, chatId: host.bot(ref.botId)?.defaultChat?.id ?? "main")
       }
-    case .botAbout(let ref):
-      if let host = app.host(ref.hostId) { BotAboutView(host: host, botId: ref.botId) }
+    case .botAbout(let ref, let chatSessionId):
+      if let host = app.host(ref.hostId) {
+        BotAboutView(host: host, botId: ref.botId, chatSessionId: chatSessionId)
+      }
+    case .botTerminals(let ref):
+      if let host = app.host(ref.hostId) {
+        SurfacesPage(session: host.session(ref.sessionId), initialFocus: .chatTerminals)
+          .toolbarVisibility(.hidden, for: .tabBar)
+      }
     case .botChat(let route):
       if let host = app.host(route.hostId) {
         BotChatView(host: host, botId: route.botId, chatId: route.chatId, draftQuote: route.draftQuote)

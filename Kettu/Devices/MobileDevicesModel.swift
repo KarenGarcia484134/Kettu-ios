@@ -95,7 +95,8 @@ final class MobileDevicesModel {
         if stream?.deviceId == frame.deviceId { stream?.receive(event) }
       case .other: break
       }
-    case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .resync, .reach, .waiting: break
+    case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .answered, .resync, .reach, .waiting:
+      break
     }
   }
 

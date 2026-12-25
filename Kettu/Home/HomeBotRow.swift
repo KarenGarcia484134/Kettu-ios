@@ -171,16 +171,21 @@ struct HomeBotRow: View {
   }
 }
 
-/// One of a Bot's chats, under it.
+/// One of a Bot's chats, under it. A long press offers what its page does, and a swipe from the
+/// right archives or deletes it, as for a session.
 struct HomeBotChatRow: View {
   let item: HostBot
   let chat: BotChat
   let main: Bool
   var selected = false
   @Environment(AppModel.self) private var app
+  @State private var renaming: BotChat?
+  @State private var deleting: BotChat?
 
   var body: some View {
     let summary = chat.sessionId.flatMap { item.host.summary($0) }
+    let choices = item.bot.choices(for: chat, sessionId: chat.sessionId)
+    let offline = !item.host.state.isConnected
     Button {
       if main {
         app.open(BotRef(hostId: item.host.id, botId: item.bot.id))
@@ -202,6 +207,64 @@ struct HomeBotChatRow: View {
     }
     .buttonStyle(RowPressStyle())
     .accessibilityElement(children: .combine)
+    .contextMenu { menu(choices, offline: offline) }
+    .swipeActions(edge: .trailing) {
+      // Not the destructive role, which takes the row away before the user has confirmed.
+      if choices.delete {
+        SwipeButton(title: Text("Delete"), icon: .trash, color: Palette.dangerStrong) { deleting = chat }
+          .disabled(offline)
+      }
+      if choices.archive {
+        SwipeButton(title: Text("Archive"), icon: .archive, color: Palette.violet, action: archive)
+          .disabled(offline)
+      }
+    }
+    .botChatDialogs(
+      renaming: $renaming, deleting: $deleting, bot: item.bot, host: item.host, sessionId: chat.sessionId,
+      archived: { leave($0) }, deleted: { _, updated in leave(updated) })
+  }
+
+  @ViewBuilder private func menu(_ choices: BotChatChoices, offline: Bool) -> some View {
+    Section {
+      if choices.rename {
+        Button {
+          renaming = chat
+        } label: {
+          Label("Rename…", image: .edit)
+        }
+      }
+      if choices.makeMain {
+        Button {
+          app.makeMainBotChat(chat, of: item.bot, on: item.host)
+        } label: {
+          Label("Make it the main chat", image: .home)
+        }
+      }
+    }
+    .disabled(offline)
+    Section {
+      if choices.archive {
+        Button(action: archive) {
+          Label("Archive", image: .archive)
+        }
+      }
+      if choices.delete {
+        Button("Delete…", image: .trash, role: .destructive) { deleting = chat }
+          .destructiveMenuIcon()
+      }
+    }
+    .disabled(offline)
+  }
+
+  private func archive() {
+    app.archiveBotChat(chat, of: item.bot, on: item.host, sessionId: chat.sessionId) { leave($0) }
+  }
+
+  /// Beside the list, a page that shows a chat put away or deleted goes to the Bot's main chat.
+  private func leave(_ updated: BotView) {
+    app.botChatGone = BotChatGone(
+      chat: BotFirstMessageTarget(hostId: item.host.id, botId: item.bot.id, chatId: chat.id),
+      next: updated.defaultChat?.id ?? "main")
   }
 
   private func end(_ summary: SessionSummary?) -> HomeRowEnd {
@@ -257,7 +320,7 @@ struct HomeBotMenu: View {
         Label("Tasks", image: .plan)
       }
       Button {
-        app.open(.botAbout(BotRef(hostId: host.id, botId: bot.id)))
+        app.open(.botAbout(BotRef(hostId: host.id, botId: bot.id), chatSessionId: nil))
       } label: {
         Label(String(localized: "About Bot %@", defaultValue: "About \(bot.name)"), image: .info)
       }

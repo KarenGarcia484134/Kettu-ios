@@ -280,6 +280,15 @@ public enum Artifacts {
     return String(html[..<at]) + markup + String(html[at...])
   }
 
+  /// `withHeadStart` for a page nothing else guards, such as a delivered file: the markup goes
+  /// before every tag the page brings, whatever it opens with, after a leading doctype so the page
+  /// keeps its mode.
+  public static func withLeadingHeadStart(_ html: String, _ markup: String) -> String {
+    let page = html.unicodeScalars.first == "\u{FEFF}" ? String(html.unicodeScalars.dropFirst()) : html
+    let at = SafeTextParsers.htmlDoctypeEndIndex(in: page)
+    return String(page[..<at]) + markup + String(page[at...])
+  }
+
   /// The HTML with markup at the start of its head, before anything that loads, such as a policy.
   public static func withHeadStart(_ html: String, _ markup: String) -> String {
     let at =

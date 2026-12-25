@@ -109,7 +109,9 @@ extension OpenRequest {
       return [
         main("session", Text(DeviceAccessEntry.Choice.session.title)) { answerer.device(e.id, .session) },
         decline("deny", Text("Don't allow")) { answerer.device(e.id, .deny) },
-        alwaysAnswer("always", Text("Always allow \(e.deviceName)")) { answerer.device(e.id, .always) },
+        alwaysAnswer("always", Text("Always allow \(VisibleText.marked(e.deviceName))")) {
+          answerer.device(e.id, .always)
+        },
       ]
     case .projectMcp(let e):
       return [
@@ -159,13 +161,14 @@ extension OpenRequest {
           main("register", Text("Register")) { answer(.allowPermanent, register: true) },
         ]
       }
-      let place = e.requestedProjectName ?? e.hostName
+      let place = VisibleText.marked(e.requestedProjectName ?? e.hostName)
+      let bot = VisibleText.marked(e.botName)
       let always: Text =
         switch level {
-        case .read: Text("Always let \(e.botName) read \(place)")
-        case .write: Text("Always let \(e.botName) change \(place)")
-        case .commands: Text("Always let \(e.botName) change \(place) and run commands")
-        case .full: Text("Always let \(e.botName) do anything in \(place)")
+        case .read: Text("Always let \(bot) read \(place)")
+        case .write: Text("Always let \(bot) change \(place)")
+        case .commands: Text("Always let \(bot) change \(place) and run commands")
+        case .full: Text("Always let \(bot) do anything in \(place)")
         }
       var items: [RequestAnswer] = [
         decline("decline", Text("Deny")) { answer(.decline) },
@@ -180,12 +183,14 @@ extension OpenRequest {
       }
       return items
     case .botSshAccess(let e):
+      let bot = VisibleText.marked(e.botName)
+      let server = VisibleText.marked(e.alias.isEmpty ? e.endpoint : e.alias)
       return [
         main("once", Text("Allow once")) {
           answerer.botSshAccess(e.id, decision: .allowOnce, level: e.level)
         },
         decline("decline", Text("Deny")) { answerer.botSshAccess(e.id, decision: .decline) },
-        alwaysAnswer("perm", Text("Always let \(e.botName) use \(e.alias.isEmpty ? e.endpoint : e.alias)")) {
+        alwaysAnswer("perm", Text("Always let \(bot) use \(server)")) {
           answerer.botSshAccess(e.id, decision: .allowPermanent, level: e.level)
         },
       ]
@@ -214,7 +219,7 @@ extension OpenRequest {
         if e.targets.count <= 1 {
           Text("Run command")
         } else if useCanary {
-          Text("Run canary on \(alias)")
+          Text("Run canary on \(VisibleText.marked(alias))")
         } else {
           Text("Run on all \(e.targets.count) servers")
         }
@@ -286,13 +291,15 @@ extension OpenRequest {
         return [
           main("session", Text("Allow for this session")) { answerer.site(e.id, .session) },
           decline("deny", Text("Don't allow")) { answerer.site(e.id, .deny) },
-          alwaysAnswer("project", Text("Always allow \(origin) in this project")) { answerer.site(e.id, .project) },
+          alwaysAnswer("project", Text("Always allow \(VisibleText.marked(origin)) in this project")) {
+            answerer.site(e.id, .project)
+          },
         ]
       case .app(let name):
         return [
           main("session", Text("Allow for this session")) { answerer.app(e.id, .session) },
           decline("deny", Text("Don't allow")) { answerer.app(e.id, .deny) },
-          alwaysAnswer("always", Text("Always allow \(name)")) { answerer.app(e.id, .always) },
+          alwaysAnswer("always", Text("Always allow \(VisibleText.marked(name))")) { answerer.app(e.id, .always) },
         ]
       case .computerSetup:
         // The setup is done only at that computer, so a device can only put it off.

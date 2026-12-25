@@ -450,6 +450,11 @@ struct ArchivedSessionsView: View {
             }
           }
           .disabled(!online)
+          Button {
+            app.copySessionID(summary.copyableID)
+          } label: {
+            Label("Copy session ID", image: .copy)
+          }
           Divider()
           Button(role: .destructive) {
             deletingOne = summary

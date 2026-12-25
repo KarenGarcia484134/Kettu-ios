@@ -621,7 +621,12 @@ private struct SessionToolsGrid: View {
         } else if let count = summary.changedFiles, count > 0 {
           Text("\(count) changed")
         } else if pr == nil {
-          Text("No changes")
+          if summary.changedFiles == 0 {
+            Text("No changes")
+          } else {
+            // Not read yet, or no repository: say nothing, and keep the line's height.
+            Text(verbatim: " ").accessibilityHidden(true)
+          }
         }
         if let pr {
           Text(

@@ -34,6 +34,7 @@ struct RequestCard: View {
       }
     }
     .animation(.easeOut(duration: 0.2), value: failure)
+    .holdsNewAnswers()
     .disabled(!connected)
     .sensoryFeedback(.success, trigger: answered)
     .accessibilityElement(children: .contain)
@@ -111,6 +112,9 @@ struct RequestAsk: View {
   var folder: String?
   let drafts: RequestDrafts
   @State private var wholeDiff: WholeDiff?
+  /// The room for a changed file's path, and what it takes uncut.
+  @State private var pathRoom: CGFloat = 0
+  @State private var pathWidth: CGFloat = .infinity
 
   private struct WholeDiff: Identifiable {
     let id: String
@@ -314,6 +318,13 @@ struct RequestAsk: View {
           HStack(spacing: 7) {
             Text(verbatim: path).font(Typography.mono(13, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
               .lineLimit(1).truncationMode(.head)
+              .onGeometryChange(for: CGFloat.self, of: \.size.width) { pathRoom = $0 }
+              .background(alignment: .leading) {
+                Text(verbatim: path).font(Typography.mono(13, relativeTo: .footnote)).fixedSize()
+                  .onGeometryChange(for: CGFloat.self, of: \.size.width) { pathWidth = $0 }
+                  .hidden()
+                  .accessibilityHidden(true)
+              }
             LineCounts(added: counts.added, removed: counts.removed, size: 13)
             Spacer(minLength: 0)
             Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(Palette.faint)
@@ -332,9 +343,13 @@ struct RequestAsk: View {
       .buttonStyle(.plain)
       .accessibilityLabel(Text(verbatim: path))
       .accessibilityHint(Text("Show full diff"))
-      .background(AskedSpot(requestId: tool.permission?.requestId))
+      // The card names the first file alone, and cuts the start of a long path.
+      .background(
+        AskedSpot(
+          requestId: tool.permission?.requestId,
+          whole: subject.text.map(VisibleText.marked) == path && pathWidth <= pathRoom + 0.5))
     } else {
-      AskSubject(subject: subject).background(AskedSpot(requestId: tool.permission?.requestId))
+      AskSubject(subject: subject, requestId: tool.permission?.requestId)
     }
     if risk != .safe, let truth = words.truth { AskFact(icon: truth.icon, text: truth.text) }
     if let why = subject.reason {

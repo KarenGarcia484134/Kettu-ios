@@ -308,6 +308,9 @@ struct HomeNoComputer: View {
 
   var body: some View {
     VStack(spacing: 0) {
+      if let issue = app.knownHostsIssue {
+        KnownHostsNotice(issue: issue).padding(.horizontal, -28).padding(.bottom, 24)
+      }
       FoxMark(size: 60, relativeTo: .largeTitle)
       Text("Connect your computer").font(Typography.scaled(20, .semibold, relativeTo: .title3))
         .foregroundStyle(Palette.ink).padding(.top, 16)

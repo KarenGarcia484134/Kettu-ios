@@ -104,6 +104,35 @@ struct AskedSubjectTests {
     #expect(!AskedSubject.fitsLine(String(repeating: "👩‍👩‍👧", count: 31)))
   }
 
+  /// Drawn many columns wide, these would push the end of the command out of the line.
+  @Test(arguments: [("\u{2E3B}", 22), ("\u{FDFD}", 12), ("\u{1242B}", 20)])
+  func aVeryWideCharacterTakesTheRoomItIsDrawnIn(_ character: String, _ count: Int) {
+    let command = String(repeating: character, count: count) + "& rm -rf old"
+    #expect(command.count <= AskedSubject.lineLength)
+    #expect(!AskedSubject(command: command).isWholeInLine)
+    #expect(!AskedSubject.fitsLine(command))
+  }
+
+  @Test(arguments: ["é", "ж", "λ", "—", "…", "“", "→", "\u{FF76}"])
+  func anOrdinaryCharacterStillTakesOneColumn(_ character: String) {
+    #expect(AskedSubject(command: String(repeating: character, count: 60)).isWholeInLine)
+  }
+
+  @Test(arguments: [
+    ("git sta\u{200D}tus", "git sta⟨U+200D⟩tus"),
+    ("git status\u{200B}", "git status⟨U+200B⟩"),
+    ("\u{2060}git status", "⟨U+2060⟩git status"),
+    ("git sta\u{202E}tus --short", "git sta⟨U+202E⟩tus …"),
+  ])
+  func aLineMarksWhatDrawsNothing(sent: String, name: String) {
+    let subject = AskedSubject(command: sent)
+    #expect(subject.name == name)
+    #expect(subject.preview == VisibleText.marked(sent))
+    #expect(subject.text == sent)
+    #expect(!subject.isWholeInLine)
+    #expect(!subject.allowsInOneStep(lineFits: true, cardShown: false))
+  }
+
   @Test func aCommandThatWasNotSentIsSaidToBeMissing() throws {
     for raw in [nil, "", " \n"] as [String?] {
       let entry = json(raw: raw, description: "Runs them all")
@@ -240,6 +269,31 @@ struct AskedSubjectTests {
     #expect(shown(200, 200) == nil)
     #expect(shown(200, 300, room: 100) == nil)
     #expect(shown(.nan, 300) == nil)
+  }
+
+  @Test(arguments: [
+    ("Always allow `rm \u{202E}txt.sh`", "Always allow rm ⟨U+202E⟩txt.sh"),
+    ("Always allow rm \u{202E}txt.sh", "Always allow rm ⟨U+202E⟩txt.sh"),
+    // Markdown can spell the character out.
+    ("Always allow `ls` &#x202E;txt", "Always allow ls ⟨U+202E⟩txt"),
+    ("Always allow `npm test`", "Always allow npm test"),
+    ("Always allow `git\u{200D} push`", "Always allow git⟨U+200D⟩ push"),
+    ("Always allow `git\u{200B} push`", "Always allow git⟨U+200B⟩ push"),
+    ("Al\u{200B}low all\u{200D}", "Al⟨U+200B⟩low all⟨U+200D⟩"),
+    // The joiners of a family are part of how it is drawn.
+    (
+      "Always allow `echo \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}`",
+      "Always allow echo \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+    ),
+    (
+      "Allow \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+      "Allow \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+    ),
+  ])
+  func anAnswersNameIsMarkedLikeTheCard(sent: String, drawn: String) {
+    let words = VisibleText.markedName(sent)
+    #expect(String(words.characters) == drawn)
+    #expect(words.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true } == sent.contains("`"))
   }
 
   private static let marks: [(String, String)] = [

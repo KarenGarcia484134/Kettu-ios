@@ -61,15 +61,9 @@ struct NeedPage: View {
         }
       }
       .frame(maxWidth: 640)
-      // Once a card goes, the next one stands where its answers were.
+      // Once a card goes, the next one stands where its answers were; one that comes stands on top.
       .holdsAnswers(
-        inSplitLayout && !items.isEmpty ? items.map(\.id).joined(separator: "\n") : nil,
-        answeredHere: { old in
-          let now = items.map(\.id)
-          return old.split(separator: "\n").map(String.init).allSatisfy {
-            now.contains($0) || app.requests.asks.answeredHere(itemId: $0, now: now)
-          }
-        }, says: { nil }
+        ofCards: inSplitLayout ? items.map { $0.answersId(app.requests.view($0)) } : [], asks: app.requests.asks
       )
       .padding(.horizontal, 16)
       .padding(.top, inSplitLayout ? 20 : 4)

@@ -132,7 +132,7 @@ private struct SubagentContext: View {
       Circle().fill(color).frame(width: 8, height: 8)
       name.foregroundStyle(Palette.ink)
       Spacer(minLength: 8)
-      Text(verbatim: UsageFormat.count(tokens)).foregroundStyle(.secondary).monospacedDigit()
+      Text(verbatim: UsageFormat.tokens(tokens)).foregroundStyle(.secondary).monospacedDigit()
       Text(verbatim: UsageFormat.wholePercent(share * 100)).foregroundStyle(Palette.ink).monospacedDigit()
         .frame(minWidth: 40, alignment: .trailing)
     }

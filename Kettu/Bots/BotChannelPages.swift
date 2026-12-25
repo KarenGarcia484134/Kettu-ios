@@ -316,7 +316,7 @@ struct BotChannelPage: View {
           Button("Remove", role: .destructive) { remove(group) }.disabled(!online)
         }
       }
-      if let code, code.expiresAt > Date.now.timeIntervalSince1970 * 1000 {
+      if let code, code.expiresAt > host.clock.hostMs() {
         HStack(spacing: 12) {
           BotRowText(
             Text(verbatim: "/pair \(code.code)").font(Typography.mono(17, relativeTo: .body, weight: .semibold)),

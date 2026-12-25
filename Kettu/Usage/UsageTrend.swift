@@ -300,7 +300,9 @@ struct UsagePlotView: View {
   private var gutter: CGFloat { 36 * max(1, text / 11) }
 
   var body: some View {
-    Canvas { context, size in draw(context, size) }
+    // Read here rather than while drawing, so a change of unit redraws the axis.
+    let unit = TokenUnitStore.shared.unit
+    Canvas { context, size in draw(context, size, unit) }
       .frame(height: tall + text + 13)
       .onGeometryChange(for: CGFloat.self) {
         $0.size.width
@@ -315,7 +317,7 @@ struct UsagePlotView: View {
       }
   }
 
-  private func draw(_ context: GraphicsContext, _ size: CGSize) {
+  private func draw(_ context: GraphicsContext, _ size: CGSize, _ unit: TokenUnit) {
     let trend = plot.trend
     let bars = trend.bars
     guard !bars.isEmpty, size.width > gutter else { return }
@@ -339,7 +341,13 @@ struct UsagePlotView: View {
       line.move(to: CGPoint(x: gutter, y: y(value)))
       line.addLine(to: CGPoint(x: size.width, y: y(value)))
       context.stroke(line, with: .color(part == 0 ? Palette.line : Palette.lineSubtle), lineWidth: 1)
-      let name = part == 0 ? "0" : trend.kind == .cost ? UsageFormat.usdShort(value) : UsageFormat.figure(value)
+      let name =
+        part == 0
+        ? "0"
+        : trend.kind == .cost
+          ? UsageFormat.usdShort(value)
+          : trend.kind == .tokens
+            ? unit.text(value, followingLanguage: UsageFormat.figure) : UsageFormat.figure(value)
       context.draw(label(name), at: CGPoint(x: gutter - 7, y: y(value)), anchor: .trailing)
     }
 

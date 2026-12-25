@@ -8,6 +8,26 @@ struct BotRef: Hashable, Codable {
   var botId: String
 }
 
+/// Tells the column beside a Bot's chat which chat is in front, again when another takes its place.
+private struct ShowsBotChat: ViewModifier {
+  let chat: ShownBotChat
+
+  @Environment(\.tabletWorkbench) private var tabletWorkbench
+  @State private var inFront = false
+
+  func body(content: Content) -> some View {
+    content
+      .onAppear {
+        inFront = true
+        tabletWorkbench?.show(chat)
+      }
+      .onChange(of: chat) { _, chat in
+        if inFront { tabletWorkbench?.show(chat) }
+      }
+      .onDisappear { inFront = false }
+  }
+}
+
 /// A Bot's chat. It opens on the main chat, and its other chats open in the same place from the
 /// button at the bar's end. The Bot's picture, name and state sit over the thread and open About.
 /// A chat without a message yet has the same header over a greeting and a few things to ask for.
@@ -69,7 +89,6 @@ struct BotChatView: View {
   @State private var showQuickDispatch = false
   @State private var didApplyQuote = false
   @State private var renameTarget: BotChat?
-  @State private var renameDraft = ""
   @State private var deleteTarget: BotChat?
 
   init(host: HostModel, botId: String, chatId: String = "main", draftQuote: String? = nil) {
@@ -145,24 +164,13 @@ struct BotChatView: View {
     chatResolution?.sessionId
   }
 
-  /// 是否是全 Bot 唯一一条尚未发送任何消息的空白默认槽位。
-  private var isSoleEmptyChat: Bool {
-    guard let bot else { return false }
-    let openCount = bot.allChats.filter { !$0.archived }.count
-    return openCount <= 1 && resolvedSessionId == nil
+  /// What the menu offers for the chat on screen.
+  private var currentChatChoices: BotChatChoices {
+    guard let bot, let chat else { return BotChatChoices() }
+    return bot.choices(for: chat, sessionId: resolvedSessionId)
   }
 
-  /// 当前对话是否可归档/关闭（仅有消息，或存在其他未归档对话时允许）。
-  private var canDismissCurrentChat: Bool {
-    guard let chat, !chat.archived else { return false }
-    return !isSoleEmptyChat
-  }
-
-  /// 当前对话是否可永久删除（除全 Bot 唯一一条空白默认槽位外皆可永久删除）。
-  private var canDeleteCurrentChat: Bool {
-    guard let chat else { return false }
-    return chat.archived || !isSoleEmptyChat
-  }
+  private var canDismissCurrentChat: Bool { currentChatChoices.archive }
 
   private func displayTitle(for chat: BotChat, bot: BotView) -> String {
     BotDisplay.chatTitle(chat, bot: bot, on: host)
@@ -297,45 +305,16 @@ struct BotChatView: View {
     .drawer(isPresented: $showQuickDispatch) {
       if let bot { BotJobDrawer(host: host, bot: bot) }
     }
-    .alert(
-      "Rename chat",
-      isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })
-    ) {
-      TextField("Chat title", text: $renameDraft)
-      Button("Cancel", role: .cancel) { renameTarget = nil }
-      Button("Save") {
-        if let target = renameTarget, let bot {
-          let title = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-          renameTarget = nil
-          if !title.isEmpty { renameCurrentChat(target, bot: bot, title: title) }
+    .botChatDialogs(
+      renaming: $renameTarget, deleting: $deleteTarget, bot: bot, host: host, sessionId: resolvedSessionId,
+      archived: { switchToChat($0.defaultChat?.id ?? "main") },
+      deleted: { chat, updated in
+        if firstDraftTarget == BotFirstMessageTarget(hostId: host.id, botId: updated.id, chatId: chat.id) {
+          firstDraftTarget = nil
         }
+        switchToChat(updated.defaultChat?.id ?? "main")
       }
-    }
-    .alert(
-      deleteTarget.flatMap { target in
-        bot.map { String(localized: "Delete “\(displayTitle(for: target, bot: $0))”?") }
-      } ?? "",
-      isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
-      presenting: deleteTarget
-    ) { target in
-      Button("Delete permanently", role: .destructive) {
-        deleteTarget = nil
-        if let bot { deleteCurrentChat(target, bot: bot) }
-      }
-      if !target.archived && canDismissCurrentChat {
-        Button("Archive instead") {
-          deleteTarget = nil
-          if let bot { archiveCurrentChat(target, bot: bot) }
-        }
-      }
-      Button("Cancel", role: .cancel) { deleteTarget = nil }
-    } message: { _ in
-      if let bot {
-        Text(
-          "This permanently deletes all messages in this chat and cannot be undone. \(bot.name)'s memory, workspace, grants and running work sessions are not affected."
-        )
-      }
-    }
+    )
     .task(id: asks.key(askSources)) {
       await asks.refresh(askSources)
     }
@@ -363,6 +342,9 @@ struct BotChatView: View {
       }
     }
     .trackBotVisibility(host: host, botId: botId, chatSessionId: resolvedSessionId)
+    .modifier(
+      ShowsBotChat(chat: ShownBotChat(hostId: host.id, botId: botId, sessionId: resolvedSessionId))
+    )
     .onChange(of: dockWaitingWorkItems.map(\.id)) { old, new in
       if new.contains(where: { !old.contains($0) }) || new.isEmpty {
         messageInstead = false
@@ -376,6 +358,13 @@ struct BotChatView: View {
     }
     .onChange(of: botId) {
       switchToChat(chatId)
+    }
+    .onChange(of: app.botChatGone) { _, gone in
+      guard let gone, gone.chat.hostId == host.id, gone.chat.botId == botId,
+        gone.chat.chatId == chat?.id || gone.chat.chatId == currentChatId
+      else { return }
+      if firstDraftTarget == gone.chat, bot?.chat(id: gone.chat.chatId) == nil { firstDraftTarget = nil }
+      switchToChat(gone.next)
     }
     .onChange(of: chatId) { _, next in
       if currentChatId != next {
@@ -410,17 +399,12 @@ struct BotChatView: View {
     }
   }
 
-  /// Where an empty chat's draft is kept on this device, until its first message goes.
-  private static func draftKey(_ target: BotFirstMessageTarget) -> String {
-    "bot-chat/\(target.botId)/\(target.chatId)"
-  }
-
   private func keepFirstDraft() {
     guard let target = firstDraftTarget else { return }
     if firstDraft.isEmpty, firstAttachments?.isEmpty ?? true { firstPending = nil }
     app.draftStore.save(
       SessionDraft(text: firstDraft, items: firstAttachments?.saved.items ?? [], pending: firstPending),
-      for: Self.draftKey(target), on: target.hostId)
+      for: target.draftKey, on: target.hostId)
   }
 
   /// What is written for an empty chat now, by the fingerprint a send of it has.
@@ -451,7 +435,7 @@ struct BotChatView: View {
 
   /// Puts what was written for an empty chat and not sent back in its box.
   private func restoreFirstDraft(for target: BotFirstMessageTarget) {
-    let saved = app.draftStore.draft(Self.draftKey(target), on: target.hostId)
+    let saved = app.draftStore.draft(target.draftKey, on: target.hostId)
     let attachments = DraftAttachments(host: host, kept: true)
     if let saved { attachments.restore(saved) }
     firstDraftTarget = target
@@ -468,23 +452,14 @@ struct BotChatView: View {
   private func moveFirstDraft(to target: BotFirstMessageTarget) {
     guard let current = firstDraftTarget, current != target else { return }
     guard current.hostId == target.hostId, current.botId == target.botId,
-      app.draftStore.draft(Self.draftKey(target), on: target.hostId) == nil
+      app.draftStore.draft(target.draftKey, on: target.hostId) == nil
     else {
       restoreFirstDraft(for: target)
       return
     }
-    app.draftStore.remove(Self.draftKey(current), on: current.hostId)
+    app.draftStore.remove(current.draftKey, on: current.hostId)
     firstDraftTarget = target
     keepFirstDraft()
-  }
-
-  /// Drops the draft of a deleted chat, with the attachments its computer holds for it.
-  private func dropFirstDraft(for target: BotFirstMessageTarget) {
-    let key = Self.draftKey(target)
-    let records = app.draftStore.draft(key, on: target.hostId)?.items.map(\.attachment.id) ?? []
-    app.draftStore.remove(key, on: target.hostId)
-    if firstDraftTarget == target { firstDraftTarget = nil }
-    if !records.isEmpty { host.removeAttachments(records) }
   }
 
   private func resolvedTarget(for nextChatId: String, allowDefaultFallback: Bool) -> BotFirstMessageTarget {
@@ -559,7 +534,7 @@ struct BotChatView: View {
     if let tabletWorkbench, tabletWorkbench.canDock, !tabletWorkbench.slides {
       tabletWorkbench.toggle()
     } else {
-      app.open(.botAbout(BotRef(hostId: host.id, botId: bot.id)))
+      app.open(.botAbout(BotRef(hostId: host.id, botId: bot.id), chatSessionId: resolvedSessionId))
     }
   }
 
@@ -589,102 +564,45 @@ struct BotChatView: View {
 
   /// What can be done with the chat on screen.
   private func thisChatItems(_ bot: BotView) -> [PopItem] {
-    guard let chat, !isSoleEmptyChat else { return [] }
+    let choices = currentChatChoices
+    guard let chat, choices.rename else { return [] }
     let offline = !host.state.isConnected
     var items: [PopItem] = [
       .row(String(localized: "Rename"), icon: .rename, disabled: offline) {
-        renameDraft = displayTitle(for: chat, bot: bot)
         renameTarget = chat
       }
     ]
-    if chat.isDefaultCandidate, !bot.isDefaultChat(chat) {
+    if choices.makeMain {
       items.append(
         .row(String(localized: "Make it the main chat"), icon: .home, disabled: offline) {
           setCurrentChatAsDefault(chat, bot: bot)
+        })
+    }
+    // No session yet means no first message, so there is no ID to copy.
+    if let sessionId = resolvedSessionId {
+      items.append(
+        .row(String(localized: "Copy session ID"), icon: .copy) {
+          app.copySessionID(host.summary(sessionId)?.copyableID ?? sessionId)
         })
     }
     if canDismissCurrentChat {
       items.append(
         .row(String(localized: "Archive"), icon: .archiveBox, disabled: offline) { archiveCurrentChat(chat, bot: bot) })
     }
-    if canDeleteCurrentChat {
+    if choices.delete {
       items.append(
         .row(String(localized: "Delete…"), icon: .trash, danger: true, disabled: offline) { deleteTarget = chat })
     }
     return items
   }
 
-  private func renameCurrentChat(_ target: BotChat, bot: BotView, title: String) {
-    Task {
-      do {
-        _ = try await host.renameBotChat(botId: bot.id, chatId: target.id, title: title)
-      } catch {
-        host.actionError = host.words(for: error)
-      }
-    }
-  }
-
   private func setCurrentChatAsDefault(_ target: BotChat, bot: BotView) {
-    let title = displayTitle(for: target, bot: bot)
-    Task {
-      do {
-        _ = try await host.setBotDefaultChat(botId: bot.id, chatId: target.id)
-        app.toast = Toast(
-          message: String(localized: "“\(title)” is now the main chat"),
-          action: String(localized: "OK")
-        ) {}
-      } catch {
-        host.actionError = host.words(for: error)
-      }
-    }
+    app.makeMainBotChat(target, of: bot, on: host)
   }
 
   private func archiveCurrentChat(_ target: BotChat, bot: BotView) {
-    let wasDefault = bot.isDefaultChat(target)
-    let isEmpty = target.sessionId == nil && resolvedSessionId == nil
-    let title = displayTitle(for: target, bot: bot)
-    Task {
-      do {
-        let updated = try await host.archiveBotChat(botId: bot.id, chatId: target.id)
-        switchToChat(updated.defaultChat?.id ?? "main")
-        guard !isEmpty else { return }
-        let nextDefault = wasDefault ? updated.defaultChat : nil
-        let message: String =
-          if wasDefault, let nextDefault, nextDefault.sessionId != nil {
-            String(
-              localized: "Archived “\(title)”; “\(displayTitle(for: nextDefault, bot: updated))” is now the main chat")
-          } else {
-            String(localized: "Archived “\(title)”")
-          }
-        app.toast = Toast(message: message) {
-          Task { _ = try? await host.restoreBotChat(botId: bot.id, chatId: target.id) }
-        }
-      } catch {
-        host.actionError = host.words(for: error)
-      }
-    }
-  }
-
-  private func deleteCurrentChat(_ target: BotChat, bot: BotView) {
-    let wasDefault = !target.archived && bot.isDefaultChat(target)
-    let title = displayTitle(for: target, bot: bot)
-    Task {
-      do {
-        let updated = try await host.deleteBotChat(botId: bot.id, chatId: target.id)
-        dropFirstDraft(for: BotFirstMessageTarget(hostId: host.id, botId: bot.id, chatId: target.id))
-        switchToChat(updated.defaultChat?.id ?? "main")
-        let nextDefault = wasDefault ? updated.defaultChat : nil
-        let message: String =
-          if wasDefault, let nextDefault, nextDefault.sessionId != nil {
-            String(
-              localized: "Deleted “\(title)”; “\(displayTitle(for: nextDefault, bot: updated))” is now the main chat")
-          } else {
-            String(localized: "Deleted “\(title)”")
-          }
-        app.toast = Toast(message: message, action: String(localized: "OK")) {}
-      } catch {
-        host.actionError = host.words(for: error)
-      }
+    app.archiveBotChat(target, of: bot, on: host, sessionId: resolvedSessionId) {
+      switchToChat($0.defaultChat?.id ?? "main")
     }
   }
 
@@ -1371,7 +1289,7 @@ struct BotChatView: View {
           return
         }
         // Kept first, since the chat may have been left while the message was on its way.
-        let key = Self.draftKey(target)
+        let key = target.draftKey
         let free = app.draftStore.draft(key, on: target.hostId) == nil
         if free {
           app.draftStore.save(
@@ -1501,6 +1419,14 @@ struct BotWorkApprovalDock: View {
   /// 只读打开底层工作会话查看进度。
   let onOpenSession: (HostModel, String) -> Void
   let onReplyInstead: () -> Void
+  /// The job the user last turned to, by its `answersId`.
+  @State private var chosenId: String?
+
+  /// A job with its request, once it is read: Approve then stands where Review did.
+  private func answersId(_ item: WaitingBotWork) -> String {
+    let ask = item.approvalSessionId.flatMap { asks.ask(item.homeHost, $0, entryId: item.approvalEntryId) }
+    return "\(item.id)\t\(ask?.id ?? "")"
+  }
 
   private var currentIndex: Int {
     guard let selectedId, let idx = items.firstIndex(where: { $0.id == selectedId }) else { return 0 }
@@ -1545,6 +1471,7 @@ struct BotWorkApprovalDock: View {
             DockPager(index: currentIndex, count: items.count) { delta in
               let next = (currentIndex + delta + items.count) % items.count
               selectedId = items[next].id
+              chosenId = answersId(items[next])
             }
           }
         }
@@ -1631,7 +1558,10 @@ struct BotWorkApprovalDock: View {
       .kettuGlass(in: shape, fallback: .tray)
       .overlay(shape.strokeBorder(Palette.attRing, lineWidth: 1))
       .animation(.easeOut(duration: 0.2), value: failure)
-      .holdsAnswers(item.id, chosen: selectedId, answeredHere: { asks.answeredHere(itemId: $0) }) {
+      .holdsAnswers(
+        answersId(item), chosen: chosenId,
+        answeredHere: { asks.answeredHere(itemId: $0, now: [answersId(item)]) }
+      ) {
         ask?.spoken(folder: item.summary?.projectPath) ?? item.title
       }
     }

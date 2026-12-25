@@ -178,6 +178,13 @@ enum TaskWords {
     }
   }
 
+  /// What a person's step asks, when its prompt says more than the step's name.
+  static func question(_ view: TaskView, _ step: WorkflowStep) -> String? {
+    let prompt = step.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !prompt.isEmpty, prompt != step.name, prompt != self.step(view, step.id) else { return nil }
+    return prompt
+  }
+
   /// Why a step that should start cannot.
   static func blocked(_ reason: BlockedReason, host: HostModel) -> String {
     switch reason {

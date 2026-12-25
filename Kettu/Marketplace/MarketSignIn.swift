@@ -265,7 +265,7 @@ struct MarketSignInView: View {
   }
 
   private func deviceWaitingContent(code: String, uri: String, expiresAt: Double) -> some View {
-    let expiryDate = Date(timeIntervalSince1970: expiresAt / 1000)
+    let expiryDate = Date(timeIntervalSince1970: host.clock.local(expiresAt) / 1000)
     return VStack(spacing: 14) {
       VStack(spacing: 6) {
         Text("Enter this code at \(title)")

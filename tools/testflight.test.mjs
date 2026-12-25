@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -115,6 +115,34 @@ test('the commands stop at bad notes before they look for a key', (t) => {
   assert.equal(sent.status, 1)
   assert.match(sent.stderr, /on line 2, which App Store Connect refuses/)
   assert.doesNotMatch(sent.stderr, /No API key/)
+})
+
+test('the commands work through a linked path', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'linked-'))
+  t.after(() => rmSync(dir, { recursive: true }))
+  symlinkSync(import.meta.dirname, join(dir, 'tools'))
+  writeFileSync(join(dir, 'good.txt'), 'One\n')
+  writeFileSync(join(dir, 'bad.txt'), 'Two ⟨\n')
+  const run = (script, ...args) =>
+    spawnSync(process.execPath, [join(dir, 'tools', script), ...args], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, HOME: dir },
+    })
+
+  const checked = run('testflight-notes.mjs', `en-US=${join(dir, 'good.txt')}`)
+  assert.equal(checked.status, 0)
+  assert.match(checked.stdout, /What to Test \(en-US\): 3 characters, fine/)
+  assert.equal(run('testflight-notes.mjs', `en-US=${join(dir, 'bad.txt')}`).status, 1)
+  const sent = run('testflight.mjs', '--notes', `en-US=${join(dir, 'bad.txt')}`)
+  assert.equal(sent.status, 1)
+  assert.match(sent.stderr, /on line 1, which App Store Connect refuses/)
+})
+
+test('checking no notes at all is an error', () => {
+  const script = resolve(import.meta.dirname, 'testflight-notes.mjs')
+  const { status, stderr } = spawnSync(process.execPath, [script], { encoding: 'utf8', env: { PATH: process.env.PATH } })
+  assert.equal(status, 1)
+  assert.match(stderr, /^No notes to check/)
 })
 
 test('gives out the uploaded build with its notes', async () => {

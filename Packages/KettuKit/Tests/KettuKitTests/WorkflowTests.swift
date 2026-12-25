@@ -157,6 +157,57 @@ private enum WorkflowFixtureError: Error { case missingRound }
     #expect(task.pace == nil && task.paceReason == nil && task.title == "Export shortcut")
   }
 
+  @Test func readsTheCircuitBreakersNeedAndAStepsHandedFiles() throws {
+    guard case .object(var fields) = taskView(), case .array(var rounds)? = fields["rounds"],
+      case .object(var round) = rounds[0]
+    else { return }
+    round["deliverables"] = [
+      ["kind": "file", "title": "Coverage", "detail": nil, "path": "/tmp/coverage.csv"],
+      ["kind": "something_new"],
+    ]
+    rounds[0] = .object(round)
+    fields["rounds"] = .array(rounds)
+    fields["needs"] = [["kind": "circuit_breaker", "stepId": "build", "reason": "max_rounds"]]
+    let task: TaskView = try JSONValue.object(fields).decode()
+    #expect(task.needs == [.paused(stepId: "build")])
+    #expect(task.rounds[0].handedFiles == [.file(title: "Coverage", detail: nil, path: "/tmp/coverage.csv")])
+    #expect(task.rounds(leadingTo: "build").map(\.id) == ["r1"])
+    #expect(task.rounds(leadingTo: "plan").isEmpty)
+  }
+
+  /// Fields the page can do without, left out or null as a later host may, as `pace` was.
+  @Test(arguments: ["pins", "notes", "arrows", "waiting", "workflowHash", "locales", "description", "asking"])
+  func readsATaskWithoutAFieldThePageCanDoWithout(field: String) throws {
+    guard case .object(var fields) = taskView() else { return }
+    for absent in [JSONValue?.none, JSONValue.null] {
+      switch field {
+      case "locales", "description":
+        guard case .object(var flow)? = fields["workflow"] else { return }
+        flow[field] = absent
+        fields["workflow"] = .object(flow)
+      case "asking":
+        guard case .array(var rounds)? = fields["rounds"], case .object(var round) = rounds[0] else { return }
+        round[field] = absent
+        rounds[0] = .object(round)
+        fields["rounds"] = .array(rounds)
+      default: fields[field] = absent
+      }
+      let task: TaskView = try JSONValue.object(fields).decode()
+      #expect(task.title == "Export shortcut" && task.rounds.count == 2)
+    }
+  }
+
+  @Test func leavesOutANeedOrWaitingStepItCannotReadAndKeepsTheRest() throws {
+    guard case .object(var fields) = taskView() else { return }
+    fields["needs"] = [
+      ["kind": "review", "stepId": "build"],
+      ["kind": "person", "stepId": "build", "roundId": "r2"],
+    ]
+    fields["waiting"] = [["stepId": "review"]]
+    let task: TaskView = try JSONValue.object(fields).decode()
+    #expect(task.needs == [.person(stepId: "build", roundId: "r2")] && task.waiting.isEmpty)
+  }
+
   @Test func tellsArrowsBackFromArrowsForward() throws {
     let flow: Workflow = try workflow.decode()
     let review = try #require(flow.steps.last)

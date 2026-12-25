@@ -40,8 +40,7 @@ public struct LiveActivityShown: Hashable, Sendable {
       guard count > 0 else { return }
       kind = .requests
       self.count = count
-      title = content.title
-      text = content.body
+      (title, text) = content.shownText
       facts = content.facts
       sessionId = content.sessionId
       if let sessionId, let requestId = facts.requestId {

@@ -424,7 +424,7 @@ struct AddDevicePage: View {
           .padding(.top, 20)
         }
         TimelineView(.periodic(from: .now, by: 1)) { context in
-          let left = max(0, Int((expiresAt / 1000) - context.date.timeIntervalSince1970))
+          let left = Int(host.clock.secondsLeft(until: expiresAt, at: context.date))
           Text(
             copiedCode
               ? "Copied" : "Works once, for \(Duration.seconds(left).formatted(.time(pattern: .minuteSecond))) more"

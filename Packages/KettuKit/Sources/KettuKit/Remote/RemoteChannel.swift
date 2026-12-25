@@ -267,6 +267,8 @@ public actor RemoteChannel: HostChannel {
     let method: String
     let params: JSONValue
     let pending: Pending
+    /// Said among the messages where its answer starts, for a caller that asked for its place.
+    var mark: UUID?
     let asked = ContinuousClock.now
     /// The connection it went out on; nil while it waits for one.
     var connection: Int?
@@ -522,6 +524,16 @@ public actor RemoteChannel: HostChannel {
   }
 
   public func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    try await asked(method, params, mark: nil)
+  }
+
+  public func request(_ method: String, _ params: JSONValue, mark: UUID) async throws
+    -> (result: JSONValue, marked: Bool)
+  {
+    (try await asked(method, params, mark: mark), true)
+  }
+
+  private func asked(_ method: String, _ params: JSONValue, mark: UUID?) async throws -> JSONValue {
     guard !stopped, !ended, state == .connecting || state == .reconnecting || session != nil || quiet || promoting
     else {
       throw Self.offline
@@ -530,7 +542,7 @@ public actor RemoteChannel: HostChannel {
     nextCall += 1
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
-        calls[id] = Call(method: method, params: params, pending: pending)
+        calls[id] = Call(method: method, params: params, pending: pending, mark: mark)
         if session != nil && !holdsRequests { send(id) } else { queued.append(id) }
       }
     } onCancel: {
@@ -2396,10 +2408,13 @@ public actor RemoteChannel: HostChannel {
       switch type {
       case "response":
         if let wire = value["id"]?.intValue, let id = inFlight.removeValue(forKey: wire) {
+          sayPlace(of: id)
           received(value["result"] ?? .null, for: id)
         }
       case "response.stream":
         if let wire = value["id"]?.intValue, let id = inFlight.removeValue(forKey: wire) {
+          // Its place is where it starts: events come between its parts, and are not in it.
+          sayPlace(of: id)
           receivedStreamedResponse(value, for: id)
         }
       case "error":
@@ -2969,6 +2984,11 @@ public actor RemoteChannel: HostChannel {
     }
     unreadable.failure.log("event", after: .zero)
     continuation.yield(.resync)
+  }
+
+  /// Says where a call's answer starts among the messages, before its result can return.
+  private func sayPlace(of id: Int) {
+    if let mark = calls[id]?.mark { continuation.yield(.answered(mark)) }
   }
 
   /// A call's result: it settles now, or once the streams it names have come in.
