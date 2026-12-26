@@ -173,7 +173,7 @@ struct SessionExportSheet: View {
         lines.append(body)
 
       case .agent(let agent):
-        let body = agent.markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = ReplyCard.plain(agent.markdown).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { continue }
         lines.append("")
         lines.append("## \(agentName)")

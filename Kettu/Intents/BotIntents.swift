@@ -155,7 +155,7 @@ enum HostActions {
       guard !thread.session.status.isRunning else { continue }
       for id in thread.order.reversed() {
         switch thread.byId[id] {
-        case .agent(let entry) where !entry.markdown.isEmpty: return plain(entry.markdown)
+        case .agent(let entry) where !entry.markdown.isEmpty: return plain(ReplyCard.plain(entry.markdown))
         case .user: return nil
         default: continue
         }

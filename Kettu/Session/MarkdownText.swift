@@ -243,7 +243,15 @@ struct MarkdownText: View {
           } else {
             SvgBlockView(code: code, title: fence.title)
           }
-        default: CodeFrame(code: code, fence: fence, incomplete: incomplete)
+        default:
+          if let name = fence.card {
+            ReplyCardText(
+              card: ReplyCard(
+                name: name, source: code, done: !(streaming && last && ShellBlock.fenceOpen(markdown))),
+              font: self.font, projectPath: projectPath, pr: pr, onReply: onReply, selectsText: selectsText)
+          } else {
+            CodeFrame(code: code, fence: fence, incomplete: incomplete)
+          }
         }
       case .quote(let alert):
         if let alert {

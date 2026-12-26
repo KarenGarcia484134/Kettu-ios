@@ -49070,6 +49070,16 @@
         }
       }
     },
+    "Open on your computer to use this.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑上打开才能操作。"
+          }
+        }
+      }
+    },
     "Open PR": {
       "localizations": {
         "zh-Hans": {

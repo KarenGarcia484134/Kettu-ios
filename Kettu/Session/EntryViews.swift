@@ -714,7 +714,7 @@ struct TurnFooter: View {
     HStack(spacing: 8) {
       HStack(spacing: 0) {
         Button {
-          UIPasteboard.general.string = reply.markdown
+          UIPasteboard.general.string = ReplyCard.plain(reply.markdown)
           copied = true
         } label: {
           Image(icon: copied ? .check : .copy).font(Typography.icon(16))

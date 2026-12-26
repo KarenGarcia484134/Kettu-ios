@@ -2494,6 +2494,8 @@ public actor RemoteChannel: HostChannel {
       guard kept === aside, kept.isOpen else { return }
       aside = nil
       guard await standbyReachAllowed(kept.reach), !stopped, !ended, kept.isOpen, session != nil else {
+        // When it ended during the wait it was neither kept connection, so its end joined no other.
+        if !kept.isOpen { joinSoon() }
         kept.close()
         return
       }

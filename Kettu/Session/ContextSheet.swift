@@ -29,50 +29,54 @@ struct ContextSheet: View {
   }
   var body: some View {
     NavigationStack {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 0) {
-          HStack(alignment: .top, spacing: 10) {
-            if let view { AgentMark(view.agentId, size: 22).padding(.top, 2) }
-            VStack(alignment: .leading, spacing: 1) {
-              Text("Session info").font(.headline).foregroundStyle(Palette.ink)
-              if let heading { Text(verbatim: heading).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
-            }
-            Spacer()
-            DrawerClose()
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(alignment: .top, spacing: 10) {
+          if let view { AgentMark(view.agentId, size: 22).padding(.top, 2) }
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Session info").font(.headline).foregroundStyle(Palette.ink)
+            if let heading { Text(verbatim: heading).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
           }
-          .padding(.bottom, 4)
-          SessionPlace(session: session)
-          if let view, let usage = view.usage {
-            ContextSection(
-              title: Text("Context"), detail: contextDetail(usage)
-            ) {
-              context(usage, idle: !view.status.isRunning)
-              estimateRows
-              compactRow(view)
-            }
-            SessionMcpSection(session: session, leave: putAway)
-            if cacheSnapshot.hasAnyData {
-              PromptCacheRows(snapshot: cacheSnapshot, clock: session.host.clock, running: view.status.isRunning)
-            }
-            if let speed = view.speed {
-              ContextSection(
-                title: Text("Output speed"), detail: Text("Last 12 requests")
-              ) {
-                OutputSpeedRows(speed: speed)
-              }
-            }
-            accountSection(usage)
-            sessionSection(usage)
-          } else if cacheSnapshot.hasAnyData {
-            PromptCacheRows(
-              snapshot: cacheSnapshot, clock: session.host.clock, running: view?.status.isRunning ?? false)
-          }
+          Spacer()
+          DrawerClose()
         }
         .padding(.horizontal, 20)
         .padding(.top, 22)
-        .padding(.bottom, 24)
+        .padding(.bottom, 8)
+
+        ScrollView {
+          VStack(alignment: .leading, spacing: 0) {
+            SessionPlace(session: session)
+            if let view, let usage = view.usage {
+              ContextSection(
+                title: Text("Context"), detail: contextDetail(usage)
+              ) {
+                context(usage, idle: !view.status.isRunning)
+                estimateRows
+                compactRow(view)
+              }
+              SessionMcpSection(session: session, leave: putAway)
+              if cacheSnapshot.hasAnyData {
+                PromptCacheRows(snapshot: cacheSnapshot, clock: session.host.clock, running: view.status.isRunning)
+              }
+              if let speed = view.speed {
+                ContextSection(
+                  title: Text("Output speed"), detail: Text("Last 12 requests")
+                ) {
+                  OutputSpeedRows(speed: speed)
+                }
+              }
+              accountSection(usage)
+              sessionSection(usage)
+            } else if cacheSnapshot.hasAnyData {
+              PromptCacheRows(
+                snapshot: cacheSnapshot, clock: session.host.clock, running: view?.status.isRunning ?? false)
+            }
+          }
+          .padding(.horizontal, 20)
+          .padding(.bottom, 24)
+        }
+        .scrollBounceBehavior(.basedOnSize)
       }
-      .scrollBounceBehavior(.basedOnSize)
       .toolbar(.hidden, for: .navigationBar)
       .containerBackground(Palette.card, for: .navigation)
       .navigationDestination(for: ContextList.self) { ContextListView(list: $0) }

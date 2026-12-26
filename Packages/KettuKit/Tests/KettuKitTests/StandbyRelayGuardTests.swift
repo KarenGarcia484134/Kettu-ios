@@ -10,7 +10,7 @@ private final class AsyncGate: Sendable {
   private struct State {
     var entered = false
     var released = false
-    var waiters: [CheckedContinuation<Void, any Error>] = []
+    var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     var enterWaiters: [CheckedContinuation<Void, Never>] = []
   }
 
@@ -28,52 +28,67 @@ private final class AsyncGate: Sendable {
   }
 
   func wait() async throws {
+    enum Entry { case waiting, open, cancelled }
+    let id = UUID()
     try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
-        let (done, enterWaiters): (Bool, [CheckedContinuation<Void, Never>]) = state.withLock { state in
+        let (entry, enterWaiters) = state.withLock { state -> (Entry, [CheckedContinuation<Void, Never>]) in
           state.entered = true
           let ew = state.enterWaiters
           state.enterWaiters.removeAll()
-          if state.released { return (true, ew) }
-          state.waiters.append(continuation)
-          return (false, ew)
+          if state.released { return (.open, ew) }
+          // A cancel that came first found nothing to resume.
+          if Task.isCancelled { return (.cancelled, ew) }
+          state.waiters[id] = continuation
+          return (.waiting, ew)
         }
         for waiter in enterWaiters { waiter.resume() }
-        if done { continuation.resume() }
+        switch entry {
+        case .waiting: break
+        case .open: continuation.resume()
+        case .cancelled: continuation.resume(throwing: CancellationError())
+        }
       }
     } onCancel: {
-      let waiters = state.withLock { state -> [CheckedContinuation<Void, any Error>] in
-        let list = state.waiters
-        state.waiters.removeAll()
-        return list
-      }
-      for waiter in waiters { waiter.resume(throwing: CancellationError()) }
+      // Only this wait ends; another socket may be waiting at the same gate.
+      let waiter = state.withLock { $0.waiters.removeValue(forKey: id) }
+      waiter?.resume(throwing: CancellationError())
     }
   }
 
   func release() {
     let waiters = state.withLock { state -> [CheckedContinuation<Void, any Error>] in
       state.released = true
-      let list = state.waiters
-      state.waiters.removeAll()
-      return list
+      defer { state.waiters.removeAll() }
+      return Array(state.waiters.values)
     }
     for waiter in waiters { waiter.resume() }
   }
 }
 
-/// Wraps a `FakeRelaySocket` so the first `receive()` on matching URLs pauses on `gate`.
+/// Wraps a `FakeRelaySocket` so it opens once `start` lets it, and the first `receive()` on matching
+/// URLs pauses on `gate`.
 private final class GatedRelaySocket: RelaySocket {
   private let inner: any RelaySocket
+  private let start: AsyncGate
   private let gate: AsyncGate?
   private let gatedOnce = Mutex(false)
 
-  init(inner: any RelaySocket, gate: AsyncGate?) {
+  init(inner: any RelaySocket, start: AsyncGate, gate: AsyncGate?) {
     self.inner = inner
+    self.start = start
     self.gate = gate
   }
 
-  func open() async throws { try await inner.open() }
+  func open() async throws {
+    do {
+      try await start.wait()
+    } catch {
+      inner.close()
+      throw error
+    }
+    try await inner.open()
+  }
   func send(_ message: RelaySocketMessage) { inner.send(message) }
   func drained(below limit: Int) async { await inner.drained(below: limit) }
 
@@ -115,6 +130,15 @@ private final class StandbyGuardEnv: Sendable {
   let controls = Controls()
   let channel: RemoteChannel
   let recorder: Recorder
+  /// Holds every relay socket until the channel is connected, so the direct path wins the first
+  /// dial however slow the machine is.
+  private let relaysStart: AsyncGate
+
+  func connected() async throws {
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches.last == .direct(standbyLoopback))
+    relaysStart.release()
+  }
 
   func setRelayOn(_ on: Bool) { controls.relayOn.withLock { $0 = on } }
   func setAccount(_ account: String?, tokens: [String?]) {
@@ -126,6 +150,8 @@ private final class StandbyGuardEnv: Sendable {
     let base = await Setup(addresses: [standbyLoopback])
     self.setup = base
     let relays = self.relays
+    let relaysStart = AsyncGate()
+    self.relaysStart = relaysStart
     if let ownRelayOrigin { relays.own(ownRelayOrigin) }
     relays.online(relay.id, host: base.host)
     await base.host.useRelay(relay)
@@ -143,7 +169,7 @@ private final class StandbyGuardEnv: Sendable {
       open: { url, pin in
         let raw = try relays.open(url, pin)
         let isOfficial = url.host() == URL(string: mainRelay)?.host()
-        return GatedRelaySocket(inner: raw, gate: isOfficial ? gateOfficial : nil)
+        return GatedRelaySocket(inner: raw, start: relaysStart, gate: isOfficial ? gateOfficial : nil)
       }
     )
     access.stagger = .milliseconds(50)
@@ -179,8 +205,7 @@ private final class StandbyGuardEnv: Sendable {
     let hostRelay = HostRelay(id: Relay.hostId(publicKey: Data(repeating: 21, count: 32)), urls: [mainRelay])
     let env = await StandbyGuardEnv(relay: hostRelay, gateOfficial: gate)
 
-    try await env.recorder.until { $0.states.last == .connected }
-    #expect(env.recorder.reaches.last == .direct(standbyLoopback))
+    try await env.connected()
 
     // Wait until joinStandby has dialed the official relay and paused mid-join.
     await gate.waitUntilEntered()
@@ -207,7 +232,7 @@ private final class StandbyGuardEnv: Sendable {
     let hostRelay = HostRelay(id: Relay.hostId(publicKey: Data(repeating: 22, count: 32)), urls: [mainRelay])
     let env = await StandbyGuardEnv(relay: hostRelay, gateOfficial: gate)
 
-    try await env.recorder.until { $0.states.last == .connected }
+    try await env.connected()
     await gate.waitUntilEntered()
 
     // Flip allowed() to false without calling relayChanged() yet, then let the handshake finish.
@@ -229,7 +254,7 @@ private final class StandbyGuardEnv: Sendable {
       let hostRelay = HostRelay(id: Relay.hostId(publicKey: Data(repeating: 23, count: 32)), urls: [mainRelay])
       let env = await StandbyGuardEnv(relay: hostRelay, gateOfficial: gate)
 
-      try await env.recorder.until { $0.states.last == .connected }
+      try await env.connected()
       await gate.waitUntilEntered()
 
       env.setAccount(nextAccount, tokens: nextAccount == nil ? [nil] : ["token-b"])
@@ -259,7 +284,7 @@ private final class StandbyGuardEnv: Sendable {
 
     // Prefer official first so the initial standby attempt dials mainRelay and hits the gate.
     await env.channel.setRelayRoutePreference(.official)
-    try await env.recorder.until { $0.states.last == .connected }
+    try await env.connected()
     await gate.waitUntilEntered()
 
     // Turn off official relay: official join is cancelled and own-relay standby joins instead.
@@ -288,7 +313,7 @@ private final class StandbyGuardEnv: Sendable {
     let hostRelay = HostRelay(id: Relay.hostId(publicKey: Data(repeating: 25, count: 32)), urls: [mainRelay])
     let env = await StandbyGuardEnv(relay: hostRelay)
 
-    try await env.recorder.until { $0.states.last == .connected }
+    try await env.connected()
     try await waitFor { await env.channel.hasStandby }
 
     // Flip allowed() off without calling relayChanged(), then compare paths.

@@ -54,7 +54,7 @@ final class SessionFinder {
       let text: String
       switch entry {
       case .user(let user): text = SessionMentions.visibleText(user.content.plainText)
-      case .agent(let agent): text = agent.markdown
+      case .agent(let agent): text = ReplyCard.plain(agent.markdown)
       default: return nil
       }
       let lower = text.lowercased()
