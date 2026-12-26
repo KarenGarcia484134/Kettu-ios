@@ -186,6 +186,10 @@ public actor RelayRegionService {
   private var regionFailures: [String: [Date]] = [:]
   /// Per-origin 15-minute repeated-failure cooldown deadlines (>= 2 failures within 10 minutes).
   private var regionRepeatedCooldownUntil: [String: Date] = [:]
+  /// Monotonic sequence number of the latest failure per origin, for round-robin rotation while
+  /// every candidate region is in cooldown (independent of wall-clock resolution or frozen clocks).
+  private var lastFailureSequence: [String: Int] = [:]
+  private var failureSequenceCounter = 0
   /// Every verified region by its origin alongside the newest serial it came from.
   private var known: [String: KnownRegion] = [:]
   /// Bounded list of verified host-forwarded signed lists ordered newest serial first.
@@ -790,6 +794,9 @@ public actor RelayRegionService {
       failures: { recentFailureCount($0.origin, at: at) })
     let healthy = ranked.filter { !isDrained($0.origin, at: at) && !isCoolingDown($0.origin, at: at) }
     let coolingDown = ranked.filter { !isDrained($0.origin, at: at) && isCoolingDown($0.origin, at: at) }
+      .sorted { lhs, rhs in
+        (lastFailureSequence[lhs.origin] ?? 0) < (lastFailureSequence[rhs.origin] ?? 0)
+      }
     let draining = ranked.filter { isDrained($0.origin, at: at) }
     return healthy + coolingDown + draining
   }
@@ -861,7 +868,7 @@ public actor RelayRegionService {
     guard !configured.isEmpty, let live = hostOwn[hostId], !live.entries.isEmpty else {
       return configured
     }
-    let liveByUrl = Dictionary(uniqueKeysWithValues: live.entries.map { ($0.url, $0.endpoint) })
+    let liveByUrl = Dictionary(live.entries.map { ($0.url, $0.endpoint) }, uniquingKeysWith: { _, last in last })
     return configured.map { ep in
       guard let liveEp = liveByUrl[ep.url] else { return ep }
       return OwnRelayEndpoint(
@@ -1139,6 +1146,13 @@ public actor RelayRegionService {
       let leftTier = healthTier(for: lhs.endpoint)
       let rightTier = healthTier(for: rhs.endpoint)
       if leftTier != rightTier { return leftTier < rightTier }
+      // While every endpoint in a comparison is cooling down, rotate least-recently-failed first
+      // so a region with an unknown host leg (fullScore == nil) is never starved behind failing ones.
+      if leftTier == 1 {
+        let leftSeq = lastFailureSequence[lhs.endpoint.origin] ?? 0
+        let rightSeq = lastFailureSequence[rhs.endpoint.origin] ?? 0
+        if leftSeq != rightSeq { return leftSeq < rightSeq }
+      }
       let a = scores(for: lhs.endpoint)
       let b = scores(for: rhs.endpoint)
       switch (a.full, b.full) {
@@ -1464,6 +1478,8 @@ public actor RelayRegionService {
     var kept = retainedFailures(normalized, at: at)
     kept.append(at)
     regionFailures[normalized] = kept
+    failureSequenceCounter += 1
+    lastFailureSequence[normalized] = failureSequenceCounter
     let inWindow = kept.reduce(0) { count, recorded in
       let age = at.timeIntervalSince(recorded)
       return count + (age >= 0 && age <= Self.failureWindowSeconds ? 1 : 0)

@@ -66,16 +66,17 @@ Kettu for iOS & iPadOS is free and open source. Everything on your own local net
 
 ### Bots, Workflows & Full Session Workbench
 
-- **Bots workbench**: Reach every Bot from its row on Home to coordinate autonomous bots, inspect dispatched work sessions, and configure external channels such as Telegram, Feishu / Lark, and GitHub.
+- **Bots workbench**: Tap a Bot on Home to land in its main chat, follow the jobs it handed out, and set its role, memory, access and channels such as Telegram, Feishu / Lark, and GitHub from its name.
 - **Visual workflows**: Follow multi-stage agent pipelines on a timeline or interactive flowchart canvas and step in at human review gates.
 - **Panels beside the thread**: Browse project files, inspect Git diffs, open an interactive VT100 terminal (`SwiftTerm`), preview remote device screens, and check sub-sessions without leaving the conversation.
-- **Artifacts, Routines & Usage**: Open sandboxed interactive artifacts, manage scheduled runs on the **Routines** tab, and check token spend, daily cost, and live subscription rate-limit rings on the **Usage** tab.
+- **Library, Routines & Usage**: Open sandboxed interactive artifacts, workflow tasks and the Marketplace on the **Library** tab, manage scheduled runs on the **Routines** tab, and check plan quota, token spend and daily cost on the **Usage** page.
+- **Computers**: Each computer has its own page on the **Computers** tab with its load, connection, agents, models, storage and settings.
 
 ### Native Apple Platform Integration
 
-- **Liquid Glass & Dynamic Type**: Built with pure SwiftUI, custom SF Symbols, light and dark modes, full iPad layout support, and instant English / Simplified Chinese localization.
+- **Liquid Glass & Dynamic Type**: Built with pure SwiftUI, custom SF Symbols, light and dark modes, layouts of their own for iPad and iPhone Duo, and instant English / Simplified Chinese localization.
 - **Notifications & lock-screen actions**: End-to-end encrypted push notifications sealed to your device key let you respond directly from the lock screen.
-- **Live Activities, Widgets & Share Extension**: Track waiting requests in Live Activities, pin plan-limit and session widgets to your Home Screen or Lock Screen, and share text, links, images, or files from other apps straight into a Kettu session draft.
+- **Live Activities, Widgets & Share Extension**: Answer waiting requests from a Live Activity or the Dynamic Island and follow a Bot, project or session there, pin widgets for Bots, projects, sessions and plan limits to your Home Screen or Lock Screen, and share text, links, images, or files from other apps to a Bot, a project or a session draft.
 
 ## Privacy & End-to-End Encryption
 

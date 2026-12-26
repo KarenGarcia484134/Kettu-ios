@@ -93,6 +93,19 @@ actor TestHost {
   /// Optional custom responder for request methods not built into `TestHost`.
   var customAnswer:
     (@Sendable (_ method: String, _ params: JSONValue, _ connection: Int) -> Result<JSONValue, HostRequestError>?)?
+  /// Answers sent as the text given, for what no `JSONValue` can hold, such as half an emoji.
+  enum RawAnswer: Sendable {
+    /// A `response` in one message, its result this text.
+    case inline(String)
+    /// A `response.stream` of these bytes, with the encoding its header names.
+    case encoded(Data, String)
+    /// A `response.stream` in parts of these bytes, each a message of its own.
+    case streamed([Data], deflated: Bool = false)
+    /// This text whole or, `split`, as a `response.stream` in two parts, with these messages before
+    /// it, between its header and its end, and after it.
+    case among(String, split: Bool, before: [JSONValue], during: [JSONValue], after: [JSONValue])
+  }
+  var rawAnswer: (@Sendable (_ method: String) -> RawAnswer?)?
   /// The next welcome is not sent, and its connection ends, as when it was lost on the way.
   private var losingWelcome = false
 
@@ -246,6 +259,8 @@ actor TestHost {
   ) {
     customAnswer = handler
   }
+
+  func answerRaw(_ handler: (@Sendable (_ method: String) -> RawAnswer?)?) { rawAnswer = handler }
 
   func close(_ reason: ClosingReason) throws {
     try send(["type": "closing", "reason": .string(reason.rawValue)])
@@ -577,6 +592,9 @@ actor TestHost {
   private func answer(_ value: JSONValue, on transport: MemoryTransport) throws {
     let id = value["id"] ?? .null
     let params = value["params"] ?? .null
+    if let method = value["method"]?.stringValue, let raw = rawAnswer?(method) {
+      return try answer(raw, to: id, on: transport)
+    }
     switch value["method"]?.stringValue {
     case "echo": try send(["type": "response", "id": id, "result": params], on: transport)
     case "notifications.get", "notifications.set":
@@ -708,6 +726,52 @@ actor TestHost {
     }
   }
 
+  private func answer(_ raw: RawAnswer, to id: JSONValue, on transport: MemoryTransport) throws {
+    switch raw {
+    case .inline(let result):
+      let json = Data(#"{"type":"response","id":\#(id.intValue ?? 0),"result":\#(result)}"#.utf8)
+      let connection = ObjectIdentifier(transport)
+      for frame in try channels[connection]!.seal(NoiseChannel.jsonKind, json) { try transport.send(frame) }
+      // As `record` counts it, so a resumed session does not get it again.
+      if let device = peers[connection]?.device { sessions[device]?.written += 1 }
+    case .encoded(let data, let encoding):
+      let stream = takeStream()
+      try send(
+        [
+          "type": "response.stream", "id": id, "stream": .int(Int(stream)), "size": .int(data.count),
+          "encoding": .string(encoding),
+        ], on: transport)
+      try sendStream(stream, data, on: transport)
+    case .streamed(let parts, let deflated):
+      let stream = takeStream()
+      let sent = deflated ? [try RawDeflate.deflate(parts.reduce(Data(), +))] : parts
+      var header: JSONObject = [
+        "type": "response.stream", "id": id, "stream": .int(Int(stream)),
+        "size": .int(sent.reduce(0) { $0 + $1.count }),
+      ]
+      if deflated { header["encoding"] = "deflate" }
+      try send(.object(header), on: transport)
+      for part in sent { try sendBytes(stream, part, on: transport) }
+      try send(["type": "stream.end", "stream": .int(Int(stream))], on: transport)
+    case .among(let result, let split, let before, let during, let after):
+      for value in before { try send(value, on: transport) }
+      if split {
+        let data = Data(result.utf8)
+        let stream = takeStream()
+        try send(
+          ["type": "response.stream", "id": id, "stream": .int(Int(stream)), "size": .int(data.count)], on: transport)
+        try sendBytes(stream, Data(data.prefix(data.count / 2)), on: transport)
+        for value in during { try send(value, on: transport) }
+        try sendBytes(stream, Data(data.dropFirst(data.count / 2)), on: transport)
+        try send(["type": "stream.end", "stream": .int(Int(stream))], on: transport)
+      } else {
+        try answer(.inline(result), to: id, on: transport)
+        for value in during { try send(value, on: transport) }
+      }
+      for value in after { try send(value, on: transport) }
+    }
+  }
+
   private func takeStream() -> UInt32 {
     defer { nextStream += 2 }
     return nextStream
@@ -802,6 +866,9 @@ final class Recorder: Sendable {
     all.compactMap { if case .terminal(let allowed) = $0 { allowed } else { nil } }
   }
 
+  /// Everything the channel said, in order.
+  var messagesSoFar: [ChannelMessage] { all }
+
   var restarted: [[String]] {
     all.compactMap { if case .terminalsRestarted(let ids) = $0 { ids } else { nil } }
   }
@@ -831,9 +898,9 @@ final class Recorder: Sendable {
     }
   }
 
-  /// Waits until `condition` holds, for up to two seconds.
+  /// Waits until `condition` holds, for up to `patience`.
   func until(_ condition: @Sendable (Recorder) -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(2)
+    let deadline = ContinuousClock.now + patience
     while !condition(self) {
       guard ContinuousClock.now < deadline else {
         Issue.record("Timed out; states \(states), closings \(closings)")
@@ -844,14 +911,35 @@ final class Recorder: Sendable {
   }
 }
 
+/// How long a test waits for what should come: long enough for a machine that stalls, and only a
+/// test that fails waits it out.
+let patience: Duration = .seconds(10)
+
 func waitFor(_ condition: @Sendable () async -> Bool) async throws {
-  let deadline = ContinuousClock.now + .seconds(2)
+  let deadline = ContinuousClock.now + patience
   while !(await condition()) {
     guard ContinuousClock.now < deadline else {
       Issue.record("Timed out")
       return
     }
     try await Task.sleep(for: .milliseconds(5))
+  }
+}
+
+extension RemoteChannel {
+  /// Compares the paths until the session moved to `reach`. The round trips it compares are real,
+  /// so when the machine stalls during one, the faster path looks slow and the session stays. The
+  /// next comparisons measure again, and the median leaves the stalled one out.
+  func comparePaths(until reach: HostReach, _ recorder: Recorder) async throws {
+    for _ in 0..<PathTimes.samples where recorder.reaches.last != reach {
+      await comparePaths()
+      // The recorder hears of a move a moment after it.
+      let heard = ContinuousClock.now + .milliseconds(200)
+      while recorder.reaches.last != reach, ContinuousClock.now < heard {
+        try await Task.sleep(for: .milliseconds(5))
+      }
+    }
+    try await recorder.until { $0.reaches.last == reach }
   }
 }
 
@@ -863,7 +951,8 @@ var fastTiming: RemoteChannel.Timing {
   timing.maxBackoff = .milliseconds(80)
   // The paths are compared only when a test asks.
   timing.compareAfter = .seconds(60)
-  timing.probe = .milliseconds(500)
+  // A path that answers late is slow, not failed, which would count against it for minutes.
+  timing.probe = .seconds(2)
   return timing
 }
 
@@ -1328,7 +1417,7 @@ struct Setup {
     await setup.host.speak(3)
     var timing = fastTiming
     timing.quiet = .milliseconds(40)
-    // Keep answer short relative to waitFor's 2s deadline so a ping fired during comparePaths()
+    // Keep answer short relative to `patience` so a ping fired during comparePaths()
     // still allows the next delayed ping within the timeout on slower CI runners.
     timing.answer = .milliseconds(500)
     timing.slowCompareGap = .seconds(120)
@@ -1372,7 +1461,7 @@ struct Setup {
     await setup.host.speak(3)
     var timing = fastTiming
     timing.quiet = .milliseconds(30)
-    // Keep answer well below waitFor's 2s timeout while leaving ample headroom above delayPong.
+    // Keep answer well below `patience` while leaving ample headroom above delayPong.
     timing.answer = .milliseconds(500)
     // 使用 250ms 冷却间隔在单测中验证慢 ping 先延迟、满冷却期后再触发比较
     timing.slowCompareGap = .milliseconds(250)

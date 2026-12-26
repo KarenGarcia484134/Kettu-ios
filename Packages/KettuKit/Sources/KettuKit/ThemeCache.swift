@@ -257,18 +257,23 @@ public struct KettuThemeCache: Sendable {
 
 extension KettuNotificationSoundScenario {
   /// Resolves the notification sound scenario for a push notice kind, optional explicit host
-  /// override (`soundScenario`), and optional local session origin/parent context.
-  /// Security and account notices (`planLimit`, `deviceRequest`, `deviceJoined`) always return
-  /// `nil` so protected alerts never switch away from system sounds.
+  /// override (`soundScenario`), optional local session origin/parent context, and optional plan
+  /// limit level (`"reached"` maps to `.error`).
+  /// Security and pairing notices (`deviceRequest`, `deviceJoined`) always return `nil` so
+  /// protected alerts never switch away from system default sounds.
   public static func scenario(
     for kind: PushNotice.Kind,
     explicit: KettuNotificationSoundScenario? = nil,
     sessionOrigin: SessionOrigin? = nil,
-    hasParentSession: Bool = false
+    hasParentSession: Bool = false,
+    limitLevel: String? = nil
   ) -> KettuNotificationSoundScenario? {
     switch kind {
-    case .planLimit, .deviceRequest, .deviceJoined:
+    case .deviceRequest, .deviceJoined:
       return nil
+    case .planLimit:
+      guard limitLevel == "reached" else { return nil }
+      return explicit ?? .error
     case .permission:
       return explicit ?? .approval
     case .error, .routinePaused:
@@ -302,7 +307,8 @@ extension KettuNotificationSoundScenario {
       for: notice.kind,
       explicit: notice.soundScenario,
       sessionOrigin: sessionOrigin,
-      hasParentSession: hasParentSession)
+      hasParentSession: hasParentSession,
+      limitLevel: notice.limitLevel)
   }
 }
 
@@ -329,14 +335,16 @@ public struct ThemeNotificationSoundsSnapshot: Codable, Hashable, Sendable {
     for kind: PushNotice.Kind,
     explicit: KettuNotificationSoundScenario? = nil,
     sessionOrigin: SessionOrigin? = nil,
-    hasParentSession: Bool = false
+    hasParentSession: Bool = false,
+    limitLevel: String? = nil
   ) -> String? {
     guard
       let scenario = KettuNotificationSoundScenario.scenario(
         for: kind,
         explicit: explicit,
         sessionOrigin: sessionOrigin,
-        hasParentSession: hasParentSession)
+        hasParentSession: hasParentSession,
+        limitLevel: limitLevel)
     else { return nil }
     return soundFilename(for: scenario)
   }
@@ -350,7 +358,8 @@ public struct ThemeNotificationSoundsSnapshot: Codable, Hashable, Sendable {
       for: notice.kind,
       explicit: notice.soundScenario,
       sessionOrigin: sessionOrigin,
-      hasParentSession: hasParentSession)
+      hasParentSession: hasParentSession,
+      limitLevel: notice.limitLevel)
   }
 }
 

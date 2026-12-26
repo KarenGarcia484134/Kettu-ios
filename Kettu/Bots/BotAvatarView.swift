@@ -2,8 +2,8 @@ import KettuKit
 import SwiftUI
 import UIKit
 
-/// Squircle 风格 Bot 头像：渲染 12 只扁平折纸动物矢量、字母单字或自定义上传图片（`bots.readAvatar`），
-/// 并按高保真规范展示右下角状态徽标（审批橙点 / 运行绿点或九点阵 / 暂停灰点 / 未读完成蓝点）与右上角私密锁标。
+/// Squircle Bot avatar rendering origami presets, monograms, uploaded images, or installed pack
+/// assets (`bots.readAvatar`, PNG/WebP/JPEG/SVG), along with status dot and private lock badges.
 struct BotAvatarView: View {
   let avatar: BotAvatar
   var size: CGFloat = 44
@@ -24,6 +24,7 @@ struct BotAvatarView: View {
   var quiet: Bool = false
 
   @State private var loadedImage: UIImage?
+  @State private var loadedIdentity: String?
 
   private var cornerRadius: CGFloat { size * 0.265 }
 
@@ -33,8 +34,8 @@ struct BotAvatarView: View {
       content
         .frame(width: size, height: size)
         .clipShape(shape)
-        .saturation(offline ? 0.25 : 1)
-        .opacity(offline ? 0.72 : 1)
+        .saturation(offline ? 0 : 1)
+        .opacity(offline ? 0.62 : 1)
         .overlay {
           shape.strokeBorder(Palette.line, lineWidth: 0.5)
         }
@@ -55,9 +56,49 @@ struct BotAvatarView: View {
     .accessibilityHidden(true)
   }
 
+  private var targetAssetFile: String? {
+    let effectiveStatus = (offline || quiet) ? nil : status
+    let effectiveUnread = (offline || quiet) ? false : unread
+    return avatar.assetFile(for: effectiveStatus, unread: effectiveUnread)
+  }
+
+  private var primaryAssetFile: String? {
+    avatar.primaryAssetFile
+  }
+
+  private func avatarIdentity(hostId: String, botId: String, version: Int) -> String {
+    switch avatar {
+    case .image(let file, _):
+      return "\(hostId)/\(botId)/\(version)/img/\(file)"
+    case .pack(let pack):
+      return "\(hostId)/\(botId)/\(version)/pack/\(pack.packId)/\(pack.avatarId)/\(pack.primaryFile)"
+    case .preset, .monogram:
+      return ""
+    }
+  }
+
   private var imageLoadKey: String? {
-    guard case .image(let file, _) = avatar, let host, let botId, !file.isEmpty else { return nil }
-    return "\(host.id)/\(botId)/\(file)"
+    guard let host, let botId, let file = targetAssetFile ?? primaryAssetFile else { return nil }
+    let connected = host.state.isConnected ? "1" : "0"
+    let version = host.botAvatarVersion(botId)
+    let identity = avatarIdentity(hostId: host.id, botId: botId, version: version)
+    return "\(identity)/\(connected)/\(file)"
+  }
+
+  private var displayedAssetImage: UIImage? {
+    guard let host, let botId else { return nil }
+    let version = host.botAvatarVersion(botId)
+    let identity = avatarIdentity(hostId: host.id, botId: botId, version: version)
+    if let target = targetAssetFile, let cached = host.cachedBotAvatarImage(botId, file: target) {
+      return cached
+    }
+    if loadedIdentity == identity, let loadedImage {
+      return loadedImage
+    }
+    if let primary = primaryAssetFile, let cachedPrimary = host.cachedBotAvatarImage(botId, file: primary) {
+      return cachedPrimary
+    }
+    return nil
   }
 
   @ViewBuilder private var content: some View {
@@ -77,11 +118,11 @@ struct BotAvatarView: View {
     case .monogram(let text, let palette):
       monogramTile(text: text, palette: palette)
     case .image(_, let crop):
-      if let loadedImage {
+      if let image = displayedAssetImage {
         let scale = max(1.0, min(4.0, crop?.scale ?? 1.0))
         let offsetX = (crop?.x ?? 0) * size
         let offsetY = (crop?.y ?? 0) * size
-        Image(uiImage: loadedImage)
+        Image(uiImage: image)
           .resizable()
           .interpolation(.high)
           .scaledToFill()
@@ -89,6 +130,18 @@ struct BotAvatarView: View {
           .offset(x: offsetX, y: offsetY)
       } else {
         monogramTile(text: fallbackInitials, palette: .slate)
+      }
+    case .pack(let pack):
+      if let image = displayedAssetImage {
+        ZStack {
+          pack.tilePalette.tileBackground
+          Image(uiImage: image)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFill()
+        }
+      } else {
+        monogramTile(text: fallbackInitials, palette: pack.tilePalette)
       }
     }
   }
@@ -163,11 +216,48 @@ struct BotAvatarView: View {
   }
 
   private func loadCustomImageIfNeeded() async {
-    guard case .image(let file, _) = avatar, !file.isEmpty, let host, let botId else {
+    guard let host, let botId, let target = targetAssetFile ?? primaryAssetFile else {
       loadedImage = nil
+      loadedIdentity = nil
       return
     }
-    loadedImage = await host.botAvatarImage(botId)
+    let version = host.botAvatarVersion(botId)
+    let identity = avatarIdentity(hostId: host.id, botId: botId, version: version)
+    if loadedIdentity != identity {
+      loadedIdentity = identity
+      loadedImage =
+        host.cachedBotAvatarImage(botId, file: target)
+        ?? primaryAssetFile.flatMap { host.cachedBotAvatarImage(botId, file: $0) }
+    }
+    if let cached = host.cachedBotAvatarImage(botId, file: target) {
+      loadedImage = cached
+      return
+    }
+    let fetched: UIImage?
+    switch avatar {
+    case .image:
+      fetched = await host.botAvatarImage(botId, file: target)
+    case .pack:
+      if let stateImage = await host.botAvatarImage(botId, file: target) {
+        fetched = stateImage
+      } else if let primary = primaryAssetFile, primary != target {
+        fetched = await host.botAvatarImage(botId, file: primary)
+      } else {
+        fetched = nil
+      }
+    case .preset, .monogram:
+      fetched = nil
+    }
+    guard !Task.isCancelled else { return }
+    if let fetched {
+      loadedIdentity = identity
+      loadedImage = fetched
+    } else if let primary = primaryAssetFile,
+      let fallback = host.cachedBotAvatarImage(botId, file: primary)
+    {
+      loadedIdentity = identity
+      loadedImage = fallback
+    }
   }
 }
 

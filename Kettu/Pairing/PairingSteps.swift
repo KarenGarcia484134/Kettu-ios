@@ -221,11 +221,11 @@ struct PairingFailureView: View {
     case .deviceLimit(let devices, let maxDevices):
       if let devices, let maxDevices {
         Text(
-          "Your plan allows up to \(maxDevices) signed-in devices (\(devices) used). Sign out an unused device or upgrade your plan to add this host."
+          "Your account allows up to \(maxDevices) signed-in devices (\(devices) used). Sign out an unused device to add this host."
         )
       } else {
         Text(
-          "Your Kettu account has reached its signed-in device limit. Sign out an unused device or upgrade your plan to add this host."
+          "Your Kettu account has reached its signed-in device limit. Sign out an unused device to add this host."
         )
       }
     }

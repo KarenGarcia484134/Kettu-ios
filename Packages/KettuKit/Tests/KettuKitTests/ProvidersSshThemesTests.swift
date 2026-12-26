@@ -442,7 +442,7 @@ private final class StubChannel: HostChannel {
     )
     #expect(
       AgentProviderRouting.hasUsableBoundProvider(
-        agentId: "antigravity",
+        agentId: "cursor",
         config: AgentProvidersConfig(bindings: [AgentProviderBinding(providerId: "prov_anth")]),
         providers: [anthropicProvider]
       ) == false
@@ -850,7 +850,7 @@ private final class StubChannel: HostChannel {
           ]
         ],
         "failed": [],
-      ],
+      ]
     ])
     let client = HostClient(channel: channel)
 

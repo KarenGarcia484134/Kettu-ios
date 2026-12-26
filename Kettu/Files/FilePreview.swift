@@ -101,6 +101,7 @@ struct FilePreview: View {
             .padding(.bottom, 12)
         }
       }
+      .ignoresSafeArea(.keyboard, edges: .bottom)
       .panelPage(Text(verbatim: FilePath.name(target.path)), subtitle: folderLine, gradient: false)
       .toolbar {
         if blocks != nil {
@@ -414,11 +415,20 @@ struct FilePreview: View {
             size: media.size, openViewer: false)
         }
       case .binary(_, let size):
-        if FilePath.isDocument(path),
-          let url = await fetchRawToTemp()
-        {
-          downloadedFile = url
-          state = .quickLook(url, size: size)
+        if FilePath.isDocument(path) {
+          do {
+            let url = try await host.client.downloadFileToTemp(path: target.path, projectPath: projectPath).url
+            downloadedFile = url
+            state = .quickLook(url, size: size)
+          } catch let error as HostRequestError where error.unknownMethod {
+            state = .failed(host.words(for: error) ?? error.localizedDescription)
+          } catch {
+            state = .downloadable(
+              icon: .pdf,
+              title: Text(verbatim: FilePath.name(path)),
+              detail: Text("\(Self.bytes(size)) · Download to preview or open in another app."),
+              size: size, openViewer: false)
+          }
         } else {
           state = .downloadable(
             icon: .file,
@@ -442,7 +452,7 @@ struct FilePreview: View {
           size: nil, openViewer: false)
       }
     } catch {
-      state = .failed(error.localizedDescription)
+      state = .failed(host.words(for: error) ?? error.localizedDescription)
     }
   }
 
@@ -495,7 +505,7 @@ struct FilePreview: View {
       downloadedFile = downloaded.url
       sharingFile = SharedFileItem(url: downloaded.url, name: downloaded.name)
     } catch {
-      downloadError = error.localizedDescription
+      downloadError = host.words(for: error) ?? error.localizedDescription
     }
   }
 

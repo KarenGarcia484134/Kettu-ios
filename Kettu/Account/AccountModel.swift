@@ -239,8 +239,9 @@ final class AccountModel {
       deviceId: deviceId)
   }
 
-  /// The language the website's pages and the plan's name come in, as the app shows its own.
-  nonisolated private static var language: String {
+  /// The language the website's pages and the plan's name come in, as the app shows its own; a
+  /// computer is told it too.
+  nonisolated static var language: String {
     (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first)?.hasPrefix("zh") == true ? "zh-CN" : "en"
   }
 }

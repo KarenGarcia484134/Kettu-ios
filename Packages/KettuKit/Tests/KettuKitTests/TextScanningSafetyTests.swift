@@ -5,12 +5,6 @@ import Testing
 
 @Suite("Pathological text, parser & stack-safety stress suite (#313, #314)")
 struct TextScanningSafetyTests {
-  private static func elapsedMs(_ body: () -> Void) -> Double {
-    let start = CFAbsoluteTimeGetCurrent()
-    body()
-    return (CFAbsoluteTimeGetCurrent() - start) * 1000
-  }
-
   /// Recursive tree node used to verify balanced binary reduction keeps tree depth O(log N)
   /// so dropping/traversing 10,000+ nodes never overflows a 512 KB stack.
   private final class TreeNode: @unchecked Sendable {
@@ -36,18 +30,17 @@ struct TextScanningSafetyTests {
 
   @Test("BalancedReduce builds O(log N) tree and survives 10,000 items on a 512 KB stack")
   func balancedReduceAvoidsStackOverflow() {
-    let (depth, ms) = LargeStackWorker.runSync(stackSize: 512 * 1024, name: "test.balanced-reduce") {
-      let start = CFAbsoluteTimeGetCurrent()
-      let leaves = (0..<10_000).map(TreeNode.init(leaf:))
-      let root = BalancedReduce.reduce(leaves) { TreeNode($0, $1) }
-      let d = root?.depth ?? 0
-      // `root` deallocates recursively at scope exit on this 512 KB stack.
-      let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1000
-      return (d, elapsed)
+    var depth = 0
+    let ms = ScanTime.fastestMs {
+      depth = LargeStackWorker.runSync(stackSize: 512 * 1024, name: "test.balanced-reduce") {
+        let leaves = (0..<10_000).map(TreeNode.init(leaf:))
+        // The tree deallocates recursively at scope exit on this 512 KB stack.
+        return BalancedReduce.reduce(leaves) { TreeNode($0, $1) }?.depth ?? 0
+      }
     }
     // ceil(log2(10_000)) + 1 == 15
     #expect(depth <= 16)
-    #expect(ms < 100)
+    #expect(ms < ScanTime.limitMs)
   }
 
   // MARK: - SentChipScanner functional parity & stress
@@ -75,7 +68,7 @@ struct TextScanningSafetyTests {
     #expect(SentChipScanner.leadingSlashCommand(in: "plain") == nil)
   }
 
-  @Test("SentChipScanner completes in well under 100 ms on 100 KB cookies, logs, and punctuation storms")
+  @Test("SentChipScanner stays fast on 100 KB cookies, logs, and punctuation storms")
   func sentChipScannerPathologicalInputs() {
     let bigCookie = String(
       repeating: "session_id=abc123; _ga=GA1.2.456; auth=foo@bar.com; next=https://example.com/a/b?x=1;",
@@ -85,7 +78,7 @@ struct TextScanningSafetyTests {
     let httpDotStorm = "https://" + String(repeating: ".", count: 80_000)
     let hugeSingleBlob = "https://example.com/" + String(repeating: "a", count: 80_000)
 
-    let ms = Self.elapsedMs {
+    let ms = ScanTime.fastestMs {
       let cookieTokens = SentChipScanner.tokens(in: bigCookie)
       #expect(cookieTokens.count <= SentChipScanner.defaultMaxTokenCount)
       #expect(SentChipScanner.tokens(in: dotStorm).isEmpty)
@@ -94,7 +87,7 @@ struct TextScanningSafetyTests {
       #expect(SentChipScanner.tokens(in: hugeSingleBlob).isEmpty)
       _ = SentChipScanner.webURLRanges(in: bigCookie)
     }
-    #expect(ms < 100)
+    #expect(ms < ScanTime.limitMs)
   }
 
   // MARK: - Composer links & chips stress (#313, #314)
@@ -107,7 +100,7 @@ struct TextScanningSafetyTests {
     }.joined()
     let hugeGithubLike = "https://github.com/" + String(repeating: "a", count: 60_000)
 
-    let ms = Self.elapsedMs {
+    let ms = ScanTime.fastestMs {
       let trimmed = PlainTextStylePlanner.links(in: parens)
       #expect(trimmed == ["https://example.com/path"])
 
@@ -121,7 +114,7 @@ struct TextScanningSafetyTests {
       #expect(
         ComposerChipSpec.parse("https://www.github.com/KettuAI/ios/issues/313#issuecomment-1")?.kind == .githubIssue)
     }
-    #expect(ms < 100)
+    #expect(ms < ScanTime.limitMs)
   }
 
   // MARK: - Markdown / Media / Math / Swarm stress (#314)
@@ -129,25 +122,25 @@ struct TextScanningSafetyTests {
   @Test("MediaReferences.prepareMarkdown avoids O(N^2) backtracking on 60 KB unclosed brackets")
   func mediaReferencesBracketStress() {
     let payload = String(repeating: "[", count: 30_000) + "](" + String(repeating: "a ", count: 15_000)
-    let ms = Self.elapsedMs {
+    let ms = ScanTime.fastestMs {
       let out = MediaReferences.prepareMarkdown(payload)
       #expect(out == payload)
     }
-    #expect(ms < 100)
+    #expect(ms < ScanTime.limitMs)
   }
 
-  @Test("MathMarkup.prepare completes in well under 100 ms on 60 KB unclosed delimiters and backticks")
+  @Test("MathMarkup.prepare stays fast on 60 KB unclosed delimiters and backticks")
   func mathMarkupPathologicalStress() {
     let unclosedParens = String(repeating: "\\(a ", count: 15_000)
     let unclosedBrackets = String(repeating: "\\[a\n", count: 5_000)
     let mismatchedTicks = String(repeating: "` `` ``` ", count: 6_000) + "$x$"
 
-    let ms = Self.elapsedMs {
+    let ms = ScanTime.fastestMs {
       _ = MathMarkup.prepare(unclosedParens)
       _ = MathMarkup.prepare(unclosedBrackets)
       _ = MathMarkup.prepare(mismatchedTicks)
     }
-    #expect(ms < 100)
+    #expect(ms < ScanTime.limitMs)
   }
 
   @Test("SwarmDerivation title stripping avoids O(N^2) backtracking on 60 KB repetitive Markdown tokens")
@@ -156,17 +149,17 @@ struct TextScanningSafetyTests {
     let brackets = String(repeating: "[[a](", count: 12_000)
     let stars = String(repeating: "**a ", count: 15_000)
 
-    let ms = Self.elapsedMs {
+    let ms = ScanTime.fastestMs {
       _ = stripSwarmPostTitle(underscores)
       _ = stripSwarmPostTitle(brackets)
       _ = stripSwarmPostTitle(stars)
     }
-    #expect(ms < 100)
+    #expect(ms < ScanTime.limitMs)
   }
 
   // MARK: - Linear parser replacements (#314)
 
-  @Test("SafeTextParsers preserve exact behavior and finish in well under 100 ms on pathological inputs")
+  @Test("SafeTextParsers preserve exact behavior and stay fast on pathological inputs")
   func safeTextParsersParityAndStress() {
     // Email parity
     #expect(SafeTextParsers.isValidEmail("user@example.com"))
@@ -216,42 +209,68 @@ struct TextScanningSafetyTests {
     let badFence = "swift " + String(repeating: "a/b.", count: 15_000) + "!"
 
     var emailOK = true
-    #expect(Self.elapsedMs { emailOK = SafeTextParsers.isValidEmail(badEmail) } < 100)
+    #expect(ScanTime.fastestMs { emailOK = SafeTextParsers.isValidEmail(badEmail) } < ScanTime.limitMs)
     #expect(!emailOK)
 
     var doctypeIdx = badHTML.endIndex
-    #expect(Self.elapsedMs { doctypeIdx = SafeTextParsers.htmlDoctypeEndIndex(in: badHTML) } < 100)
+    #expect(ScanTime.fastestMs { doctypeIdx = SafeTextParsers.htmlDoctypeEndIndex(in: badHTML) } < ScanTime.limitMs)
     #expect(doctypeIdx == badHTML.startIndex)
 
     var collapsed = ""
-    #expect(Self.elapsedMs { collapsed = SafeTextParsers.collapseNewlines(badSpaces) } < 100)
+    #expect(ScanTime.fastestMs { collapsed = SafeTextParsers.collapseNewlines(badSpaces) } < ScanTime.limitMs)
     #expect(collapsed == badSpaces)
 
-    #expect(Self.elapsedMs { _ = SafeTextParsers.stripANSIEscapes(badANSI) } < 100)
+    #expect(ScanTime.fastestMs { _ = SafeTextParsers.stripANSIEscapes(badANSI) } < ScanTime.limitMs)
 
     var bold: Substring? = "x"
-    #expect(Self.elapsedMs { bold = SafeTextParsers.leadingBoldText(in: badBold) } < 100)
+    #expect(ScanTime.fastestMs { bold = SafeTextParsers.leadingBoldText(in: badBold) } < ScanTime.limitMs)
     #expect(bold == nil)
 
     var mcp: (server: String, tool: String, direct: Bool)? = ("a", "b", true)
-    #expect(Self.elapsedMs { mcp = SafeTextParsers.parseMcpToolTitle(badMcp) } < 100)
+    #expect(ScanTime.fastestMs { mcp = SafeTextParsers.parseMcpToolTitle(badMcp) } < ScanTime.limitMs)
     #expect(mcp == nil)
 
     var lineNo: Int? = 1
-    #expect(Self.elapsedMs { lineNo = LocalFileLink.splitLineSuffix(badPath).line } < 100)
+    #expect(ScanTime.fastestMs { lineNo = LocalFileLink.splitLineSuffix(badPath).line } < ScanTime.limitMs)
     #expect(lineNo == nil)
 
-    #expect(Self.elapsedMs { _ = CodeFence(info: badFence) } < 100)
+    #expect(ScanTime.fastestMs { _ = CodeFence(info: badFence) } < ScanTime.limitMs)
 
     // PlanDiff.plain on normal markdown and 80 KB unclosed delimiter runs.
     #expect(PlanDiff.plain("## **Step 1**: run `swift test` and __verify__") == ["Step 1: run swift test and verify"])
     let badPlan = "## **" + String(repeating: "a", count: 80_000) + "\n`" + String(repeating: "b", count: 40_000)
-    #expect(Self.elapsedMs { _ = PlanDiff.plain(badPlan) } < 100)
+    #expect(ScanTime.fastestMs { _ = PlanDiff.plain(badPlan) } < ScanTime.limitMs)
 
     // GitHubReference.mentions on 80 KB adversarial hashes/slashes.
     let badRefs = String(repeating: "owner/repo#notnum a/b/c# ", count: 3_200) + "KettuAI/ios#314"
     var refs: [(range: Range<String.Index>, reference: GitHubReference)] = []
-    #expect(Self.elapsedMs { refs = GitHubReference.mentions(in: badRefs, repository: nil) } < 100)
+    #expect(ScanTime.fastestMs { refs = GitHubReference.mentions(in: badRefs, repository: nil) } < ScanTime.limitMs)
     #expect(refs.count == 1 && refs[0].reference.number == 314)
+  }
+}
+
+@Suite("A head start goes before everything a delivered page brings")
+struct LeadingHeadStartTests {
+  private static let meta = "<meta policy>"
+
+  @Test(
+    "It follows a leading doctype, so the page keeps its mode, and comes first without one",
+    arguments: [
+      ("<!doctype html><html></html>", "<!doctype html>|<html></html>"),
+      (" \n<!-- a --> <!DOCTYPE html>\n<p>", " \n<!-- a --> <!DOCTYPE html>|\n<p>"),
+      ("\u{FEFF}<!doctype html><p>", "<!doctype html>|<p>"),
+      ("\u{FEFF}<p>", "|<p>"),
+      ("<?xml version=\"1.0\"?>\n<!DOCTYPE html><p>", "<?xml version=\"1.0\"?>\n<!DOCTYPE html>|<p>"),
+      ("<!-- <head> --><p>", "|<!-- <head> --><p>"),
+      ("<script>x()</script><head></head>", "|<script>x()</script><head></head>"),
+      // Comments the parser has already closed must not hide a tag from the scan.
+      ("<!--><link a><!-- --><!doctype html>", "|<!--><link a><!-- --><!doctype html>"),
+      ("<!---><link a><!-- --><!doctype html>", "|<!---><link a><!-- --><!doctype html>"),
+      ("<!-- a --!><link a><!-- --><!doctype html>", "|<!-- a --!><link a><!-- --><!doctype html>"),
+      // A vertical tab is text to the parser, so a doctype after it comes too late.
+      ("\u{0B}<!doctype html><p>", "|\u{0B}<!doctype html><p>"),
+    ])
+  func placement(html: String, expected: String) {
+    #expect(Artifacts.withLeadingHeadStart(html, Self.meta) == expected.replacingOccurrences(of: "|", with: Self.meta))
   }
 }

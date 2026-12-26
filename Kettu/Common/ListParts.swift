@@ -276,3 +276,78 @@ struct TopBarGround: View {
     .allowsHitTesting(false)
   }
 }
+
+/// A row that leads to a route. In the list beside the page it is a button that opens the route there:
+/// a link would first push a page over the list, which has only You to show.
+struct RouteRow<Content: View>: View {
+  let route: AppRoute
+  /// Without its chevron, where a button stands at the row's end.
+  var chevron = true
+  @ViewBuilder var content: Content
+  @Environment(\.inSplitList) private var inSplitList
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    if inSplitList {
+      Button {
+        app.openInPlace(route)
+      } label: {
+        Group {
+          if chevron { ChevronRow { content } } else { content.contentShape(Rectangle()) }
+        }
+        .foregroundStyle(Palette.ink)
+      }
+    } else if chevron {
+      NavigationLink(value: route) { content }
+    } else {
+      RowLink(value: route) { content }
+    }
+  }
+}
+
+/// A list row that opens a page and draws its own end: a chevron, a switch, a button or nothing. The
+/// system adds a chevron of its own to every link in a list; iOS 26 leaves it out when asked, iOS 18
+/// draws it all the same, next to the row's own. There the link stands unseen behind the row, where
+/// the list still opens it when the row is tapped.
+struct RowLink<Label: View, Page: View>: View {
+  private enum Target {
+    case route(AppRoute)
+    case page(() -> Page)
+  }
+
+  private let target: Target
+  private let label: Label
+
+  init(@ViewBuilder destination: @escaping () -> Page, @ViewBuilder label: () -> Label) {
+    target = .page(destination)
+    self.label = label()
+  }
+
+  var body: some View {
+    if #available(iOS 26.0, *) {
+      link { label }.navigationLinkIndicatorVisibility(.hidden)
+    } else {
+      label
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .background { link { EmptyView() }.opacity(0) }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+  }
+
+  @ViewBuilder
+  private func link<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    switch target {
+    case .route(let route): NavigationLink(value: route, label: content)
+    case .page(let page): NavigationLink(destination: page, label: content)
+    }
+  }
+}
+
+extension RowLink where Page == Never {
+  init(value route: AppRoute, @ViewBuilder label: () -> Label) {
+    target = .route(route)
+    self.label = label()
+  }
+}

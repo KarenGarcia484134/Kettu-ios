@@ -382,6 +382,10 @@ private let session: JSONObject = [
 
     json["phase"] = "waiting_background"
     #expect(try JSONValue.object(json).decode(as: SessionSummary.self).hasBackgroundWork)
+    json["stillRunning"] = .null
+    #expect(try !JSONValue.object(json).decode(as: SessionSummary.self).hasBackgroundWork)
+    json["stillRunning"] = ["commands": 0, "subagents": 0]
+    #expect(try !JSONValue.object(json).decode(as: SessionSummary.self).hasBackgroundWork)
 
     var background = summary
     background["updatedAt"] = 150

@@ -209,7 +209,8 @@ struct PublishCard: View {
       return Text("It leaves the Marketplace. People who have it keep it and its updates.")
     }
     if entry.action == .delete {
-      return Text("This private listing and its uploaded files will be permanently deleted, freeing your cloud storage.")
+      return Text(
+        "This private listing and its uploaded files will be permanently deleted, freeing your cloud storage.")
     }
     if entry.isNewVersion, entry.installs > 0 {
       return Text(

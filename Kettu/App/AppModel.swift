@@ -7,7 +7,7 @@ import UIKit
 import os
 
 /// A session on one of the hosts, as the list and the navigation name it.
-struct SessionRef: Hashable, Codable {
+nonisolated struct SessionRef: Hashable, Codable {
   var hostId: String
   var sessionId: String
 }
@@ -45,9 +45,12 @@ final class AppModel {
   /// The session open beside the list on iPad.
   var selection: SessionRef?
   /// The section in front: the iPhone's tab, the iPad sidebar's choice.
-  var section: AppSection = .sessions
+  var section: AppSection = .home
   /// 每个 Tab 导航栈当前压入的路由序列（iPhone 按 Tab 分栈，iPad 详情列统一使用 `.sessions`）。
   var paths: [AppSection: [AppRoute]] = [:]
+  /// The Bot chat last archived or deleted from its row on Home, for a page that shows it.
+  var botChatGone: BotChatGone?
+  var botChatAsked: BotChatAsked?
   /// 冷启动外部入口因缺少本地缓存而暂以单层打开的会话标记，待拉回归属信息后静默补入父级页。
   private var pendingExternalBackfill: PendingExternalBackfill?
 
@@ -70,13 +73,9 @@ final class AppModel {
   {
     didSet { defaults.set(hostOrder, forKey: HomeDisplayStorageKeys.hostOrder) }
   }
-  /// 首页项目展示样式偏好：两层项目列表（默认）或桌面同款展开树。
-  var homeProjectStyle: HomeProjectStyle =
-    UserDefaults.standard.string(forKey: HomeDisplayStorageKeys.projectStyle)
-    .flatMap(HomeProjectStyle.init(rawValue:)) ?? .drilldown
-  {
-    didSet { defaults.set(homeProjectStyle.rawValue, forKey: HomeDisplayStorageKeys.projectStyle) }
-  }
+  /// Home lists projects as a tree their sessions open in, so a session opened from outside goes
+  /// back to Home with its project open rather than to a project's page.
+  let homeProjectStyle = HomeProjectStyle.tree
   /// 首页项目布局偏好：按电脑分组（默认）或平铺列表。
   var homeProjectLayout: HomeProjectLayout =
     UserDefaults.standard.string(forKey: HomeDisplayStorageKeys.projectLayout)
@@ -97,36 +96,49 @@ final class AppModel {
   {
     didSet { defaults.set(homeShowEmptyProjects, forKey: HomeDisplayStorageKeys.showEmptyProjects) }
   }
-  /// 首页是否显示顶部 Bots 区块的显式偏好：`nil` 为默认自动态（有 Bot 显示、0 个 Bot 不占位），
-  /// 手动切换后持久化为 `true` 或 `false`。
-  var homeShowBots: Bool? =
-    UserDefaults.standard.object(forKey: HomeDisplayStorageKeys.showBots) as? Bool
-  {
-    didSet {
-      if let homeShowBots {
-        defaults.set(homeShowBots, forKey: HomeDisplayStorageKeys.showBots)
-      } else {
-        defaults.removeObject(forKey: HomeDisplayStorageKeys.showBots)
-      }
-    }
-  }
+  /// The list beside the page was touched last, so what opens next takes the page's place.
+  @ObservationIgnored var listActs = false
+  /// Home's sessions are being chosen, to act on many at once.
+  var selectingSessions = false
+  /// The Bots nobody uses are being gone through.
+  var cleaningBots = false
+  /// This device has a network at all.
+  private(set) var online = true
+  /// What Home is narrowed to, until Kettu starts again.
+  var homeOnly = HomeOnly.all
+  /// The computer a project is being opened on, over the page in front.
+  var addingProject: AddProjectTarget?
   /// 平铺模式下本机保存的跨主机项目自定义拖拽顺序（key 为 `hostId/projectPath` 或 `hostId/:none`）。
   var homeFlatProjectOrder: [String] =
     UserDefaults.standard.stringArray(forKey: HomeDisplayStorageKeys.flatProjectOrder) ?? []
   {
     didSet { defaults.set(homeFlatProjectOrder, forKey: HomeDisplayStorageKeys.flatProjectOrder) }
   }
+  /// Local drag order for cross-computer projects inside Home's Pinned section (keys are `hostId/projectPath`).
+  var homePinnedProjectOrder: [String] =
+    UserDefaults.standard.stringArray(forKey: "homePinnedProjectOrder") ?? []
+  {
+    didSet { defaults.set(homePinnedProjectOrder, forKey: "homePinnedProjectOrder") }
+  }
   /// Which parents on Home are folded, as the user left them.
   let folds = HomeFolds()
-  /// New session while it is open as the iPad's sheet; the iPhone pushes it as a page.
-  var newSession: NewSessionTarget?
   /// The iPad's layout, where every page is pushed on the detail column.
-  var regular = false
+  private(set) var regular = false
+  /// You stands in the list's place beside the page, which its rows open.
+  var youInList = false
+  /// A tab's root is on screen in the iPad's layout, beside the page or in its place. `SplitMain`
+  /// keeps it, since it knows which columns there is room for.
+  var splitShowsTabRoot = false
+  /// Counts each time You is asked for there, so a list put aside comes back for it.
+  private(set) var youAsks = 0
   /// True when `SplitMain` is wide enough (`>= 820pt`) to dock two columns and present sessions
-  /// via `selection` beside the sidebar rather than pushing `.session` onto `paths[.sessions]`.
+  /// via `selection` beside the sidebar rather than pushing `.session` onto `paths[.home]`.
   var usesSplitSelection = false
   /// The pairing page over the tabs, when it is open.
   var pairing: PairingStart?
+  /// Counts the computers added, as Done on the page that says so is tapped, so the page the scanner
+  /// was opened from can close too.
+  var addedComputers = 0
   /// The full-screen Remote Desktop viewer over the tabs, when it is open.
   var remoteDesktop: RemoteDesktopTarget?
   /// A pairing link another app opened Kettu with, until the welcome page or the tabs open it.
@@ -149,6 +161,13 @@ final class AppModel {
   let fleetUpdates = FleetUpdateModel()
   /// The note at the bottom of the screen, such as an archive the user can still undo.
   var toast: Toast?
+  /// The item whose pin place picker is open from a swipe or button.
+  var pinning: PinPickerTarget?
+  /// Whether Home's list is currently visible on screen (not covered by a pushed page).
+  @ObservationIgnored var homeOnScreen = false
+  /// Section headers and project rows currently visible in Home's list, used to decide whether a
+  /// pin's new place is out of view and needs a toast with Undo.
+  @ObservationIgnored var homeVisibleAnchors: Set<String> = []
   /// Where something shared from another app went, for the navigation to open and then clear.
   var shared: SharedDestination?
 
@@ -177,10 +196,26 @@ final class AppModel {
 
   @ObservationIgnored private let defaults = UserDefaults.standard
   @ObservationIgnored let knownHosts = KnownHostStore()
+  /// What of the known hosts' file could not be read, for the notice in the lists.
+  private(set) var knownHostsIssue: KnownHostStore.Issue?
   @ObservationIgnored let ownRelayDiscoveryStore = OwnRelayDiscoveryStore()
   @ObservationIgnored private let deviceKeys = DeviceKeyStore.shared
   @ObservationIgnored private var peerSystem: LibDataChannelPeerSystem?
   @ObservationIgnored let deviceCache = DeviceCache()
+  /// A read of what was shared is under way, and whether to read once more after it, for a share that
+  /// came meanwhile.
+  @ObservationIgnored var receivingShares = false
+  @ObservationIgnored var receivesSharesAgain = false
+  @ObservationIgnored var openedShareIds: Set<UUID> = []
+  @ObservationIgnored var hasDeferredBotShares = false
+  /// Bumped when shares for an empty Bot chat arrive so an open `BotChatView` applies them at once.
+  var sharedInboxRevision = 0
+
+  func retryDeferredBotShares() {
+    guard hasDeferredBotShares else { return }
+    hasDeferredBotShares = false
+    receiveShares()
+  }
   @ObservationIgnored let draftStore = DraftStore()
   @ObservationIgnored private let network = NWPathMonitor()
   /// The interfaces and gateways of the last network path, empty while there is none.
@@ -189,7 +224,7 @@ final class AppModel {
   @ObservationIgnored private var cellularOnly = false
   /// Off until the scene first says the app is in front, so a launch in the background, as for a
   /// push or a notification's action, reaches no host of its own accord.
-  @ObservationIgnored private var foreground = false
+  @ObservationIgnored private(set) var foreground = false
   /// The time iOS gives the app after it leaves the foreground, held until it runs out or the app is back.
   @ObservationIgnored private var backgroundTask = UIBackgroundTaskIdentifier.invalid
   /// Visible `SessionScreen` instances ordered by most recent appearance so Live Activities follow
@@ -246,6 +281,12 @@ final class AppModel {
     ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     if defaults.bool(forKey: "welcomeFinished") { phase = .main }
     startKnownHosts()
+    // A launch before the first unlock could not read the known hosts.
+    NotificationCenter.default.addObserver(
+      forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.readKnownHosts() }
+    }
     followAccount()
     followNetwork()
     Task { await syncAppGroup() }
@@ -262,6 +303,7 @@ final class AppModel {
         ConversationItem.trimMemory()
         MarkdownText.trimMemory()
         BlockRenderer.shared.trimMemory()
+        ProjectIconImageCache.trimMemory()
         MediaLoading.trimMemory()
       }
     }
@@ -344,6 +386,7 @@ final class AppModel {
   }
 
   private func networkChanged(_ path: NWPath) {
+    if online != (path.status != .unsatisfied) { online = path.status != .unsatisfied }
     let cellular = Self.isCellularOnly(path)
     cellularOnly = cellular
     let now =
@@ -376,6 +419,13 @@ final class AppModel {
   /// network note the first time.
   private func startKnownHosts() {
     #if DEBUG
+      if DemoGallery.isOn {
+        allHosts = DemoGallery.hosts()
+        allHosts.forEach { $0.app = self }
+        phase = .main
+        DemoGallery.stage(self)
+        return
+      }
       if WelcomeGallery.isOn {
         allHosts = WelcomeGallery.hosts()
         allHosts.forEach { $0.app = self }
@@ -396,10 +446,31 @@ final class AppModel {
         MarketplaceGallery.open(in: self)
         return
       }
+      if AgentsGallery.isOn {
+        allHosts = AgentsGallery.hosts()
+        allHosts.forEach { $0.app = self }
+        phase = .main
+        AgentsGallery.stage(self)
+        return
+      }
       if BotsGallery.isOn {
         allHosts = BotsGallery.hosts()
         allHosts.forEach { $0.app = self }
         phase = .main
+        return
+      }
+      if ReferenceGallery.isOn {
+        allHosts = ReferenceGallery.hosts()
+        allHosts.forEach { $0.app = self }
+        phase = .main
+        ReferenceGallery.stage(self)
+        return
+      }
+      if SubagentGallery.isOn {
+        allHosts = SubagentGallery.hosts()
+        allHosts.forEach { $0.app = self }
+        phase = .main
+        SubagentGallery.stage(self)
         return
       }
       if SwarmGallery.isOn {
@@ -425,8 +496,8 @@ final class AppModel {
                   ? UsageGallery.hosts()
                   : FlowGallery.isOn
                     ? FlowGallery.hosts() : HomeGallery.isOn ? HomeGallery.hosts() : ComputersGallery.hosts()
-        if UsageGallery.isOn { section = .usage }
-        if ArtifactsGallery.isOn { section = .artifacts }
+        if UsageGallery.isOn { paths[.home] = [.usage(hostId: nil)] }
+        if ArtifactsGallery.isOn { section = .library }
         allHosts.forEach { $0.app = self }
         phase = .main
         if RoutinesGallery.isOn { section = .routines }
@@ -436,10 +507,22 @@ final class AppModel {
         return
       }
     #endif
-    let known = knownHosts.hosts
+    knownHostsIssue = knownHosts.issue
+    // Said on the tabs, also when no computer could be read.
+    if knownHostsIssue != nil { phase = .main }
+    addKnownHosts()
+    #if DEBUG
+      MarketplaceGallery.open(in: self)
+    #endif
+  }
+
+  /// Makes a host for each known one that has none yet.
+  private func addKnownHosts() {
+    var seenIds = Set(allHosts.map(\.id))
+    let known = knownHosts.hosts.filter { seenIds.insert($0.id).inserted }
     guard !known.isEmpty else { return }
     let deviceKeys = deviceKeys
-    allHosts = known.map { host in
+    allHosts += known.map { host in
       let channel = RemoteChannel(
         host: host, client: client, deviceKey: { try deviceKeys.key() }, store: knownHosts,
         relay: account.relayAccess, account: account.signedInId.read, cellularOnly: cellularOnly, peers: peerSystem)
@@ -455,9 +538,45 @@ final class AppModel {
     syncOwnRelays()
     phase = .main
     if !localNetworkNoteShown { needsLocalNetworkNote = true }
-    #if DEBUG
-      MarketplaceGallery.open(in: self)
-    #endif
+  }
+
+  /// Reads the known hosts again after the whole file could not be read.
+  func readKnownHosts() {
+    guard case .file = knownHostsIssue else { return }
+    knownHosts.reload()
+    knownHostsIssue = knownHosts.issue
+    if case .file = knownHostsIssue { return }
+    addKnownHosts()
+    startHosts()
+    NotificationsModel.shared.syncAll()
+  }
+
+  /// Starts a new file of known hosts in place of one that does not decode, or takes the old one
+  /// up again if it decodes by now.
+  func startOverKnownHosts() throws {
+    do {
+      try knownHosts.startOver()
+    } catch {
+      knownHostsIssue = knownHosts.issue
+      throw error
+    }
+    knownHostsIssue = knownHosts.issue
+    addKnownHosts()
+    startHosts()
+    // The extensions keep the keys of the computers known now, and none when starting empty.
+    NotificationsModel.shared.flushPushHosts()
+    NotificationsModel.shared.syncAll()
+    // With nothing left to list, the app starts over at the welcome page, as on first launch.
+    if allHosts.isEmpty && !account.isSignedIn && knownHostsIssue == nil {
+      defaults.set(false, forKey: "welcomeFinished")
+      phase = .welcome
+    }
+  }
+
+  /// Removes the records of computers that could not be read.
+  func removeUnreadableHosts() throws {
+    try knownHosts.removeUnreadable()
+    knownHostsIssue = knownHosts.issue
   }
 
   func continueAfterLocalNetworkNote() {
@@ -572,6 +691,8 @@ final class AppModel {
     model.app = self
     model.remember(host)
     allHosts.append(model)
+    // Pairing again replaces a record that could not be read.
+    if case .file = knownHostsIssue { readKnownHosts() } else { knownHostsIssue = knownHosts.issue }
     syncOwnRelays()
     model.start()
     model.setForeground(foreground)
@@ -754,6 +875,8 @@ final class AppModel {
     allHosts.forEach { $0.setForeground(foreground) }
     Task { [regions = account.regions] in await regions.setForeground(foreground) }
     if foreground {
+      allHosts.forEach { $0.requestsMayDiffer() }
+      readKnownHosts()
       startHosts()
       receiveShares()
       if account.isSignedIn { Task { await account.refresh() } }
@@ -778,11 +901,12 @@ final class AppModel {
 
   func host(_ id: String) -> HostModel? { hosts.first { $0.info.id == id } }
 
-  /// Bot IDs across all paired hosts whose project work sessions are hidden from project lists.
-  var hiddenProjectBotIds: Set<String> {
+  /// The Bots of all paired computers whose work sessions show in projects unless a session says
+  /// otherwise.
+  var shownProjectBotIds: Set<String> {
     var ids: Set<String> = []
     for host in hosts {
-      for bot in host.bots where !bot.showsWorkInProjects {
+      for bot in host.bots where bot.showsWorkInProjects {
         ids.insert(bot.id)
       }
     }
@@ -812,6 +936,13 @@ final class AppModel {
     hostOrder = HomeSequenceOrder.move(from: source, to: destination, shownIds: shownIds, savedOrder: hostOrder)
   }
 
+  /// Moves one computer to another's slot in `hostOrder`.
+  func moveHost(_ sourceId: String, to targetId: String) {
+    let ids = hosts.map(\.id)
+    guard let from = ids.firstIndex(of: sourceId), let to = ids.firstIndex(of: targetId), from != to else { return }
+    moveHosts(from: IndexSet(integer: from), to: to > from ? to + 1 : to)
+  }
+
   /// 在首页平铺模式编辑顺序时跨主机重排项目并写入本机持久化顺序。
   func moveFlatProjects(_ shownIds: [String], from source: IndexSet, to destination: Int) {
     homeFlatProjectOrder = HomeSequenceOrder.move(
@@ -819,9 +950,11 @@ final class AppModel {
     )
   }
 
-  /// 将当前可见的平铺顺序写入本机自定义序列，避免从最近活跃或名称排序切入拖拽时列表跳变。
-  func seedFlatProjectOrder(_ shownIds: [String]) {
-    homeFlatProjectOrder = HomeSequenceOrder.seed(shownIds: shownIds, savedOrder: homeFlatProjectOrder)
+  /// Reorders cross-computer projects within Home's Pinned section and persists the local order.
+  func movePinnedProjects(_ shownIds: [String], from source: IndexSet, to destination: Int) {
+    homePinnedProjectOrder = HomeSequenceOrder.move(
+      from: source, to: destination, shownIds: shownIds, savedOrder: homePinnedProjectOrder
+    )
   }
 
   /// This device's id on every host, which the hosts derive from its key.
@@ -829,15 +962,69 @@ final class AppModel {
 
   /// The stack that pages are pushed on: shared by `TabsMain`'s outer `NavigationStack` on iPhone
   /// and `SplitMain`'s detail column on iPad.
-  private var stack: AppSection { .sessions }
+  private var stack: AppSection { .home }
 
-  /// Pushes a page on the stack in front.
+  /// Opens a page: over the one in front, or in its place when it is opened from the list beside it.
   func open(_ route: AppRoute) {
+    if regular && (listActs || route == .settings) {
+      openInPlace(route)
+      return
+    }
     pendingExternalBackfill = nil
     // Dismiss any active keyboard before pushing so it does not linger over the pushed screen
     // or collide with SwiftUI keyboard safe-area layout when popping back.
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     paths[stack, default: []].append(route)
+  }
+
+  /// Takes the page in front away.
+  func goBack() {
+    guard var path = paths[stack], !path.isEmpty else { return }
+    path.removeLast()
+    paths[stack] = path
+  }
+
+  /// Goes back from a page of a Bot's overview to the chat under the overview.
+  func goBackToBotChat() {
+    let path = paths[stack] ?? []
+    let about = path.lastIndex { if case .botAbout = $0 { true } else { false } }
+    guard let about else { return goBack() }
+    paths[stack] = Array(path.prefix(about))
+  }
+
+  /// Opens a page beside the list in place of the one there. Without a list it goes over the page in
+  /// front.
+  func openInPlace(_ route: AppRoute) {
+    guard regular else { return open(route) }
+    if route == .settings {
+      youInList = true
+      youAsks += 1
+      return
+    }
+    pendingExternalBackfill = nil
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    if usesSplitSelection, case .session(let ref) = route {
+      paths[stack] = []
+      selection = ref
+    } else if case .artifact = route {
+      // An artifact fills the window: it goes over the page in front, which going back shows again.
+      paths[stack, default: []].append(route)
+    } else {
+      selection = nil
+      paths[stack] = [route]
+    }
+    if let page = route.botPage {
+      let chatId = page.chatId ?? host(page.ref.hostId)?.bot(page.ref.botId)?.defaultChat?.id ?? "main"
+      botChatAsked = BotChatAsked(
+        chat: BotFirstMessageTarget(hostId: page.ref.hostId, botId: page.ref.botId, chatId: chatId))
+    }
+  }
+
+  /// Puts a page in the place of the one in front, such as what a form just made.
+  func replaceTop(_ route: AppRoute) {
+    var path = paths[stack] ?? []
+    if !path.isEmpty { path.removeLast() }
+    paths[stack] = path + [route]
   }
 
   /// Pops the stack in front to its root.
@@ -852,21 +1039,18 @@ final class AppModel {
     return path[path.count - 2] == route
   }
 
-  /// Opens New session: a pushed page on iPhone, a sheet over the page in front on iPad.
+  /// Opens New session as a page of the stack in front, in place of one already on top.
   func startNewSession(_ target: NewSessionTarget = NewSessionTarget()) {
-    if regular { newSession = target } else { open(.newSession(target)) }
+    if case .newSession? = paths[stack]?.last { paths[stack]?.removeLast() }
+    open(.newSession(target))
   }
 
   /// Opens the session New session started, in place of New session itself.
   func openStarted(_ ref: SessionRef) {
     pendingExternalBackfill = nil
     prefetch(ref)
-    if usesSplitSelection {
-      newSession = nil
-      open(ref, regular: true)
-    } else if newSession != nil {
-      newSession = nil
-      open(ref, regular: false)
+    if regular, (paths[stack] ?? []).count <= 1 {
+      openInPlace(.session(ref))
     } else {
       var path = paths[stack] ?? []
       if !path.isEmpty { path.removeLast() }
@@ -875,17 +1059,10 @@ final class AppModel {
     }
   }
 
-  /// Opens a session: beside the list in dockable split layouts, or pushed on the stack otherwise.
-  func open(_ ref: SessionRef, regular: Bool) {
+  /// Opens a session.
+  func open(_ ref: SessionRef, regular: Bool = false) {
     prefetch(ref)
-    if regular && usesSplitSelection {
-      pendingExternalBackfill = nil
-      section = .sessions
-      paths[.sessions] = []
-      selection = ref
-    } else {
-      open(.session(ref))
-    }
+    open(.session(ref))
   }
 
   /// Preserves the active screen across live compact <-> regular transitions (such as folding or
@@ -894,6 +1071,7 @@ final class AppModel {
   func adaptNavigation(toRegular nextRegular: Bool) {
     guard regular != nextRegular else { return }
     regular = nextRegular
+    moveYou()
     if !nextRegular {
       // Regular -> Compact (folding): move the selected session onto the shared compact
       // NavigationStack so TabsMain opens on the exact same screen.
@@ -901,27 +1079,41 @@ final class AppModel {
     }
   }
 
-  /// Updates whether `SplitMain` can dock two columns (`>= 820pt`), promoting a single root-level
+  /// Moves You between the shared stack and the list, with the page it opened: under that page on a
+  /// compact width, in the list beside it on a regular one.
+  private func moveYou() {
+    let path = paths[stack] ?? []
+    if regular {
+      guard path.first == .settings else { return }
+      paths[stack] = Array(path.dropFirst())
+      youInList = true
+    } else if youInList {
+      youInList = false
+      if selection == nil, path.first?.isUnderYou ?? true { paths[stack] = [.settings] + path }
+    }
+  }
+
+  /// Updates whether `SplitMain` can dock two columns, promoting a single root-level
   /// pushed session into `selection` when entering 2-column mode and demoting `selection` onto
-  /// `paths[.sessions]` when narrowing to single-column regular mode.
+  /// `paths[.home]` when narrowing to single-column regular mode.
   func adaptSplitSelection(enabled: Bool) {
     let changed = usesSplitSelection != enabled
     usesSplitSelection = enabled
     if enabled {
       guard changed else { return }
-      if section == .sessions {
-        if let stack = paths[.sessions], stack.count == 1, case .session(let ref) = stack[0] {
+      if section == .home {
+        if let stack = paths[.home], stack.count == 1, case .session(let ref) = stack[0] {
           selection = ref
-          paths[.sessions] = []
+          paths[.home] = []
         }
-      } else if !(paths[.sessions]?.isEmpty ?? true) {
+      } else if !(paths[.home]?.isEmpty ?? true) {
         selection = nil
       }
     } else if let ref = selection {
       selection = nil
-      let existing = paths[.sessions] ?? []
-      paths[.sessions] = [.session(ref)] + existing
-      section = .sessions
+      let existing = paths[.home] ?? []
+      paths[.home] = [.session(ref)] + existing
+      section = .home
     }
   }
 
@@ -941,18 +1133,14 @@ final class AppModel {
     open(.bot(bot))
   }
 
-  /// Total number of Bots across all visible paired computers.
-  var totalBotCount: Int {
-    hosts.reduce(0) { $0 + $1.bots.count }
-  }
-
   /// Opens the document a round of a task handed in, for review, over the page in front.
-  func openDocument(of task: TaskRef, roundId: String) {
-    open(.taskDocument(task, roundId: roundId))
+  func openDocument(of task: TaskRef, roundId: String, toReview: Bool = false) {
+    open(.taskDocument(task, roundId: roundId, toReview: toReview))
   }
 
   /// 处理来自小组件、灵动岛或推送通知的深链：`kettu://usage?host=<id>`、
-  /// `kettu://session?host=<id>&id=<id>`、`kettu://task?host=<id>&id=<id>`、`kettu://routines?host=<id>` 或配对链接。
+  /// `kettu://session?host=<id>&id=<id>`、`kettu://task?host=<id>&id=<id>`、`kettu://routines?host=<id>`、
+  /// `kettu://bot?host=<id>&id=<id>`、`kettu://project?host=<id>&path=<path>` 或配对链接。
   func handle(_ url: URL, regular: Bool) {
     if openPairing(url) { return }
     guard url.scheme == "kettu", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
@@ -961,10 +1149,10 @@ final class AppModel {
       uniquingKeysWith: { a, _ in a })
     switch url.host() {
     case "home":
-      section = .sessions
+      section = .home
       popToRoot()
     case "overview":
-      section = .sessions
+      section = .home
       open(.overview)
     case "pairing":
       openedPairing = PairingStart()
@@ -978,9 +1166,18 @@ final class AppModel {
     case "task":
       guard let hostId = query["host"], let id = query["id"], host(hostId) != nil else { return }
       openExternalTask(hostId: hostId, taskId: id, regular: regular)
+    case "bot":
+      guard let hostId = query["host"], let id = query["id"], host(hostId) != nil else { return }
+      openExternalBot(BotRef(hostId: hostId, botId: id), writes: query["write"] != nil)
+    case "project":
+      guard let hostId = query["host"], let path = query["path"], host(hostId) != nil else { return }
+      section = .home
+      selection = nil
+      paths[.home] = [.project(hostId: hostId, path: path)]
     case "new-session":
-      section = .sessions
-      startNewSession()
+      section = .home
+      startNewSession(
+        NewSessionTarget(hostId: query["host"].flatMap { host($0)?.id }, projectPath: query["path"]))
     default: break
     }
   }
@@ -996,18 +1193,18 @@ final class AppModel {
       pendingExternalBackfill = nil
       if let context, context.origin == .botMain, let botId = context.botId, context.botKnown {
         let homeId = context.botHomeHostId ?? hostId
-        section = .sessions
+        section = .home
         selection = nil
         let botRoute = AppRoute.bot(BotRef(hostId: homeId, botId: botId))
         if let chatId = context.botChatId, !chatId.isEmpty {
-          paths[.sessions] = [botRoute, .botChat(BotChatRoute(hostId: homeId, botId: botId, chatId: chatId))]
+          paths[.home] = [botRoute, .botChat(BotChatRoute(hostId: homeId, botId: botId, chatId: chatId))]
         } else {
-          paths[.sessions] = [botRoute]
+          paths[.home] = [botRoute]
         }
         return
       }
-      section = .sessions
-      paths[.sessions] = []
+      section = .home
+      paths[.home] = []
       selection = ref
       return
     }
@@ -1029,14 +1226,33 @@ final class AppModel {
     applyExternalNavigation(action, backfillSession: (hostId: hostId, sessionId: sessionId))
   }
 
+  /// Opens a Bot's chat over Home from outside the app, its composer in focus when `writes`. `text`
+  /// goes into the first message of a Bot nobody wrote to yet.
+  func openExternalBot(_ ref: BotRef, text: String? = nil, writes: Bool = false) {
+    guard let host = host(ref.hostId) else { return }
+    section = .home
+    selection = nil
+    let chat = host.bot(ref.botId)?.defaultChat
+    if let text, !text.isEmpty {
+      paths[.home] = [
+        .botChat(BotChatRoute(hostId: ref.hostId, botId: ref.botId, chatId: chat?.id ?? "main", draftQuote: text))
+      ]
+    } else {
+      paths[.home] = [.bot(ref)]
+    }
+    if writes, let sessionId = host.bot(ref.botId)?.mainSessionId ?? chat?.sessionId {
+      host.session(sessionId).focusComposer = true
+    }
+  }
+
   /// 外部入口打开 Workflow 任务页：已知所属项目时将项目页合成在返回栈下方。
   func openExternalTask(hostId: String, taskId: String, regular: Bool) {
     guard let host = host(hostId) else { return }
     if regular && usesSplitSelection {
       pendingExternalBackfill = nil
-      section = .sessions
+      section = .home
       selection = nil
-      paths[.sessions] = [.task(TaskRef(hostId: hostId, taskId: taskId))]
+      paths[.home] = [.task(TaskRef(hostId: hostId, taskId: taskId))]
       return
     }
 
@@ -1052,14 +1268,14 @@ final class AppModel {
     applyExternalNavigation(action, backfillSession: nil)
   }
 
-  /// 外部入口打开用量页：优先切到 Usage Tab 根页，仅在当前筛选为其他电脑时压入单主机页。
+  /// 外部入口打开用量页：压在首页之上，仅在当前筛选为其他电脑时限定到那一台。
   func openExternalUsage(hostId: String?) {
     pendingExternalBackfill = nil
-    let needsScopedPush = ExternalNavigationPlanner.needsHostScopedPush(
+    let scoped = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)
-    section = .usage
+    section = .home
     if selection != nil { selection = nil }
-    paths[.sessions] = needsScopedPush ? [.usage(hostId: hostId)] : []
+    paths[.home] = [.usage(hostId: scoped ? hostId : nil)]
   }
 
   /// 外部入口打开例行任务页：优先切到 Routines Tab 根页，仅在当前筛选为其他电脑时压入单主机页。
@@ -1069,7 +1285,7 @@ final class AppModel {
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .routines
     if selection != nil { selection = nil }
-    paths[.sessions] = needsScopedPush ? [.routines(hostId: hostId)] : []
+    paths[.home] = needsScopedPush ? [.routines(hostId: hostId)] : []
   }
 
   /// 冷启动时因缺少本地缓存而先以单层打开的外部会话，在拉取到摘要或详情后静默补齐所属父级页。
@@ -1083,7 +1299,7 @@ final class AppModel {
       pendingExternalBackfill = nil
       return
     }
-    let currentStack = paths[.sessions] ?? []
+    let currentStack = paths[.home] ?? []
     guard currentStack.count == 1 else {
       pendingExternalBackfill = nil
       return
@@ -1120,7 +1336,7 @@ final class AppModel {
     var transaction = Transaction()
     transaction.disablesAnimations = true
     withTransaction(transaction) {
-      paths[.sessions] = parentRoutes + currentStack
+      paths[.home] = parentRoutes + currentStack
     }
     pendingExternalBackfill = nil
   }
@@ -1141,10 +1357,10 @@ final class AppModel {
     case .replace(let tab, let plannedStack, let needsBackfill):
       UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
       let targetSection = AppSection(tab)
-      let existingStack = section == targetSection ? (paths[.sessions] ?? []) : []
+      let existingStack = section == targetSection ? (paths[.home] ?? []) : []
       let resolved = resolveAppRoutes(plannedStack, preservingFrom: existingStack)
       section = targetSection
-      paths[.sessions] = resolved
+      paths[.home] = resolved
       if needsBackfill, let backfillSession {
         pendingExternalBackfill = PendingExternalBackfill(
           section: targetSection, hostId: backfillSession.hostId, sessionId: backfillSession.sessionId)
@@ -1155,7 +1371,7 @@ final class AppModel {
   }
 
   private func externalStacks() -> [ExternalNavTab: [ExternalNavRoute]] {
-    [section.externalTab: (paths[.sessions] ?? []).map(\.externalRoute)]
+    [section.externalTab: (paths[.home] ?? []).map(\.externalRoute)]
   }
 
   /// 将纯逻辑规划结果还原为真实 `AppRoute` 数组，并无损保留与现有栈重合的前缀节点。
@@ -1220,7 +1436,9 @@ final class AppModel {
     let resolvedBotHomeId = botHomeHostId ?? host.id
     let resolvedBot = botId.flatMap { self.host(resolvedBotHomeId)?.bot($0) }
     let botKnown = resolvedBot != nil
-    let botChatId = origin == .botMain ? resolvedBot?.chat(forSessionId: sessionId)?.id : nil
+    // The Bot's own page is its main chat, so only another chat goes on top of it.
+    let botChat = origin == .botMain ? resolvedBot?.chat(forSessionId: sessionId) : nil
+    let botChatId = botChat?.id == resolvedBot?.defaultChat?.id ? nil : botChat?.id
     let routineId = sessionView?.routine?.routineId ?? routineMatch(hostId: host.id, sessionId: sessionId)?.routine.id
     return ExternalSessionContext(
       hostId: host.id,
@@ -1282,6 +1500,7 @@ final class AppModel {
       host.stop()
     }
     host.deleteCache()
+    PendingShareStore.appGroup?.remove(host: host.id)
     agentInbox.removeHost(host.id)
     allHosts.removeAll { $0.id == host.id }
     let removedId = host.id
@@ -1297,12 +1516,15 @@ final class AppModel {
     if homeFlatProjectOrder.contains(where: { $0.hasPrefix(prefix) }) {
       homeFlatProjectOrder.removeAll { $0.hasPrefix(prefix) }
     }
+    if homePinnedProjectOrder.contains(where: { $0.hasPrefix(prefix) }) {
+      homePinnedProjectOrder.removeAll { $0.hasPrefix(prefix) }
+    }
     let beforeFocus = focusedSession
     sessionFocusStack.removeAll { $0.ref.hostId == host.id }
     if focusedSession != beforeFocus, foreground {
       NotificationsModel.shared.syncLiveActivitiesNow(force: true)
     }
-    if allHosts.isEmpty && !account.isSignedIn {
+    if allHosts.isEmpty && !account.isSignedIn && knownHostsIssue == nil {
       defaults.set(false, forKey: "welcomeFinished")
       phase = .welcome
     }
@@ -1318,10 +1540,12 @@ final class AppModel {
   }
 
   /// Archives a session, closes it if it is open, and offers to undo for a few seconds; with
-  /// `subSessions` false what hangs under it stays in the list.
+  /// `subSessions` false what hangs under it stays in the list. Archiving clears any pin and
+  /// Undo restores the pin with the place it had.
   func archive(_ host: HostModel, _ summary: SessionSummary, subSessions: Bool = true) {
+    let previousPin = summary.effectivePinScope
     let note = Toast(message: String(localized: "Archived \u{201C}\(summary.shownTitle)\u{201D}")) {
-      host.unarchive(summary.id)
+      host.unarchive(summary.id, restorePin: previousPin)
     }
     host.archive(summary.id, subSessions: subSessions) { [weak self] in
       if self?.toast?.id == note.id { self?.toast = nil }

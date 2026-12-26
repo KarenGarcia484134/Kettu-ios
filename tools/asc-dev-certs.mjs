@@ -1,7 +1,7 @@
 // Snapshots and cleans up ephemeral Apple Development certificates created by Xcode via the
 // App Store Connect API during headless CI archives.
 //
-// Usage (Node.js 24+):
+// Usage (Node.js 24.2+):
 //   node tools/asc-dev-certs.mjs snapshot --out <snapshot.json>
 //   node tools/asc-dev-certs.mjs cleanup --snapshot <snapshot.json> [--dry-run]
 //
@@ -10,7 +10,6 @@
 import { createPrivateKey, sign } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
 const API = 'https://api.appstoreconnect.apple.com'
@@ -154,7 +153,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   main().catch((error) => {
     console.error(error instanceof Error ? error.message : String(error))
     process.exitCode = 1

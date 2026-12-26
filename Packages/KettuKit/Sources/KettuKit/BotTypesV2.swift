@@ -232,7 +232,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       if let intVal = try? c.decodeIfPresent(Int64.self, forKey: .grantedAt) {
         grantedAt = intVal
       } else if let doubleVal = try? c.decodeIfPresent(Double.self, forKey: .grantedAt) {
-        grantedAt = Int64(doubleVal.rounded())
+        grantedAt = GeometrySafety.finiteInt64(doubleVal, rounding: .toNearestOrAwayFromZero)
       } else {
         grantedAt = nil
       }
@@ -431,6 +431,8 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
   /// 对应会话 ID；新建空白对话尚未发首条消息时为 nil。
   public var sessionId: String?
   public var title: String
+  /// True when the user manually renamed this chat; absent/nil when auto-titled or untitled.
+  public var titleManuallySet: Bool?
   public var archived: Bool
   public var createdAt: Double
   public var updatedAt: Double
@@ -448,8 +450,38 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     kind == .channel && channel?.direct != true
   }
 
+  /// Resolves the chat's display title, honoring `titleManuallySet`:
+  /// - Default (main) chats return a title only when manually renamed; otherwise `nil` so callers
+  ///   show the localized "Main chat" label even if an auto-title is present.
+  /// - Channel chats prefer `channel.chatTitle` unless manually renamed, in which case `title`
+  ///   and `summaryTitle` win.
+  /// - Non-default personal chats (and archived chats) prefer `title`, then `summaryTitle`, then
+  ///   `channel.chatTitle`.
+  public func resolvedTitle(summaryTitle: String? = nil, isDefault: Bool = false) -> String? {
+    let manual = titleManuallySet == true
+    if isDefault {
+      guard manual else { return nil }
+      return Self.firstNonEmpty([title, summaryTitle])
+    }
+    if kind == .channel && !manual {
+      return Self.firstNonEmpty([channel?.chatTitle, title, summaryTitle])
+    }
+    return Self.firstNonEmpty([title, summaryTitle, channel?.chatTitle])
+  }
+
+  private static func firstNonEmpty(_ candidates: [String?]) -> String? {
+    for candidate in candidates {
+      guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+        continue
+      }
+      return trimmed
+    }
+    return nil
+  }
+
   public init(
     id: String, kind: BotChatKind, sessionId: String? = nil, title: String = "",
+    titleManuallySet: Bool? = nil,
     archived: Bool = false, createdAt: Double = 0, updatedAt: Double = 0,
     level: BotGrantLevel? = nil, channel: BotChatChannel? = nil
   ) {
@@ -457,6 +489,7 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     self.kind = kind
     self.sessionId = sessionId
     self.title = title
+    self.titleManuallySet = titleManuallySet
     self.archived = archived
     self.createdAt = createdAt
     self.updatedAt = updatedAt
@@ -470,11 +503,28 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     kind = try c.decodeIfPresent(BotChatKind.self, forKey: .kind) ?? .user
     sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
     title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+    titleManuallySet = try c.decodeIfPresent(Bool.self, forKey: .titleManuallySet)
     archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
     createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
     updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt) ?? 0
     level = try c.decodeIfPresent(BotGrantLevel.self, forKey: .level)
     channel = try c.decodeIfPresent(BotChatChannel.self, forKey: .channel)
+  }
+}
+
+/// What the menus offer for one of a Bot's chats.
+public struct BotChatChoices: Equatable, Sendable {
+  public var rename: Bool
+  /// Make it the Bot's main chat.
+  public var makeMain: Bool
+  public var archive: Bool
+  public var delete: Bool
+
+  public init(rename: Bool = false, makeMain: Bool = false, archive: Bool = false, delete: Bool = false) {
+    self.rename = rename
+    self.makeMain = makeMain
+    self.archive = archive
+    self.delete = delete
   }
 }
 
@@ -987,6 +1037,8 @@ public struct BotDelivery: Codable, Hashable, Sendable {
   public var cleanedAt: Double?
   public var empty: Bool?
   public var stoppedAt: Double?
+  /// When its result was handed on, which leaves nothing for the user to decide.
+  public var passedAt: Double?
   public var reportedAt: Double
 
   /// Whether the delivery's change has already been merged according to its `merge` step.
@@ -994,9 +1046,20 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     steps.contains { $0.kind == .merge && $0.state == .done }
   }
 
+  /// Whether something may still be decided on it: the user has not gone on in the chat, and it is not
+  /// merged, discarded or cleaned up.
+  private var isOpen: Bool {
+    empty != true && choice != .discard && cleanedAt == nil && passedAt == nil && !isMerged
+  }
+
+  /// Whether the user went on in the chat, or its session is back at work, so nothing is answered on it any more.
+  public var isPassed: Bool {
+    passedAt != nil && choice != .discard && cleanedAt == nil && !isMerged
+  }
+
   /// First non-cleanup step that failed, or (after `stoppedAt`) remains unfinished while not held.
   public var stuckStep: (step: BotDeliveryStep, failed: Bool)? {
-    guard empty != true, choice != .discard, cleanedAt == nil, !isMerged else { return nil }
+    guard isOpen else { return nil }
     let nonCleanup = steps.filter { $0.kind != .cleanup }
     if let failed = nonCleanup.first(where: { $0.state == .failed }) {
       return (failed, true)
@@ -1013,14 +1076,25 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     stuckStep != nil
   }
 
-  /// Whether the delivery waits for the user to pick a delivery action (no rule, not chosen, not merged/cleaned).
+  /// Whether no step delivers the change by itself and the user has not picked what happens to it.
   public var awaitsChoice: Bool {
-    !isMerged && rule == nil && choice == nil && empty != true && cleanedAt == nil
+    isOpen && choice == nil && !steps.contains { $0.kind != .cleanup }
+  }
+
+  /// Whether the delivery waits for the user, as the desktop's `botDeliveryWaits` says. The cards,
+  /// the tasks, the counts and the marks of references all go by this.
+  public var waits: Bool {
+    awaitsChoice || isUnfinished
+  }
+
+  /// Whether the user holds it before its merge.
+  public var isHeld: Bool {
+    isOpen && held == true
   }
 
   /// Whether the delivery is auto-advancing and can still be held before merging.
   public var canHold: Bool {
-    !isMerged && rule != nil && held != true && stoppedAt == nil && cleanedAt == nil && empty != true
+    isOpen && rule != nil && held != true && stoppedAt == nil
       && steps.contains { $0.state == .todo || $0.state == .running }
   }
 
@@ -1063,6 +1137,7 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     cleanedAt = try c.decodeIfPresent(Double.self, forKey: .cleanedAt)
     empty = try c.decodeIfPresent(Bool.self, forKey: .empty)
     stoppedAt = try c.decodeIfPresent(Double.self, forKey: .stoppedAt)
+    passedAt = try c.decodeIfPresent(Double.self, forKey: .passedAt)
     reportedAt = try c.decodeIfPresent(Double.self, forKey: .reportedAt) ?? 0
   }
 }
@@ -1939,6 +2014,11 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
       case .url(let server, _, let url): AskedElicitation(server: server, kind: "url", url: url)
       default: nil
       }
+    // Why the request came to this chat is not the work session's agent speaking.
+    var asked = permission
+    if let reason, !reason.isEmpty, reason != permission?.reason {
+      asked?.reason = [permission?.reason, reason].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
     return ToolEntry(
       id: id,
       title: toolTitle,
@@ -1946,11 +2026,11 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
       status: permission != nil ? .pending : .completed,
       content: [],
       locations: locations,
-      permission: permission,
+      permission: asked,
       permissionResult: permissionResult,
       rawInput: rawInput,
       rawInputDigest: nil,
-      description: reason,
+      description: nil,
       label: nil,
       question: nil,
       planVersion: permission?.plan != nil ? 1 : nil,

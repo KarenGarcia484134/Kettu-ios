@@ -57,6 +57,8 @@ final class RemoteDesktopStream {
     let code: RemoteDesktopNoticeCode
     let rawCode: String
     let message: String
+    /// Said by this app, in `message`, rather than by the computer.
+    var isOwn = false
   }
 
   private static let monotonicOrigin = ContinuousClock.now
@@ -81,7 +83,7 @@ final class RemoteDesktopStream {
   private(set) var agentOperator: RemoteDesktopAgentOperator?
   private(set) var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
   private(set) var cursorIncluded = true
-  private(set) var localCursorEnabled = true
+  private(set) var localCursorEnabled = RemoteDesktopPointerPreference.current()
   private(set) var hardwareEncoded = false
   private(set) var pictureSize: CGSize?
   private(set) var fallbackImage: UIImage?
@@ -117,11 +119,14 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var pingTask: Task<Void, Never>?
   @ObservationIgnored private var p2pReconnectTask: Task<Void, Never>?
   @ObservationIgnored private var firstFrameWatchdogTask: Task<Void, Never>?
+  @ObservationIgnored private var briefNoticeTask: Task<Void, Never>?
   @ObservationIgnored private var openBuffer = RemoteDesktopOpenEventBuffer()
   @ObservationIgnored private var gate = RemoteDesktopFrameGate()
   @ObservationIgnored private var acks = RemoteDesktopAcks()
   @ObservationIgnored private var ackScheduler = RemoteDesktopReceiveAckScheduler()
   @ObservationIgnored private var inputs = RemoteDesktopInputQueue()
+  @ObservationIgnored private var clipboard = RemoteDesktopClipboardShare()
+  @ObservationIgnored private var sharesClipboard = false
   @ObservationIgnored private var started = false
   @ObservationIgnored private var sceneActive = true
   @ObservationIgnored private var pausedByScene = false
@@ -158,6 +163,7 @@ final class RemoteDesktopStream {
     pingTask?.cancel()
     p2pReconnectTask?.cancel()
     firstFrameWatchdogTask?.cancel()
+    briefNoticeTask?.cancel()
   }
 
   /// Active monitor metadata when reported by the host.
@@ -383,7 +389,8 @@ final class RemoteDesktopStream {
         self.notice = Notice(
           code: .unknown,
           rawCode: "takeover_failed",
-          message: error.localizedDescription
+          message: error.localizedDescription,
+          isOwn: true
         )
       }
     }
@@ -460,7 +467,8 @@ final class RemoteDesktopStream {
         }
         self.resetCursorForDisplayChange()
       } catch {
-        self.notice = Notice(code: .unknown, rawCode: "display_failed", message: error.localizedDescription)
+        self.notice = Notice(
+          code: .unknown, rawCode: "display_failed", message: error.localizedDescription, isOwn: true)
       }
     }
   }
@@ -488,11 +496,58 @@ final class RemoteDesktopStream {
   func setLocalCursor(_ enabled: Bool) {
     guard localCursorEnabled != enabled else { return }
     localCursorEnabled = enabled
+    RemoteDesktopPointerPreference.store(enabled)
     binarySession?.send(.sessionSetLocalCursor(localCursor: enabled))
   }
 
   func dismissNotice() {
     notice = nil
+  }
+
+  private func sayTextIsTooLong() {
+    notice = Notice(
+      code: .unknown, rawCode: "clipboard_long",
+      message: String(localized: "The text you copied is too long to carry over. The limit is a million characters."),
+      isOwn: true)
+  }
+
+  /// Pastes what was copied on this device since the last time. False when there is no such text, and
+  /// the computer is to paste what its own clipboard holds.
+  private func pasteFromHere() -> Bool {
+    guard sharesClipboard, let session = binarySession else { return false }
+    let pasteboard = UIPasteboard.general
+    switch clipboard.paste(change: pasteboard.hasStrings ? pasteboard.changeCount : nil, read: { pasteboard.string }) {
+    case .shortcut: return false
+    case .tooLong: sayTextIsTooLong()
+    case .carry(let parts):
+      flushPendingBinaryInputs()
+      for part in parts { session.send(.clipboard(part)) }
+    }
+    return true
+  }
+
+  /// Takes away what a picture ends, should the computer never say that it is over.
+  private func pictureShown() {
+    if notice?.code.endsWithPicture == true { notice = nil }
+  }
+
+  /// Shows what the host says, or takes away what is over.
+  private func take(_ code: RemoteDesktopNoticeCode, _ rawCode: String, _ message: String) {
+    switch code.effect(on: notice?.code, message: message) {
+    case .show: notice = Notice(code: code, rawCode: rawCode, message: message)
+    case .showBriefly:
+      if notice?.isOwn == true { return }
+      let brief = Notice(code: code, rawCode: rawCode, message: message)
+      notice = brief
+      briefNoticeTask?.cancel()
+      briefNoticeTask = Task { [weak self] in
+        try? await Task.sleep(for: RemoteDesktopNoticeCode.unknownStays)
+        guard !Task.isCancelled, let self, self.notice?.id == brief.id else { return }
+        self.notice = nil
+      }
+    case .clear: notice = nil
+    case .keep: break
+    }
   }
 
   // MARK: - Input Injection
@@ -662,6 +717,7 @@ final class RemoteDesktopStream {
     case .copy:
       sendKey(code: "KeyC", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
     case .paste:
+      if pasteFromHere() { return }
       sendKey(code: "KeyV", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
     case .undo:
       sendKey(code: "KeyZ", action: .press, extraModifiers: [primary], applyStickyModifiers: false)
@@ -708,15 +764,7 @@ final class RemoteDesktopStream {
     usingJpegFallback = false
     fallbackImage = nil
     notice = nil
-    sessionStats = nil
-    e2eRttMs = nil
-    localFps = nil
-    localBitrateBps = nil
-    localIdrPerMin = 0
-    localDroppedFrames = 0
-    recentFrameTimes.removeAll()
-    recentByteSamples.removeAll()
-    recentIdrTimes.removeAll()
+    clearNumbers()
     agentOperator = nil
     resetCursorForDisplayChange()
 
@@ -735,10 +783,13 @@ final class RemoteDesktopStream {
         displayIndex: desiredDisplay,
         mapPrimaryModifier: true,
         localCursor: localCursorEnabled,
+        clipboard: true,
         bypassP2pBackoff: bypassBackoff
       )
       let session = RemoteDesktopBinarySession.open(via: remote, params: params)
       binarySession = session
+      clipboard = RemoteDesktopClipboardShare()
+      sharesClipboard = false
       viewerId = session.viewerId
 
       binaryTask = Task { [weak self] in
@@ -813,8 +864,7 @@ final class RemoteDesktopStream {
         return
       }
       let finalReason = reason ?? .hostDisconnected
-      teardownActiveSession(closeRemoteViewer: false)
-      phase = .closed(finalReason, finalReason.rawValue)
+      end(.closed(finalReason, finalReason.rawValue))
     }
   }
 
@@ -830,8 +880,10 @@ final class RemoteDesktopStream {
       let readyWidth,
       let readyHeight,
       let controller,
-      let operatorInfo
+      let operatorInfo,
+      let readyClipboard
     ):
+      sharesClipboard = readyClipboard
       viewerId = readyViewerId
       if let readyMode { mode = readyMode }
       displays = readyDisplays
@@ -872,15 +924,14 @@ final class RemoteDesktopStream {
       if nextMode == .control { touchLocked = false }
 
     case .notice(let code, let rawCode, let message):
-      notice = Notice(code: code, rawCode: rawCode, message: message)
+      take(code, rawCode, message)
 
     case .sessionStats(let stats):
       sessionStats = stats
       hardwareEncoded = stats.hardware
 
     case .sessionClosed(_, let reason, let rawReason):
-      teardownActiveSession(closeRemoteViewer: false)
-      phase = .closed(reason, rawReason)
+      end(.closed(reason, rawReason))
 
     case .sessionPong(_, let sentAtMs, _):
       let rtt = Double(max(0, Self.monotonicMillis() - sentAtMs))
@@ -889,6 +940,14 @@ final class RemoteDesktopStream {
       } else {
         e2eRttMs = rtt
       }
+
+    case .clipboard(let part):
+      guard let text = clipboard.receive(part) else { return }
+      UIPasteboard.general.string = text
+      clipboard.took(change: UIPasteboard.general.changeCount)
+
+    case .clipboardLong:
+      sayTextIsTooLong()
 
     case .unknown:
       break
@@ -999,7 +1058,7 @@ final class RemoteDesktopStream {
         } else {
           self.scheduleFirstFrameWatchdog(for: result.viewerId, generation: gen)
         }
-        self.openBuffer.resolve(viewerId: result.viewerId) { event in
+        for event in self.openBuffer.resolve(viewerId: result.viewerId) {
           self.apply(event)
         }
       } catch is CancellationError {
@@ -1031,9 +1090,14 @@ final class RemoteDesktopStream {
           return
         }
       }
-      if started, binarySession == nil, viewerId == nil || phase.isEnded || !hasRenderedFrame {
-        openStream(bypassBackoff: false)
-      } else if started, usingLegacyRpc {
+      if RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
+        started: started,
+        ended: phase.isEnded,
+        hasBinarySession: binarySession != nil,
+        hasViewerId: viewerId != nil,
+        hasRenderedFrame: hasRenderedFrame,
+        usingLegacyRpc: usingLegacyRpc
+      ) {
         openStream(bypassBackoff: false)
       }
 
@@ -1062,11 +1126,9 @@ final class RemoteDesktopStream {
         }
         return
       }
-      openBuffer.push(event) { event in
-        apply(event)
-      }
+      if let event = openBuffer.push(event) { apply(event) }
 
-    case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .resync, .waiting:
+    case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .answered, .resync, .waiting:
       break
     }
   }
@@ -1111,7 +1173,7 @@ final class RemoteDesktopStream {
 
     case .notice(let eventViewerId, let code, let rawCode, let message):
       guard eventViewerId == viewerId else { return }
-      notice = Notice(code: code, rawCode: rawCode, message: message)
+      take(code, rawCode, message)
 
     case .stats(let eventViewerId, let stats):
       guard eventViewerId == viewerId else { return }
@@ -1120,8 +1182,7 @@ final class RemoteDesktopStream {
 
     case .closed(let eventViewerId, let reason, let rawReason):
       guard eventViewerId == viewerId else { return }
-      teardownActiveSession(closeRemoteViewer: false)
-      phase = .closed(reason, rawReason)
+      end(.closed(reason, rawReason))
 
     case .other:
       break
@@ -1181,6 +1242,7 @@ final class RemoteDesktopStream {
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         // Render only the latest JPEG frame when bursts queue up.
         if let image, seq == self.latestJpegSeq {
+          self.pictureShown()
           self.fallbackImage = image
           self.usingJpegFallback = true
           self.codec = .jpeg
@@ -1217,6 +1279,7 @@ final class RemoteDesktopStream {
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         switch outcome {
         case .shown(let size):
+          self.pictureShown()
           self.updateAverageDecodeMs(decodeMs)
           if !self.hasRenderedFrame {
             self.hasRenderedFrame = true
@@ -1386,19 +1449,40 @@ final class RemoteDesktopStream {
   }
 
   private func failStream(with error: any Error) {
-    generation += 1
-    teardownActiveSession(closeRemoteViewer: false)
     if let hostErr = error as? HostRequestError, hostErr.isOfficialRelayRestricted {
-      phase = .restricted(
-        RestrictionInfo(
-          officialRelayRestricted: true,
-          p2pReason: hostErr.p2pReason,
-          retryAfterMs: hostErr.retryAfterMs,
-          rawMessage: hostErr.message
-        ))
+      end(
+        .restricted(
+          RestrictionInfo(
+            officialRelayRestricted: true,
+            p2pReason: hostErr.p2pReason,
+            retryAfterMs: hostErr.retryAfterMs,
+            rawMessage: hostErr.message
+          )))
       return
     }
-    phase = .failed(host.words(for: error) ?? error.localizedDescription)
+    end(.failed(host.words(for: error) ?? error.localizedDescription))
+  }
+
+  /// Ends the screen. A frame still being decoded belongs to an earlier generation, so it cannot
+  /// bring the picture or its numbers back.
+  private func end(_ next: Phase) {
+    generation += 1
+    teardownActiveSession(closeRemoteViewer: false)
+    clearNumbers()
+    phase = next
+  }
+
+  private func clearNumbers() {
+    sessionStats = nil
+    e2eRttMs = nil
+    averageDecodeMs = nil
+    localFps = nil
+    localBitrateBps = nil
+    localIdrPerMin = 0
+    localDroppedFrames = 0
+    recentFrameTimes.removeAll()
+    recentByteSamples.removeAll()
+    recentIdrTimes.removeAll()
   }
 
   /// Rate-limited keyframe recovery: `>= 300ms` over binary `rd/control`, or pause/resume fallback

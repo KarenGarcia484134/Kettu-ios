@@ -38,22 +38,45 @@ extension MarketplaceModel {
     show(String(localized: "\(pluginName(plugin)) is installed."))
   }
 
+  /// Serializes mutations for the same plugin so responses never overwrite each other.
+  private func runPluginSerial<T: Sendable>(_ id: String, _ work: @escaping @MainActor () async -> T) async -> T {
+    let prior = pluginTurns[id]
+    let task = Task { @MainActor () -> T in
+      if let prior { await prior.value }
+      return await work()
+    }
+    let marker = Task { _ = await task.value }
+    pluginTurns[id] = marker
+    let result = await task.value
+    if pluginTurns[id] == marker { pluginTurns[id] = nil }
+    return result
+  }
+
   /// Runs one change of an installed plugin; a failure shows as a toast. Answers whether it held.
   @discardableResult
   private func changePlugin(
     _ plugin: InstalledKettuPlugin, failure: (String, String) -> String,
-    run: () async throws -> InstalledKettuPlugin
+    run: @escaping @MainActor () async throws -> InstalledKettuPlugin
   ) async -> InstalledKettuPlugin? {
     let key = Self.pluginBusy(plugin.id)
     guard !busy.contains(key) else { return nil }
     busy.insert(key)
     defer { busy.remove(key) }
-    do {
-      let next = try await run()
-      kettuPlugins.keep(next)
+    let name = pluginName(plugin)
+    let outcome: Result<InstalledKettuPlugin, Error> = await runPluginSerial(plugin.id) {
+      do {
+        let next = try await run()
+        self.kettuPlugins.keep(next)
+        return .success(next)
+      } catch {
+        return .failure(error)
+      }
+    }
+    switch outcome {
+    case .success(let next):
       return next
-    } catch {
-      show(failure(pluginName(plugin), error.localizedDescription), ok: false)
+    case .failure(let error):
+      show(failure(name, error.localizedDescription), ok: false)
       return nil
     }
   }
@@ -84,22 +107,148 @@ extension MarketplaceModel {
     if next.contents.memoryBackend != nil { Task { await HostMemory.of(host).load() } }
   }
 
-  /// 更新插件某个通知渠道订阅的系统事件种类列表。
-  func setPluginChannelKinds(_ plugin: InstalledKettuPlugin, channel: String, kinds: [String]) async {
-    let client = host.client
-    _ = await changePlugin(
-      plugin,
-      failure: { String(localized: "Couldn't update notifications for \($0): \($1)") },
-      run: { try await client.setPluginChannelKinds(id: plugin.id, channel: channel, kinds: kinds) })
+  private static func channelQueueKey(_ pluginId: String, _ channel: String) -> String {
+    "\(pluginId)\0\(channel)"
   }
 
-  /// 更新插件提供的工具分配给哪些 Agent。
-  func setPluginToolAgents(_ plugin: InstalledKettuPlugin, agents: MarketAgents) async {
+  /// Effective notice kinds for a channel: the queued value while saving, else the stored list.
+  func effectiveChannelKinds(for plugin: InstalledKettuPlugin, channel: String) -> [String] {
+    let stored = PluginSwitchQueue<[String]>.normalizeChannelKinds(
+      kettuPlugins.plugin(plugin.id)?.channelKinds?[channel] ?? plugin.channelKinds?[channel] ?? [])
+    return pluginChannelQueues[Self.channelQueueKey(plugin.id, channel)]?.effective(stored) ?? stored
+  }
+
+  /// Effective tool-agent assignment: the queued value while saving, else the stored choice.
+  func effectiveToolAgents(for plugin: InstalledKettuPlugin) -> MarketAgents {
+    let stored = kettuPlugins.plugin(plugin.id)?.toolAgents ?? plugin.toolAgents ?? .all
+    return pluginToolAgentQueues[plugin.id]?.effective(stored) ?? stored
+  }
+
+  func toolAgentsError(for pluginId: String) -> String? {
+    pluginToolAgentQueues[pluginId]?.error
+  }
+
+  func clearToolAgentsError(for pluginId: String) {
+    if pluginToolAgentQueues[pluginId]?.running == false {
+      pluginToolAgentQueues[pluginId] = nil
+    }
+  }
+
+  func toolAgentsDrawerOpened(for pluginId: String) {
+    openToolAgentsDrawers.insert(pluginId)
+    clearToolAgentsError(for: pluginId)
+  }
+
+  func toolAgentsDrawerClosed(for pluginId: String) {
+    openToolAgentsDrawers.remove(pluginId)
+    clearToolAgentsError(for: pluginId)
+  }
+
+  /// 更新插件某个通知渠道订阅的系统事件种类列表；连续点击时按顺序合并提交，失败时退回已确认状态。
+  func setPluginChannelKinds(_ plugin: InstalledKettuPlugin, channel: String, kinds: [String]) async {
+    let queueKey = Self.channelQueueKey(plugin.id, channel)
+    let pluginId = plugin.id
+    let name = pluginName(plugin)
+    let stored = PluginSwitchQueue<[String]>.normalizeChannelKinds(
+      kettuPlugins.plugin(pluginId)?.channelKinds?[channel] ?? plugin.channelKinds?[channel] ?? [])
+    let normalized = PluginSwitchQueue<[String]>.normalizeChannelKinds(kinds)
+    var queue = pluginChannelQueues[queueKey] ?? PluginSwitchQueue<[String]>()
+    let shouldStart = queue.enqueue(stored: stored, next: normalized)
+    pluginChannelQueues[queueKey] = queue
+    guard shouldStart else { return }
+
     let client = host.client
-    _ = await changePlugin(
-      plugin,
-      failure: { String(localized: "Couldn't update tool agents for \($0): \($1)") },
-      run: { try await client.setPluginToolAgents(id: plugin.id, agents: agents) })
+    var failure: String?
+    while true {
+      let step = pluginChannelQueues[queueKey]?.nextStep() ?? .done
+      switch step {
+      case .settled:
+        failure = nil
+        pluginChannelQueues[queueKey]?.finish(error: nil)
+        pluginChannelQueues[queueKey] = nil
+        return
+      case .done:
+        pluginChannelQueues[queueKey]?.finish(error: failure)
+        if let failure {
+          show(failure, ok: false)
+        } else {
+          pluginChannelQueues[queueKey] = nil
+        }
+        return
+      case .send(let target):
+        let outcome: Result<InstalledKettuPlugin?, Error> = await runPluginSerial(pluginId) {
+          guard self.kettuPlugins.plugin(pluginId) != nil else { return .success(nil) }
+          do {
+            return .success(try await client.setPluginChannelKinds(id: pluginId, channel: channel, kinds: target))
+          } catch {
+            return .failure(error)
+          }
+        }
+        switch outcome {
+        case .success(let updated?):
+          kettuPlugins.keep(updated)
+          pluginChannelQueues[queueKey]?.markSaved(target)
+          failure = nil
+        case .success(nil):
+          pluginChannelQueues[queueKey]?.finish(error: nil)
+          pluginChannelQueues[queueKey] = nil
+          return
+        case .failure(let error):
+          failure = String(localized: "Couldn't update notifications for \(name): \(error.localizedDescription)")
+        }
+      }
+    }
+  }
+
+  /// 更新插件提供的工具分配给哪些 Agent；连续点击时按顺序合并提交，失败时退回已确认状态并在抽屉内显示原因。
+  func setPluginToolAgents(_ plugin: InstalledKettuPlugin, agents: MarketAgents) async {
+    let pluginId = plugin.id
+    let name = pluginName(plugin)
+    let stored = kettuPlugins.plugin(pluginId)?.toolAgents ?? plugin.toolAgents ?? .all
+    var queue = pluginToolAgentQueues[pluginId] ?? PluginSwitchQueue<MarketAgents>()
+    let shouldStart = queue.enqueue(stored: stored, next: agents)
+    pluginToolAgentQueues[pluginId] = queue
+    guard shouldStart else { return }
+
+    let client = host.client
+    var failure: String?
+    while true {
+      let step = pluginToolAgentQueues[pluginId]?.nextStep() ?? .done
+      switch step {
+      case .settled:
+        failure = nil
+        pluginToolAgentQueues[pluginId]?.finish(error: nil)
+        pluginToolAgentQueues[pluginId] = nil
+        return
+      case .done:
+        let keepingError = openToolAgentsDrawers.contains(pluginId)
+        let toastFailure = pluginToolAgentQueues[pluginId]?.finish(error: failure, keepingErrorInQueue: keepingError)
+        if !keepingError || failure == nil { pluginToolAgentQueues[pluginId] = nil }
+        if let toastFailure { show(toastFailure, ok: false) }
+        return
+      case .send(let target):
+        let outcome: Result<InstalledKettuPlugin?, Error> = await runPluginSerial(pluginId) {
+          guard self.kettuPlugins.plugin(pluginId) != nil else { return .success(nil) }
+          do {
+            return .success(try await client.setPluginToolAgents(id: pluginId, agents: target))
+          } catch {
+            return .failure(error)
+          }
+        }
+        switch outcome {
+        case .success(let updated?):
+          kettuPlugins.keep(updated)
+          pluginToolAgentQueues[pluginId]?.markSaved(target)
+          failure = nil
+        case .success(nil):
+          pluginToolAgentQueues[pluginId]?.finish(error: nil)
+          pluginToolAgentQueues[pluginId] = nil
+          return
+        case .failure(let error):
+          failure = String(localized: "Couldn't update tool agents for \(name): \(error.localizedDescription)")
+        }
+      }
+    }
   }
 
   /// 重新加载本地开发插件目录。
@@ -122,9 +271,18 @@ extension MarketplaceModel {
     busy.insert(key)
     defer { busy.remove(key) }
     let name = pluginName(plugin)
+    let client = host.client
+    let outcome: Result<[InstalledKettuPlugin], Error> = await runPluginSerial(plugin.id) {
+      do {
+        let found = try await client.checkPluginUpdates(id: plugin.id)
+        for item in found { self.kettuPlugins.keep(item) }
+        return .success(found)
+      } catch {
+        return .failure(error)
+      }
+    }
     do {
-      let found = try await host.client.checkPluginUpdates(id: plugin.id)
-      for item in found { kettuPlugins.keep(item) }
+      let found = try outcome.get()
       let now = found.first { $0.id == plugin.id }
       if let error = now?.updateError {
         show(String(localized: "Couldn't check \(name) for an update: \(error)"), ok: false)
@@ -144,9 +302,18 @@ extension MarketplaceModel {
 
   /// Installs the update the user agreed to. Throws why it could not, which the card shows.
   func applyHeldUpdate(_ plugin: InstalledKettuPlugin) async throws {
+    let client = host.client
+    let outcome: Result<InstalledKettuPlugin, Error> = await runPluginSerial(plugin.id) {
+      do {
+        let next = try await client.applyPluginUpdate(id: plugin.id)
+        self.kettuPlugins.keep(next)
+        return .success(next)
+      } catch {
+        return .failure(error)
+      }
+    }
     do {
-      let next = try await host.client.applyPluginUpdate(id: plugin.id)
-      kettuPlugins.keep(next)
+      let next = try outcome.get()
       await loadKept()
       await loadCommunityInstalled(refresh: true)
       show(String(localized: "\(pluginName(next)) updated to \(next.contents.version ?? "")."))
@@ -183,9 +350,18 @@ extension MarketplaceModel {
     guard !busy.contains(key) else { return }
     busy.insert(key)
     defer { busy.remove(key) }
+    let client = host.client
+    let outcome: Result<Void, Error> = await runPluginSerial(plugin.id) {
+      do {
+        try await client.uninstallPlugin(id: plugin.id)
+        self.kettuPlugins.drop(plugin.id)
+        return .success(())
+      } catch {
+        return .failure(error)
+      }
+    }
     do {
-      try await host.client.uninstallPlugin(id: plugin.id)
-      kettuPlugins.drop(plugin.id)
+      try outcome.get()
       await loadKept()
       await loadCommunityInstalled(refresh: true)
       if plugin.contents.memoryBackend != nil || plugin.activeMemoryLayers?.isEmpty == false {

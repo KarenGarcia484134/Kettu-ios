@@ -2,8 +2,8 @@ import KettuKit
 import SwiftUI
 
 /// A Home row's long-press menu, as the desktop's session menu has it: Stop while it runs, then
-/// pin, read state, rename and notifications, fork and New sub-session, its pull request and the
-/// resume command, the archives and Delete last.
+/// pin, read state, rename and notifications, fork and New sub-session, its pull request, the
+/// resume command and the session ID, the archives and Delete last.
 struct HomeSessionMenu: View {
   let host: HostModel
   let summary: SessionSummary
@@ -38,15 +38,8 @@ struct HomeSessionMenu: View {
     Section {
       // The computer pins and archives only top-level user sessions; sub-sessions and read-only bot_work cannot be pinned.
       if summary.parentId == nil && !summary.isBotWork {
-        Button {
-          host.pin(summary.id, summary.pinnedAt == nil)
-        } label: {
-          Label {
-            summary.pinnedAt == nil ? Text("Pin") : Text("Unpin")
-          } icon: {
-            Image(icon: summary.pinnedAt == nil ? .pin : .unpin)
-          }
-        }
+        PinSystemMenuItem(
+          target: PinPickerTarget(subject: .session(host, summary)), disabled: !host.state.isConnected)
       }
       Button {
         host.markUnread(summary.id, summary.attention != .unread)
@@ -57,6 +50,7 @@ struct HomeSessionMenu: View {
           Image(icon: summary.attention == .unread ? .circle : .inbox)
         }
       }
+      FollowMenuItem(subject: .session(hostId: host.id, sessionId: summary.id))
       if !summary.isBotWork {
         Button(action: rename) {
           Label("Rename…", image: .edit)
@@ -94,7 +88,9 @@ struct HomeSessionMenu: View {
     }
     let pr = summary.pr.flatMap { pr in URL(string: pr.url).map { (pr.number, $0) } }
     let resume = ResumeCommand.of(summary)
-    if pr != nil || resume != nil {
+    // A prepared session has had no first message yet, so it has no ID to hand on.
+    let started = summary.prepared == nil
+    if pr != nil || resume != nil || started {
       Section {
         if let (number, url) = pr {
           Button {
@@ -108,6 +104,13 @@ struct HomeSessionMenu: View {
             UIPasteboard.general.string = resume
           } label: {
             Label("Copy resume command", image: .terminal)
+          }
+        }
+        if started {
+          Button {
+            app.copySessionID(summary.copyableID)
+          } label: {
+            Label("Copy session ID", image: .copy)
           }
         }
       }
@@ -132,6 +135,19 @@ struct HomeSessionMenu: View {
       Button("Delete…", image: .trash, role: .destructive, action: delete)
         .destructiveMenuIcon()
     }
+  }
+}
+
+extension SessionSummary {
+  /// The ID the desktop copies, which session tools take: the agent's own once it is known.
+  var copyableID: String { acpSessionId ?? id }
+}
+
+extension AppModel {
+  /// Copies a session ID from a menu that closes on the pick, and says so.
+  func copySessionID(_ id: String) {
+    UIPasteboard.general.string = id
+    toast = Toast(message: String(localized: "Copied the session ID"), action: String(localized: "OK")) {}
   }
 }
 
@@ -333,8 +349,9 @@ struct ArchiveSheet: View {
       return Text("Running \(Text(verbatim: command).font(Typography.mono(12.5, relativeTo: .caption)))")
     }
     if kid.working || work[kid.id]?.turn == true { return Text("Running") }
-    if Date.now.timeIntervalSince1970 * 1000 - kid.updatedAt < 60_000 { return Text("Idle") }
-    let ago = RelativeTime.short(kid.updatedAt)
+    let updatedAt = ask.host.clock.local(kid.updatedAt)
+    if Date.now.timeIntervalSince1970 * 1000 - updatedAt < 60_000 { return Text("Idle") }
+    let ago = RelativeTime.short(updatedAt)
     return Text("Idle · finished \(ago) ago")
   }
 }

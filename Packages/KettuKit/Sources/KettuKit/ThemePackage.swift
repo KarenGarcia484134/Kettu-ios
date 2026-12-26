@@ -1645,7 +1645,9 @@ public enum KettuThemeManifestParser {
             return .failure(ThemeFileError(code: "invalid-field", path: "\(optPath).id", file: file, line: 1))
           }
           let label: KettuThemeLocalizedText
-          switch parseLocalizedText(optObj["label"], maxLen: KettuThemeConstants.maxOptionLabel, fieldPath: "\(optPath).label") {
+          switch parseLocalizedText(
+            optObj["label"], maxLen: KettuThemeConstants.maxOptionLabel, fieldPath: "\(optPath).label")
+          {
           case .success(let ok): label = ok
           case .failure(let err): return .failure(err)
           }

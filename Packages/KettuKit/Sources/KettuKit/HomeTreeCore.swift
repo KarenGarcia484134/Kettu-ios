@@ -30,31 +30,20 @@ public struct HomeChild: Identifiable, Equatable, Sendable {
   public let level: Int
   /// Its session's sub-agents, oldest first.
   public var subagents: [SessionSummary] = []
+  /// Those and the sub-agents they started in turn.
+  public var allSubagents: [SessionSummary]
   /// The conversation whose suggestion card started the task, which hangs first under it.
   public var startedHere = false
-  /// Latest execution time across all nested sub-agents beneath this child.
-  public var nestedSubagentLastExecutedAt: Double = 0
-  /// Whether any nested sub-agent beneath this child has active background work.
-  public var nestedSubagentBackground = false
-  /// IDs of nested sub-agents beneath this child so incremental updates rebuild the parent node.
-  public var nestedSubagentIds: [String] = []
 
   public init(
-    kind: Kind,
-    level: Int,
-    subagents: [SessionSummary] = [],
-    startedHere: Bool = false,
-    nestedSubagentLastExecutedAt: Double = 0,
-    nestedSubagentBackground: Bool = false,
-    nestedSubagentIds: [String] = []
+    kind: Kind, level: Int, subagents: [SessionSummary] = [], allSubagents: [SessionSummary]? = nil,
+    startedHere: Bool = false
   ) {
     self.kind = kind
     self.level = level
     self.subagents = subagents
+    self.allSubagents = allSubagents ?? subagents
     self.startedHere = startedHere
-    self.nestedSubagentLastExecutedAt = nestedSubagentLastExecutedAt
-    self.nestedSubagentBackground = nestedSubagentBackground
-    self.nestedSubagentIds = nestedSubagentIds
   }
 
   public var id: String {
@@ -95,23 +84,20 @@ public struct HomeChild: Identifiable, Equatable, Sendable {
       case .session(let summary): summary.working
       case .step(let step, _): step.state == .running
       }
-    return own || subagents.contains(where: \.working)
+    return own || allSubagents.contains(where: \.working)
   }
 
-  /// Background work is active on this child or any of its sub-agents.
-  public var hasBackgroundWork: Bool {
-    (session?.hasBackgroundWork == true) || nestedSubagentBackground
-      || subagents.contains(where: \.hasBackgroundWork)
+  var hasBackgroundWork: Bool {
+    session?.hasBackgroundWork == true || allSubagents.contains(where: \.hasBackgroundWork)
   }
 
-  /// Latest execution timestamp across this child, its step start, and its sub-agents.
-  public var lastExecutedAt: Double {
-    let own: Double =
+  var lastExecutedAt: Double {
+    let own =
       switch kind {
       case .session(let summary): summary.lastExecutedAt
       case .step(let step, let session): max(session?.lastExecutedAt ?? 0, step.startedAt ?? 0)
       }
-    return max(own, max(nestedSubagentLastExecutedAt, subagents.map(\.lastExecutedAt).max() ?? 0))
+    return max(own, allSubagents.lazy.map(\.lastExecutedAt).max() ?? 0)
   }
 
   public var agentId: String? {
@@ -135,32 +121,24 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
   public let children: [HomeChild]
   /// A session's own sub-agents, oldest first; a task has none of its own.
   public var subagents: [SessionSummary]
+  /// Those and the sub-agents they started in turn, which the row's count and its list show.
+  public var allSubagents: [SessionSummary]
   /// True when a `.task` node belongs to "No project" (started from a scratch session or running
   /// in a scratch directory outside any registered project).
   public var taskScratch: Bool
-  /// Latest execution time across all nested sub-agents beneath this node.
-  public var nestedSubagentLastExecutedAt: Double
-  /// Whether any nested sub-agent beneath this node has active background work.
-  public var nestedSubagentBackground: Bool
-  /// IDs of nested sub-agents beneath this node so incremental updates rebuild this node.
-  public var nestedSubagentIds: [String]
 
   public init(
     kind: Kind,
     children: [HomeChild],
     subagents: [SessionSummary] = [],
-    taskScratch: Bool = false,
-    nestedSubagentLastExecutedAt: Double = 0,
-    nestedSubagentBackground: Bool = false,
-    nestedSubagentIds: [String] = []
+    allSubagents: [SessionSummary]? = nil,
+    taskScratch: Bool = false
   ) {
     self.kind = kind
     self.children = children
     self.subagents = subagents
+    self.allSubagents = allSubagents ?? subagents
     self.taskScratch = taskScratch
-    self.nestedSubagentLastExecutedAt = nestedSubagentLastExecutedAt
-    self.nestedSubagentBackground = nestedSubagentBackground
-    self.nestedSubagentIds = nestedSubagentIds
   }
 
   public var id: String {
@@ -191,14 +169,12 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
   }
 
   public var updatedAt: Double {
-    let own: Double =
+    let own =
       switch kind {
       case .session(let summary): summary.lastExecutedAt
-      case .task(let task): max(task.updatedAt, startedHereSession?.lastExecutedAt ?? 0)
+      case .task(let task): task.updatedAt
       }
-    let subMax = max(nestedSubagentLastExecutedAt, subagents.map(\.lastExecutedAt).max() ?? 0)
-    let childMax = children.map(\.lastExecutedAt).max() ?? 0
-    return max(own, max(subMax, childMax))
+    return max(own, allSubagents.lazy.map(\.lastExecutedAt).max() ?? 0, children.lazy.map(\.lastExecutedAt).max() ?? 0)
   }
 
   /// Pin timestamp for grouping and ordering: a task inherits its adopted originating session's
@@ -208,6 +184,21 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
     case .session(let summary): summary.pinnedAt
     case .task(let task): task.pinnedAt ?? startedHereSession?.pinnedAt
     }
+  }
+
+  /// Pin scope for grouping and placement, inheriting from the originating session when a task
+  /// inherits its pin.
+  public var pinScope: PinScope? {
+    switch kind {
+    case .session(let summary): summary.pinScope
+    case .task(let task): task.pinnedAt != nil ? task.pinScope : startedHereSession?.pinScope
+    }
+  }
+
+  /// Effective pin place when pinned (`nil` when unpinned; absent `pinScope` reads as `.global`).
+  public var effectivePinScope: PinScope? {
+    guard pinnedAt != nil else { return nil }
+    return pinScope ?? .global
   }
 
   public var projectPath: String {
@@ -232,8 +223,27 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
   /// steps' sessions. Read-only `bot_work` sessions delegate their own permissions to their Bot.
   public var ownWaits: Bool {
     switch kind {
-    case .session(let summary): summary.origin != .botWork && summary.waits
-    case .task(let task): task.status == .running && task.needsYou
+    case .session(let summary): return summary.origin != .botWork && summary.waits
+    case .task(let task):
+      guard task.status == .running && task.needsYou else { return false }
+      let stepSessionWaits = children.contains { child in
+        if case .step(_, let session) = child.kind { return session?.waits == true }
+        return false
+      }
+      if let kinds = task.needKinds, !kinds.isEmpty {
+        if kinds.contains(where: { $0 != "asking" }) { return true }
+        // Keep the task waiting when a step that needs the user has no loaded session here
+        // (for example, while sessions are missing or the step runs on another host).
+        if children.contains(where: \.waits) { return false }
+        return task.steps.contains { step in
+          step.state == .needsYou
+            && !children.contains { child in
+              if case .step(let s, let session) = child.kind { return s.id == step.id && session != nil }
+              return false
+            }
+        }
+      }
+      return !stepSessionWaits
     }
   }
 
@@ -255,17 +265,16 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
 
   /// It runs, or something under it does: a sub-agent can run on after its session's turn ended.
   public var running: Bool {
-    ownRuns || subagents.contains(where: \.working) || children.contains(where: \.running)
+    ownRuns || allSubagents.contains(where: \.working) || children.contains(where: \.running)
   }
 
-  /// Background work is active on this node, its sub-agents, or its sub-sessions.
+  /// Background work in this session, its sub-agents, or its children.
   public var hasBackgroundWork: Bool {
-    (session?.hasBackgroundWork == true) || nestedSubagentBackground
-      || subagents.contains(where: \.hasBackgroundWork)
+    session?.hasBackgroundWork == true || allSubagents.contains(where: \.hasBackgroundWork)
       || children.contains(where: \.hasBackgroundWork)
   }
 
-  /// Whether this node belongs in Home's top Running section (running, starting, waiting, or background work).
+  /// Includes active turns, tasks, requests and work continuing in the background.
   public var isActiveRunning: Bool {
     needsYou || running || task?.status == .running || hasBackgroundWork
   }
@@ -284,7 +293,14 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
       if summary.origin != .botWork && summary.waits { count += 1 }
     case .task(let task):
       if task.status == .running && task.needsYou {
-        count += max(1, task.steps.count { $0.state == .needsYou })
+        if ownWaits {
+          count += max(1, task.steps.count { $0.state == .needsYou })
+        } else {
+          count += children.count { child in
+            if case .step(_, let session) = child.kind { return session?.waits == true }
+            return false
+          }
+        }
       }
     }
     return count
@@ -341,12 +357,11 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
 
   /// The sessions its row and the rows under it show, which a change to builds it again.
   public var sessionIds: [String] {
-    var ids = subagents.map(\.id) + nestedSubagentIds
+    var ids = allSubagents.map(\.id)
     if let session { ids.append(session.id) }
     for child in children {
       if let id = child.session?.id ?? child.sessionId { ids.append(id) }
-      ids += child.subagents.map(\.id)
-      ids += child.nestedSubagentIds
+      ids += child.allSubagents.map(\.id)
     }
     return ids
   }
@@ -573,14 +588,11 @@ public enum HomeTreeBuilder {
   ) -> HomeTreeNode {
     var seen: Set<String> = [summary.id]
     let children = homeRows(under: summary.id, level: 1, summaries: summaries, seen: &seen, index: index)
-    let nested = nestedSubagentStats(summary.id, summaries: summaries, index: index)
     return HomeTreeNode(
       kind: .session(summary),
       children: children,
       subagents: subagents(summary.id, summaries: summaries, index: index),
-      nestedSubagentLastExecutedAt: nested.latest,
-      nestedSubagentBackground: nested.background,
-      nestedSubagentIds: nested.ids
+      allSubagents: allSubagents(summary.id, summaries: summaries, index: index)
     )
   }
 
@@ -595,16 +607,13 @@ public enum HomeTreeBuilder {
     if let id = index.origins[task.id], let origin = summaries[id] {
       originSummary = origin
       seen.insert(id)
-      let nested = nestedSubagentStats(id, summaries: summaries, index: index)
       children.append(
         HomeChild(
           kind: .session(origin),
           level: 1,
           subagents: subagents(id, summaries: summaries, index: index),
-          startedHere: true,
-          nestedSubagentLastExecutedAt: nested.latest,
-          nestedSubagentBackground: nested.background,
-          nestedSubagentIds: nested.ids
+          allSubagents: allSubagents(id, summaries: summaries, index: index),
+          startedHere: true
         )
       )
       children += homeRows(under: id, level: 2, summaries: summaries, seen: &seen, index: index)
@@ -612,16 +621,9 @@ public enum HomeTreeBuilder {
     children += task.startedSteps.flatMap { step -> [HomeChild] in
       let session = step.sessionId.flatMap { summaries[$0] }
       let stepSubagents = step.sessionId.map { subagents($0, summaries: summaries, index: index) } ?? []
-      let nested =
-        step.sessionId.map { nestedSubagentStats($0, summaries: summaries, index: index) }
-        ?? (latest: 0, background: false, ids: [])
       let row = HomeChild(
-        kind: .step(step, session: session),
-        level: 1,
-        subagents: stepSubagents,
-        nestedSubagentLastExecutedAt: nested.latest,
-        nestedSubagentBackground: nested.background,
-        nestedSubagentIds: nested.ids
+        kind: .step(step, session: session), level: 1, subagents: stepSubagents,
+        allSubagents: step.sessionId.map { allSubagents($0, summaries: summaries, index: index) }
       )
       guard let sessionId = step.sessionId, seen.insert(sessionId).inserted else { return [row] }
       return [row] + homeRows(under: sessionId, level: 2, summaries: summaries, seen: &seen, index: index)
@@ -646,15 +648,12 @@ public enum HomeTreeBuilder {
     var out: [HomeChild] = []
     for kidId in index.kids[id] ?? [] {
       guard let kid = summaries[kidId], seen.insert(kidId).inserted else { continue }
-      let nested = nestedSubagentStats(kidId, summaries: summaries, index: index)
       out.append(
         HomeChild(
           kind: .session(kid),
           level: level,
           subagents: subagents(kidId, summaries: summaries, index: index),
-          nestedSubagentLastExecutedAt: nested.latest,
-          nestedSubagentBackground: nested.background,
-          nestedSubagentIds: nested.ids
+          allSubagents: allSubagents(kidId, summaries: summaries, index: index)
         )
       )
       out += homeRows(under: kidId, level: 2, summaries: summaries, seen: &seen, index: index)
@@ -674,26 +673,10 @@ public enum HomeTreeBuilder {
     (index.agents[id] ?? []).compactMap { summaries[$0] }
   }
 
-  private static func nestedSubagentStats(
-    _ id: String,
-    summaries: [String: SessionSummary],
-    index: HomeTreeIndex
-  ) -> (latest: Double, background: Bool, ids: [String]) {
-    var seen: Set<String> = []
-    var latest: Double = 0
-    var background = false
-    var ids: [String] = []
-    func walk(_ parentId: String) {
-      for agentId in index.agents[parentId] ?? [] {
-        guard seen.insert(agentId).inserted, let summary = summaries[agentId] else { continue }
-        ids.append(agentId)
-        latest = max(latest, summary.lastExecutedAt)
-        if summary.hasBackgroundWork { background = true }
-        walk(agentId)
-      }
-    }
-    walk(id)
-    return (latest, background, ids)
+  private static func allSubagents(
+    _ id: String, summaries: [String: SessionSummary], index: HomeTreeIndex
+  ) -> [SessionSummary] {
+    SessionSubagents.walk(under: id) { subagents($0, summaries: summaries, index: index) }
   }
 
   /// Matches `scratch-YYYY-MM-DD-xxxxxx` (case-insensitive hex suffix).
@@ -768,31 +751,28 @@ public enum HomeProjectGrouping {
       }
     }
 
+    func owner(of node: HomeTreeNode) -> String {
+      let normalized = SessionLocationInfo.normalizePath(node.projectPath)
+      return ownerByNormalizedPath[normalized]
+        ?? node.session?.projectOwner.flatMap { activePaths.contains($0) ? $0 : nil }
+        ?? node.projectPath
+    }
+
     var byPath: [String: [HomeTreeNode]] = [:]
     var scratch: [HomeTreeNode] = []
     for node in homeTree {
       if node.scratch {
         scratch.append(node)
       } else {
-        let normalized = SessionLocationInfo.normalizePath(node.projectPath)
-        let key =
-          ownerByNormalizedPath[normalized]
-          ?? node.session?.projectOwner.flatMap { activePaths.contains($0) ? $0 : nil }
-          ?? node.projectPath
-        byPath[key, default: []].append(node)
+        byPath[owner(of: node), default: []].append(node)
       }
     }
     for node in botWorkNodes {
-      let normalized = SessionLocationInfo.normalizePath(node.projectPath)
-      let key =
-        ownerByNormalizedPath[normalized]
-        ?? node.session?.projectOwner.flatMap { activePaths.contains($0) ? $0 : nil }
-        ?? node.projectPath
-      byPath[key, default: []].append(node)
+      byPath[owner(of: node), default: []].append(node)
     }
 
     var out: [HomeProjectBucket] = []
-    if !scratch.isEmpty {
+    if !scratch.isEmpty || noProject?.pinnedAt != nil {
       out.append(HomeProjectBucket(project: nil, nodes: scratch.sorted(by: latestFirst)))
     }
 
@@ -834,13 +814,15 @@ public struct HomeProjectSessionGroup: Identifiable, Equatable, Sendable {
   }
 
   public let kind: Kind
-  public var nodes: [HomeTreeNode]
+  public var rows: [HomeTreeRow]
 
   public var id: Kind { kind }
+  /// The sessions and tasks of its rows, folded or not.
+  public var nodes: [HomeTreeNode] { rows.flatMap(\.nodes) }
 
-  public init(kind: Kind, nodes: [HomeTreeNode]) {
+  public init(kind: Kind, rows: [HomeTreeRow]) {
     self.kind = kind
-    self.nodes = nodes
+    self.rows = rows
   }
 }
 
@@ -852,9 +834,11 @@ public enum HomeProjectSessionOrder {
   public enum Unlisted: Sendable { case top, bottom }
 
   /// The pinned rows first, in the Pinned group's order, then the rest by `sort`: by day while
-  /// they follow activity or creation, the dates the sort reads, else as one group.
+  /// they follow activity or creation, the dates the sort reads, else as one group. With
+  /// `foldingIn`, the project's path, the rest has one row for each Bot with several work sessions.
   public static func groups(
     _ nodes: [HomeTreeNode],
+    foldingIn projectPath: String? = nil,
     sort: SessionSort,
     order: [String]?,
     pinnedSort: SessionSort,
@@ -863,14 +847,14 @@ public enum HomeProjectSessionOrder {
     now: Date = .now,
     calendar: Calendar = .current
   ) -> [HomeProjectSessionGroup] {
-    let pinned = nodes.filter { $0.pinnedAt != nil }
-    let rest = nodes.filter { $0.pinnedAt == nil }
+    let pinned = HomeTreeRow.rows(nodes.filter { $0.pinnedAt != nil }, foldingIn: nil)
+    let rest = HomeTreeRow.rows(nodes.filter { $0.pinnedAt == nil }, foldingIn: projectPath)
     var groups: [HomeProjectSessionGroup] = []
     if !pinned.isEmpty {
       groups.append(
         HomeProjectSessionGroup(
           kind: .pinned,
-          nodes: sorted(
+          rows: sorted(
             pinned,
             by: pinnedSort,
             order: pinnedOrder,
@@ -889,17 +873,17 @@ public enum HomeProjectSessionOrder {
     )
     switch sort {
     case .activity, .created:
-      for node in ordered {
-        let at = sort == .created ? node.createdAt : node.updatedAt
+      for row in ordered {
+        let at = sort == .created ? row.createdAt : row.updatedAt
         let kind = day(at, now: now, calendar: calendar)
         if groups.last?.kind == kind {
-          groups[groups.count - 1].nodes.append(node)
+          groups[groups.count - 1].rows.append(row)
         } else {
-          groups.append(HomeProjectSessionGroup(kind: kind, nodes: [node]))
+          groups.append(HomeProjectSessionGroup(kind: kind, rows: [row]))
         }
       }
     default:
-      if !ordered.isEmpty { groups.append(HomeProjectSessionGroup(kind: .all, nodes: ordered)) }
+      if !ordered.isEmpty { groups.append(HomeProjectSessionGroup(kind: .all, rows: ordered)) }
     }
     return groups
   }
@@ -917,19 +901,19 @@ public enum HomeProjectSessionOrder {
     return .month(month)
   }
 
-  public static func sorted(
-    _ nodes: [HomeTreeNode],
+  private static func sorted(
+    _ rows: [HomeTreeRow],
     by sort: SessionSort,
     order: [String]?,
     unlisted: Unlisted,
-    untitledSessionTitle: String = "New session"
-  ) -> [HomeTreeNode] {
+    untitledSessionTitle: String
+  ) -> [HomeTreeRow] {
     switch sort {
-    case .activity: return nodes.sorted(by: latest)
-    case .created: return nodes.sorted(by: newest)
-    case .pin: return nodes.sorted(by: pinOrder)
+    case .activity: return rows.sorted(by: latest)
+    case .created: return rows.sorted(by: newest)
+    case .pin: return rows.sorted(by: pinOrder)
     case .name:
-      return nodes.sorted { a, b in
+      return rows.sorted { a, b in
         let compared = a.title(untitledSessionTitle: untitledSessionTitle).compare(
           b.title(untitledSessionTitle: untitledSessionTitle),
           options: [.caseInsensitive, .diacriticInsensitive, .numeric],
@@ -942,10 +926,10 @@ public enum HomeProjectSessionOrder {
     case .custom:
       var rank: [String: Int] = [:]
       for (index, id) in (order ?? []).enumerated() where rank[id] == nil { rank[id] = index }
-      let rankOf: (HomeTreeNode) -> Int? = { node in
-        rank[node.id] ?? node.startedHereSession.flatMap { rank[$0.id] }
+      let rankOf: (HomeTreeRow) -> Int? = { row in
+        rank[row.id] ?? row.nodes.first?.startedHereSession.flatMap { rank[$0.id] }
       }
-      return nodes.sorted { a, b in
+      return rows.sorted { a, b in
         switch (rankOf(a), rankOf(b)) {
         case (let x?, let y?): return x != y ? x < y : a.id < b.id
         case (_?, nil): return unlisted == .bottom
@@ -956,19 +940,19 @@ public enum HomeProjectSessionOrder {
     }
   }
 
-  private static func latest(_ a: HomeTreeNode, _ b: HomeTreeNode) -> Bool {
+  private static func latest(_ a: HomeTreeRow, _ b: HomeTreeRow) -> Bool {
     if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
     if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
     return a.id < b.id
   }
 
-  private static func newest(_ a: HomeTreeNode, _ b: HomeTreeNode) -> Bool {
+  private static func newest(_ a: HomeTreeRow, _ b: HomeTreeRow) -> Bool {
     if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
     if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
     return a.id < b.id
   }
 
-  private static func pinOrder(_ a: HomeTreeNode, _ b: HomeTreeNode) -> Bool {
+  private static func pinOrder(_ a: HomeTreeRow, _ b: HomeTreeRow) -> Bool {
     let x = a.pinnedAt ?? 0
     let y = b.pinnedAt ?? 0
     return x != y ? x < y : a.id < b.id

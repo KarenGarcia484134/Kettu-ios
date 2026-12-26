@@ -99,6 +99,16 @@ extension View {
     }
   }
 
+  /// The hard top edge on iOS 26+ while `hard`, else the system's own.
+  @ViewBuilder
+  func kettuScrollEdgeTop(hard: Bool) -> some View {
+    if #available(iOS 26.0, *) {
+      scrollEdgeEffectStyle(hard ? .hard : .automatic, for: .top)
+    } else {
+      self
+    }
+  }
+
   /// Hides the top scroll-edge blur effect on iOS 26+ when no top navigation bar is displayed
   /// (such as vertical-bar mode), leaving older iOS releases unchanged.
   @ViewBuilder
@@ -150,6 +160,17 @@ extension View {
         bar: content
       )
     )
+  }
+
+  /// Starts a hand-made top bar after the window controls of a windowed iPad app, which the
+  /// navigation bar does by itself. It changes nothing in a window that has none there.
+  @ViewBuilder
+  func kettuClearsWindowControls() -> some View {
+    if #available(iOS 26.0, *) {
+      containerCornerOffset(.leading, sizeToFit: true)
+    } else {
+      self
+    }
   }
 
   /// 兼容 iOS 26 向下滚动收起底栏；iOS 18 不支持该行为，保持原样。

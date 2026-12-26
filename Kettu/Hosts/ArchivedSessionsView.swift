@@ -450,6 +450,11 @@ struct ArchivedSessionsView: View {
             }
           }
           .disabled(!online)
+          Button {
+            app.copySessionID(summary.copyableID)
+          } label: {
+            Label("Copy session ID", image: .copy)
+          }
           Divider()
           Button(role: .destructive) {
             deletingOne = summary
@@ -553,7 +558,7 @@ struct ArchivedSessionsView: View {
       host.unarchive(id)
     }
     exitSelection()
-    app.toast = Toast(message: String(localized: "Restored ^[\(ids.count) session](inflect: true)")) {
+    app.toast = Toast(message: String(counted: "Restored ^[\(ids.count) session](inflect: true)")) {
       for id in ids { host.archive(id) }
     }
   }
@@ -769,6 +774,6 @@ private struct ArchivedSessionRow: View {
   private var archivedWhen: String? {
     let ms = summary.archivedAt ?? summary.updatedAt
     guard ms > 0 else { return nil }
-    return RelativeTime.short(ms)
+    return RelativeTime.short(host.clock.local(ms))
   }
 }

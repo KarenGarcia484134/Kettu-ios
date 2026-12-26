@@ -111,6 +111,25 @@ private func json(_ text: String) throws -> JSONValue {
     let failure = HostClient.sharingFailure(try json(#"{"failed":"storage_full","message":null}"#))
     #expect(failure == SharingFailure(reason: "storage_full", message: nil))
   }
+
+  @Test func validatesNormalizesAndGeneratesShareAccessCodes() {
+    #expect(ShareAccessCode.normalize("  Demo2026  ") == "demo2026")
+    #expect(ShareAccessCode.parse("i0l1") == "i0l1")
+    #expect(ShareAccessCode.parse("  Demo2026  ") == "demo2026")
+    #expect(ShareAccessCode.parse("ProjectAlpha2026") == "projectalpha2026")
+
+    for bad in ["", "   ", "abc", String(repeating: "a", count: 17), "demo-2026", "ab cd", "demo!", "测试测试"] {
+      #expect(ShareAccessCode.parse(bad) == nil, "\(bad)")
+    }
+
+    let allowed = Set("23456789abcdefghjkmnpqrstuvwxyz")
+    for _ in 0..<20 {
+      let code = ShareAccessCode.random()
+      #expect(code.count == 4)
+      #expect(code.allSatisfy { allowed.contains($0) })
+      #expect(ShareAccessCode.parse(code) == code)
+    }
+  }
 }
 
 @Suite struct ArtifactFileServing {
@@ -154,6 +173,23 @@ private func json(_ text: String) throws -> JSONValue {
     ).decode(as: ArtifactContent.self)
     #expect(typed.type == ArtifactTypeInfo(name: "slides", format: 1))
     #expect(typed.has("slides.json") && !typed.has("index.html"))
+  }
+
+  @Test func tellsWhatItCannotShowFromAPageAndACanvas() {
+    func content(_ paths: [String], type: ArtifactTypeInfo? = nil) -> ArtifactContent {
+      ArtifactContent(
+        title: "Refunds", version: 1, html: "",
+        files: paths.map { ArtifactFileInfo(path: $0, size: 9, type: ArtifactPaths.contentType($0)) }, type: type)
+    }
+    #expect(!content(["index.html", "style.css"]).isUnknown)
+    #expect(!content(["canvas.json", "home.html"]).isUnknown)
+    // A host tells an app older than a type nothing of it, so only its file is there.
+    #expect(content(["diagram.json"]).isUnknown)
+    // An older host lists no files; its version is its entry page.
+    #expect(!content([]).isUnknown)
+    #expect(!content(["slides.json"], type: ArtifactTypeInfo(name: "slides", format: 1)).isUnknown)
+    #expect(content(["slides.json"], type: ArtifactTypeInfo(name: "slides", format: 2)).isUnknown)
+    #expect(content(["diagram.json"], type: ArtifactTypeInfo(name: "diagram", format: 1)).isUnknown)
   }
 }
 
@@ -370,5 +406,33 @@ private func json(_ text: String) throws -> JSONValue {
       }
       #expect(channel.requests.isEmpty)
     }
+  }
+}
+
+@Suite struct CommentSubmissionTests {
+  @Test func rejectsBlankDraftsAndPreservesRawTextForMatching() {
+    #expect(CommentSubmission(draft: "") == nil)
+    #expect(CommentSubmission(draft: "  \n\t ") == nil)
+
+    let submission = CommentSubmission(draft: "  Fix spacing \n")
+    #expect(submission?.body == "Fix spacing")
+    #expect(submission?.sent == "  Fix spacing \n")
+    #expect(submission?.shouldClear(current: "  Fix spacing \n", succeeded: true) == true)
+    #expect(submission?.shouldClear(current: "Fix spacing", succeeded: true) == false)
+  }
+
+  @Test func keepsDraftOnFailureOrWhenEditedDuringSend() {
+    let comment = CommentSubmission(draft: "First note")!
+    #expect(comment.shouldClear(current: "First note", succeeded: false) == false)
+    #expect(comment.shouldClear(current: "First note, updated", succeeded: true) == false)
+    #expect(comment.shouldClear(current: "Different note", succeeded: true) == false)
+    #expect(comment.shouldClear(current: "First note", succeeded: true) == true)
+
+    let reply = CommentSubmission(draft: "Looks good", target: "thr_1")!
+    #expect(reply.shouldClear(current: "Looks good", target: "thr_1", succeeded: false) == false)
+    #expect(reply.shouldClear(current: "Looks good", target: "thr_2", succeeded: true) == false)
+    #expect(reply.shouldClear(current: "Looks good", target: nil, succeeded: true) == false)
+    #expect(reply.shouldClear(current: "Looks good and ship", target: "thr_1", succeeded: true) == false)
+    #expect(reply.shouldClear(current: "Looks good", target: "thr_1", succeeded: true) == true)
   }
 }

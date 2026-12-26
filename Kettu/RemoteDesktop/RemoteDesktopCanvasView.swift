@@ -287,11 +287,18 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     let container = RemoteDesktopViewport.Size(width: Double(bounds.width), height: Double(bounds.height))
     let video = RemoteDesktopViewport.Size(width: Double(videoSize.width), height: Double(videoSize.height))
     let pt = viewport.viewPoint(forNormalized: cursor.x, y: cursor.y, videoSize: video, containerSize: container)
+    // Draw the pointer at its real size relative to how large the desktop is drawn on this device.
+    let rect = viewport.videoRect(videoSize: video, containerSize: container)
+    let scale = RemoteDesktopCursorMetrics.scale(
+      videoRectWidth: rect.width,
+      desktopLogicalWidth: stream.activeDisplayLogicalSize.width
+    )
     cursorPin.configure(
       shape: cursor.shape,
       dragging: isTrackpadDragging,
       modifiersActive: hasStickyModifiers,
-      readOnly: !canControl
+      readOnly: !canControl,
+      scale: scale
     )
     cursorPin.positionHotspot(at: CGPoint(x: pt.x, y: pt.y))
   }
@@ -645,7 +652,7 @@ private final class RemoteDesktopCursorOverlayView: UIView {
   private let shapeLayer = CAShapeLayer()
   private let ringLayer = CAShapeLayer()
   private var currentShape: RemoteDesktopCursorState.Shape = .arrow
-  private var hotspotOffset: CGPoint = CGPoint(x: 4, y: 4)
+  private var currentScale: Double = 1
 
   override init(frame: CGRect) {
     super.init(frame: CGRect(x: 0, y: 0, width: 32, height: 32))
@@ -653,19 +660,15 @@ private final class RemoteDesktopCursorOverlayView: UIView {
     backgroundColor = .clear
 
     ringLayer.fillColor = UIColor.clear.cgColor
-    ringLayer.lineWidth = 2.0
     ringLayer.isHidden = true
     layer.addSublayer(ringLayer)
 
     shapeLayer.fillColor = UIColor(white: 0.08, alpha: 0.94).cgColor
     shapeLayer.strokeColor = UIColor.white.cgColor
-    shapeLayer.lineWidth = 1.6
     shapeLayer.lineJoin = .round
     shapeLayer.lineCap = .round
     shapeLayer.shadowColor = UIColor.black.cgColor
     shapeLayer.shadowOpacity = 0.45
-    shapeLayer.shadowRadius = 3
-    shapeLayer.shadowOffset = CGSize(width: 0, height: 1.5)
     layer.addSublayer(shapeLayer)
 
     rebuildPath(for: .arrow)
@@ -678,10 +681,13 @@ private final class RemoteDesktopCursorOverlayView: UIView {
     shape: RemoteDesktopCursorState.Shape,
     dragging: Bool,
     modifiersActive: Bool,
-    readOnly: Bool
+    readOnly: Bool,
+    scale: Double
   ) {
-    if currentShape != shape {
+    let factor = RemoteDesktopCursorMetrics.clamp(scale)
+    if currentShape != shape || currentScale != factor {
       currentShape = shape
+      currentScale = factor
       rebuildPath(for: shape)
     }
     alpha = readOnly ? 0.55 : 1.0
@@ -690,12 +696,14 @@ private final class RemoteDesktopCursorOverlayView: UIView {
       let ringColor = dragging ? UIColor(Palette.switchOn) : UIColor(Palette.paneYou)
       ringLayer.strokeColor = ringColor.withAlphaComponent(0.9).cgColor
       ringLayer.fillColor = ringColor.withAlphaComponent(0.18).cgColor
-      let radius: CGFloat = dragging ? 13 : 11
+      let radius = (dragging ? 13 : 11) * CGFloat(factor)
+      let hotspot = RemoteDesktopCursorMetrics.artHotspot(for: shape)
+      ringLayer.lineWidth = CGFloat(RemoteDesktopCursorMetrics.lineWidth(base: 2.0, scale: factor))
       ringLayer.path =
         UIBezierPath(
           ovalIn: CGRect(
-            x: hotspotOffset.x - radius,
-            y: hotspotOffset.y - radius,
+            x: hotspot.x * factor - radius,
+            y: hotspot.y * factor - radius,
             width: radius * 2,
             height: radius * 2
           )
@@ -708,7 +716,12 @@ private final class RemoteDesktopCursorOverlayView: UIView {
   func positionHotspot(at point: CGPoint) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    frame = CGRect(x: point.x - hotspotOffset.x, y: point.y - hotspotOffset.y, width: 32, height: 32)
+    let rect = RemoteDesktopCursorMetrics.frame(
+      hotspotAt: RemoteDesktopViewport.Point(x: Double(point.x), y: Double(point.y)),
+      shape: currentShape,
+      scale: currentScale
+    )
+    frame = CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
     CATransaction.commit()
   }
 
@@ -716,7 +729,6 @@ private final class RemoteDesktopCursorOverlayView: UIView {
     let path = UIBezierPath()
     switch shape {
     case .arrow, .pointingHand:
-      hotspotOffset = CGPoint(x: 6, y: 5)
       path.move(to: CGPoint(x: 6, y: 5))
       path.addLine(to: CGPoint(x: 6, y: 24))
       path.addLine(to: CGPoint(x: 11.2, y: 19.4))
@@ -728,7 +740,6 @@ private final class RemoteDesktopCursorOverlayView: UIView {
       shapeLayer.fillColor = UIColor(white: 0.08, alpha: 0.94).cgColor
 
     case .ibeam:
-      hotspotOffset = CGPoint(x: 16, y: 16)
       path.move(to: CGPoint(x: 12, y: 6))
       path.addLine(to: CGPoint(x: 20, y: 6))
       path.move(to: CGPoint(x: 16, y: 6))
@@ -738,7 +749,6 @@ private final class RemoteDesktopCursorOverlayView: UIView {
       shapeLayer.fillColor = UIColor.clear.cgColor
 
     case .crosshair:
-      hotspotOffset = CGPoint(x: 16, y: 16)
       path.move(to: CGPoint(x: 16, y: 6))
       path.addLine(to: CGPoint(x: 16, y: 26))
       path.move(to: CGPoint(x: 6, y: 16))
@@ -746,7 +756,6 @@ private final class RemoteDesktopCursorOverlayView: UIView {
       shapeLayer.fillColor = UIColor.clear.cgColor
 
     case .resizeHorizontal:
-      hotspotOffset = CGPoint(x: 16, y: 16)
       path.move(to: CGPoint(x: 6, y: 16))
       path.addLine(to: CGPoint(x: 26, y: 16))
       path.move(to: CGPoint(x: 10, y: 12))
@@ -758,7 +767,6 @@ private final class RemoteDesktopCursorOverlayView: UIView {
       shapeLayer.fillColor = UIColor.clear.cgColor
 
     case .resizeVertical:
-      hotspotOffset = CGPoint(x: 16, y: 16)
       path.move(to: CGPoint(x: 16, y: 6))
       path.addLine(to: CGPoint(x: 16, y: 26))
       path.move(to: CGPoint(x: 12, y: 10))
@@ -769,6 +777,12 @@ private final class RemoteDesktopCursorOverlayView: UIView {
       path.addLine(to: CGPoint(x: 20, y: 22))
       shapeLayer.fillColor = UIColor.clear.cgColor
     }
+    // The art is drawn at scale 1 on a 32 pt grid; scale it, keeping lines crisp at small sizes.
+    let factor = CGFloat(currentScale)
+    path.apply(CGAffineTransform(scaleX: factor, y: factor))
+    shapeLayer.lineWidth = CGFloat(RemoteDesktopCursorMetrics.lineWidth(base: 1.6, scale: currentScale))
+    shapeLayer.shadowRadius = 3 * factor
+    shapeLayer.shadowOffset = CGSize(width: 0, height: 1.5 * factor)
     shapeLayer.path = path.cgPath
   }
 }

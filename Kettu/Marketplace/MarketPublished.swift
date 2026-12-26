@@ -92,15 +92,24 @@ struct PublishedSections: View {
 
   var body: some View {
     if !model.accountLoaded {
-      FormLoadingRow().padding(.vertical, 40).formBareRow()
+      if let error = model.accountError {
+        accountReadFailed(error)
+      } else {
+        FormLoadingRow().padding(.vertical, 40).formBareRow()
+      }
     } else if model.account == nil {
+      if let error = model.accountError { accountReadFailed(error) }
       signedOutGuide
     } else if let published = model.published {
       if published.account == nil {
+        if let error = model.accountError { accountReadFailed(error) }
         signedOutGuide
       } else {
+        if let error = model.accountError { accountReadFailed(error) }
         content(published)
       }
+    } else if let error = model.accountError {
+      accountReadFailed(error)
     } else if let error = model.publishedError {
       readFailed(error)
     } else {
@@ -192,6 +201,15 @@ struct PublishedSections: View {
     return String(localized: "Publishing uses \(host.displayName)'s Kettu account, \(hostEmail), not this iPhone's.")
   }
 
+  private func accountReadFailed(_ error: String) -> some View {
+    Section {
+      Text("Couldn't check sign-in status: \(error)")
+        .font(Typography.scaled(14, relativeTo: .subheadline))
+        .foregroundStyle(Palette.ink2)
+      Button("Try again") { Task { await model.loadAccount() } }
+    }
+  }
+
   private func readFailed(_ error: String) -> some View {
     Section {
       Text("Couldn't read what you published: \(error)").font(.subheadline).foregroundStyle(.secondary)
@@ -265,14 +283,13 @@ struct PublishedSections: View {
         Text("Nothing you published matches “\(model.query)”.").font(.subheadline).foregroundStyle(.secondary)
       }
       ForEach(shown) { listing in
-        NavigationLink {
+        RowLink {
           MineListingPage(model: model, listingId: listing.id)
         } label: {
           MineRow(
             listing: listing, refused: published.refused(listing.id) != nil,
             icon: published.icons?[listing.id] ?? listing.icon?.url)
         }
-        .navigationLinkIndicatorVisibility(.hidden)
         .marketRowInsets(tight: true)
       }
     } header: {
@@ -286,8 +303,7 @@ struct PublishedSections: View {
           \.openURL,
           OpenURLAction { url in
             guard url.scheme == "kettu-tab" else { return .systemAction }
-            model.space = .installed
-            model.installedFilter = .mcp
+            app.open(.marketplace(hostId: model.host.id, tab: .mcp))
             return .handled
           })
       }
@@ -435,7 +451,7 @@ private struct ReviewRow: View {
   var icon: String?
 
   var body: some View {
-    NavigationLink {
+    RowLink {
       MineListingPage(model: model, listingId: listing.id)
     } label: {
       HStack(alignment: .top, spacing: 12) {
@@ -459,7 +475,6 @@ private struct ReviewRow: View {
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
       }
     }
-    .navigationLinkIndicatorVisibility(.hidden)
     .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
   }
 
@@ -575,41 +590,6 @@ private struct NeedRow: View {
       await model.discardDraft(draft)
       busy = false
     }
-  }
-}
-
-/// The toolbar's Publish: ask an agent in a New session on the computer, or check a folder of it.
-struct PublishMenu: View {
-  let model: MarketplaceModel
-  @Binding var sheet: MarketSheet?
-  @Environment(AppModel.self) private var app
-
-  var body: some View {
-    Menu {
-      Button {
-        model.askToPublish(app, prompt: PublishedSections.askPrompt, folder: nil)
-      } label: {
-        Label {
-          Text("Ask an agent")
-          Text("Start a session that publishes a folder")
-        } icon: {
-          Image(icon: .chat)
-        }
-      }
-      Button {
-        sheet = .publishFolder
-      } label: {
-        Label {
-          Text("From a folder…")
-          Text("Kettu checks it and asks you to confirm")
-        } icon: {
-          Image(icon: .folder)
-        }
-      }
-    } label: {
-      Text("Publish")
-    }
-    .disabled(!model.host.state.isConnected || !model.canPublish || model.account == nil)
   }
 }
 
@@ -791,7 +771,7 @@ struct ProfileSheet: View {
   @State private var handle = ""
   @State private var busy = false
   @State private var failure: String?
-  @Environment(\.dismiss) private var dismiss
+  @Environment(\.putAway) private var putAway
 
   private var valid: Bool {
     (try? PublishLimits.handle.wholeMatch(in: handle.trimmingCharacters(in: .whitespaces))) != nil
@@ -832,7 +812,7 @@ struct ProfileSheet: View {
           defer { busy = false }
           do {
             try await model.setPublisher(handle.trimmingCharacters(in: .whitespaces))
-            dismiss()
+            putAway()
           } catch {
             failure = error.localizedDescription
           }
@@ -1046,16 +1026,8 @@ struct MineListingPage: View {
         DotMatrix(phase: .chase, size: 22, tint: Palette.ink3)
       }
     }
-    .sheet(item: $sheet) { MarketSheetView(model: model, sheet: $0) }
-    .overlay(alignment: .bottom) {
-      if let toast = model.toast, sheet == nil {
-        MarketToastView(toast: toast) { model.toast = nil }
-          .padding(.bottom, 8)
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-          .id(toast.id)
-      }
-    }
-    .animation(.snappy, value: model.toast)
+    .marketSheets(model, $sheet)
+    .marketToasts(quiet: sheet != nil)
     .navigationDestination(isPresented: $preview) {
       CommunityItemPage(model: model, listingId: listingId, name: "", preview: true)
     }
@@ -1142,12 +1114,11 @@ struct MineListingPage: View {
     .safeAreaInset(edge: .bottom, spacing: 0) {
       MarketBar {
         if listing.takenDown == nil, model.canPublish {
-          Menu {
+          PopButton {
             newVersionItems(listing, origin: origin)
           } label: {
             Text("New version…").frame(maxWidth: .infinity)
           }
-          .menuOrder(.fixed)
           .buttonStyle(.primary(.large, fill: true))
         } else {
           Spacer()
@@ -1160,7 +1131,13 @@ struct MineListingPage: View {
     .alert(Text("Unlist \(listing.name)?"), isPresented: $unlisting) {
       Button("Cancel", role: .cancel) {}
       Button("Unlist", role: .destructive) {
-        Task { try? await model.updateListing(listing, ListingChange(visibility: .unlisted)) }
+        Task {
+          do {
+            try await model.updateListing(listing, ListingChange(visibility: .unlisted))
+          } catch {
+            model.show(error.localizedDescription, ok: false)
+          }
+        }
       }
     } message: {
       Text(unlistBody(listing.installs.total))
@@ -1279,88 +1256,55 @@ struct MineListingPage: View {
     return ["claude-code", "codex", "opencode", "pi"]
   }
 
-  @ViewBuilder private func newVersionItems(_ listing: MineListing, origin: PublishOrigin?) -> some View {
-    Button {
-      let prompt =
-        origin.map {
-          String(
+  private func newVersionItems(_ listing: MineListing, origin: PublishOrigin?) -> [PopItem] {
+    var items: [PopItem] = [
+      .row(String(localized: "Ask an agent"), icon: .chat) {
+        let prompt =
+          origin.map {
+            String(
+              localized:
+                "Publish a new version of \(listing.name) from \(InstalledList.homeShort($0.path)) to the Kettu Marketplace, with short notes on what changed."
+            )
+          }
+          ?? String(
             localized:
-              "Publish a new version of \(listing.name) from \(InstalledList.homeShort($0.path)) to the Kettu Marketplace, with short notes on what changed."
-          )
-        }
-        ?? String(
-          localized:
-            "Publish a new version of \(listing.name) to the Kettu Marketplace, with short notes on what changed.")
-      model.askToPublish(app, prompt: prompt, folder: origin?.path)
-    } label: {
-      Label {
-        Text("Ask an agent")
-        Text("Start a session that publishes a folder")
-      } icon: {
-        Image(icon: .chat)
+              "Publish a new version of \(listing.name) to the Kettu Marketplace, with short notes on what changed.")
+        model.askToPublish(app, prompt: prompt, folder: origin?.path)
       }
-    }
+    ]
     if let origin {
-      Button {
-        sheet = .publishFlow(path: origin.path, draftId: nil)
-      } label: {
-        Label {
-          Text("From \(InstalledList.homeShort(origin.path))")
-          Text("The folder it was last published from")
-        } icon: {
-          Image(icon: .folder)
-        }
-      }
+      items.append(
+        .row(String(localized: "From \(InstalledList.homeShort(origin.path))"), icon: .folder) {
+          sheet = .publishFlow(path: origin.path, draftId: nil)
+        })
     }
-    Button {
-      sheet = .publishFlow(path: nil, draftId: nil)
-    } label: {
-      Label {
-        Text("From a folder…")
-        Text("Kettu checks it and asks you to confirm")
-      } icon: {
-        Image(icon: .folderAdd)
-      }
-    }
+    items.append(
+      .row(String(localized: "From a folder…"), icon: .folderAdd) { sheet = .publishFlow(path: nil, draftId: nil) })
+    return items
   }
 
-  @ViewBuilder private func more(_ listing: MineListing) -> some View {
+  private func more(_ listing: MineListing) -> [PopItem] {
+    var items: [PopItem] = []
     if model.canPublish {
-      Button {
-        sheet = .editListing(listing)
-      } label: {
-        Label("Edit details…", image: .edit)
-      }
+      items.append(.row(String(localized: "Edit details…"), icon: .edit) { sheet = .editListing(listing) })
     }
-    Button {
-      preview = true
-    } label: {
-      Label("View as others", image: .eye)
-    }
-    .disabled(listing.visibility == .onlyMe || listing.takenDown != nil)
-    if model.canPublish {
-      Divider()
-      if listing.visibility == .unlisted {
-        Button {
+    items.append(
+      .row(
+        String(localized: "View as others"), icon: .eye,
+        disabled: listing.visibility == .onlyMe || listing.takenDown != nil
+      ) { preview = true })
+    guard model.canPublish else { return items }
+    items.append(.line)
+    if listing.visibility == .unlisted {
+      items.append(
+        .row(String(localized: "List again"), icon: .undo, disabled: listing.takenDown != nil) {
           Task { await model.relist(listing) }
-        } label: {
-          Label("List again", image: .undo)
-        }
-        .disabled(listing.takenDown != nil)
-      } else if listing.visibility == .everyone, listing.takenDown == nil {
-        Button {
-          unlisting = true
-        } label: {
-          Label("Unlist…", image: .eyeOff)
-        }
-      }
-      Button(role: .destructive) {
-        deleting = true
-      } label: {
-        Label("Delete…", image: .trash)
-      }
-      .destructiveMenuIcon()
+        })
+    } else if listing.visibility == .everyone, listing.takenDown == nil {
+      items.append(.row(String(localized: "Unlist…"), icon: .eyeOff) { unlisting = true })
     }
+    items.append(.row(String(localized: "Delete…"), icon: .trash, danger: true) { deleting = true })
+    return items
   }
 
   /// A version (`.vrow`): its number, Current, the day; its notes; who published it. A tap opens
@@ -1368,39 +1312,34 @@ struct MineListingPage: View {
   private func versionRow(_ version: MineVersion, listing: MineListing, origin: PublishOrigin?) -> some View {
     let isCurrent = version.version == listing.current
     let sessionId = origin?.sessions[version.version]
-    return Menu {
+    return PopButton {
+      var items: [PopItem] = []
       if version.status == .refused, model.canPublish {
-        Button {
-          let reason = version.refusal?.reason ?? String(localized: "it wasn't approved")
-          let prompt = String(
-            localized:
-              "Fix the review feedback for \(listing.name) \(version.version) (\(reason)) and publish an updated version to the Kettu Marketplace."
-          )
-          model.askToPublish(app, prompt: prompt, folder: origin?.path)
-        } label: {
-          Label("Fix in a session", image: .chat)
-        }
+        items.append(
+          .row(String(localized: "Fix in a session"), icon: .chat) {
+            let reason = version.refusal?.reason ?? String(localized: "it wasn't approved")
+            let prompt = String(
+              localized:
+                "Fix the review feedback for \(listing.name) \(version.version) (\(reason)) and publish an updated version to the Kettu Marketplace."
+            )
+            model.askToPublish(app, prompt: prompt, folder: origin?.path)
+          })
       }
-      Button {
-        sheet = .files(listing, version.version)
-      } label: {
-        Label("View files", image: .copy)
-      }
+      items.append(
+        .row(String(localized: "View files"), icon: .copy) { sheet = .files(listing, version.version) })
       if let sessionId, host.summaries[sessionId] != nil {
-        Button {
-          app.open(.session(SessionRef(hostId: host.id, sessionId: sessionId)))
-        } label: {
-          Label("Open the session", image: .chat)
-        }
+        items.append(
+          .row(String(localized: "Open the session"), icon: .chat) {
+            app.open(.session(SessionRef(hostId: host.id, sessionId: sessionId)))
+          })
       }
       if !isCurrent, version.live, model.canPublish {
-        Button(role: .destructive) {
-          withdrawing = version.version
-        } label: {
-          Label("Withdraw \(version.version)…", image: .undo)
-        }
-        .destructiveMenuIcon()
+        items.append(
+          .row(String(localized: "Withdraw \(version.version)…"), icon: .undo, danger: true) {
+            withdrawing = version.version
+          })
       }
+      return items
     } label: {
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 7) {
@@ -1438,8 +1377,6 @@ struct MineListingPage: View {
       .contentShape(Rectangle())
       .opacity(version.status == .withdrawn || version.status == .unknown ? 0.55 : 1)
     }
-    .menuOrder(.fixed)
-    .tint(Palette.ink)
     .buttonStyle(.plain)
     .formRowInsets(EdgeInsets(top: 11, leading: 14, bottom: 11, trailing: 14))
     .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
