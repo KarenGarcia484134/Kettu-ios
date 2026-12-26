@@ -25,13 +25,21 @@ struct MarketYouPage: View {
   var body: some View {
     Form {
       if !model.accountLoaded {
-        Section {
-          FormLoadingRow().padding(.vertical, 40).formBareRow()
+        if let error = model.accountError {
+          accountReadFailed(error)
+        } else {
+          Section {
+            FormLoadingRow().padding(.vertical, 40).formBareRow()
+          }
         }
       } else if model.account == nil || model.published?.account == nil {
+        if let error = model.accountError { accountReadFailed(error) }
         signedOutBody
       } else if let published = model.published {
+        if let error = model.accountError { accountReadFailed(error) }
         signedInBody(published)
+      } else if let error = model.accountError {
+        accountReadFailed(error)
       } else if let error = model.publishedError {
         Section {
           Text("Couldn't read your page: \(error)")
@@ -70,6 +78,19 @@ struct MarketYouPage: View {
     .marketSheets(model, $sheet)
     .marketToasts(quiet: sheet != nil)
     .refreshable { await model.loadAccount() }
+    .task(id: host.state.isConnected) {
+      guard host.state.isConnected, !model.accountLoaded || model.accountError != nil else { return }
+      await model.loadAccount(refresh: false)
+    }
+  }
+
+  private func accountReadFailed(_ error: String) -> some View {
+    Section {
+      Text("Couldn't check sign-in status: \(error)")
+        .font(Typography.scaled(14, relativeTo: .subheadline))
+        .foregroundStyle(Palette.ink2)
+      Button("Try again") { Task { await model.loadAccount() } }
+    }
   }
 
   // MARK: Signed-out guide

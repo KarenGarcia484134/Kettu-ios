@@ -1,6 +1,12 @@
 import CoreText
 import Foundation
 
+#if canImport(UIKit)
+  import UIKit
+#elseif canImport(AppKit)
+  import AppKit
+#endif
+
 /// What a permission request asks about, as the computer sent it: the command to run, the file to
 /// change, the address to open or the input of a tool. Every place that shows a request takes it
 /// from here, so the agent's own words never stand where the command belongs, a cut is always
@@ -109,6 +115,135 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     let name = Self.cut(named ? "\(first) \(words[1])" : String(first))
     let whole = name == VisibleText.marked(text).trimmingCharacters(in: .whitespacesAndNewlines)
     return whole || name.hasSuffix("…") ? name : name + " …"
+  }
+
+  /// How a command or file path fits on a Lock Screen or expanded Dynamic Island card while
+  /// staying readable (never shrinking below `minFontSize`).
+  public struct CardCommandFit: Equatable, Sendable {
+    /// Base monospaced point size on Live Activity cards.
+    public static let fontSize: Double = 13
+    /// Base monospaced point size on Home Screen widget cards (`CardText.code`).
+    public static let widgetFontSize: Double = 12.5
+    /// Tracking applied to monospaced card lines.
+    public static let tracking: Double = -0.25
+    /// Smallest readable point size allowed when fitting a command whole.
+    public static let minFontSize: Double = 11
+    /// Corresponding SwiftUI `minimumScaleFactor`.
+    public static let minScaleFactor: Double = minFontSize / fontSize
+    /// Corresponding SwiftUI `minimumScaleFactor` on Home Screen widget cards.
+    public static let widgetMinScaleFactor: Double = minFontSize / widgetFontSize
+    /// Conservative text column width in the expanded Dynamic Island (371pt minus margins and safety slack).
+    public static let expandedIslandWidth: Double = 315
+    /// Conservative text column width in a Lock Screen Live Activity card.
+    public static let lockScreenWidth: Double = 315
+    /// Conservative text column width in `SessionsMediumCard` (364pt minus padding and safety slack).
+    public static let widgetMediumWidth: Double = 326
+    /// Conservative text column width in `RequestBox` (364pt minus card/box padding and safety slack).
+    public static let widgetRequestBoxWidth: Double = 300
+    /// Conservative text column width in `BotMediumCard` (364pt minus avatar/trailing padding and slack).
+    public static let widgetBotMediumWidth: Double = 211
+    /// Conservative text column width in `BotLargeCard` (364pt minus card/sheet padding and safety slack).
+    public static let widgetBotLargeWidth: Double = 296
+
+    /// Whether every character fits within `maxLines` at `>= minFontSize` with no hidden characters.
+    public let fitsWhole: Bool
+    /// Number of lines (`1` or `2`) needed to show the text when `fitsWhole` is true.
+    public let lines: Int
+
+    public init(fitsWhole: Bool, lines: Int) {
+      self.fitsWhole = fitsWhole
+      self.lines = lines
+    }
+  }
+
+  /// Measures whether `text` fits wholly within `maxLines` and `availableWidth` at a readable
+  /// monospaced size (`>= CardCommandFit.minFontSize`). Allow is offered only when `fitsWhole` is
+  /// true; otherwise cards show Open instead of shrinking text down to an unreadable size.
+  public static func cardCommandFit(
+    _ text: String,
+    maxLines: Int,
+    availableWidth: Double,
+    isCommand: Bool = true,
+    fontSize: Double = CardCommandFit.fontSize
+  ) -> CardCommandFit {
+    let lineCap = max(1, maxLines)
+    let baseSize = max(fontSize, CardCommandFit.minFontSize)
+    let minSize = min(baseSize, CardCommandFit.minFontSize)
+    guard availableWidth > 0, availableWidth.isFinite, VisibleText.marked(text) == text else {
+      return CardCommandFit(fitsWhole: false, lines: 1)
+    }
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty,
+      fitsLine(trimmed),
+      !trimmed.contains(where: \.isNewline),
+      !trimmed.contains(gap)
+    else {
+      return CardCommandFit(fitsWhole: false, lines: 1)
+    }
+    let hasHidden = trimmed.unicodeScalars.contains {
+      $0.properties.generalCategory == .control || $0.properties.generalCategory == .format
+    }
+    guard !hasHidden else { return CardCommandFit(fitsWhole: false, lines: 1) }
+    if isCommand && ["&&", "||", ";", "|"].contains(where: { trimmed.contains($0) }) {
+      return CardCommandFit(fitsWhole: false, lines: 1)
+    }
+
+    let oneAtBase = measureCardLines(trimmed, size: baseSize, width: availableWidth, maxLines: 1)
+    if oneAtBase.fits {
+      return CardCommandFit(fitsWhole: true, lines: 1)
+    }
+    if lineCap > 1 {
+      let multiAtBase = measureCardLines(
+        trimmed, size: baseSize, width: availableWidth, maxLines: lineCap)
+      if multiAtBase.fits {
+        return CardCommandFit(fitsWhole: true, lines: max(1, multiAtBase.lineCount))
+      }
+      let multiAtMin = measureCardLines(
+        trimmed, size: minSize, width: availableWidth, maxLines: lineCap)
+      if multiAtMin.fits {
+        return CardCommandFit(fitsWhole: true, lines: max(1, multiAtMin.lineCount))
+      }
+      return CardCommandFit(fitsWhole: false, lines: 1)
+    }
+    let oneAtMin = measureCardLines(trimmed, size: minSize, width: availableWidth, maxLines: 1)
+    return CardCommandFit(fitsWhole: oneAtMin.fits, lines: 1)
+  }
+
+  private static func monospacedCardFont(size: Double) -> CTFont {
+    #if canImport(UIKit)
+      UIFont.monospacedSystemFont(ofSize: size, weight: .regular) as CTFont
+    #elseif canImport(AppKit)
+      NSFont.monospacedSystemFont(ofSize: size, weight: .regular) as CTFont
+    #else
+      CTFontCreateUIFontForLanguage(.userFixedPitch, size, nil) ?? CTFontCreateWithName("Menlo" as CFString, size, nil)
+    #endif
+  }
+
+  private static func measureCardLines(
+    _ text: String, size: Double, width: Double, maxLines: Int
+  ) -> (fits: Bool, lineCount: Int) {
+    let font = monospacedCardFont(size: size)
+    let attrs: [NSAttributedString.Key: Any] = [
+      NSAttributedString.Key(kCTFontAttributeName as String): font,
+      NSAttributedString.Key(kCTKernAttributeName as String): CardCommandFit.tracking,
+    ]
+    let attributed = NSAttributedString(string: text, attributes: attrs)
+    let framesetter = CTFramesetterCreateWithAttributedString(attributed)
+    let path = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: 10_000), transform: nil)
+    let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0), path, nil)
+    let lines = (CTFrameGetLines(frame) as? [CTLine]) ?? []
+    let visible = CTFrameGetVisibleStringRange(frame)
+    guard !lines.isEmpty, lines.count <= maxLines, visible.length == attributed.length else {
+      return (false, lines.count)
+    }
+    for line in lines {
+      let typographic = CTLineGetTypographicBounds(line, nil, nil, nil)
+      let glyphMaxX = Double(CTLineGetBoundsWithOptions(line, .useGlyphPathBounds).maxX)
+      if max(typographic, glyphMaxX) > width + 0.5 {
+        return (false, lines.count)
+      }
+    }
+    return (true, lines.count)
   }
 
   /// Whether a line has room for all of the text: a full-width character or an emoji takes two

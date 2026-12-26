@@ -491,6 +491,7 @@ struct SentAttachments: View {
 
   @Environment(\.sessionUserBubbleAvailableWidth) private var environmentAvailableWidth
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.openAttachment) private var openAttachment
   @State private var expanded = false
   @State private var measuredWidth: CGFloat = 0
 
@@ -526,6 +527,14 @@ struct SentAttachments: View {
               tile(attachment).mediaZoomSource(item)
             }
             .buttonStyle(.plain)
+          } else if let openAttachment {
+            Button {
+              openAttachment(attachment)
+            } label: {
+              tile(attachment)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(Text("Opens the attachment"))
           } else {
             tile(attachment)
           }

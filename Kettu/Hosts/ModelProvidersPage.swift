@@ -962,6 +962,7 @@ private struct ProviderModelSyncDrawer: View {
             chosen: Text("\(add.count) to add, \(drop.count) to remove"), action: Text("Apply"), busy: applying,
             off: add.isEmpty && drop.isEmpty, run: apply)
         }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
       }
     }
     .drawerHeight(same ? .fit : .full)
@@ -1269,6 +1270,7 @@ private struct AddModelProviderDrawer: View {
         busy: saving,
         run: create)
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
   }
 
   private func create() {

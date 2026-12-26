@@ -249,7 +249,7 @@ struct BotTasksView: View {
       BotRowTile(raised: true) { Image(icon: .reply).font(Typography.icon(17)) }
     } content: {
       waitTitle(wait.chatTitle.isEmpty ? String(localized: "Group reply") : wait.chatTitle)
-      Text("A reply waits for your OK · \(BotV2Labels.relativeTime(wait.createdAt))")
+      Text("A reply waits for your OK · \(BotV2Labels.relativeTime(host.clock.local(wait.createdAt)))")
       Button("Review") { openChat(wait.chatId) }
         .buttonStyle(.secondary(.small))
         .padding(.top, 5)
@@ -350,7 +350,9 @@ struct BotTasksView: View {
     } lines: {
       HStack(spacing: 6) {
         DotMatrix(phase: .chase, size: 11, tint: Palette.fox)
-        Text("With \(other?.name ?? handoff.toBotId) · \(BotV2Labels.relativeTime(handoff.createdAt))").lineLimit(1)
+        Text(
+          "With \(other?.name ?? handoff.toBotId) · \(BotV2Labels.relativeTime(host.clock.local(handoff.createdAt)))"
+        ).lineLimit(1)
       }
     }
     .botRow()
@@ -626,23 +628,13 @@ private struct BotNotDoneStatusDot: View {
 }
 
 @MainActor
-private func botChatDisplayTitle(_ chat: BotChat, host: HostModel) -> String {
-  if let chTitle = chat.channel?.chatTitle, !chTitle.isEmpty { return chTitle }
-  if !chat.title.isEmpty { return chat.title }
-  if let sid = chat.sessionId, let summaryTitle = host.summary(sid)?.title, !summaryTitle.isEmpty {
-    return summaryTitle
-  }
-  return chat.kind == .main ? String(localized: "Main chat") : String(localized: "New chat")
-}
-
-@MainActor
 func resolveDoneChatOrigin(for req: BotRequest, bot: BotView, host: HostModel) -> (id: String, title: String) {
   let source = req.source
   if source.kind == .channel {
     if let chat = bot.allChats.first(where: {
       $0.channel?.channelKey == source.channelKey && $0.channel?.chatId == source.chatId
     }) {
-      return (chat.id, botChatDisplayTitle(chat, host: host))
+      return (chat.id, BotDisplay.chatTitle(chat, bot: bot, on: host))
     }
     let title = source.channelTitle?.isEmpty == false ? source.channelTitle! : String(localized: "Channel")
     return ("channel:\(source.channelKey ?? title)", title)
@@ -660,10 +652,10 @@ func resolveDoneChatOrigin(for req: BotRequest, bot: BotView, host: HostModel) -
     return ("mention", String(localized: "Mentioned"))
   }
   if let sid = source.sessionId, let chat = bot.chat(forSessionId: sid) {
-    return (chat.id, botChatDisplayTitle(chat, host: host))
+    return (chat.id, BotDisplay.chatTitle(chat, bot: bot, on: host))
   }
   if let def = bot.defaultChat {
-    return (def.id, botChatDisplayTitle(def, host: host))
+    return (def.id, BotDisplay.chatTitle(def, bot: bot, on: host))
   }
   return ("main", String(localized: "Main chat"))
 }
@@ -851,7 +843,7 @@ struct BotTaskDetailView: View {
           }
 
           Section("Progress") {
-            BotTaskProgressTimeline(request: req)
+            BotTaskProgressTimeline(request: req, clock: host.clock)
               .padding(.vertical, 4)
           }
 
@@ -1060,6 +1052,7 @@ struct BotTaskDetailView: View {
 /// 5-step Desktop Progress timeline (`Received → Worktree → Work → Self-check → Deliver`).
 private struct BotTaskProgressTimeline: View {
   let request: BotRequest
+  let clock: HostClock
 
   private enum StepState {
     case done, active, failed, pending
@@ -1135,7 +1128,7 @@ private struct BotTaskProgressTimeline: View {
     return [
       Step(
         id: "received", title: "Received",
-        detail: request.createdAt > 0 ? BotV2Labels.relativeTime(request.createdAt) : nil,
+        detail: request.createdAt > 0 ? BotV2Labels.relativeTime(clock.local(request.createdAt)) : nil,
         state: receivedState
       ),
       Step(

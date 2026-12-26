@@ -1,29 +1,20 @@
 import KettuKit
 import SwiftUI
 
-/// What a Bot works on, remembers and keeps: Tasks, Memory and Files, one segment each.
+/// One of a Bot's top-level pages — Tasks, Memory, or Files — opened directly from its card or link.
 struct BotWorkPage: View {
   let host: HostModel
   let botId: String
+  var tab: BotPanelRoute.Tab = .tasks
 
-  @Environment(AppModel.self) private var app
-  @State private var tab: BotPanelRoute.Tab
   @State private var opened: BotSidebarRoute?
   @State private var addingMemory = false
   @State private var importingFile = false
-
-  init(host: HostModel, botId: String, tab: BotPanelRoute.Tab = .tasks) {
-    self.host = host
-    self.botId = botId
-    _tab = State(initialValue: tab)
-  }
 
   private var online: Bool { host.state.isConnected }
 
   var body: some View {
     if let bot = host.bot(botId) {
-      let waiting = BotDisplay.waitingCount(bot, on: host)
-      let proposals = host.botMemoryProposals[botId]?.count ?? 0
       Group {
         switch tab {
         case .tasks: BotTasksView(host: host, bot: bot) { opened = $0 }
@@ -32,24 +23,12 @@ struct BotWorkPage: View {
           BotSpaceView(host: host, bot: bot, importingFile: $importingFile) { opened = .spaceFile($0) }
         }
       }
-      .safeAreaInset(edge: .top, spacing: 0) {
-        Segmented(selection: $tab, options: [.tasks, .memory, .space], large: true) { item in
-          HStack(spacing: 6) {
-            Image(icon: item.icon).font(Typography.icon(16))
-            Text(item.title)
-            let count = item == .tasks ? waiting : item == .memory ? proposals : 0
-            if count > 0 { BotWaitTag(count: count) }
-          }
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-        .background(Palette.app)
-      }
       .background(Palette.app.ignoresSafeArea())
-      .navigationTitle(Text(verbatim: bot.name))
+      .kettuNavigationTitle(Text(tab.title)) {
+        BotNavSubtitle(bot: bot, host: host, ground: Palette.app)
+      }
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar { bar(bot) }
+      .toolbar { bar }
       .navigationDestination(item: $opened) { route in
         switch route {
         case .task(let id): BotTaskDetailView(host: host, bot: bot, requestId: id)
@@ -64,38 +43,20 @@ struct BotWorkPage: View {
     }
   }
 
-  @ToolbarContentBuilder private func bar(_ bot: BotView) -> some ToolbarContent {
-    ToolbarItem(placement: .principal) {
-      let line = BotDisplay.stateLine(for: bot, on: host, computers: app.hosts.count)
-      VStack(spacing: 1) {
-        HStack(spacing: 6) {
-          BotAvatarView(
-            avatar: bot.avatar, size: 18, status: bot.status, offline: !online, host: host, botId: bot.id,
-            fallbackName: bot.name, ground: Palette.app, showStatusDot: false)
-          Text(verbatim: bot.name)
-            .font(Typography.scaled(16, .semibold, relativeTo: .headline))
-            .foregroundStyle(Palette.ink)
-            .lineLimit(1)
-        }
-        if !line.text.isEmpty {
-          Text(verbatim: line.text)
-            .font(Typography.scaled(12, relativeTo: .caption))
-            .foregroundStyle(line.warm ? Palette.att : Palette.ink3)
-            .lineLimit(1)
-        }
-      }
-      .accessibilityElement(children: .combine)
-      .accessibilityAddTraits(.isHeader)
-    }
-    ToolbarItem(placement: .topBarTrailing) {
-      switch tab {
-      case .tasks:
+  @ToolbarContentBuilder private var bar: some ToolbarContent {
+    switch tab {
+    case .tasks:
+      ToolbarItem(placement: .topBarTrailing) {
         bar("Work record", .history) { opened = .workRecord }
-      case .memory:
-        if HostMemory.of(host).canWrite(.bot) {
+      }
+    case .memory:
+      if HostMemory.of(host).canWrite(.bot) {
+        ToolbarItem(placement: .topBarTrailing) {
           bar("Add memory", .plus) { addingMemory = true }.disabled(!online)
         }
-      case .space:
+      }
+    case .space:
+      ToolbarItem(placement: .topBarTrailing) {
         bar("Add file", .plus) { importingFile = true }.disabled(!online)
       }
     }
@@ -103,22 +64,6 @@ struct BotWorkPage: View {
 
   private func bar(_ name: LocalizedStringKey, _ icon: ImageResource, action: @escaping () -> Void) -> some View {
     Button(action: action) { Image(icon: icon) }.accessibilityLabel(name)
-  }
-}
-
-/// How many wait for the user, in orange on its tint.
-struct BotWaitTag: View {
-  let count: Int
-
-  var body: some View {
-    Text(count, format: .number)
-      .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2))
-      .monospacedDigit()
-      .foregroundStyle(Palette.att)
-      .padding(.horizontal, 5)
-      .frame(minWidth: 18, minHeight: 18)
-      .background(Palette.attTint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-      .accessibilityLabel(Text("\(count) waiting for you"))
   }
 }
 

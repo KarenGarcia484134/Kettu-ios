@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 
-import { MAX_LENGTH, noteProblems, readNotes } from './testflight-notes.mjs'
+import { MAX_LENGTH, noteProblems, plainText, readNotes } from './testflight-notes.mjs'
 import { distribute } from './testflight.mjs'
 
 const NOTES = [
@@ -89,6 +89,64 @@ test('takes 4000 characters and no more', () => {
   ])
 })
 
+test('turns Markdown notes into plain text', () => {
+  const markdown = [
+    '# What is new #',
+    'A **bold** lead, *one* and _another_ word, ~~gone~~ `code`.',
+    '',
+    '- **Sending**: fixed (#513).',
+    '- [The guide](https://example.com/a_b_(c)?q=*x*) and <https://example.com/__d__>.',
+    '  * Nested with `snake_case` and `**kept**`.',
+    '1. **发送消息**：说明',
+    '> quoted **over',
+    '> two lines**',
+    '---',
+    '```',
+    '- not **a** list',
+    '```',
+  ].join('\n')
+  assert.equal(
+    plainText(markdown),
+    [
+      'What is new',
+      'A bold lead, one and another word, gone code.',
+      '',
+      '• Sending: fixed (#513).',
+      '',
+      '• The guide (https://example.com/a_b_(c)?q=*x*) and https://example.com/__d__.',
+      '',
+      '  • Nested with snake_case and **kept**.',
+      '',
+      '1. 发送消息：说明',
+      'quoted over',
+      'two lines',
+      '',
+      '- not **a** list',
+    ].join('\n'),
+  )
+  assert.equal(plainText(plainText('- one\n- two')), '• one\n\n• two')
+})
+
+test('leaves names, paths, patterns and sums as they are', () => {
+  for (const text of [
+    'snake_case_name, __init__ and _private',
+    'src/**/*.ts and lib/**/*.js, *.md',
+    '2 * 3 * 4, 2**10 and a * b',
+    '#578 and C#',
+    'https://example.com/x_y_/_z',
+  ])
+    assert.equal(plainText(text), text)
+  assert.equal(plainText('\\*not italic\\*'), '*not italic*')
+})
+
+test('checks the plain text, by the lines of the Markdown', () => {
+  assert.deepEqual(noteProblems('en-US', '> quoted\n<https://example.com>'), [])
+  assert.match(noteProblems('en-US', '- a\n- b\n- `<c>`')[0], /on line 3,/)
+  // The marks do not count, and the empty lines between items do.
+  assert.deepEqual(noteProblems('en-US', `**${'x'.repeat(MAX_LENGTH)}**`), [])
+  assert.match(noteProblems('en-US', `- ${'x'.repeat(2000)}\n- ${'y'.repeat(1995)}`)[0], /has 4001 characters/)
+})
+
 test('the commands stop at bad notes before they look for a key', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'notes-'))
   t.after(() => rmSync(dir, { recursive: true }))
@@ -99,6 +157,8 @@ test('the commands stop at bad notes before they look for a key', (t) => {
   const good = file('good.txt', 'One\r\nTwo\r\n')
   const bad = file('bad.txt', 'One\nTwo ⟨\n')
   assert.deepEqual(readNotes([`en-US=${good}`]), [{ locale: 'en-US', whatsNew: 'One\nTwo' }])
+  const marked = file('marked.md', '- **One**\r\n- Two\r\n')
+  assert.equal(readNotes([`en-US=${marked}`])[0].whatsNew, '• One\n\n• Two')
 
   const run = (script, args, env) =>
     spawnSync(process.execPath, [resolve(import.meta.dirname, script), ...args], {

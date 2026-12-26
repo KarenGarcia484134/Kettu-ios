@@ -77,7 +77,8 @@ struct ProjectSessionRow: View, Equatable {
         let seconds = max(0, Int(now.timeIntervalSince1970 - since))
         return seconds < 60 ? Text("\(seconds)s") : Text("\(seconds / 60) min")
       }
-    case .needsYou: return RowClock(every: 30) { Text(verbatim: RelativeTime.short(summary.updatedAt, now: $0)) }
+    case .needsYou:
+      return RowClock(every: 30) { Text(verbatim: RelativeTime.short(host.clock.local(summary.updatedAt), now: $0)) }
     case .rest:
       return RowClock(every: 60) { ending?.time(now: $0) ?? Text(verbatim: RelativeTime.clock(summary.updatedAt)) }
     }
@@ -205,7 +206,8 @@ struct ProjectTaskRow: View {
         title: Text(verbatim: task.title),
         clock: RowClock(every: 30) { now in
           guard part != .rest, host.state.isConnected else { return Text(verbatim: RelativeTime.clock(task.updatedAt)) }
-          return Text(verbatim: RelativeTime.short(part == .needsYou ? task.updatedAt : task.createdAt, now: now))
+          let at = part == .needsYou ? task.updatedAt : task.createdAt
+          return Text(verbatim: RelativeTime.short(host.clock.local(at), now: now))
         },
         unread: part != .needsYou && task.unread, pinned: part == .rest && task.pinnedAt != nil
       ) {

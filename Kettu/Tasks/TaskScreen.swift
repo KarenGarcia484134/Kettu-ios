@@ -186,7 +186,7 @@ struct TaskScreen: View {
     let taskRef = TaskRef(hostId: hostId, taskId: model.taskId)
     return TaskActions(
       openSession: { stepOpened = StepOpened(id: $0) },
-      openDocument: { app.openDocument(of: taskRef, roundId: $0) },
+      openDocument: { app.openDocument(of: taskRef, roundId: $0, toReview: model.view?.waitsForReview($0) == true) },
       openReview: { openReview($0) },
       pick: { picking = PickTarget(stepId: $0) },
       removeWorktree: { kept in
@@ -331,11 +331,15 @@ struct TaskScreen: View {
   /// it runs and Delete once it ended.
   private func titleButton(_ summary: TaskSummary) -> some View {
     PopButton {
-      let scratch = host.homeTree.first(where: { $0.task?.id == summary.id })?.scratch ?? false
+      let node = host.homeTree.first(where: { $0.task?.id == summary.id })
+      let currentPin = TaskPinTransition.effectiveScope(
+        taskScope: summary.effectivePinScope,
+        originSessionScope: node?.startedHereSession?.effectivePinScope
+      )
       let pinModel = PinMenuModel.build(
         PinMenuInput(
-          kind: .task(scratch: scratch),
-          current: summary.effectivePinScope,
+          kind: .task(scratch: node?.scratch ?? false),
+          current: currentPin,
           showsComputerLevel: app.showsComputerLevel,
           supportsSidebarPins: host.supportsSidebarPins,
           computerName: host.displayName

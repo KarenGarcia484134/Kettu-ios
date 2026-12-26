@@ -1049,7 +1049,7 @@ public struct SessionProviderSwitchResult: Codable, Hashable, Sendable {
 }
 
 /// Explicit provider parameter for session create/prepare/switch RPCs (`null` for official vs provider object).
-public enum SessionProviderArg: Hashable, Sendable {
+public enum SessionProviderArg: Codable, Hashable, Sendable {
   case official
   case provider(SessionProviderView)
 
@@ -1102,7 +1102,12 @@ public enum ProviderFormat {
   }
 
   public static func compactPriceAmount(_ amount: Double, currency: String) -> String {
-    let number = amount.rounded() == amount ? String(Int(amount)) : String(format: "%.2g", amount)
+    let number: String
+    if amount.isFinite, amount.rounded() == amount, let whole = GeometrySafety.finiteInt(amount) {
+      number = String(whole)
+    } else {
+      number = String(format: "%.2g", amount)
+    }
     if let sym = currencySymbol(currency) {
       return "\(sym)\(number)"
     }

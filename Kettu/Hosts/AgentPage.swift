@@ -88,6 +88,7 @@ struct AgentPage: View {
     }
     .overlay(alignment: .bottom) { toastView }
     .animation(.snappy, value: toast)
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .task(id: agent?.id) {
       guard let id = agent?.id else { return }
       claude = nil

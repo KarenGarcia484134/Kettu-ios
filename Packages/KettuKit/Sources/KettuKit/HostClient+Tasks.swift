@@ -39,6 +39,19 @@ extension HostClient {
     return try await call("tasks.retry", .object(params))
   }
 
+  /// Continues a task paused at its limit, with more rounds or minutes and a note for its agents.
+  public func extendCircuitBreaker(taskId: String, by recovery: TaskRecovery, note: String?) async throws -> TaskView {
+    var params: JSONObject = ["taskId": .string(taskId)]
+    if case .extendRounds(let rounds) = recovery { params["addRounds"] = .int(rounds) }
+    if case .extendMinutes(let minutes) = recovery { params["addDurationMinutes"] = .int(minutes) }
+    if let note { params["note"] = .string(note) }
+    return try await call("tasks.extendCircuitBreaker", .object(params))
+  }
+
+  public func extendSendBackLimit(taskId: String, stepId: String) async throws -> TaskView {
+    try await call("tasks.extendSendBackLimit", ["taskId": .string(taskId), "stepId": .string(stepId)])
+  }
+
   public func cancelTask(_ taskId: String) async throws -> TaskView {
     try await call("tasks.cancel", ["taskId": .string(taskId)])
   }

@@ -498,4 +498,244 @@ private func makeTaskViewJSON(id: String, pinnedAt: Double? = nil, pinScope: JSO
     #expect(compBots.topGlobal == ["bg2", "bg1"])
     #expect(compBots.computerPinnedByHost["h1"] == ["bc2", "bc1"])
   }
+
+  private func makeTaskFromSession(
+    taskId: String,
+    sessionId: String,
+    taskPin: PinScope?,
+    sessionPin: PinScope?
+  ) throws -> HostCache {
+    var sessionObj = makeSessionJSON(
+      id: sessionId,
+      pinnedAt: sessionPin != nil ? 100 : nil,
+      pinScope: sessionPin.map { .string($0.rawValue) }
+    )
+    sessionObj["projectPath"] = "/Users/me/app"
+    var taskObj = makeTaskJSON(
+      id: taskId,
+      pinnedAt: taskPin != nil ? 200 : nil,
+      pinScope: taskPin.map { .string($0.rawValue) }
+    )
+    taskObj["from"] = ["sessionId": .string(sessionId)]
+    let summary = try JSONValue.object(sessionObj).decode(as: SessionSummary.self)
+    let task = try JSONValue.object(taskObj).decode(as: TaskSummary.self)
+    var cache = HostCache()
+    cache.load(sessions: [summary], projects: [], agents: [], agentOptions: [])
+    cache.load(tasks: [task])
+    return cache
+  }
+
+  private func applyTransition(
+    _ cache: inout HostCache,
+    taskId: String,
+    taskChange: TaskPinTransition.Change,
+    sessionId: String,
+    sessionChange: TaskPinTransition.Change,
+    at timestamp: Double
+  ) {
+    switch taskChange {
+    case .unchanged: break
+    case .set(let scope): _ = cache.setTaskPin(taskId, pinnedAt: timestamp, pinScope: scope)
+    case .unpin: _ = cache.setTaskPin(taskId, pinnedAt: nil, pinScope: nil)
+    }
+    switch sessionChange {
+    case .unchanged: break
+    case .set(let scope): _ = cache.setSessionPin(sessionId, pinnedAt: timestamp, pinScope: scope)
+    case .unpin: _ = cache.setSessionPin(sessionId, pinnedAt: nil, pinScope: nil)
+    }
+  }
+
+  @Test func taskRowPinnedOnlyThroughStartingSessionShowsItsPlaceAndUnpins() throws {
+    var cache = try makeTaskFromSession(taskId: "t1", sessionId: "s1", taskPin: nil, sessionPin: .sidebar)
+    let nodeBefore = try #require(
+      HomeTreeBuilder.build(summaries: cache.summaries, tasks: cache.tasks, projects: []).nodes.first {
+        $0.task?.id == "t1"
+      }
+    )
+    let current = TaskPinTransition.effectiveScope(
+      taskScope: nodeBefore.task?.effectivePinScope,
+      originSessionScope: nodeBefore.startedHereSession?.effectivePinScope
+    )
+    #expect(nodeBefore.effectivePinScope == .sidebar)
+    #expect(current == .sidebar)
+
+    let menu = PinMenuModel.build(
+      PinMenuInput(
+        kind: .task(scratch: false),
+        current: current,
+        showsComputerLevel: true,
+        supportsSidebarPins: true,
+        computerName: "Mac"
+      )
+    )
+    #expect(menu.canUnpin)
+    #expect(menu.choices.first(where: { $0.scope == .sidebar })?.selected == true)
+    #expect(menu.choices.first(where: { $0.scope == .project })?.selected == false)
+
+    // Unpin clears only the starting session pin (no redundant task RPC) and removes the row from Pinned.
+    let unpin = TaskPinTransition.plan(taskScope: nil, originSessionScope: .sidebar, target: nil)
+    #expect(unpin.taskChange == .unchanged)
+    #expect(unpin.originSessionChange == .unpin)
+    #expect(unpin.undoTaskChange == .unchanged)
+    #expect(unpin.undoOriginSessionChange == .set(.sidebar))
+
+    applyTransition(
+      &cache, taskId: "t1", taskChange: unpin.taskChange,
+      sessionId: "s1", sessionChange: unpin.originSessionChange, at: 300
+    )
+    let nodeAfterUnpin = try #require(
+      HomeTreeBuilder.build(summaries: cache.summaries, tasks: cache.tasks, projects: []).nodes.first {
+        $0.task?.id == "t1"
+      }
+    )
+    #expect(nodeAfterUnpin.effectivePinScope == nil)
+
+    // Undo restores the starting session pin so the task row returns to global Pinned.
+    applyTransition(
+      &cache, taskId: "t1", taskChange: unpin.undoTaskChange,
+      sessionId: "s1", sessionChange: unpin.undoOriginSessionChange, at: 400
+    )
+    let nodeAfterUndo = try #require(
+      HomeTreeBuilder.build(summaries: cache.summaries, tasks: cache.tasks, projects: []).nodes.first {
+        $0.task?.id == "t1"
+      }
+    )
+    #expect(nodeAfterUndo.effectivePinScope == .sidebar)
+    #expect(cache.tasks["t1"]?.effectivePinScope == nil)
+
+    // Moving to .project pins the task itself so it overrides the inherited session pin.
+    let move = TaskPinTransition.plan(taskScope: nil, originSessionScope: .sidebar, target: .project)
+    #expect(move.taskChange == .set(.project))
+    #expect(move.originSessionChange == .unchanged)
+    #expect(move.undoTaskChange == .unpin)
+    applyTransition(
+      &cache, taskId: "t1", taskChange: move.taskChange,
+      sessionId: "s1", sessionChange: move.originSessionChange, at: 500
+    )
+    let nodeAfterMove = try #require(
+      HomeTreeBuilder.build(summaries: cache.summaries, tasks: cache.tasks, projects: []).nodes.first {
+        $0.task?.id == "t1"
+      }
+    )
+    #expect(nodeAfterMove.effectivePinScope == .project)
+  }
+
+  @Test func taskRowWithBothTaskAndStartingSessionPinnedUnpinsBothAndUndoesBoth() throws {
+    var cache = try makeTaskFromSession(taskId: "t1", sessionId: "s1", taskPin: .project, sessionPin: .sidebar)
+    let nodeBefore = try #require(
+      HomeTreeBuilder.build(summaries: cache.summaries, tasks: cache.tasks, projects: []).nodes.first {
+        $0.task?.id == "t1"
+      }
+    )
+    let current = TaskPinTransition.effectiveScope(
+      taskScope: nodeBefore.task?.effectivePinScope,
+      originSessionScope: nodeBefore.startedHereSession?.effectivePinScope
+    )
+    #expect(nodeBefore.effectivePinScope == .project)
+    #expect(current == .project)
+
+    let menu = PinMenuModel.build(
+      PinMenuInput(
+        kind: .task(scratch: false),
+        current: current,
+        showsComputerLevel: true,
+        supportsSidebarPins: true,
+        computerName: "Mac"
+      )
+    )
+    #expect(menu.canUnpin)
+    #expect(menu.choices.first(where: { $0.scope == .project })?.selected == true)
+    #expect(menu.choices.first(where: { $0.scope == .sidebar })?.selected == false)
+
+    // Unpin clears both task and starting session so the task row does not fall back to Pinned.
+    let unpin = TaskPinTransition.plan(taskScope: .project, originSessionScope: .sidebar, target: nil)
+    #expect(unpin.taskChange == .unpin)
+    #expect(unpin.originSessionChange == .unpin)
+    #expect(unpin.undoTaskChange == .set(.project))
+    #expect(unpin.undoOriginSessionChange == .set(.sidebar))
+
+    applyTransition(
+      &cache, taskId: "t1", taskChange: unpin.taskChange,
+      sessionId: "s1", sessionChange: unpin.originSessionChange, at: 300
+    )
+    let nodeAfterUnpin = try #require(
+      HomeTreeBuilder.build(summaries: cache.summaries, tasks: cache.tasks, projects: []).nodes.first {
+        $0.task?.id == "t1"
+      }
+    )
+    #expect(nodeAfterUnpin.effectivePinScope == nil)
+    #expect(cache.tasks["t1"]?.effectivePinScope == nil)
+    #expect(cache.summaries["s1"]?.effectivePinScope == nil)
+
+    // Undo restores both task and starting session pins.
+    applyTransition(
+      &cache, taskId: "t1", taskChange: unpin.undoTaskChange,
+      sessionId: "s1", sessionChange: unpin.undoOriginSessionChange, at: 400
+    )
+    let nodeAfterUndo = try #require(
+      HomeTreeBuilder.build(summaries: cache.summaries, tasks: cache.tasks, projects: []).nodes.first {
+        $0.task?.id == "t1"
+      }
+    )
+    #expect(nodeAfterUndo.effectivePinScope == .project)
+    #expect(cache.tasks["t1"]?.effectivePinScope == .project)
+    #expect(cache.summaries["s1"]?.effectivePinScope == .sidebar)
+  }
+
+  @Test func taskRowPinnedOnlyOnTaskUnpinsOnlyTask() throws {
+    var cache = try makeTaskFromSession(taskId: "t1", sessionId: "s1", taskPin: .global, sessionPin: nil)
+    let nodeBefore = try #require(
+      HomeTreeBuilder.build(summaries: cache.summaries, tasks: cache.tasks, projects: []).nodes.first {
+        $0.task?.id == "t1"
+      }
+    )
+    let current = TaskPinTransition.effectiveScope(
+      taskScope: nodeBefore.task?.effectivePinScope,
+      originSessionScope: nodeBefore.startedHereSession?.effectivePinScope
+    )
+    #expect(nodeBefore.effectivePinScope == .global)
+    #expect(current == .global)
+
+    let menu = PinMenuModel.build(
+      PinMenuInput(
+        kind: .task(scratch: false),
+        current: current,
+        showsComputerLevel: true,
+        supportsSidebarPins: true,
+        computerName: "Mac"
+      )
+    )
+    #expect(menu.canUnpin)
+    #expect(menu.choices.first(where: { $0.scope == .global })?.selected == true)
+
+    let unpin = TaskPinTransition.plan(taskScope: .global, originSessionScope: nil, target: nil)
+    #expect(unpin.taskChange == .unpin)
+    #expect(unpin.originSessionChange == .unchanged)
+    #expect(unpin.undoTaskChange == .set(.global))
+    #expect(unpin.undoOriginSessionChange == .unchanged)
+
+    applyTransition(
+      &cache, taskId: "t1", taskChange: unpin.taskChange,
+      sessionId: "s1", sessionChange: unpin.originSessionChange, at: 300
+    )
+    let nodeAfterUnpin = try #require(
+      HomeTreeBuilder.build(summaries: cache.summaries, tasks: cache.tasks, projects: []).nodes.first {
+        $0.task?.id == "t1"
+      }
+    )
+    #expect(nodeAfterUnpin.effectivePinScope == nil)
+    #expect(cache.summaries["s1"]?.effectivePinScope == nil)
+
+    applyTransition(
+      &cache, taskId: "t1", taskChange: unpin.undoTaskChange,
+      sessionId: "s1", sessionChange: unpin.undoOriginSessionChange, at: 400
+    )
+    let nodeAfterUndo = try #require(
+      HomeTreeBuilder.build(summaries: cache.summaries, tasks: cache.tasks, projects: []).nodes.first {
+        $0.task?.id == "t1"
+      }
+    )
+    #expect(nodeAfterUndo.effectivePinScope == .global)
+    #expect(cache.summaries["s1"]?.effectivePinScope == nil)
+  }
 }

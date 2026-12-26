@@ -12,10 +12,13 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   public struct Item: Codable, Hashable, Sendable {
     public var attachment: Attachment
     public var mention: String?
+    /// Set for an attachment created from a pending share, to prevent duplicate uploads across restarts.
+    public var shareKey: String?
 
-    public init(attachment: Attachment, mention: String? = nil) {
+    public init(attachment: Attachment, mention: String? = nil, shareKey: String? = nil) {
       self.attachment = attachment
       self.mention = mention
+      self.shareKey = shareKey
     }
   }
 
@@ -50,16 +53,19 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     /// Its send, so one the app closed on while it was on its way runs once. Messages held before
     /// sends had ids have none.
     public var pending: PendingSend?
+    /// The agent it was written for, when another one was picked; nil in drafts saved before.
+    public var switchTo: Switch?
 
     public init(
       text: String, comments: [Comment] = [], items: [Item] = [], surfaces: [Surface] = [],
-      pending: PendingSend? = nil
+      pending: PendingSend? = nil, switchTo: Switch? = nil
     ) {
       self.text = text
       self.comments = comments
       self.items = items
       self.surfaces = surfaces
       self.pending = pending
+      self.switchTo = switchTo
     }
   }
 
@@ -70,15 +76,19 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   public var held: [Held]
   /// The send of this draft that got no answer, kept as long as the draft holds something.
   public var pending: PendingSend?
+  /// The shares whose text is already in the draft.
+  public var appliedShares: [UUID]?
 
   public init(
-    text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = [], pending: PendingSend? = nil
+    text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = [], pending: PendingSend? = nil,
+    appliedShares: [UUID]? = nil
   ) {
     self.text = text
     self.items = items
     self.surfaces = surfaces
     self.held = held
     self.pending = pending
+    self.appliedShares = appliedShares?.isEmpty == true ? nil : appliedShares
   }
 
   /// Drafts saved before messages were held, or sends had ids, have none.
@@ -89,9 +99,24 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     surfaces = try container.decode([Surface].self, forKey: .surfaces)
     held = try container.decodeIfPresent([Held].self, forKey: .held) ?? []
     pending = try container.decodeIfPresent(PendingSend.self, forKey: .pending)
+    appliedShares = try container.decodeIfPresent([UUID].self, forKey: .appliedShares)
   }
 
   public var isEmpty: Bool { text.isEmpty && items.isEmpty && surfaces.isEmpty && held.isEmpty }
+
+  /// A box's text once one that did not go is back: ahead of anything written since.
+  public static func text(_ unsent: String, aheadOf written: String) -> String {
+    if unsent.isEmpty { return written }
+    return written.isEmpty ? unsent : "\(unsent)\n\(written)"
+  }
+
+  /// Puts a message that did not go back in the draft, ahead of what was written since, with its
+  /// send. A draft that is no longer what was sent goes as a new message.
+  public mutating func putBack(text unsent: String, items taken: [Item], pending: PendingSend?) {
+    text = Self.text(unsent, aheadOf: text)
+    items = taken + items.filter { item in !taken.contains { $0.attachment.id == item.attachment.id } }
+    self.pending = pending ?? self.pending
+  }
 }
 
 /// Each session's draft on this device, and New session's, kept on disk until it is sent or

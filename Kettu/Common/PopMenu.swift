@@ -170,6 +170,9 @@ private struct PopHost: ViewModifier {
   /// The wider of the two side insets, such as beside the camera of a phone on its side.
   @State private var side: CGFloat = 0
 
+  /// A long name is cut here on a wide window rather than drawing the menu across all of it.
+  private static let widest: CGFloat = 400
+
   func body(content: Content) -> some View {
     content.environment(\.popState, pop).onGeometryChange(for: CGFloat.self) {
       max($0.safeAreaInsets.leading, $0.safeAreaInsets.trailing)
@@ -195,7 +198,7 @@ private struct PopHost: ViewModifier {
       Color.clear.contentShape(Rectangle()).onTapGesture { pop.close() }
         .accessibilityLabel("Close menu").accessibilityAddTraits(.isButton)
       PopPlace(button: button, up: up, trailing: trailing, margin: margin, room: max(160, room)) {
-        PopCard(pop: pop, room: max(160, room), widest: max(0, window.width - margin * 2))
+        PopCard(pop: pop, room: max(160, room), widest: min(Self.widest, max(0, window.width - margin * 2)))
       }
     }
     .transition(

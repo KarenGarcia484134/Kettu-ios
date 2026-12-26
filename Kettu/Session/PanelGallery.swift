@@ -24,6 +24,26 @@
     /// The answer to the main session's opening, for galleries that open others like it.
     static func snapshot() -> JSONValue? { channel?.answers["sessions.open#g-panel-main"] }
 
+    /// Sixty branches, the last used first, for a pull request's base.
+    private static func branches(_ now: Double) -> JSONValue {
+      let names =
+        ["feat/report-json", "fix/streak-reset", "main", "release/0.4", "release/0.3"]
+        + (1...55).map {
+          "\(["feat", "fix", "chore"][$0 % 3])/issue-\(300 - $0)-\(["week-view", "csv-export-for-every-habit-with-notes", "reminders"][$0 % 3])"
+        }
+      return [
+        "current": "feat/report-json",
+        "branches": .array(
+          names.enumerated().map { index, name in
+            [
+              "name": .string(name), "oid": "3f2a9c1a9b8f7e6d5c4b3a291807f6e5d4c3b2a1",
+              "committedAt": .double(now - Double(index) * 7_200_000), "current": .bool(index == 0),
+            ]
+          }),
+        "remoteBranches": [], "remotes": [],
+      ]
+    }
+
     static func hosts() -> [HostModel] {
       var answers = ComputersGallery.answers()
       let now = Date.now.timeIntervalSince1970 * 1000
@@ -49,6 +69,10 @@
         }
         answers["git.changes"] = SessionGallery.changes
         answers["git.fileDiff"] = SessionGallery.diff
+      }
+      if UserDefaults.standard.bool(forKey: "KettuGalleryMany") {
+        answers["git.currentPullRequest"] = .null
+        answers["git.branches"] = branches(now)
       }
       var paged: [JSONValue] = []
       if turns > 0 || bench, case .object(var open) = answers["sessions.open#g-panel-main"] {

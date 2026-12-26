@@ -1,17 +1,87 @@
 import KettuKit
 import SwiftUI
 
-/// The menu at a Bot chat's chats button: the main chat first, then the others by when they were
-/// last used, a new one, and those put away.
-@MainActor enum BotChatsMenu {
-  static func items(
-    _ bot: BotView, on host: HostModel, current: String, pick: @escaping (String) -> Void,
-    new: @escaping @MainActor () -> Void, archived: @escaping @MainActor () -> Void, this: [PopItem]
-  ) -> [PopItem] {
+/// One of a Bot's chats as its menu and the drawer of all of them list it.
+@MainActor private struct BotChatLine: Identifiable {
+  let id: String
+  let name: String
+  let icon: ImageResource
+  let waits: Bool
+  let working: Bool
+  let unread: Bool
+  /// The chat on screen.
+  let on: Bool
+  /// When it was last used, while no mark says more.
+  let time: String?
+
+  /// The main chat, then the others by when they were last used, without those put away.
+  static func all(_ bot: BotView, on host: HostModel, current: String) -> (main: BotChatLine, others: [BotChatLine]) {
     let main = bot.defaultChat
     let others = bot.allChats.filter { !$0.archived && $0.id != main?.id }.sorted { $0.updatedAt > $1.updatedAt }
-    var items: [PopItem] = [row(main, isMain: true, bot: bot, on: host, current: current, pick: pick)]
-    items += others.map { row($0, isMain: false, bot: bot, on: host, current: current, pick: pick) }
+    return (
+      BotChatLine(main, isMain: true, bot: bot, on: host, current: current),
+      others.map { BotChatLine($0, isMain: false, bot: bot, on: host, current: current) }
+    )
+  }
+
+  private init(_ chat: BotChat?, isMain: Bool, bot: BotView, on host: HostModel, current: String) {
+    let summary = chat?.sessionId.flatMap { host.summary($0) }
+    id = chat?.id ?? "main"
+    on = id == current
+    name =
+      isMain
+      ? (chat.map { BotDisplay.chatTitle($0, bot: bot, on: host) } ?? String(localized: "Main chat"))
+      : Self.name(chat, bot: bot, on: host)
+    icon = isMain ? .home : Self.icon(chat)
+    waits = summary?.attention == .permission
+    unread = summary?.attention == .unread && !on
+    working = isMain ? BotDisplay.workingCount(bot, on: host) > 0 : summary?.working == true
+    time = isMain || waits || working || unread || on ? nil : chat.map { BotV2Labels.shortRowTime($0.updatedAt) }
+  }
+
+  /// "Telegram · Amigoer" for a channel's chat, else its own name.
+  private static func name(_ chat: BotChat?, bot: BotView, on host: HostModel) -> String {
+    guard let chat else { return String(localized: "New chat") }
+    let title = BotDisplay.chatTitle(chat, bot: bot, on: host)
+    guard let key = chat.channel?.channelKey, let channel = host.botChannels.first(where: { $0.channelKey == key })
+    else { return title }
+    let place = channel.shownTitle(locale: WorkflowLocale.code)
+    return title.localizedCaseInsensitiveContains(place) ? title : "\(place) · \(title)"
+  }
+
+  private static func icon(_ chat: BotChat?) -> ImageResource {
+    guard let key = chat?.channel?.channelKey else { return .chat }
+    return BotChannelBrand(key: key)?.icon ?? .chat
+  }
+}
+
+/// The dot of a chat with something new.
+private struct BotChatDot: View {
+  var body: some View {
+    Circle().fill(Palette.control).frame(width: 8, height: 8).padding(.trailing, 4)
+      .accessibilityLabel("Something new")
+  }
+}
+
+/// The menu at a Bot chat's chats button: the main chat first, then the others by when they were
+/// last used, a new one, and those put away. It stays short however many chats there are: past
+/// `most` others it lists the last few, and all of them are in a drawer.
+@MainActor enum BotChatsMenu {
+  private static let most = 5
+  private static let recent = 4
+
+  static func items(
+    _ bot: BotView, on host: HostModel, current: String, pick: @escaping (String) -> Void,
+    new: @escaping @MainActor () -> Void, all: @escaping @MainActor () -> Void,
+    archived: @escaping @MainActor () -> Void, this: [PopItem]
+  ) -> [PopItem] {
+    let (main, others) = BotChatLine.all(bot, on: host, current: current)
+    let listed = others.count > most ? short(others) : others
+    var items = ([main] + listed).map { row($0, pick: pick) }
+    if listed.count < others.count {
+      let shown = Set(listed.map(\.id))
+      items.append(allRow(others.count + 1, hidden: others.filter { !shown.contains($0.id) }, action: all))
+    }
     items.append(.line)
     items.append(
       .row(String(localized: "New chat"), icon: .newSession, disabled: !host.state.isConnected, action: new))
@@ -25,46 +95,107 @@ import SwiftUI
     return items
   }
 
-  private static func row(
-    _ chat: BotChat?, isMain: Bool, bot: BotView, on host: HostModel, current: String,
-    pick: @escaping (String) -> Void
-  ) -> PopItem {
-    let id = chat?.id ?? "main"
-    let summary = chat?.sessionId.flatMap { host.summary($0) }
-    let on = id == current
-    let name = isMain ? String(localized: "Main chat") : name(chat, bot: bot, on: host)
-    let warm = summary?.attention == .permission
-    let unread = summary?.attention == .unread && !on
-    let working = isMain ? BotDisplay.workingCount(bot, on: host) > 0 : summary?.working == true
-    // One mark at the end, for what matters most: it waits, it works, it has something new, else when.
-    let time: String? =
-      isMain || warm || working || unread || on
-      ? nil : chat.map { BotV2Labels.shortRowTime($0.updatedAt) }
+  /// The chat on screen, those that wait for the user and then the last used, in the order they had.
+  private static func short(_ others: [BotChatLine]) -> [BotChatLine] {
+    let first = others.filter(\.on) + others.filter { $0.waits && !$0.on } + others.filter { !$0.waits && !$0.on }
+    let kept = Set(first.prefix(recent).map(\.id))
+    return others.filter { kept.contains($0.id) }
+  }
+
+  /// Opens the drawer, and says what matters most in the chats only that one lists.
+  private static func allRow(_ count: Int, hidden: [BotChatLine], action: @escaping @MainActor () -> Void) -> PopItem {
+    let waits = hidden.contains(where: \.waits)
     let item = PopItem.row(
-      name, icon: isMain ? .home : icon(chat, on: host), value: warm ? String(localized: "Needs you") : time,
-      warm: warm, on: on
+      String(localized: "All chats"), icon: .search,
+      value: waits ? String(localized: "Needs you") : count.formatted(.number), warm: waits, action: action)
+    return !waits && hidden.contains(where: \.unread) ? item.tail(BotChatDot()) : item
+  }
+
+  private static func row(_ line: BotChatLine, pick: @escaping (String) -> Void) -> PopItem {
+    // One mark at the end, for what matters most: it waits, it works, it has something new, else when.
+    let item = PopItem.row(
+      line.name, icon: line.icon, value: line.waits ? String(localized: "Needs you") : line.time, warm: line.waits,
+      on: line.on
     ) {
-      if !on { pick(id) }
+      if !line.on { pick(line.id) }
     }
-    if warm { return item }
-    if working { return item.tail(DotMatrix(phase: .chase, size: 15, tint: Palette.fox)) }
-    if unread { return item.tail(Circle().fill(Palette.control).frame(width: 8, height: 8).padding(.trailing, 4)) }
+    if line.waits { return item }
+    if line.working { return item.tail(DotMatrix(phase: .chase, size: 15, tint: Palette.fox)) }
+    if line.unread { return item.tail(BotChatDot()) }
     return item
   }
+}
 
-  /// "Telegram · Amigoer" for a channel's chat, else its own name.
-  private static func name(_ chat: BotChat?, bot: BotView, on host: HostModel) -> String {
-    guard let chat else { return String(localized: "New chat") }
-    let title = BotDisplay.chatTitle(chat, bot: bot, on: host)
-    guard let key = chat.channel?.channelKey, let channel = host.botChannels.first(where: { $0.channelKey == key })
-    else { return title }
-    let place = channel.shownTitle(locale: WorkflowLocale.code)
-    return title.localizedCaseInsensitiveContains(place) ? title : "\(place) · \(title)"
+/// All chats of a Bot but those put away, to search and open.
+struct BotAllChatsDrawer: View {
+  let host: HostModel
+  let botId: String
+  let current: String
+  let open: (String) -> Void
+
+  @State private var query = ""
+  @Environment(\.putAway) private var putAway
+
+  private var lines: [BotChatLine] {
+    guard let bot = host.bot(botId) else { return [] }
+    let (main, others) = BotChatLine.all(bot, on: host, current: current)
+    let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    return ([main] + others).filter { words.isEmpty || $0.name.localizedCaseInsensitiveContains(words) }
   }
 
-  private static func icon(_ chat: BotChat?, on host: HostModel) -> ImageResource {
-    guard let key = chat?.channel?.channelKey else { return .chat }
-    return BotChannelBrand(key: key)?.icon ?? .chat
+  var body: some View {
+    let lines = lines
+    VStack(spacing: 0) {
+      DrawerBar(title: Text("All chats"))
+      SearchField(prompt: Text("Search chats"), text: $query, raised: true)
+        .padding(.horizontal, 16).padding(.bottom, 4)
+      if lines.isEmpty {
+        ContentUnavailableView.search(text: query)
+      } else {
+        Form {
+          Section {
+            ForEach(lines) { line in row(line) }
+          }
+        }
+        .deskForm()
+        .scrollDismissesKeyboard(.immediately)
+      }
+    }
+    .drawerHeight(.half(460, tall: 720))
+  }
+
+  private func row(_ line: BotChatLine) -> some View {
+    Button {
+      putAway()
+      if !line.on { open(line.id) }
+    } label: {
+      HStack(spacing: 10) {
+        Label {
+          Text(verbatim: line.name).foregroundStyle(Palette.ink).fontWeight(line.on ? .medium : .regular)
+            .lineLimit(2).multilineTextAlignment(.leading)
+        } icon: {
+          Image(icon: line.icon)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        mark(line)
+        if line.on { Image(icon: .check).font(Typography.icon(15, .semibold)).foregroundStyle(Palette.ink) }
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(line.on ? .isSelected : [])
+  }
+
+  @ViewBuilder private func mark(_ line: BotChatLine) -> some View {
+    if line.waits {
+      Text("Needs you").font(Typography.facts).foregroundStyle(Palette.att).fixedSize()
+    } else if line.working {
+      DotMatrix(phase: .chase, size: 15, tint: Palette.fox)
+    } else if line.unread {
+      BotChatDot()
+    } else if let time = line.time {
+      Text(verbatim: time).font(Typography.facts).foregroundStyle(Palette.ink3).fixedSize()
+    }
   }
 }
 
@@ -138,7 +269,8 @@ struct BotArchivedChatsDrawer: View {
       } label: {
         TwoLineLabel(
           title: Text(verbatim: title(chat)).foregroundStyle(Palette.ink),
-          note: chat.updatedAt > 0 ? Text(verbatim: BotV2Labels.relativeTime(chat.updatedAt)) : nil, icon: .chat
+          note: chat.updatedAt > 0 ? Text(verbatim: BotV2Labels.relativeTime(host.clock.local(chat.updatedAt))) : nil,
+          icon: .chat
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())

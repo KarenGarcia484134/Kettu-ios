@@ -170,6 +170,13 @@ final class MarketplaceModel {
   private(set) var searching = false
   /// What is being installed or changed, by item id.
   var busy: Set<String> = []
+  /// Per-channel queued edits for installed plugins, keyed by plugin id and channel id.
+  var pluginChannelQueues: [String: PluginSwitchQueue<[String]>] = [:]
+  /// Per-plugin queued edits for tool-agent assignment, keyed by plugin id.
+  var pluginToolAgentQueues: [String: PluginSwitchQueue<MarketAgents>] = [:]
+  /// Plugins whose tool-agent assignment drawer is currently open.
+  var openToolAgentsDrawers: Set<String> = []
+  @ObservationIgnored var pluginTurns: [String: Task<Void, Never>] = [:]
   var connecting: ConnectFlow?
   /// The latest change, for the page's toast.
   var toast: MarketToast?
@@ -204,10 +211,17 @@ final class MarketplaceModel {
   var listings: [String: ListingRead] = [:]
   /// Workflow listings' flows as their current versions' files read, by listing id.
   var listingFlows: [String: ListingFlow] = [:]
+  /// State of the host's Marketplace account check (`market.account`).
+  var accountState = MarketAccountLoadState()
   /// The computer's Kettu account; nil while it is signed out or its services are off.
-  var account: MarketAccount?
+  var account: MarketAccount? {
+    get { accountState.account }
+    set { accountState.account = newValue }
+  }
   /// 是否已完成一次账号状态检查，避免未登录时在 Published 持续转圈。
-  var accountLoaded = false
+  var accountLoaded: Bool { accountState.loaded }
+  /// Last failure from checking the host's Kettu account, if any.
+  var accountError: String? { accountState.error }
   var published: MarketPublished?
   var publishedError: String?
   /// A server added by hand and what its sign-in check found, for the sheet that follows Add.

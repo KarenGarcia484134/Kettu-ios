@@ -22,7 +22,7 @@ struct DocumentViewer: View {
 
   var body: some View {
     ScrollView {
-      let (title, rest) = DocumentBlock.title(blocks)
+      let (titleHeading, rest) = DocumentBlock.titleHeading(blocks)
       VStack(alignment: .leading, spacing: 0) {
         if showSource {
           Text(verbatim: markdown)
@@ -31,11 +31,8 @@ struct DocumentViewer: View {
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-          if let title {
-            Text(title)
-              .font(Typography.prose(23, relativeTo: .title2).weight(.semibold))
-              .foregroundStyle(Palette.ink)
-              .accessibilityAddTraits(.isHeader)
+          if let titleHeading {
+            DocumentTitleView(text: titleHeading)
               .padding(.bottom, 4)
           }
           if let byline {
@@ -84,6 +81,68 @@ private struct DocumentPaper: View {
   }
 }
 
+/// The document's leading H1 title, rendering inline KaTeX formulas when present while keeping
+/// plain titles in the document's serif display font.
+private struct DocumentTitleView: View {
+  let text: AttributedString
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @State private var retention = BlockRenderer.Retention()
+
+  private var titlePointSize: CGFloat {
+    Typography.system(23, .semibold, like: .title2).pointSize
+  }
+
+  private var mathKeys: [BlockRenderer.Key] {
+    let dark = colorScheme == .dark
+    let size = titlePointSize
+    return text.runs.compactMap { run in
+      guard run.inlinePresentationIntent?.contains(.code) == true,
+        let tex = MathMarkup.tex(String(text[run.range].characters))
+      else { return nil }
+      return InlineMath.key(tex, size: size, dark: dark)
+    }
+  }
+
+  var body: some View {
+    let _ = dynamicTypeSize
+    let keys = mathKeys
+    Group {
+      if keys.isEmpty {
+        Text(MathMarkup.stripSentinel(String(text.characters)))
+      } else {
+        renderedTitle
+      }
+    }
+    .font(Typography.prose(23, relativeTo: .title2).weight(.semibold))
+    .foregroundStyle(Palette.ink)
+    .accessibilityAddTraits(.isHeader)
+    .task {
+      retention.update(keys)
+      defer { retention.clear() }
+      while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+    }
+    .onChange(of: keys) { _, next in
+      retention.update(next)
+    }
+  }
+
+  private var renderedTitle: Text {
+    let dark = colorScheme == .dark
+    let size = titlePointSize
+    var parts: [Text] = []
+    for run in text.runs {
+      let piece = String(text[run.range].characters)
+      if run.inlinePresentationIntent?.contains(.code) == true, let tex = MathMarkup.tex(piece) {
+        parts.append(InlineMath.text(tex, size: size, dark: dark))
+      } else {
+        parts.append(Text(verbatim: MathMarkup.stripSentinel(piece)))
+      }
+    }
+    return BalancedReduce.reduce(parts) { Text("\($0)\($1)") } ?? Text(verbatim: "")
+  }
+}
+
 /// A document's blocks one under another: runs of the reply's Markdown and pictures.
 struct DocumentContent: View {
   let blocks: [DocumentBlock]
@@ -94,12 +153,27 @@ struct DocumentContent: View {
   /// 缩略图等非交互预览关闭文本选择，避免卡片网格中实例化大量活体 UITextView。
   var selectsText = true
 
+  private var formulaOffsets: [Int: Int] {
+    var offsets: [Int: Int] = [:]
+    var count = 0
+    for block in blocks {
+      offsets[block.id] = count
+      if case .text(let inner) = block.kind {
+        count += inner.count(where: \.isFormula)
+      }
+    }
+    return offsets
+  }
+
   var body: some View {
+    let offsets = formulaOffsets
     LazyVStack(alignment: .leading, spacing: 10) {
       ForEach(blocks) { block in
         switch block.kind {
         case .text(let blocks):
-          MarkdownText(markdown: "", font: font, blocks: blocks, selectsText: selectsText)
+          MarkdownText(
+            markdown: "", font: font, blocks: blocks, selectsText: selectsText,
+            formulasBefore: offsets[block.id] ?? 0)
         case .image(let path, let alt):
           ArtifactImage(path: path, alt: alt, version: version, files: files)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -122,17 +196,24 @@ nonisolated struct DocumentBlock: Identifiable, Sendable {
 
   /// The document's title, its leading top-level heading, and the blocks after it.
   static func title(_ blocks: [DocumentBlock]) -> (String?, [DocumentBlock]) {
+    let (heading, rest) = titleHeading(blocks)
+    return (heading.map { MathMarkup.stripSentinel(String($0.characters)) }, rest)
+  }
+
+  /// The document's leading top-level heading as parsed attributed text (preserving inline math)
+  /// alongside the remaining blocks.
+  static func titleHeading(_ blocks: [DocumentBlock]) -> (AttributedString?, [DocumentBlock]) {
     guard case .text(let text)? = blocks.first?.kind, let first = text.first, first.kind == .heading(1) else {
       return (nil, blocks)
     }
     let rest = Array(text.dropFirst())
     let head = rest.isEmpty ? [] : [DocumentBlock(id: blocks[0].id, kind: .text(rest))]
-    return (String(first.text.characters), head + blocks.dropFirst())
+    return (first.text, head + blocks.dropFirst())
   }
 
   static func parse(_ markdown: String) -> [DocumentBlock] {
     let stripped = MarkdownHtmlComments.strip(markdown)
-    let prepared = MediaReferences.prepareMarkdown(stripped)
+    let prepared = MediaReferences.prepareMarkdown(MathMarkup.prepare(stripped))
     let options = AttributedString.MarkdownParsingOptions(
       interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
     guard let parsed = try? AttributedString(markdown: prepared, options: options) else {
@@ -202,10 +283,13 @@ struct DocumentTableView: View {
   var onReply: ((String) -> Void)?
   var context = ReferenceContext()
   var pr: PullRequestRef?
+  var followsReply = false
 
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.threadMarks) private var marks
+  @AppStorage(TextSizeChoice.replyKey) private var replyTextSize = TextSizeChoice.followsInterface
+  @AppStorage(TextSizeChoice.codeKey) private var codeTextSize = TextSizeChoice.followsInterface
   @State private var copied = false
   /// The width to fit the columns in: that of the last table drawn until this one is measured, as
   /// a thread's tables are of one width, so its columns are not laid out twice.
@@ -214,12 +298,18 @@ struct DocumentTableView: View {
 
   private static var lastWidth: CGFloat = 0
 
+  private var textRole: TextSizeRole { followsReply ? .reply : .interface }
+
+  private var textTraits: UITraitCollection? {
+    followsReply ? TextSizeChoice.effectiveTraits(replyTextSize) : Typography.sizeTraits
+  }
+
   private var headerFont: UIFont {
-    Typography.system(13, .medium, like: .footnote)
+    Typography.system(13, .medium, like: .footnote, for: textRole, traitsOverride: textTraits)
   }
 
   private var bodyFont: UIFont {
-    Self.tabularDigits(Typography.system(14, .regular, like: .subheadline))
+    Self.tabularDigits(Typography.system(14, .regular, like: .subheadline, for: textRole, traitsOverride: textTraits))
   }
 
   /// 收集表格表头与表体中的所有行内公式渲染键，确保单元格可见期间持续保活。
@@ -244,6 +334,7 @@ struct DocumentTableView: View {
   }
 
   var body: some View {
+    let _ = dynamicTypeSize
     let columnCount = max(table.header.count, table.rows.map(\.count).max() ?? 0)
     if columnCount > 0 {
       let alignments = MarkdownTableColumnAlignment.normalized(table.alignments, columnCount: columnCount)
@@ -397,7 +488,10 @@ struct DocumentTableView: View {
       lineSpacing: isHeader ? 3 : 4,
       pr: pr,
       references: context,
-      traits: traits
+      traits: traits,
+      baseSize: isHeader ? 13 : 14,
+      baseStyle: isHeader ? .footnote : .subheadline,
+      codeChoice: codeTextSize
     ).make(cell)
     return marks.apply(to: attributed)
   }
@@ -442,7 +536,10 @@ struct DocumentTableView: View {
     let linkedCell = marks.apply(to: Self.linked(cell))
     let dark = colorScheme == .dark
     let size = font.pointSize
-    let codeFont = Font(ReplyType.mono((size * 0.9 * 2).rounded() / 2))
+    let codeFont = Font(
+      ReplyType.inlineCode(
+        for: font, baseSize: isHeader ? 13 : 14, style: isHeader ? .footnote : .subheadline, codeChoice: codeTextSize))
+    let codeTraits = TextSizeChoice.effectiveTraits(codeTextSize)
     var parts: [Text] = []
     for run in linkedCell.runs {
       var piece = AttributedString(linkedCell[run.range])
@@ -451,7 +548,7 @@ struct DocumentTableView: View {
       } else if run.inlinePresentationIntent?.contains(.code) == true,
         let tex = MathMarkup.tex(String(piece.characters))
       {
-        parts.append(InlineMath.text(tex, size: size, dark: dark))
+        parts.append(InlineMath.text(tex, size: size, dark: dark, codeTraits: codeTraits))
       } else if run.inlinePresentationIntent?.contains(.code) == true {
         piece.font = codeFont
         piece.backgroundColor = Palette.codeInlineBg
@@ -464,7 +561,8 @@ struct DocumentTableView: View {
         } else if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
           piece.foregroundColor = Palette.ink
           if isHeader {
-            piece.font = Font(Typography.system(13, .semibold, like: .footnote))
+            piece.font = Font(
+              Typography.system(13, .semibold, like: .footnote, for: textRole, traitsOverride: textTraits))
           }
         }
         parts.append(Text(piece))

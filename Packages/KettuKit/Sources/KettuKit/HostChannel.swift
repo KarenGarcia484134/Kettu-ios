@@ -160,6 +160,9 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
   /// A request answered first, here or on another device; its entry's update shows the answer.
   public var answeredAlready: Bool { code == "not_found" && reason == "already_answered" }
 
+  /// Whether the host refused an answer because the request was already answered or withdrawn.
+  public var isRequestGone: Bool { code == "not_found" || answeredAlready || reason == "already_answered" }
+
   /// The host is older than the method, which it does not know.
   public var unknownMethod: Bool { code == "unknown_method" }
 

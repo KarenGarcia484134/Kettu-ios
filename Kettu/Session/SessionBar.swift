@@ -341,10 +341,10 @@ struct SessionBackButton: View {
     .overlay(alignment: .topLeading) {
       if count > 0 {
         Text(verbatim: badgeText)
-          .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2))
+          // Capped in points, at its size under xxLarge: a scaled font does not follow `dynamicTypeSize`.
+          .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2, maximumPointSize: 15.5))
           .monospacedDigit()
           .lineLimit(1).fixedSize()
-          .dynamicTypeSize(...DynamicTypeSize.xxLarge)
           .foregroundStyle(.white)
           .padding(.horizontal, 5.5)
           .frame(minWidth: 19, minHeight: 19)

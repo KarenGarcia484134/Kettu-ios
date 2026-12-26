@@ -4178,6 +4178,46 @@
           }
         }
       }
+    },
+    "Allowing…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在允许…"
+          }
+        }
+      }
+    },
+    "Denying…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在拒绝…"
+          }
+        }
+      }
+    },
+    "Sending your answer…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在发送回答…"
+          }
+        }
+      }
+    },
+    "Already answered or withdrawn": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已处理或已撤回"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

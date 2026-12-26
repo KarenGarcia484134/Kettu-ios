@@ -177,7 +177,7 @@ struct AllComputersSections: View {
     let folded = app.otherAccountHosts.count
     if folded > 0 {
       Section {
-        NavigationLink(value: AppRoute.otherAccountHosts) {
+        RouteRow(route: .otherAccountHosts) {
           Label {
             Text("^[\(folded) computer](inflect: true) of another account")
           } icon: {
@@ -214,18 +214,18 @@ struct AllComputersSections: View {
   @ViewBuilder private func across(_ hosts: [HostModel]) -> some View {
     let updates = UpdatesDigest(hosts)
     Section {
-      NavigationLink(value: AppRoute.updates) {
+      RouteRow(route: .updates) {
         LabeledContent {
           if updates.count > 0 { Pill(Text(updates.count, format: .number), tone: .blue) }
         } label: {
           TwoLineLabel(title: Text("Updates"), note: updates.summary, icon: .download)
         }
       }
-      NavigationLink(value: AppRoute.usage(hostId: nil)) {
+      RouteRow(route: .usage(hostId: nil)) {
         // No figure: one number cannot stand for limits of separate accounts.
         TwoLineLabel(title: Text("Usage"), note: Text("Every account and its limits"), icon: .usage)
       }
-      NavigationLink(value: AppRoute.network) {
+      RouteRow(route: .network) {
         LabeledContent {
           let routes = hosts.count { $0.state.isConnected }
           if routes > 0 { Text("^[\(routes) route](inflect: true)") }

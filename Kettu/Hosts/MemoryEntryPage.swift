@@ -219,7 +219,8 @@ struct MemoryEntryPage: View {
 
   /// Who wrote it last and when: "Claude Code · Written 30 minutes ago".
   private func byline(_ entry: MemoryEntry) -> some View {
-    let when = Date(timeIntervalSince1970: entry.updatedAt / 1000).formatted(.relative(presentation: .named))
+    let when = Date(timeIntervalSince1970: host.clock.local(entry.updatedAt) / 1000).formatted(
+      .relative(presentation: .named))
     return HStack(spacing: 6) {
       if let agentId = entry.source.agentId {
         AgentMark(agentId, size: 13)

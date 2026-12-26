@@ -50,6 +50,7 @@ final class AppModel {
   var paths: [AppSection: [AppRoute]] = [:]
   /// The Bot chat last archived or deleted from its row on Home, for a page that shows it.
   var botChatGone: BotChatGone?
+  var botChatAsked: BotChatAsked?
   /// 冷启动外部入口因缺少本地缓存而暂以单层打开的会话标记，待拉回归属信息后静默补入父级页。
   private var pendingExternalBackfill: PendingExternalBackfill?
 
@@ -205,6 +206,16 @@ final class AppModel {
   /// came meanwhile.
   @ObservationIgnored var receivingShares = false
   @ObservationIgnored var receivesSharesAgain = false
+  @ObservationIgnored var openedShareIds: Set<UUID> = []
+  @ObservationIgnored var hasDeferredBotShares = false
+  /// Bumped when shares for an empty Bot chat arrive so an open `BotChatView` applies them at once.
+  var sharedInboxRevision = 0
+
+  func retryDeferredBotShares() {
+    guard hasDeferredBotShares else { return }
+    hasDeferredBotShares = false
+    receiveShares()
+  }
   @ObservationIgnored let draftStore = DraftStore()
   @ObservationIgnored private let network = NWPathMonitor()
   /// The interfaces and gateways of the last network path, empty while there is none.
@@ -507,7 +518,8 @@ final class AppModel {
 
   /// Makes a host for each known one that has none yet.
   private func addKnownHosts() {
-    let known = knownHosts.hosts.filter { known in !allHosts.contains { $0.id == known.id } }
+    var seenIds = Set(allHosts.map(\.id))
+    let known = knownHosts.hosts.filter { seenIds.insert($0.id).inserted }
     guard !known.isEmpty else { return }
     let deviceKeys = deviceKeys
     allHosts += known.map { host in
@@ -994,9 +1006,17 @@ final class AppModel {
     if usesSplitSelection, case .session(let ref) = route {
       paths[stack] = []
       selection = ref
+    } else if case .artifact = route {
+      // An artifact fills the window: it goes over the page in front, which going back shows again.
+      paths[stack, default: []].append(route)
     } else {
       selection = nil
       paths[stack] = [route]
+    }
+    if let page = route.botPage {
+      let chatId = page.chatId ?? host(page.ref.hostId)?.bot(page.ref.botId)?.defaultChat?.id ?? "main"
+      botChatAsked = BotChatAsked(
+        chat: BotFirstMessageTarget(hostId: page.ref.hostId, botId: page.ref.botId, chatId: chatId))
     }
   }
 
@@ -1114,8 +1134,8 @@ final class AppModel {
   }
 
   /// Opens the document a round of a task handed in, for review, over the page in front.
-  func openDocument(of task: TaskRef, roundId: String) {
-    open(.taskDocument(task, roundId: roundId))
+  func openDocument(of task: TaskRef, roundId: String, toReview: Bool = false) {
+    open(.taskDocument(task, roundId: roundId, toReview: toReview))
   }
 
   /// 处理来自小组件、灵动岛或推送通知的深链：`kettu://usage?host=<id>`、
@@ -1480,6 +1500,7 @@ final class AppModel {
       host.stop()
     }
     host.deleteCache()
+    PendingShareStore.appGroup?.remove(host: host.id)
     agentInbox.removeHost(host.id)
     allHosts.removeAll { $0.id == host.id }
     let removedId = host.id

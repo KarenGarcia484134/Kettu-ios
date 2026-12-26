@@ -148,7 +148,7 @@ extension UsageFocus {
     UsageFocus(
       agentId: id, name: name,
       tier: hosts.lazy.flatMap(\.agents).first { $0.id == id }?.account?.planTier, card: nil,
-      places: Dictionary(uniqueKeysWithValues: hosts.map { ($0.id, [id]) }))
+      places: Dictionary(hosts.map { ($0.id, [id]) }, uniquingKeysWith: { first, _ in first }))
   }
 
   /// The agents signed in to one account.

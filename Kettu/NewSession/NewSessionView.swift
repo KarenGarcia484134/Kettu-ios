@@ -13,7 +13,7 @@ struct NewSessionTarget: Identifiable, Hashable {
   /// What was shared to Kettu for this session: the first message, and pictures and files that go
   /// with it once its host is connected.
   var draft = ""
-  var files: [SharedFile] = []
+  var shareId: UUID?
 
   static func == (a: NewSessionTarget, b: NewSessionTarget) -> Bool { a.id == b.id }
   func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -57,9 +57,10 @@ struct NewSessionView: View {
   @State private var keyboard = KeyboardInsetObserver()
   /// The pictures and files for the first message, added on the host they were picked for.
   @State private var drafts: DraftAttachments?
+  /// A New session share waiting while another computer still holds unsent attachments here.
+  @State private var deferredShare: (id: UUID, hostId: String, draft: String)?
   /// Whether the box is kept on this device as New session's draft.
   @State private var keeping = Keeping.notYet
-  @State private var sharedAdded = false
   @State private var choosingPhotos = false
   @State private var takingPhoto = false
   @State private var choosingFiles = false
@@ -111,6 +112,11 @@ struct NewSessionView: View {
   private var agent: String? { agents.contains { $0.id == agentId } ? agentId : agents.first?.id }
   /// The draft's attachments while their host is the one the session starts on.
   private var attachments: DraftAttachments? { drafts?.host === host ? drafts : nil }
+  /// The computer still holding what was attached, while the page shows another one.
+  private var holder: HostModel? {
+    guard let drafts, !drafts.isEmpty, drafts.host !== place else { return nil }
+    return drafts.host
+  }
   private var isEmpty: Bool { prompt.isEmpty && (drafts?.isEmpty ?? true) }
   /// The computer, agent and folder the session would start with.
   private var startKey: String { "\(host?.id ?? "")\n\(agent ?? "")\n\(project ?? "")" }
@@ -249,7 +255,9 @@ struct NewSessionView: View {
         if let host { NavigationStack { WorktreeSettingsPage(host: host, project: item) }.kettuSheet() }
       }
       .onAppear(perform: opened)
+      .onDisappear(perform: releaseDeferredShare)
       .onChange(of: hosts.map(\.id)) { settle() }
+      .onChange(of: paired.map(\.id)) { dropRemoved() }
   }
 
   private var title: Text {
@@ -354,7 +362,7 @@ struct NewSessionView: View {
   /// What the page keeps up to date while it is open.
   private func follow(_ page: some View) -> some View {
     follow2(page)
-      .onChange(of: host?.id, initial: true) { followHost() }
+      .onChange(of: place?.id, initial: true) { followHost() }
       .task(id: "\(host?.id ?? "")/\(project ?? "")") { await readBranch() }
       .task(id: startKey) { await followPrepared() }
       .task(id: host?.id) { await library?.follow() }
@@ -396,7 +404,10 @@ struct NewSessionView: View {
         attachments?.keepMentions(in: prompt)
         keepDraft()
       }
-      .onChange(of: drafts?.saved.items) { keepDraft() }
+      .onChange(of: drafts?.saved.items) {
+        keepDraft()
+        finishUploadedShares()
+      }
       .task(id: attachments.map(ObjectIdentifier.init)) { await attachments?.confirmRestored() }
       .onChange(of: covered) { _, covered in
         guard !covered else { return }
@@ -434,13 +445,25 @@ struct NewSessionView: View {
   private func opened() {
     guard !ready else { return }
     ready = true
-    if target.draft.isEmpty, target.files.isEmpty {
+    // A share joins the draft left here before, so neither is lost.
+    if target.draft.isEmpty || target.shareId != nil {
       restoreDraft()
       keeping = .on
-    } else {
-      prompt = target.draft
     }
     settle()
+    if let id = target.shareId,
+      !PendingSharePlanner.canTakeNewSessionShare(shareHostId: target.hostId, holderHostId: holder?.id),
+      let shareHost = target.hostId
+    {
+      // Another computer holds unsent attachments here: keep this share intact until those go.
+      deferredShare = (id: id, hostId: shareHost, draft: target.draft)
+    } else {
+      if !target.draft.isEmpty {
+        prompt = prompt.isEmpty ? target.draft : prompt + "\n\n" + target.draft
+      }
+      if let id = target.shareId { takeOver(share: id) }
+    }
+    followHost()
     if UIDevice.current.userInterfaceIdiom == .phone, Self.hasRoomForKeyboard { focused = true }
   }
 
@@ -467,11 +490,13 @@ struct NewSessionView: View {
   }
 
   /// Takes another computer: the same agent when it has one, else its first. What was attached
-  /// stays on the computer it was added on.
+  /// on the computer the page leaves goes; what another one still holds stays there.
   private func switchHost(to next: HostModel) {
     let harness = agent.map(AgentMark.harness)
-    drafts?.removeAll()
-    drafts = nil
+    if holder == nil {
+      drafts?.removeAll()
+      drafts = nil
+    }
     values = [:]
     picks = [:]
     draftProvider = nil
@@ -486,6 +511,42 @@ struct NewSessionView: View {
     {
       agentId = same.id
     }
+  }
+
+  private func goBack(to owner: HostModel) {
+    releaseDeferredShare()
+    switchHost(to: owner)
+    let last = app.lastSessionPlace
+    projectPath = last?.host.id == owner.id ? last?.projectPath : nil
+    noProject = false
+  }
+
+  private func removeHeld() {
+    drafts?.removeAll()
+    drafts = nil
+    followHost()
+  }
+
+  /// A computer this device no longer pairs with takes what it held with it.
+  private func dropRemoved() {
+    guard drafts?.host?.wasRemoved ?? true else { return }
+    drafts = nil
+    followHost()
+  }
+
+  private func applyDeferredShareIfReady() {
+    guard let deferred = deferredShare, deferred.hostId == place?.id else { return }
+    deferredShare = nil
+    if !deferred.draft.isEmpty {
+      prompt = prompt.isEmpty ? deferred.draft : prompt + "\n\n" + deferred.draft
+    }
+    takeOver(share: deferred.id)
+  }
+
+  private func releaseDeferredShare() {
+    guard let deferred = deferredShare else { return }
+    deferredShare = nil
+    app.deferShare(deferred.id)
   }
 
   private func choose(agent id: String, values chosen: [String: ConfigValue] = [:]) {
@@ -533,8 +594,10 @@ struct NewSessionView: View {
   private var composer: some View {
     ComposerTray {
       VStack(alignment: .leading, spacing: 10) {
-        if let attachments, AttachmentTray.shows(attachments) {
-          AttachmentTray(attachments: attachments).padding(.horizontal, 8)
+        if let holder {
+          heldNotice(holder).padding(.horizontal, 8)
+        } else if let drafts, AttachmentTray.shows(drafts) {
+          AttachmentTray(attachments: drafts).padding(.horizontal, 8)
         }
         field.padding(.horizontal, 8)
         controls
@@ -544,6 +607,20 @@ struct NewSessionView: View {
     }
     .typing($focused)
     .keyboardAway(while: choosingAgent || choosingProject || choosingWorktree, focused: $focused)
+  }
+
+  private func heldNotice(_ owner: HostModel) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("What you attached is still on \(owner.displayName). Send it from there, or remove it.")
+        .font(Typography.facts)
+        .foregroundStyle(Palette.warning)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 8) {
+        Button("Switch to \(owner.displayName)") { goBack(to: owner) }.buttonStyle(.secondary(.small))
+        Button("Remove", action: removeHeld).buttonStyle(.quiet(.small))
+      }
+      .lineLimit(1)
+    }
   }
 
   private var field: some View {
@@ -681,7 +758,8 @@ struct NewSessionView: View {
         .accessibilityHint("Chooses the project and the computer")
         .drawer(isPresented: $choosingProject) {
           ProjectDrawer(
-            hosts: paired, selectedHost: place.id, selectedPath: project, hasAttachments: !(drafts?.isEmpty ?? true),
+            hosts: paired, selectedHost: place.id, selectedPath: project,
+            hasAttachments: holder == nil && drafts?.isEmpty == false,
             pick: { choose(project: $1, on: $0) },
             openFolder: { host in next = { openingFolder = host } },
             importSessions: chosenProject.map { chosen in { next = { importingProject = chosen } } })
@@ -1096,7 +1174,7 @@ struct NewSessionView: View {
   }
 
   private var canStart: Bool {
-    guard !starting, host != nil, agent != nil else { return false }
+    guard !starting, holder == nil, host != nil, agent != nil else { return false }
     let hasText = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     let attached = attachments.map { !$0.isEmpty } ?? false
     if workflow != nil { return hasText && !attached && !firstOff }
@@ -1108,18 +1186,36 @@ struct NewSessionView: View {
     return WorktreeChoice.shared.hold(host: host.id, project: project)
   }
 
+  /// Saves a share's text in New session's draft, after which the share does not open again; its
+  /// files stay with it until the draft holds them.
+  private func takeOver(share id: UUID) {
+    keepDraft()
+    Task {
+      await app.draftStore.flushAndWait()
+      PendingShareStore.appGroup?.markOpened(id, textPlaced: true)
+    }
+  }
+
   private func restoreDraft() {
     guard let saved = app.draftStore.newSessionDraft() else { return }
     prompt = saved.draft.text
     guard !saved.draft.items.isEmpty, let owner = saved.hostId.flatMap(app.host) else { return }
     let restored = DraftAttachments(host: owner, kept: true)
     restored.restore(saved.draft)
-    if let other = target.hostId, other != owner.id {
-      restored.removeAll()
-      return
-    }
     drafts = restored
-    hostId = owner.id
+    // Asked for on another computer, the page shows that one and the attachments wait on theirs.
+    hostId = target.hostId ?? owner.id
+    restored.addNewSessionShares(opening: owner.id == target.hostId ? target.shareId : nil)
+  }
+
+  /// The local copies of uploaded shares go once the draft holding them is on disk.
+  private func finishUploadedShares() {
+    guard let drafts, !drafts.uploadedShares.isEmpty else { return }
+    let uploaded = drafts.uploadedShares
+    Task {
+      await app.draftStore.flushAndWait()
+      drafts.finishShares(uploaded)
+    }
   }
 
   private func keepDraft() {
@@ -1136,13 +1232,11 @@ struct NewSessionView: View {
   }
 
   private func followHost() {
-    guard let host, drafts?.host !== host, drafts?.isEmpty ?? true || drafts?.host == nil else { return }
-    let made = DraftAttachments(host: host, kept: true)
+    guard ready, let place, drafts?.host !== place, drafts?.isEmpty ?? true || drafts?.host == nil else { return }
+    let made = DraftAttachments(host: place, kept: true)
     drafts = made
-    if !sharedAdded && host.id == target.hostId && !target.files.isEmpty {
-      sharedAdded = true
-      made.addShared(target.files)
-    }
+    made.addNewSessionShares(opening: place.id == target.hostId ? target.shareId : nil)
+    applyDeferredShareIfReady()
   }
 
   private func start() {

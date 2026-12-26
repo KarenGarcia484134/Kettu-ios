@@ -318,6 +318,8 @@ public struct ActivityFacts: Hashable, Sendable {
   public var feedbackSubnote: String?
   /// Short status pill shown on the trailing side of the optimistic feedback state.
   public var feedbackPill: String?
+  /// Remaining waiting requests after the answered request, preserved across updates and expiry.
+  public var feedbackRemaining: Int?
   /// Stable dismiss key for user-dismissible terminal states (`error`, `ended`, `limit`).
   public var dismissKey: String?
   /// Optional sound scenario override from the host (for example, `bot` or `subtask`).
@@ -337,6 +339,7 @@ public struct ActivityFacts: Hashable, Sendable {
     if case .bool(let flag) = json["redacted"] { redacted = flag }
     feedbackSubnote = json["feedbackSubnote"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     feedbackPill = json["feedbackPill"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    feedbackRemaining = json["feedbackRemaining"]?.intValue.flatMap { $0 >= 0 ? $0 : nil }
     dismissKey = json["dismissKey"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     since = Self.date(json["since"])
     if let done = json["plan"]?["done"]?.intValue, let total = json["plan"]?["total"]?.intValue, total > 0,

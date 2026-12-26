@@ -1142,6 +1142,21 @@ public struct Attachment: Codable, Hashable, Sendable, Identifiable {
   public var sent: String?
   public var thumb: String?
   public var blob: String?
+
+  public init(
+    id: String, type: String, name: String, uri: String? = nil, mimeType: String? = nil, size: Int? = nil,
+    sent: String? = nil, thumb: String? = nil, blob: String? = nil
+  ) {
+    self.id = id
+    self.type = type
+    self.name = name
+    self.uri = uri
+    self.mimeType = mimeType
+    self.size = size
+    self.sent = sent
+    self.thumb = thumb
+    self.blob = blob
+  }
 }
 
 public struct PlanItem: Codable, Hashable, Sendable {

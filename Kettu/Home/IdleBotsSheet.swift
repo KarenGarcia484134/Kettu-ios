@@ -50,7 +50,7 @@ struct IdleBotsSheet: View {
                   Text(verbatim: item.bot.name)
                     .font(Typography.scaled(15, .medium, relativeTo: .callout))
                     .foregroundStyle(Palette.ink)
-                  Text(verbatim: "\(item.host.displayName) · \(lastActiveLabel(item.bot))")
+                  Text(verbatim: "\(item.host.displayName) · \(lastActiveLabel(item))")
                     .font(Typography.facts)
                     .foregroundStyle(Palette.ink3)
                 }
@@ -109,9 +109,10 @@ struct IdleBotsSheet: View {
     }
   }
 
-  private func lastActiveLabel(_ bot: BotView) -> String {
+  private func lastActiveLabel(_ item: HostBot) -> String {
+    let bot = item.bot
     if let ts = bot.lastWorkTimestamp {
-      return String(localized: "Last active \(BotV2Labels.relativeTime(ts))")
+      return String(localized: "Last active \(BotV2Labels.relativeTime(item.host.clock.local(ts)))")
     }
     return String(localized: "Never active")
   }

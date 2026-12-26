@@ -44,7 +44,7 @@ private struct DeliveredFilePage: View {
   let host: HostModel
   let path: String
 
-  private enum Shown {
+  fileprivate enum Shown {
     case loading
     case code(CodeLines, size: Int)
     case markdown([MarkdownBlock])
@@ -268,13 +268,13 @@ private struct DeliveredFilePage: View {
       shown = .forbidden
     } catch {
       guard !Task.isCancelled else { return }
-      shown = .failed(error.localizedDescription)
+      shown = .failed(host.words(for: error) ?? error.localizedDescription)
     }
   }
 
   /// What the downloaded copy shows as. Documents, pictures, sound and video go to Quick Look when
   /// it can show them; a web page runs walled off; anything else shows only if it reads as text.
-  private static func shown(_ url: URL, size: Int) async -> Shown {
+  fileprivate static func shown(_ url: URL, size: Int) async -> Shown {
     let path = url.path
     let kind = url.pathExtension.lowercased()
     if kind == "svg" {
@@ -303,6 +303,211 @@ private struct DeliveredFilePage: View {
         ? Shown.markdown(MarkdownBlock.parse(text))
         : .code(CodeLines(text, language: CodeLanguage(path: path)), size: size)
     }.value
+  }
+}
+
+/// A non-image file attachment stored in a session's blob store (`sessions.blob`), downloaded to a
+/// temporary file and previewed with the same QuickLook, Markdown, code, and walled HTML viewers as
+/// `DeliveredFileSheet`.
+struct SentAttachmentSheet: View {
+  let host: HostModel
+  let sessionId: String
+  let hash: String
+  let name: String
+  let mimeType: String?
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    NavigationStack {
+      SentAttachmentPage(host: host, sessionId: sessionId, hash: hash, name: name, mimeType: mimeType)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Close", image: .close) { dismiss() }
+          }
+        }
+    }
+    .popHost()
+  }
+}
+
+private struct SentAttachmentPage: View {
+  let host: HostModel
+  let sessionId: String
+  let hash: String
+  let name: String
+  let mimeType: String?
+
+  private enum Shown {
+    case loading
+    case code(CodeLines, size: Int)
+    case markdown([MarkdownBlock])
+    case web(String)
+    case quickLook(URL)
+    case longText(size: Int)
+    case unshowable(size: Int)
+    case missing
+    case failed(String)
+  }
+
+  @State private var shown = Shown.loading
+  @State private var copy: DeliveredCopy?
+  @State private var attempt = 0
+  @State private var sharing: DeliveredCopy?
+
+  private struct LoadKey: Equatable {
+    let connected: Bool
+    let attempt: Int
+  }
+
+  private var displayName: String {
+    let base = FilePath.name(name).trimmingCharacters(in: .whitespacesAndNewlines)
+    return base.isEmpty ? String(localized: "Attachment") : base
+  }
+
+  var body: some View {
+    content
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .panelPage(Text(verbatim: displayName), subtitle: host.displayName, gradient: false)
+      .toolbar {
+        if let copy {
+          ToolbarItem(placement: .topBarTrailing) {
+            Button("Share", image: .share) { sharing = copy }
+          }
+        }
+      }
+      .task(id: LoadKey(connected: host.state.isConnected, attempt: attempt)) { await load() }
+      .sheet(item: $sharing) { ActivityShareSheet(url: $0.url, keeping: $0) }
+      .onDisappear {
+        guard copy != nil else { return }
+        copy = nil
+        shown = .loading
+      }
+  }
+
+  @ViewBuilder private var content: some View {
+    switch shown {
+    case .loading:
+      if !host.state.isConnected {
+        LoadingRow(host: host).padding(20).frame(maxHeight: .infinity, alignment: .top)
+      } else {
+        ProgressView()
+      }
+    case .code(let code, let size):
+      if code.lines.isEmpty {
+        Text("This file is empty.").font(.subheadline).foregroundStyle(.secondary)
+      } else {
+        CodeView(code: code, facts: [Text(verbatim: FilePreview.bytes(size))])
+      }
+    case .markdown(let blocks):
+      ScrollView {
+        MarkdownText(markdown: "", blocks: blocks)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 20)
+          .padding(.vertical, 8)
+      }
+      .kettuScrollEdgeHardTop()
+    case .web(let html):
+      DeliveredWebPage(html: html).ignoresSafeArea(edges: .bottom)
+    case .quickLook(let url):
+      QuickLookPreview(url: url).ignoresSafeArea(edges: .bottom)
+    case .longText(let size):
+      empty(
+        .file, Text("Too large for text preview"),
+        Text("\(FilePreview.bytes(size)) · You can still share it or open it on the computer.")
+      ) {
+        if let copy { Button("Share") { sharing = copy } }
+      }
+    case .unshowable(let size):
+      empty(
+        .file, Text("Can't show this file on your phone"),
+        Text("\(FilePreview.bytes(size)) · You can still share it or open it on the computer.")
+      ) {
+        if let copy { Button("Share") { sharing = copy } }
+      }
+    case .missing:
+      empty(
+        .alert, Text("File not found"),
+        Text("It may have been deleted, removed with its task's worktree, or made on another computer.")
+      ) {
+        Button("Try again") {
+          shown = .loading
+          attempt += 1
+        }
+      }
+    case .failed(let message):
+      empty(.alert, Text("Couldn't open this file"), Text(message)) {
+        Button("Try again") {
+          shown = .loading
+          attempt += 1
+        }
+      }
+    }
+  }
+
+  private func empty(
+    _ icon: ImageResource, _ title: Text, _ detail: Text, @ViewBuilder actions: () -> some View
+  ) -> some View {
+    ScrollView {
+      PanelEmpty(icon: icon, title: title, detail: detail) {
+        VStack(spacing: 10) { actions() }
+      }
+    }
+  }
+
+  private func load() async {
+    guard copy == nil, host.state.isConnected else { return }
+    shown = .loading
+    do {
+      let blob = try await host.client.blob(sessionId, hash: hash)
+      let fileName = Self.resolvedFileName(
+        name: displayName, mimeType: blob.mimeType.isEmpty ? mimeType : blob.mimeType)
+      let folder = FileManager.default.temporaryDirectory.appending(
+        path: "kettu-blob-\(UUID().uuidString)", directoryHint: .isDirectory)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let fileURL = folder.appending(path: fileName)
+      try blob.bytes.write(to: fileURL)
+      let fetched = DeliveredCopy(fileURL)
+      guard !Task.isCancelled else { return }
+      copy = fetched
+      let preview = await DeliveredFilePage.shown(fileURL, size: blob.bytes.count)
+      guard !Task.isCancelled else { return }
+      switch preview {
+      case .code(let code, let size): shown = .code(code, size: size)
+      case .markdown(let blocks): shown = .markdown(blocks)
+      case .web(let html): shown = .web(html)
+      case .quickLook(let url): shown = .quickLook(url)
+      case .longText(let size): shown = .longText(size: size)
+      case .unshowable(let size): shown = .unshowable(size: size)
+      case .missing: shown = .missing
+      case .failed(let message): shown = .failed(message)
+      default: shown = .unshowable(size: blob.bytes.count)
+      }
+    } catch is CancellationError {
+    } catch let error as HostRequestError where error.code == "not_found" {
+      shown = .missing
+    } catch {
+      guard !Task.isCancelled else { return }
+      shown = .failed(host.words(for: error) ?? error.localizedDescription)
+    }
+  }
+
+  private static func resolvedFileName(name: String, mimeType: String?) -> String {
+    let cleaned = name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "\\", with: "_")
+    if cleaned.contains(".") { return cleaned }
+    let ext: String? =
+      switch mimeType?.lowercased().split(separator: ";").first.map(String.init) {
+      case "application/pdf": "pdf"
+      case "text/markdown": "md"
+      case "text/html": "html"
+      case "text/csv": "csv"
+      case "application/json": "json"
+      case "text/plain": "txt"
+      case "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx"
+      case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx"
+      case "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx"
+      default: nil
+      }
+    return ext.map { "\(cleaned).\($0)" } ?? cleaned
   }
 }
 

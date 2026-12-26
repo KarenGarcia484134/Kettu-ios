@@ -208,6 +208,11 @@
       case "live-commands": live(CardFixtures.commands.indices.map { "command-\($0)" })
       case "island-commands":
         ForEach(CardFixtures.commands.indices, id: \.self) { index in openIsland("command-\(index)") }
+      case "live-feedback": live(["feedback-sending", "feedback", "feedback-gone"])
+      case "island-feedback":
+        ForEach(["feedback-sending", "feedback", "feedback-gone", "command-60-clear"], id: \.self) { state in
+          openIsland(state)
+        }
       case "sessions-commands":
         ForEach(CardFixtures.commands, id: \.self) { command in
           home(.medium) { SessionsMediumCard(snapshot: asking(command)) }
@@ -618,8 +623,22 @@
         add(["kind": "waiting", "count": 5, "redacted": true])
       case "feedback":
         add([
-          "kind": "feedback", "tone": "allow", "title": "Allowed", "body": "git push -u origin fix/streak-reset",
+          "kind": "feedback", "tone": "allow", "title": "Allowed once", "body": "git push -u origin fix/streak-reset",
           "feedbackPill": "Sent", "feedbackSubnote": "4 more waiting…",
+        ])
+      case "feedback-sending":
+        add([
+          "kind": "feedback", "tone": "sending", "title": "Allowing…", "body": "git push -u origin fix/streak-reset",
+        ])
+      case "feedback-gone":
+        add([
+          "kind": "feedback", "tone": "gone", "title": "Already answered or withdrawn",
+          "body": "git push -u origin fix/streak-reset",
+        ])
+      case "command-60-clear":
+        add([
+          "kind": "waiting", "count": 1, "sessionId": "bot", "body": .string("Run " + commands[0]),
+          "actionKind": "execute", "requestId": "r", "actions": answers,
         ])
       case "running":
         add([

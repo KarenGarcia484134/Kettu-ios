@@ -604,6 +604,7 @@ private struct SshConfigPicks: View {
           busy: adding, off: chosen.isEmpty, run: { add(list) })
       }
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .failureAlert($failure)
   }
 

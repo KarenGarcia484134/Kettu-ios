@@ -97,14 +97,24 @@ private func notification(_ kind: String, _ parts: JSONValue?, _ more: [String: 
     let parts: JSONValue = ["kind": "run", "command": "npm test"]
     let plain = try notification("permission", nil, answers)
     let worded = try notification("permission", parts, answers)
-    #expect(worded.notice == plain.notice)
+    #expect(worded.notice.requestText == "Wants to run npm test")
+    #expect(plain.notice.requestText == "原文")
+    var wordedNotice = worded.notice
+    var plainNotice = plain.notice
+    wordedNotice.requestText = nil
+    plainNotice.requestText = nil
+    #expect(wordedNotice == plainNotice)
     #expect(worded.category == PushNotice.permissionCategory)
     // Without the host's answers the parts add none.
     #expect(try notification("permission", parts, ["requestId": "r-1"]).category == "")
     let live = answers.merging(["count": 1]) { _, new in new }
-    #expect(
-      LiveActivityShown(try content("waiting", parts, live)).answer
-        == LiveActivityShown(try content("waiting", nil, live)).answer)
+    var wordedLive = try #require(LiveActivityShown(try content("waiting", parts, live)).answer)
+    var plainLive = try #require(LiveActivityShown(try content("waiting", nil, live)).answer)
+    #expect(wordedLive.requestText == "Wants to run npm test")
+    #expect(plainLive.requestText == "原文")
+    wordedLive.requestText = nil
+    plainLive.requestText = nil
+    #expect(wordedLive == plainLive)
   }
 
   @Test func addsNothingWhereDetailsAreOff() throws {

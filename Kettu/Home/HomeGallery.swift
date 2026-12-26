@@ -944,16 +944,29 @@
     }
 
     /// The MacBook's projects in its order: the one without sessions has an icon of its own.
-    private static let macProjects: [(path: String, icon: JSONValue)] = [
-      (tracker, .null), ("/Users/me/Dev/habits-web", .null), ("/Users/me/Dev/notes-api", .null),
-      ("/Users/me/Dev/habits-docs", ["kind": "icon", "value": "rocket", "color": "orange"]),
-    ]
+    private static let macProjects: [(path: String, icon: JSONValue)] =
+      [
+        (tracker, .null), ("/Users/me/Dev/habits-web", .null), ("/Users/me/Dev/notes-api", .null),
+        ("/Users/me/Dev/habits-docs", ["kind": "icon", "value": "rocket", "color": "orange"]),
+      ] + many("/Users/me/Dev")
 
     /// build-box's projects in its order, one for each state of a project's row.
-    private static let boxProjects: [(path: String, icon: JSONValue)] = [
-      ("/home/me/notes-api", .null), ("/home/me/kettu-cloud", .null), ("/home/me/relay-node", .null),
-      ("/home/me/website", .null), ("/home/me/infra", .null), ("/home/me/scripts", .null),
-    ]
+    private static let boxProjects: [(path: String, icon: JSONValue)] =
+      [
+        ("/home/me/notes-api", .null), ("/home/me/kettu-cloud", .null), ("/home/me/relay-node", .null),
+        ("/home/me/website", .null), ("/home/me/infra", .null), ("/home/me/scripts", .null),
+      ] + many("/home/me")
+
+    /// Eighteen more projects on each computer with `-KettuGalleryMany YES`.
+    private static func many(_ folder: String) -> [(path: String, icon: JSONValue)] {
+      guard UserDefaults.standard.bool(forKey: "KettuGalleryMany") else { return [] }
+      return [
+        "recipes", "photo-sorter", "weather-widget", "budget", "reading-list", "garden-log", "trail-maps",
+        "chess-clock",
+        "language-cards", "home-sensors", "podcast-notes", "invoice-maker", "travel-journal", "sleep-stats",
+        "a-much-longer-project-name-that-does-not-fit-on-one-line", "music-practice", "bike-computer", "打卡小程序",
+      ].map { ("\(folder)/\($0)", .null) }
+    }
 
     private static func projects(_ list: [(path: String, icon: JSONValue)]) -> JSONValue {
       .array(

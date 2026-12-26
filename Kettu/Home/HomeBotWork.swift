@@ -34,7 +34,7 @@ extension HomeRow {
       return .runs(live: running.host.state.isConnected, step: nil)
     }
     if !unread.isEmpty { return .unread }
-    return nodes.first.map { .time(RelativeTime.brief($0.updatedAt)) } ?? .none
+    return nodes.first.map { .time(RelativeTime.brief($0.host.clock.local($0.updatedAt))) } ?? .none
   }
 
   /// Its sessions that are done, which can be archived together: none that runs, waits or left

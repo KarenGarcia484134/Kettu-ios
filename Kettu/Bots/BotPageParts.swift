@@ -81,12 +81,13 @@ extension BotDisplay {
     return date.formatted(.dateTime.month(.abbreviated).day())
   }
 
-  /// A chat's name: its channel's, its own, its session's, else what kind of chat it is.
+  /// A chat's name: its manual title when renamed, its channel's or session's title otherwise,
+  /// else what kind of chat it is.
   @MainActor static func chatTitle(_ chat: BotChat, bot: BotView, on host: HostModel) -> String {
-    if let title = chat.channel?.chatTitle, !title.isEmpty { return title }
-    if !chat.title.isEmpty { return chat.title }
-    if let id = chat.sessionId, let title = host.summary(id)?.title, !title.isEmpty { return title }
-    return bot.isDefaultChat(chat) ? String(localized: "Main chat") : String(localized: "New chat")
+    let summaryTitle = chat.sessionId.flatMap { host.summary($0)?.title }
+    let isDefault = bot.isDefaultChat(chat)
+    if let resolved = chat.resolvedTitle(summaryTitle: summaryTitle, isDefault: isDefault) { return resolved }
+    return isDefault ? String(localized: "Main chat") : String(localized: "New chat")
   }
 }
 
@@ -116,18 +117,29 @@ extension EnvironmentValues {
   @Entry var openBotPage: ((AppRoute) -> Void)?
 }
 
+/// The Bot's picture and name, shown under the title of a page that belongs to it.
+struct BotNavSubtitle: View {
+  let bot: BotView
+  let host: HostModel
+  var ground: Color = Palette.desk
+
+  var body: some View {
+    HStack(spacing: 4) {
+      BotAvatarView(
+        avatar: bot.avatar, size: 15, host: host, botId: bot.id, fallbackName: bot.name, ground: ground,
+        showStatusDot: false, quiet: true)
+      Text(verbatim: bot.name).lineLimit(1)
+    }
+    .font(Typography.scaled(12.5, relativeTo: .caption))
+    .foregroundStyle(Palette.ink3)
+  }
+}
+
 extension View {
   /// One of a Bot's settings pages: the title with the Bot's picture and name under it.
   func botPage(_ title: Text, bot: BotView, on host: HostModel) -> some View {
     formPage(title) {
-      HStack(spacing: 4) {
-        BotAvatarView(
-          avatar: bot.avatar, size: 15, host: host, botId: bot.id, fallbackName: bot.name, ground: Palette.desk,
-          showStatusDot: false, quiet: true)
-        Text(verbatim: bot.name).lineLimit(1)
-      }
-      .font(Typography.scaled(12.5, relativeTo: .caption))
-      .foregroundStyle(Palette.ink3)
+      BotNavSubtitle(bot: bot, host: host, ground: Palette.desk)
     }
     .toggleStyle(.soft)
   }
@@ -272,14 +284,21 @@ extension BotDisplay {
 /// Copies a short text, and says so for a moment.
 struct BotCopyButton: View {
   let text: String
+  var sensitive = false
+  var onCopied: (() -> Void)? = nil
   @State private var copied = false
 
   var body: some View {
     Button {
-      UIPasteboard.general.string = text
+      if sensitive {
+        SensitiveClipboard.copy(text)
+      } else {
+        UIPasteboard.general.string = text
+      }
+      onCopied?()
       copied = true
       Task {
-        try? await Task.sleep(for: .seconds(1.6))
+        try? await Task.sleep(for: .seconds(sensitive ? 4.0 : 1.6))
         copied = false
       }
     } label: {

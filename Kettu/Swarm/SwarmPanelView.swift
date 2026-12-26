@@ -70,6 +70,7 @@ struct SwarmPanelView: View {
       }
     }
     .animation(.easeOut(duration: 0.2), value: swarm.actionToast)
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .panelPage(
       Text("Swarm"),
       subtitle: session.session?.title ?? session.summary?.title,

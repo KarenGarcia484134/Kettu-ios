@@ -607,7 +607,7 @@ private struct McpInstalledHero: View {
 
   private var lastUsedText: String? {
     guard let lastCall else { return nil }
-    let when = McpTime.ago(lastCall.at)
+    let when = McpTime.ago(host.clock.local(lastCall.at))
     if let agentId = lastCall.agentId {
       return String(localized: "Last used \(when) by \(host.agentName(agentId))")
     }
@@ -1026,7 +1026,7 @@ private struct McpRunningGroup: View {
     if instance.sharing == "session" || instance.sharing == "link" { first.append(McpWords.short(instance.folder)) }
     if let at = instance.startedAt { first.append(String(localized: "started \(McpTime.clock(at))")) }
     let second =
-      instance.lastCallAt.map { String(localized: "last call \(McpTime.ago($0))") }
+      instance.lastCallAt.map { String(localized: "last call \(McpTime.ago(host.clock.local($0)))") }
       ?? String(localized: "no call yet")
     let stops = instance.stopsAt.map { String(localized: "stops at \(McpTime.clock($0)) if idle") }
     let tile: AnyView? = summary.map { AnyView(MarketTile(art: .agent($0.agentId), size: .small)) }

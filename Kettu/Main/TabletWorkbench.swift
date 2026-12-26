@@ -8,7 +8,14 @@ import SwiftUI
 @Observable
 @MainActor
 final class TabletWorkbenchState {
-  var isOpen = false
+  var isOpen = false {
+    didSet {
+      // Clear on reopen rather than on close so a floating panel slides out showing its current
+      // page instead of popping back to the overview mid-animation.
+      guard isOpen, !oldValue else { return }
+      resetBotPath()
+    }
+  }
   /// True when `SplitMain` is wide enough to dock Column 3 beside Column 2.
   private(set) var canDock = false
   /// Opening and closing Column 3 leaves the page's width as it is, so it moves in and out instead
@@ -24,9 +31,31 @@ final class TabletWorkbenchState {
   var overviewDetail: InboxDetailRoute? = nil
   /// The Bot chat in Column 2, whose terminals the Bot's overview in Column 3 leads to.
   private(set) var botChat: ShownBotChat? = nil
+  /// The pages pushed over a Bot's overview in Column 3, kept here so turning an iPad keeps them.
+  private var botPath: [AppRoute] = []
+  private var botPathOwner: BotRef? = nil
 
   func show(_ chat: ShownBotChat) {
     if botChat != chat { botChat = chat }
+  }
+
+  func botPath(for bot: BotRef) -> [AppRoute] {
+    botPathOwner == bot ? botPath : []
+  }
+
+  func setBotPath(_ path: [AppRoute], for bot: BotRef) {
+    if path.isEmpty && botPathOwner != bot { return }
+    if botPathOwner == bot && botPath == path { return }
+    botPathOwner = path.isEmpty ? nil : bot
+    botPath = path
+  }
+
+  func appendBotPage(_ route: AppRoute, for bot: BotRef) {
+    if botPathOwner != bot {
+      botPathOwner = bot
+      botPath = []
+    }
+    botPath.append(route)
   }
 
   func setCanDock(_ next: Bool) {
@@ -92,6 +121,12 @@ final class TabletWorkbenchState {
   func resetForContextChange(isOverview: Bool) {
     if selectedPanel != nil { selectedPanel = nil }
     if !isOverview && overviewDetail != nil { overviewDetail = nil }
+    resetBotPath()
+  }
+
+  private func resetBotPath() {
+    if !botPath.isEmpty { botPath = [] }
+    if botPathOwner != nil { botPathOwner = nil }
   }
 
   private func apply(_ transition: TabletWorkbenchPanelMachine.Transition<WorkbenchPanel>, duration: Double) {
@@ -225,7 +260,6 @@ struct TabletWorkbenchColumn: View {
   var floating = false
   @Environment(AppModel.self) private var app
   @Environment(\.tabletWorkbenchGridBuilder) private var customGridBuilder
-  @State private var botPath: [AppRoute] = []
 
   /// When drilling into a concrete Workbench panel (`Files`, `Changes`, `Terminal`, etc.),
   /// `SessionPanelPage` already renders a native `NavigationStack` bar with its title, subtitle,
@@ -389,19 +423,24 @@ struct TabletWorkbenchColumn: View {
 
     case .bot(let hostId, let botId):
       if let host = app.host(hostId) {
-        NavigationStack(path: $botPath) {
+        let owner = BotRef(hostId: hostId, botId: botId)
+        NavigationStack(
+          path: Binding(
+            get: { state.botPath(for: owner) },
+            set: { state.setBotPath($0, for: owner) })
+        ) {
           BotAboutView(
             host: host, botId: botId, chatSessionId: state.botChat?.session(hostId: hostId, botId: botId),
             close: { state.close() }
           )
           .navigationDestination(for: AppRoute.self) { RouteView(route: $0) }
         }
-        .environment(\.openBotPage) { botPath.append($0) }
-        .onChange(of: "\(hostId)/\(botId)") { botPath = [] }
+        .environment(\.openBotPage) { state.appendBotPage($0, for: owner) }
         // Another chat of the Bot took the place of the one these terminals belong to.
         .onChange(of: state.botChat) { _, chat in
-          guard let chat, let index = botPath.firstIndex(where: { $0.isTerminals(besides: chat) }) else { return }
-          botPath = Array(botPath.prefix(index))
+          let path = state.botPath(for: owner)
+          guard let chat, let index = path.firstIndex(where: { $0.isTerminals(besides: chat) }) else { return }
+          state.setBotPath(Array(path.prefix(index)), for: owner)
         }
       } else {
         placeholder(icon: .bot, text: "Bot unavailable")

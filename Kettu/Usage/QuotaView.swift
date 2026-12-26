@@ -523,7 +523,10 @@ private struct QuotaCardView: View {
   private func failureRow(_ failure: PlanCard.Failure) -> some View {
     QuotaLine(
       title: Text(failure.text).foregroundStyle(Palette.usageBad),
-      note: card.card.readAt.map { Text("Last read \(UsageFormat.agoShort($0, now: UsageFormat.date(now)))") }
+      note: card.card.readAt.map {
+        let at = app.host(card.card.readOn ?? card.card.hostId)?.clock.local($0) ?? $0
+        return Text("Last read \(UsageFormat.agoShort(at, now: UsageFormat.date(now)))")
+      }
     ) {
       switch failure {
       case .signIn(let hostId, let agentId):
@@ -943,7 +946,10 @@ private struct QuotaSourceView: View {
       if card.state == "error" {
         QuotaLine(
           title: Text("Couldn’t read plan usage").foregroundStyle(Palette.usageBad),
-          note: card.observedAt.map { Text("Last read \(UsageFormat.agoShort($0, now: UsageFormat.date(now)))") },
+          note: card.observedAt.map {
+            let at = app.host(source.hostId)?.clock.local($0) ?? $0
+            return Text("Last read \(UsageFormat.agoShort(at, now: UsageFormat.date(now)))")
+          },
           bare: groups.isEmpty && card.balances.isEmpty
         ) {
           QuotaButton("Retry") {

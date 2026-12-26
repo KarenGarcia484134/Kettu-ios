@@ -124,6 +124,7 @@ struct RemoteDesktopView: View {
       }
     }
     .padding(.horizontal, 16)
+    .kettuClearsWindowControls()
   }
 
   private func moreItems() -> [PopItem] {

@@ -24,7 +24,7 @@ struct StepWaitDock<Composer: View>: View {
           }
           composer
         } else {
-          TaskDock(view: view, model: model, actions: actions, shown: selection(waits)) {
+          TaskDock(view: view, model: model, actions: actions(view), shown: selection(waits)) {
             withAnimation(.snappy(duration: 0.3)) { session.stepDock.fold() }
           }
           .padding(.bottom, 4)
@@ -47,7 +47,7 @@ struct StepWaitDock<Composer: View>: View {
     Binding(get: { waits.shownKey }, set: { session.stepDock.turn(to: $0) })
   }
 
-  private var actions: TaskActions {
+  private func actions(_ view: TaskView) -> TaskActions {
     let task = TaskRef(hostId: session.host.id, taskId: step?.ref?.taskId ?? "")
     return TaskActions(
       openSession: { id in
@@ -57,8 +57,8 @@ struct StepWaitDock<Composer: View>: View {
           app.open(SessionRef(hostId: session.host.id, sessionId: id), regular: app.usesSplitSelection)
         }
       },
-      openDocument: { app.openDocument(of: task, roundId: $0) },
-      openReview: { app.openDocument(of: task, roundId: $0) },
+      openDocument: { app.openDocument(of: task, roundId: $0, toReview: view.waitsForReview($0)) },
+      openReview: { app.openDocument(of: task, roundId: $0, toReview: true) },
       pick: { _ in app.open(task) },
       removeWorktree: { _ in })
   }
@@ -75,7 +75,7 @@ private struct Waits {
   @MainActor init?(session: SessionModel, step: StepSessionModel?) {
     guard let step, var view = step.view, let model = step.task else { return nil }
     // What this session itself asks is answered here, on its card or from the composer.
-    view.needs.removeAll { if case .asking(_, _, session.id) = $0 { true } else { false } }
+    view.needs.removeAll { if case .asking(_, _, session.id, _) = $0 { true } else { false } }
     self.view = view
     self.model = model
     needs = TaskDock.needs(view)

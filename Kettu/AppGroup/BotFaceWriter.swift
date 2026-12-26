@@ -20,7 +20,7 @@ enum BotFaceWriter {
   }
 
   /// Raised when the drawings themselves change, so every face is drawn again.
-  private static let version = 1
+  private static let version = 2
 
   /// The index for `subjects`, drawing only the avatars that changed since `previous`.
   static func refresh(
@@ -55,7 +55,9 @@ enum BotFaceWriter {
     let avatar = (try? encoder.encode(subject.avatar)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     switch subject.avatar {
     case .preset, .monogram: return "\(version)|\(avatar)"
-    case .image, .pack: return "\(version)|\(Int(subject.updatedAt))|\(avatar)"
+    case .image, .pack:
+      let stampMs = GeometrySafety.finiteInt(subject.updatedAt).map(String.init) ?? "invalid"
+      return "\(version)|\(stampMs)|\(avatar)"
     }
   }
 

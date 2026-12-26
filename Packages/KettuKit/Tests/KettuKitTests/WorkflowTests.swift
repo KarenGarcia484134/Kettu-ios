@@ -134,6 +134,53 @@ private func session(origin: String, task: JSONValue? = nil) -> JSONValue {
 
 private enum WorkflowFixtureError: Error { case missingRound }
 
+// A card as `SuggestionService.view` sends it: `pace` and `paceReason` only for a record that has
+// them, and no `device` until a paired device answered.
+private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONObject {
+  [
+    "id": "wfs-abcdefgh2345", "sessionId": "s-parent", "purpose": "start",
+    "source": ["kind": "library", "workflowId": "feature-development"], "workflow": workflow,
+    "hash": "abc123", "approves": false, "task": "Add an export shortcut.", "title": nil, "agentId": "codex",
+    "tools": [
+      [
+        "kind": "mcp", "ref": "github", "title": "github", "description": nil, "server": nil, "skill": nil,
+        "setup": "none",
+      ]
+    ],
+    "facts": ["pastMs": nil, "runs": 0, "worktree": true], "answer": answer, "createdAt": 1_000,
+  ]
+}
+
+@Suite struct WorkflowSuggestionDecoding {
+  @Test func readsACardWithoutAPaceFromTheListAndItsEvent() async throws {
+    let channel = RecordingChannel(["workflows.suggestions": [.object(suggestionFields())]])
+    let listed = try await HostClient(channel: channel).workflowSuggestions("s-parent")
+    #expect(listed.map(\.id) == ["wfs-abcdefgh2345"])
+    #expect(listed.first?.pace == nil && listed.first?.paceReason == nil && listed.first?.answer == .waiting)
+    let event = WorkflowSuggestion(
+      event: ["type": "workflows.suggestion", "suggestion": .object(suggestionFields())])
+    #expect(event == listed.first)
+  }
+
+  @Test func readsThePaceAnOlderHostSends() throws {
+    var fields = suggestionFields()
+    fields["pace"] = "thorough"
+    fields["paceReason"] = "It touches sign-in."
+    let card: WorkflowSuggestion = try JSONValue.object(fields).decode()
+    #expect(card.pace == .thorough && card.paceReason == "It touches sign-in.")
+  }
+
+  @Test(
+    arguments: [
+      ["kind": "superseded", "replacedBy": "wfs-bcdefgha3456", "at": 2_000],
+      ["kind": "revoked", "by": "agent", "reason": "The task changed.", "at": 2_000],
+    ] as [JSONValue])
+  func aWithdrawnCardReadsButNoLongerWaits(_ answer: JSONValue) throws {
+    let card: WorkflowSuggestion = try JSONValue.object(suggestionFields(answer: answer)).decode()
+    #expect(card.answer == .unknown)
+  }
+}
+
 @Suite struct WorkflowDecoding {
   @Test func readsATaskWithItsRoundsWaitingStepsAndNeeds() throws {
     let task: TaskView = try taskView().decode()
@@ -145,7 +192,7 @@ private enum WorkflowFixtureError: Error { case missingRound }
     #expect(task.rounds[1].sentBack?.count == 1 && task.rounds[0].document?.version == 2)
     #expect(task.waiting[0].blocked == .limit(agentId: "codex", resetsAt: 9_000))
     // A need a newer host adds reads as unknown instead of failing the task.
-    #expect(task.needs == [.asking(stepId: "build", roundId: "r2", sessionId: "s-build"), .unknown])
+    #expect(task.needs == [.asking(stepId: "build", roundId: "r2", sessionId: "s-build", question: nil), .unknown])
     #expect(task.from?.sessionId == "s-parent")
   }
 
@@ -169,7 +216,7 @@ private enum WorkflowFixtureError: Error { case missingRound }
     fields["rounds"] = .array(rounds)
     fields["needs"] = [["kind": "circuit_breaker", "stepId": "build", "reason": "max_rounds"]]
     let task: TaskView = try JSONValue.object(fields).decode()
-    #expect(task.needs == [.paused(stepId: "build")])
+    #expect(task.needs == [.paused(stepId: "build", limit: nil)])
     #expect(task.rounds[0].handedFiles == [.file(title: "Coverage", detail: nil, path: "/tmp/coverage.csv")])
     #expect(task.rounds(leadingTo: "build").map(\.id) == ["r1"])
     #expect(task.rounds(leadingTo: "plan").isEmpty)
@@ -692,5 +739,105 @@ private enum WorkflowFixtureError: Error { case missingRound }
     let chatProject = choice.reconcile(host: "h1", project: "/p3", entries: [usableB], loaded: true)
     #expect(chatProject == nil)
     #expect(WorkflowChoice(defaults: defaults).chosen(host: "h1", project: "/p3") == nil)
+  }
+}
+
+@Suite struct TaskRecoveries {
+  private func need(_ fields: JSONValue) throws -> TaskNeed { try fields.decode() }
+
+  private func stuck(_ reason: String) throws -> TaskNeed {
+    try need(["kind": "stuck", "stepId": "build", "roundId": "r2", "reason": .string(reason)])
+  }
+
+  private func blocked(_ reason: JSONValue) throws -> BlockedReason {
+    guard case .blocked(_, let reason) = try need(["kind": "blocked", "stepId": "build", "reason": reason]) else {
+      return .unknown
+    }
+    return reason
+  }
+
+  @Test(arguments: [("max_rounds", TaskRecovery.extendRounds(5)), ("max_duration", .extendMinutes(30))])
+  func offersToContinueATaskPausedAtItsLimit(kind: String, recovery: TaskRecovery) throws {
+    let paused = try need([
+      "kind": "circuit_breaker", "stepId": "build", "reason": .string(kind), "rounds": 12, "elapsedMs": 90_000,
+      "limit": 12,
+    ])
+    #expect(paused.recovery(hostVersion: "0.1.107") == recovery)
+  }
+
+  @Test func offersNothingForALimitTheComputerDoesNotDescribe() throws {
+    let bare = try need(["kind": "circuit_breaker", "stepId": "build", "reason": "max_rounds"])
+    #expect(bare == .paused(stepId: "build", limit: nil))
+    #expect(bare.recovery(hostVersion: "0.1.107") == nil)
+  }
+
+  @Test func offersAStuckStepWhatItsReasonTakes() throws {
+    #expect(try stuck("send_back_limit").recovery(hostVersion: "0.1.53") == .allowSendBack)
+    #expect(try stuck("paths_outside").recovery(hostVersion: "0.1.100") == nil)
+    #expect(try stuck("something_new").recovery(hostVersion: "0.0.0") == nil)
+  }
+
+  @Test(arguments: [nil, "0.1.9", "0.1.52"] as [String?])
+  func offersAStuckStepNothingOnAComputerWithoutTheRequests(version: String?) throws {
+    #expect(try stuck("send_back_limit").recovery(hostVersion: version) == nil)
+  }
+
+  @Test func readsWhyAStepIsBlockedAndWhetherRetryHelps() throws {
+    #expect(try blocked(["kind": "tools", "missing": ["figma"]]) == .tools(missing: ["figma"]))
+    #expect(try blocked(["kind": "host_offline", "host": "nas", "hostId": nil]) == .hostOffline(host: "nas"))
+    #expect(try blocked(["kind": "host_unknown", "host": "nas"]) == .hostUnknown(host: "nas"))
+    let project = try blocked(["kind": "project_unknown", "host": "nas", "project": "web"])
+    #expect(project == .projectUnknown(host: "nas", project: "web") && project.canRetry)
+    let pool = try blocked([
+      "kind": "pool_unavailable", "empty": false, "issues": [["agentId": "codex", "model": "m", "why": "limit"]],
+    ])
+    #expect(pool == .poolUnavailable(empty: false, issues: [.init(agentId: "codex", model: "m", why: "limit")]))
+    #expect(!pool.canRetry)
+    #expect(
+      try blocked(["kind": "pool_conflict", "conflict": "review"])
+        == .poolConflict(conflict: "review", agentId: nil, model: nil))
+  }
+
+  @Test(arguments: ["tools", "host_offline", "host_unknown", "project_unknown", "pool_unavailable", "pool_conflict"])
+  func keepsABlockedStepWhoseReasonLacksItsFields(kind: String) throws {
+    #expect(try blocked(["kind": .string(kind)]) == .unknown)
+  }
+}
+
+@Suite struct TaskRecoveryRequests {
+  @Test func sendsOnlyWhatEachRequestTakes() async throws {
+    let methods = ["tasks.extendCircuitBreaker", "tasks.extendSendBackLimit"]
+    let channel = RecordingChannel(Dictionary(uniqueKeysWithValues: methods.map { ($0, taskView()) }))
+    let client = HostClient(channel: channel)
+    _ = try await client.extendCircuitBreaker(taskId: "t1", by: .extendRounds(5), note: nil)
+    _ = try await client.extendCircuitBreaker(taskId: "t1", by: .extendMinutes(30), note: "go")
+    _ = try await client.extendSendBackLimit(taskId: "t1", stepId: "build")
+    #expect(channel.requests.map(\.method) == [methods[0], methods[0], methods[1]])
+    #expect(
+      channel.requests.map(\.params) == [
+        ["taskId": "t1", "addRounds": 5], ["taskId": "t1", "addDurationMinutes": 30, "note": "go"],
+        ["taskId": "t1", "stepId": "build"],
+      ])
+  }
+
+  @Test func resolvesWorkflowStepTitleOnlyWhenTitleLocked() throws {
+    let decoder = JSONDecoder()
+    let unlocked = try decoder.decode(
+      SessionTaskRef.self,
+      from: Data(#"{"taskId":"t1","stepId":"build","roundId":"r1"}"#.utf8)
+    )
+    #expect(unlocked.titleLocked == nil)
+    // Default composite session title must not replace the step name.
+    #expect(unlocked.resolvedStepTitle(stepName: "Build", sessionTitle: "Export shortcut · Build") == "Build")
+    #expect(
+      unlocked.resolvedStepTitle(stepName: nil, sessionTitle: "Export shortcut · Build") == "Export shortcut · Build")
+
+    let locked = try decoder.decode(
+      SessionTaskRef.self,
+      from: Data(#"{"taskId":"t1","stepId":"build","roundId":"r1","titleLocked":true}"#.utf8)
+    )
+    #expect(locked.titleLocked == true)
+    #expect(locked.resolvedStepTitle(stepName: "Build", sessionTitle: "  Custom step name  ") == "Custom step name")
+    #expect(locked.resolvedStepTitle(stepName: "Build", sessionTitle: "   ") == "Build")
   }
 }

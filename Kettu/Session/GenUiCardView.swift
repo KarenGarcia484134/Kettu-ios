@@ -121,7 +121,7 @@ struct GenUiCardView: View {
         VStack(alignment: .leading, spacing: 10) {
           if entry.mode == .html, let html = entry.html {
             GenUiHtmlView(
-              entryId: entry.id, html: html, state: draftState, readOnly: true,
+              entryId: entry.id, html: html, state: draftState, readOnly: true, isSettled: entry.isSettled,
               initialHeight: entry.height, onStatePatch: { _ in }, onSubmit: { _, _, _, _, _ in },
               onDismiss: {})
             if let artifactId = effectiveArtifactId {
@@ -218,6 +218,7 @@ struct GenUiCardView: View {
             html: html,
             state: draftState,
             readOnly: readOnly || !connected,
+            isSettled: entry.isSettled,
             initialHeight: entry.height,
             onStatePatch: { patch in handleStatePatch(patch) },
             onSubmit: { action, label, summary, submittedState, payload in
@@ -339,12 +340,14 @@ struct GenUiCardView: View {
   }
 
   private func handleFieldChange(key: String, value: GenUiValue) {
+    guard !readOnly, connected else { return }
     errorMessage = nil
     draftState[key] = value
     scheduleSave(draftState)
   }
 
   private func handleStatePatch(_ patch: GenUiState) {
+    guard !readOnly, connected else { return }
     errorMessage = nil
     for (key, value) in patch {
       draftState[key] = value
@@ -353,6 +356,7 @@ struct GenUiCardView: View {
   }
 
   private func handleReset() {
+    guard !readOnly, connected else { return }
     let base = entry.initialState ?? entry.state
     draftState = base
     errorMessage = nil
@@ -380,7 +384,7 @@ struct GenUiCardView: View {
       UIPasteboard.general.string = text
       model.flash(String(localized: "Copied"))
     case .submit:
-      guard !busy, connected else { return }
+      guard !readOnly, !busy, connected else { return }
       saveTask?.cancel()
       saveTask = nil
       busy = true
@@ -411,7 +415,7 @@ struct GenUiCardView: View {
   private func handleHtmlSubmit(
     action: String, label: String?, summary: String?, state: GenUiState, payload: GenUiState?
   ) {
-    guard !busy, connected else { return }
+    guard !readOnly, !busy, connected else { return }
     saveTask?.cancel()
     saveTask = nil
     busy = true
@@ -433,7 +437,7 @@ struct GenUiCardView: View {
   }
 
   private func handleDismiss() {
-    guard !busy, connected else { return }
+    guard !readOnly, !busy, connected else { return }
     saveTask?.cancel()
     saveTask = nil
     busy = true

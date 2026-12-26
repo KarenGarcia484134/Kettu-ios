@@ -334,8 +334,9 @@ struct SwarmLanesView: View {
   // MARK: - Handoff Curves
 
   private func handoffCurvesCanvas(trackWidth: CGFloat, totalHeight: CGFloat) -> some View {
-    let rowIndexByAgent = Dictionary(uniqueKeysWithValues: lanes.agents.enumerated().map { ($1.id, $0) })
-    let taskById = Dictionary(uniqueKeysWithValues: lanes.tasks.map { ($0.id, $0) })
+    let rowIndexByAgent = Dictionary(
+      lanes.agents.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let taskById = Dictionary(lanes.tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
 
     return Canvas { context, _ in
       for task in visibleTasks where !task.handoffTo.isEmpty {

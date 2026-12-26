@@ -63,12 +63,15 @@ public struct PushNotice: Codable, Hashable, Sendable {
   /// What was typed as an answer that wasn't used, on the notification that says so. Only the person
   /// takes that one away: the text is nowhere else.
   public var typed: String?
+  /// The answered request's own short text (nil when redacted or absent), used for Live Activity confirmation.
+  public var requestText: String?
 
   public init(
     host: String, hostName: String, tag: String, kind: Kind, sessionId: String? = nil, agentId: String? = nil,
     requestId: String? = nil, deviceId: String? = nil, allow: String? = nil, deny: String? = nil,
     quickOptionIds: [String]? = nil, allowsTextReply: Bool? = nil,
-    soundScenario: KettuNotificationSoundScenario? = nil, limitLevel: String? = nil
+    soundScenario: KettuNotificationSoundScenario? = nil, limitLevel: String? = nil,
+    requestText: String? = nil
   ) {
     self.host = host
     self.hostName = hostName
@@ -84,6 +87,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     self.allowsTextReply = allowsTextReply
     self.soundScenario = soundScenario
     self.limitLevel = limitLevel
+    self.requestText = requestText
   }
 
   /// The notice of a notification's content; nil for content no notification shows.
@@ -95,12 +99,16 @@ public struct PushNotice: Codable, Hashable, Sendable {
     var actions: PushActions?
     var quickOptionIds: [String]?
     var allowsTextReply: Bool?
+    var requestText: String?
 
     switch content.kind {
     case .permission(_, let request, let answers):
       kind = .permission
       requestId = request
       actions = answers
+      let shown = content.shownText
+      requestText =
+        (shown.title != nil && !content.facts.redacted) ? LiveActivityFeedback.normalizeText(shown.body) : nil
       let isQuestion = content.facts.actionKind == "question" || content.facts.quickOptions?.target == .question
       // Allow Lock Screen quick choice and inline text reply only when details are visible and this
       // is a single non-multi-select question with a requestId, preventing blind answers.
@@ -148,7 +156,13 @@ public struct PushNotice: Codable, Hashable, Sendable {
       host: content.host, hostName: content.hostName, tag: content.tag, kind: kind, sessionId: content.sessionId,
       agentId: agentId, requestId: requestId, deviceId: deviceId, allow: allowId,
       deny: denyId, quickOptionIds: quickOptionIds, allowsTextReply: allowsTextReply,
-      soundScenario: content.facts.soundScenario, limitLevel: content.facts.limitLevel)
+      soundScenario: content.facts.soundScenario, limitLevel: content.facts.limitLevel,
+      requestText: requestText)
+  }
+
+  /// Agent and request text safe to show on the Lock Screen Live Activity confirmation card.
+  public func feedbackDetails(showDetails: Bool) -> (agentId: String?, requestText: String?) {
+    showDetails ? (agentId, requestText) : (nil, nil)
   }
 
   /// The category whose actions answer or manage the notification, nil when none apply.

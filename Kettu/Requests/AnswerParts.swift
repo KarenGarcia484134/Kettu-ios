@@ -254,12 +254,28 @@ struct RiskTag: View {
   }
 }
 
+/// What an answer that runs a command asks of the text it is about, so it never runs what is folded.
+struct AskGate: Equatable {
+  /// All of the text is drawn; false until it is laid out.
+  var isWhole = false
+  private(set) var opens = 0
+
+  /// Opens the text in place when not all of it is drawn; true when it did, so the answer waits.
+  mutating func openFirst() -> Bool {
+    guard !isWhole else { return false }
+    opens += 1
+    return true
+  }
+}
+
 /// The command or path a request is about, as it will run. What is cut ends in "…", and Show all
 /// under it opens the rest in place.
 struct AskCode: View {
   let text: String
   /// Marks what would not show; off for an output, which allows nothing.
   var marks = true
+  /// Told whether all of the text is drawn, and opens it when an answer asks.
+  var gate: Binding<AskGate>?
   var lines = 6
   var size: CGFloat = 13
   var indent: CGFloat = 26
@@ -308,6 +324,8 @@ struct AskCode: View {
         .buttonStyle(.plain)
       }
     }
+    .onChange(of: isWhole, initial: true) { gate?.wrappedValue.isWhole = isWhole }
+    .onChange(of: gate?.wrappedValue.opens) { withAnimation(.easeOut(duration: 0.2)) { open = true } }
     .padding(.leading, indent)
     .padding(.top, 7)
     .background {

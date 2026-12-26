@@ -383,6 +383,72 @@ public struct PinMenuModel: Equatable, Sendable {
   }
 }
 
+/// Resolves the effective pin place and wire mutations for a workflow task row, accounting for an
+/// adopted originating ("Started here") session whose pin keeps the task row pinned on Home.
+public struct TaskPinTransition: Equatable, Sendable {
+  public enum Change: Equatable, Sendable {
+    case unchanged
+    case set(PinScope)
+    case unpin
+  }
+
+  /// Effective pin place where the task row currently sits on Home (matches `HomeTreeNode.effectivePinScope`).
+  public let currentScope: PinScope?
+  /// Mutation to apply to the task itself.
+  public let taskChange: Change
+  /// Mutation to apply to the adopted originating session (`startedHereSession`).
+  public let originSessionChange: Change
+  /// Mutation that restores the task on Undo.
+  public let undoTaskChange: Change
+  /// Mutation that restores the adopted originating session on Undo.
+  public let undoOriginSessionChange: Change
+
+  public var isNoOp: Bool {
+    taskChange == .unchanged && originSessionChange == .unchanged
+  }
+
+  /// Effective pin place of a task row that may inherit its pin from an adopted originating session.
+  public static func effectiveScope(taskScope: PinScope?, originSessionScope: PinScope?) -> PinScope? {
+    taskScope ?? originSessionScope
+  }
+
+  /// Plans the pin/unpin mutations (and their Undo mutations) for a task and its adopted
+  /// originating session. Unpinning clears whichever pins keep the task row pinned; pinning or
+  /// moving to a place pins the task directly so it takes precedence over an inherited session pin.
+  public static func plan(
+    taskScope: PinScope?,
+    originSessionScope: PinScope?,
+    target: PinScope?
+  ) -> TaskPinTransition {
+    let current = effectiveScope(taskScope: taskScope, originSessionScope: originSessionScope)
+    guard current != target else {
+      return TaskPinTransition(
+        currentScope: current,
+        taskChange: .unchanged,
+        originSessionChange: .unchanged,
+        undoTaskChange: .unchanged,
+        undoOriginSessionChange: .unchanged
+      )
+    }
+    if let target {
+      return TaskPinTransition(
+        currentScope: current,
+        taskChange: .set(target),
+        originSessionChange: .unchanged,
+        undoTaskChange: taskScope.map(Change.set) ?? .unpin,
+        undoOriginSessionChange: .unchanged
+      )
+    }
+    return TaskPinTransition(
+      currentScope: current,
+      taskChange: taskScope != nil ? .unpin : .unchanged,
+      originSessionChange: originSessionScope != nil ? .unpin : .unchanged,
+      undoTaskChange: taskScope.map(Change.set) ?? .unchanged,
+      undoOriginSessionChange: originSessionScope.map(Change.set) ?? .unchanged
+    )
+  }
+}
+
 // MARK: - Home pin placement
 
 /// Pure section-placement engine for Home's Pinned section, per-computer pins, and remaining rows.

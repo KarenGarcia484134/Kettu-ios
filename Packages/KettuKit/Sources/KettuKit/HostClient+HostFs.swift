@@ -100,10 +100,21 @@ public struct HostFsRootsResult: Codable, Hashable, Sendable {
   public var sep: String
   public var roots: [HostFsRoot]
 
-  public init(home: String, sep: String, roots: [HostFsRoot]) {
+  public init(home: String, sep: String = "/", roots: [HostFsRoot] = []) {
     self.home = home
     self.sep = sep
     self.roots = roots
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case home, sep, roots
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    home = try c.decode(String.self, forKey: .home)
+    sep = try c.decodeIfPresent(String.self, forKey: .sep) ?? "/"
+    roots = try c.decodeIfPresent([HostFsRoot].self, forKey: .roots) ?? []
   }
 }
 
@@ -137,6 +148,23 @@ public struct HostFsEntry: Codable, Hashable, Sendable, Identifiable {
     self.readable = readable
     self.writable = writable
   }
+
+  private enum CodingKeys: String, CodingKey {
+    case name, path, kind, targetKind, size, mtimeMs, hidden, readable, writable
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    name = try c.decode(String.self, forKey: .name)
+    path = try c.decode(String.self, forKey: .path)
+    kind = try c.decode(String.self, forKey: .kind)
+    targetKind = try c.decodeIfPresent(String.self, forKey: .targetKind)
+    size = try c.decodeIfPresent(Int.self, forKey: .size) ?? 0
+    mtimeMs = try c.decodeIfPresent(Double.self, forKey: .mtimeMs) ?? 0
+    hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+    readable = try c.decodeIfPresent(Bool.self, forKey: .readable) ?? true
+    writable = try c.decodeIfPresent(Bool.self, forKey: .writable) ?? true
+  }
 }
 
 public struct HostFsListDirResult: Codable, Hashable, Sendable {
@@ -150,6 +178,18 @@ public struct HostFsListDirResult: Codable, Hashable, Sendable {
     self.parent = parent
     self.entries = entries
     self.truncated = truncated
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case path, parent, entries, truncated
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    path = try c.decode(String.self, forKey: .path)
+    parent = try c.decodeIfPresent(String.self, forKey: .parent)
+    entries = try c.decodeIfPresent([HostFsEntry].self, forKey: .entries) ?? []
+    truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
   }
 }
 

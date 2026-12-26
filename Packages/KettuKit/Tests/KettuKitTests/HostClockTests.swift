@@ -82,6 +82,17 @@ private let nowMs = 1_800_000_000_000.0
 /// This device five minutes ahead of the host, five behind, and right.
 private let differences = [300_000.0, -300_000, 0]
 
+/// What says how long ago a time of the host's was.
+@MainActor
+@Suite struct HostClockAges {
+  @Test(arguments: differences) func countsFromTheHostsOwnClock(ahead: Double) {
+    let clock = HostClock()
+    clock.read(hostNow: nowMs - ahead, at: now)
+    let stamped = nowMs - ahead - 20_000
+    #expect(nowMs - clock.local(stamped) == 20_000)
+  }
+}
+
 /// What counts down to a time the host set.
 @MainActor
 @Suite struct HostCountdowns {

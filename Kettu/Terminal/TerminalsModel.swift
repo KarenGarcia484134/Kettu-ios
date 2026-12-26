@@ -88,7 +88,7 @@ final class TerminalsModel {
       }
       everConnected = true
       portEnded = false
-      await reload()
+      await reload(reattachRecovered: !back)
       // Output written while the host was away reaches a screen only through a new replay.
       if back { await reattachRunning() }
     case .event(let json):
@@ -131,15 +131,23 @@ final class TerminalsModel {
     error = nil
   }
 
-  /// Reads the list again; a terminal the screen knew that the host lost is kept as stale.
-  func reload() async {
+  /// Reads the list again; a terminal the screen knew that the host lost is kept as stale, and a
+  /// stale terminal that is back in the list is marked running again and reattached when
+  /// `reattachRecovered` is true.
+  func reload(reattachRecovered: Bool = true) async {
+    let recovered: Set<String>
     do {
-      tabs.listed(try await client.list())
+      recovered = tabs.listed(try await client.list())
       error = nil
     } catch {
       failed(error)
+      loaded = true
+      return
     }
     loaded = true
+    if reattachRecovered {
+      for id in recovered { await sessions[id]?.reattach() }
+    }
   }
 
   /// After the device's port to the terminal host ended, as when the terminal host restarted, the
@@ -147,7 +155,7 @@ final class TerminalsModel {
   func reopenIfNeeded() async {
     guard portEnded, connection == .connected else { return }
     portEnded = false
-    await reload()
+    await reload(reattachRecovered: false)
     await reattachRunning()
   }
 
@@ -244,12 +252,14 @@ final class TerminalsModel {
     }
   }
 
-  /// Ends the terminal's shell and removes its tab.
+  /// Ends the terminal's shell and removes its tab. A terminal the host no longer has is removed
+  /// locally too.
   func close(_ info: TerminalInfo) async {
-    if stale.contains(info.id) { return forget(info.id) }
     await reopenIfNeeded()
     do {
       try await client.kill(info.id)
+      forget(info.id)
+    } catch  where TerminalFailure.classify(error) == .missing {
       forget(info.id)
     } catch {
       failed(error)
@@ -426,11 +436,14 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
       take(output.attached(mark, replay: replay, marked: marked))
     } catch {
       guard let step = output.failed(mark) else { return }
-      // With the port gone the terminal may well be there; reading the list again tells.
-      if (error as? HostRequestError)?.code == "host_restarted" {
-        model?.failed(error, quietly: true)
-      } else {
+      switch TerminalFailure.classify(error) {
+      case .missing:
         model?.markStale(id)
+      case .connection:
+        // With the connection or port gone the terminal may still be running; reattaching tells.
+        model?.failed(error, quietly: true)
+      case .other:
+        model?.failed(error)
       }
       take(step)
     }

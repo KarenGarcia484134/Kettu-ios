@@ -199,6 +199,26 @@ final class TaskPageModel {
     }) { try await $0.retryStep(taskId: id, stepId: stepId, note: note) }
   }
 
+  /// Runs `recovery` for the need it was offered on, named by its key.
+  @discardableResult
+  func recover(_ recovery: TaskRecovery, _ need: TaskNeed, note: String?) async -> Bool {
+    let id = taskId
+    let key = TaskDockWords.key(need)
+    return await settle({ TaskDockWords.key($0) == key }) { client in
+      switch (recovery, need) {
+      case (.extendRounds, _), (.extendMinutes, _):
+        return try await client.extendCircuitBreaker(taskId: id, by: recovery, note: note)
+      // The computer's request takes no note; its Retry does the same thing and takes one.
+      case (.allowSendBack, .stuck(let step, _, _, _)):
+        return note == nil
+          ? try await client.extendSendBackLimit(taskId: id, stepId: step)
+          : try await client.retryStep(taskId: id, stepId: step, note: note)
+      default:
+        return try await client.task(id)
+      }
+    }
+  }
+
   func addNote(_ text: String) async -> Bool {
     let id = taskId
     return await run { try await $0.addTaskNote(id, text: text) }

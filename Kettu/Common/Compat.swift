@@ -162,6 +162,17 @@ extension View {
     )
   }
 
+  /// Starts a hand-made top bar after the window controls of a windowed iPad app, which the
+  /// navigation bar does by itself. It changes nothing in a window that has none there.
+  @ViewBuilder
+  func kettuClearsWindowControls() -> some View {
+    if #available(iOS 26.0, *) {
+      containerCornerOffset(.leading, sizeToFit: true)
+    } else {
+      self
+    }
+  }
+
   /// 兼容 iOS 26 向下滚动收起底栏；iOS 18 不支持该行为，保持原样。
   @ViewBuilder
   func kettuTabBarMinimizeOnScrollDown() -> some View {

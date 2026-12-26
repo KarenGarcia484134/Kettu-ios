@@ -15,7 +15,10 @@ struct ShareSheet: View {
   @State private var editCode = ""
   @State private var busy = false
   @State private var copied = false
+  @State private var copiedWithCode = false
   @State private var codeCopied = false
+  @State private var copyResetTask: Task<Void, Never>?
+  @State private var codeCopyResetTask: Task<Void, Never>?
   @State private var unpublishing = false
   @State private var visitors: Int?
 
@@ -52,6 +55,10 @@ struct ShareSheet: View {
     .drawerHeight(.fit, fill: Palette.card)
     .task(id: "\(page?.id ?? ""):\(page?.access.rawValue ?? ""):\(host.cloudEnabled)") { await followVisitors() }
     .onAppear { editCode = page?.code ?? "" }
+    .onDisappear {
+      copyResetTask?.cancel()
+      codeCopyResetTask?.cancel()
+    }
     .onChange(of: page?.code) { _, next in editCode = next ?? "" }
   }
 
@@ -174,6 +181,11 @@ struct ShareSheet: View {
     }
     label(Text("Published URL"))
     address(page)
+    if copied && copiedWithCode {
+      note(Text("Copied on this device · clears in 60 seconds."))
+        .foregroundStyle(Palette.ink2)
+        .padding(.top, -6)
+    }
     if page.access == .code, let code = page.code {
       publishedCodeSection(code, locked: locked)
       if page.codeLocked {
@@ -347,6 +359,10 @@ struct ShareSheet: View {
       note(Text("Use 4–16 letters (A–Z) and numbers (0–9)."))
         .foregroundStyle(Palette.danger)
         .padding(.top, -6)
+    } else if codeCopied {
+      note(Text("Copied on this device · clears in 60 seconds."))
+        .foregroundStyle(Palette.ink2)
+        .padding(.top, -6)
     } else if !locked {
       note(Text("4–16 letters or numbers, case-insensitive."))
         .padding(.top, -6)
@@ -356,7 +372,8 @@ struct ShareSheet: View {
   /// The version the page shows and when it went up, whether it follows new ones, and Update
   /// while it does not and a newer one is written.
   @ViewBuilder private func versionLine(_ page: PublishedArtifact) -> some View {
-    let when = Date(timeIntervalSince1970: page.publishedAt / 1000).formatted(.relative(presentation: .named))
+    let when = Date(timeIntervalSince1970: host.clock.local(page.publishedAt) / 1000).formatted(
+      .relative(presentation: .named))
     let follows = page.target == .kettu ? status?.auto?.enabled : nil
     switch follows {
     case true?: note(Text("Version \(page.version), published \(when) · Follows the latest version automatically."))
@@ -486,25 +503,32 @@ struct ShareSheet: View {
 
   /// With a code, the link and the code go together, ready to paste into a message.
   private func copy(_ page: PublishedArtifact) {
+    let hasCode = page.access == .code && page.code != nil
     if page.access == .code, let code = page.code {
-      UIPasteboard.general.string = String(localized: "\(page.url)\nAccess code: \(code)")
+      SensitiveClipboard.copy(String(localized: "\(page.url)\nAccess code: \(code)"))
     } else {
       UIPasteboard.general.string = page.url
     }
     UINotificationFeedbackGenerator().notificationOccurred(.success)
     copied = true
-    Task {
-      try? await Task.sleep(for: .seconds(2))
+    copiedWithCode = hasCode
+    copyResetTask?.cancel()
+    copyResetTask = Task {
+      try? await Task.sleep(for: .seconds(hasCode ? 4 : 2))
+      guard !Task.isCancelled else { return }
       copied = false
+      copiedWithCode = false
     }
   }
 
   private func copyAccessCode(_ code: String) {
-    UIPasteboard.general.string = code
+    SensitiveClipboard.copy(code)
     UINotificationFeedbackGenerator().notificationOccurred(.success)
     codeCopied = true
-    Task {
-      try? await Task.sleep(for: .seconds(2))
+    codeCopyResetTask?.cancel()
+    codeCopyResetTask = Task {
+      try? await Task.sleep(for: .seconds(4))
+      guard !Task.isCancelled else { return }
       codeCopied = false
     }
   }

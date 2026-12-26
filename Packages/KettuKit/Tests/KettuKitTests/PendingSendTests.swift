@@ -175,6 +175,42 @@ private let refused = HostRequestError(code: "invalid_params", message: "No")
     #expect(host.state.withLock { $0.ran.count } == 2)
   }
 
+  @Test func theSameCommentsSentAgainAfterALostAnswerRunOnce() async throws {
+    let host = LossyHost()
+    let once = SendOnce(wait: { _ in throw CancellationError() })
+    host.state.withLock { $0.knowsChecks = false }
+    let client = HostClient(channel: host)
+    var texts: [String] = []
+    func thread(_ id: String, _ body: String) -> CommentThread {
+      CommentThread(
+        id: id, anchor: .page(version: 1, page: nil),
+        comments: [ArtifactComment(author: .init(person: "me"), createdAt: 0, body: body)])
+    }
+    func send(_ threads: [CommentThread], version: Int = 1) async throws {
+      let message = Comments.message(artifactId: "a1", title: "Plan", version: version, threads: threads)
+      texts.append(message.text)
+      _ = try await once(
+        from: "comments:a1", on: "h1", to: "s1", sent: message.sent, client: client,
+        send: { try await client.queue("s1", content: [.text(message.text)], requestId: $0) })
+    }
+    let one = [thread("t1", "Shorter")]
+    host.loseAnswers(1)
+    await #expect(throws: HostRequestError.self) { try await send(one) }
+    try await send(one)
+    #expect(host.state.withLock { $0.ran.count } == 1)
+    #expect(host.state.withLock { Set($0.ids).count } == 1)
+    #expect(texts[0] != texts[1])
+
+    // Anything else to say after a lost answer is another message.
+    host.loseAnswers(1)
+    await #expect(throws: HostRequestError.self) { try await send(one) }
+    try await send(one + [thread("t2", "Add a date")])
+    try await send([thread("t1", "Longer")])
+    try await send(one, version: 2)
+    #expect(host.state.withLock { $0.ran.count } == 5)
+    #expect(host.state.withLock { Set($0.ids).count } == 5)
+  }
+
   @Test func saysWhenALostSendHadArrived() async throws {
     let host = LossyHost()
     let once = SendOnce(wait: { _ in })

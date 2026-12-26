@@ -173,6 +173,18 @@ public struct HostSettings: Codable, Hashable, Sendable {
         self.addresses = addresses
         self.web = web
       }
+
+      private enum CodingKeys: String, CodingKey {
+        case enabled, port, addresses, web
+      }
+
+      public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        port = try c.decodeIfPresent(Int.self, forKey: .port)
+        addresses = try c.decodeIfPresent([DirectAddress].self, forKey: .addresses) ?? []
+        web = try c.decodeIfPresent(Bool.self, forKey: .web)
+      }
     }
 
     public var enabled: Bool
@@ -404,8 +416,10 @@ public struct HostSettings: Codable, Hashable, Sendable {
 
     /// Whole hours remaining while detailed records are on, rounded up; nil when off.
     public func verboseHoursLeft(at nowMs: Double) -> Int? {
-      guard let verboseUntil, verboseUntil.isFinite, verboseUntil > nowMs else { return nil }
-      return max(1, Int(ceil((verboseUntil - nowMs) / (60 * 60 * 1000))))
+      guard let verboseUntil, verboseUntil.isFinite, nowMs.isFinite, verboseUntil > nowMs else { return nil }
+      let hours = ceil((verboseUntil - nowMs) / (60 * 60 * 1000))
+      guard let whole = GeometrySafety.finiteInt(hours) else { return nil }
+      return max(1, whole)
     }
   }
 
@@ -804,7 +818,7 @@ public struct RelayRegionStatus: Hashable, Sendable, Identifiable {
           if let label = val.stringValue, !label.isEmpty { localizedNames[locale] = label }
         }
       }
-      let rtt = item["rtt"]?.numberValue.map { Int($0.rounded()) }
+      let rtt = item["rtt"]?.numberValue.flatMap { GeometrySafety.finiteInt($0, rounding: .toNearestOrAwayFromZero) }
       let group = item["group"]?.stringValue.flatMap(RelayGroup.init(rawValue:))
       return RelayRegionStatus(
         id: id,
@@ -872,7 +886,7 @@ public struct OwnRelayReport: Hashable, Sendable {
     enabled = json["enabled"]?.boolValue ?? true
     pinned = json["pinned"]?.boolValue ?? false
     version = json["version"]?.stringValue
-    rtt = json["rtt"]?.numberValue.map { Int($0.rounded()) }
+    rtt = json["rtt"]?.numberValue.flatMap { GeometrySafety.finiteInt($0, rounding: .toNearestOrAwayFromZero) }
     web = json["web"]?.boolValue ?? false
     keyEnd = json["keyEnd"]?.stringValue
     if let conn = json["connection"], let state = conn["state"]?.stringValue {
@@ -1378,6 +1392,37 @@ public struct HostDetails: Codable, Hashable, Sendable {
     self.sshVault = sshVault
     self.storage = storage
     self.sessionImportV2 = sessionImportV2
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case name, version, system, sharing, updates, remoteUpdateFlow, remoteSwitch, remoteReset
+    case ownRelay, dualRelay, multiRelay, relayMeasure, drives, computerUse, logsPath, diagnostics
+    case remoteDataControl, configSync, sshVault, storage, sessionImportV2
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    name = try c.decode(String.self, forKey: .name)
+    version = try c.decode(String.self, forKey: .version)
+    system = try c.decode(String.self, forKey: .system)
+    sharing = try c.decodeIfPresent(Bool.self, forKey: .sharing) ?? false
+    updates = try c.decodeIfPresent(Bool.self, forKey: .updates) ?? false
+    remoteUpdateFlow = try c.decodeIfPresent(Bool.self, forKey: .remoteUpdateFlow)
+    remoteSwitch = try c.decodeIfPresent(Bool.self, forKey: .remoteSwitch) ?? false
+    remoteReset = try c.decodeIfPresent(Bool.self, forKey: .remoteReset) ?? false
+    ownRelay = try c.decodeIfPresent(Bool.self, forKey: .ownRelay)
+    dualRelay = try c.decodeIfPresent(Bool.self, forKey: .dualRelay)
+    multiRelay = try c.decodeIfPresent(Bool.self, forKey: .multiRelay)
+    relayMeasure = try c.decodeIfPresent(Bool.self, forKey: .relayMeasure)
+    drives = try c.decodeIfPresent(Bool.self, forKey: .drives)
+    computerUse = try c.decodeIfPresent(Bool.self, forKey: .computerUse)
+    logsPath = try c.decodeIfPresent(String.self, forKey: .logsPath)
+    diagnostics = try c.decodeIfPresent(Bool.self, forKey: .diagnostics)
+    remoteDataControl = try c.decodeIfPresent(Bool.self, forKey: .remoteDataControl)
+    configSync = try c.decodeIfPresent(Bool.self, forKey: .configSync)
+    sshVault = try c.decodeIfPresent(Bool.self, forKey: .sshVault)
+    storage = try c.decodeIfPresent(Bool.self, forKey: .storage)
+    sessionImportV2 = try c.decodeIfPresent(Bool.self, forKey: .sessionImportV2)
   }
 }
 

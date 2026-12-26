@@ -411,7 +411,7 @@ struct AddDevicePage: View {
           .hairlineCard(radius: 24)
         if let shortCode {
           Button {
-            UIPasteboard.general.string = shortCode
+            SensitiveClipboard.copy(shortCode)
             copiedCode = true
           } label: {
             Text(verbatim: shortCode)
@@ -427,7 +427,8 @@ struct AddDevicePage: View {
           let left = Int(host.clock.secondsLeft(until: expiresAt, at: context.date))
           Text(
             copiedCode
-              ? "Copied" : "Works once, for \(Duration.seconds(left).formatted(.time(pattern: .minuteSecond))) more"
+              ? "Copied · clears in 60s"
+              : "Works once, for \(Duration.seconds(left).formatted(.time(pattern: .minuteSecond))) more"
           )
           .monospacedDigit()
         }

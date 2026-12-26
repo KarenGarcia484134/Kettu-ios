@@ -177,6 +177,7 @@ private struct SshCommandBlock: View {
   let command: String
   var cwd: String?
   var lines = 8
+  var gate: Binding<AskGate>?
   var onCopied: (() -> Void)?
   @State private var copied = false
 
@@ -184,7 +185,7 @@ private struct SshCommandBlock: View {
     let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
     VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .top, spacing: 8) {
-        AskCode(text: command, lines: lines, indent: 0).padding(.top, -7)
+        AskCode(text: command, gate: gate, lines: lines, indent: 0).padding(.top, -7)
 
         Button(action: copyCommand) {
           Image(icon: copied ? .check : .copy)
@@ -689,6 +690,7 @@ struct SshExecApprovalCard: View {
   @Environment(\.answersInDock) private var answersInDock
   @State private var busy = false
   @State private var failure: String?
+  @State private var gate = AskGate()
 
   private var canaryEnabledBinding: Binding<Bool> {
     Binding(
@@ -726,7 +728,7 @@ struct SshExecApprovalCard: View {
         SshHighRiskBanner(matches: entry.highRiskMatches)
       }
 
-      SshCommandBlock(command: entry.command, cwd: entry.cwd) {
+      SshCommandBlock(command: entry.command, cwd: entry.cwd, gate: $gate) {
         model.flash(String(localized: "Command copied."))
       }
 
@@ -775,6 +777,7 @@ struct SshExecApprovalCard: View {
   }
 
   private func answer(_ decision: SshExecDecision) {
+    if decision == .run, gate.openFirst() { return }
     busy = true
     let useCanary = entry.supportsCanary && model.requestDrafts.sshExecCanary(for: entry)
     let alias = model.requestDrafts.sshExecCanaryTarget(for: entry)
@@ -1414,6 +1417,7 @@ struct SshExecDock<Trail: View>: View {
   let answerer: RequestAnswerer
   @ViewBuilder let trail: Trail
   @Binding var answered: Int
+  @State private var gate = AskGate()
 
   private var canaryEnabledBinding: Binding<Bool> {
     Binding(
@@ -1465,7 +1469,9 @@ struct SshExecDock<Trail: View>: View {
             SshHighRiskBanner(matches: entry.highRiskMatches)
           }
 
-          SshCommandBlock(command: entry.command, cwd: entry.cwd, lines: 6)
+          // The dock stays as requests are paged, so each command folds and is measured afresh.
+          SshCommandBlock(command: entry.command, cwd: entry.cwd, lines: 6, gate: $gate)
+            .id(entry.id)
 
           SshTargetListView(targets: entry.targets)
 
@@ -1503,6 +1509,7 @@ struct SshExecDock<Trail: View>: View {
   }
 
   private func submit(_ decision: SshExecDecision) {
+    if decision == .run, gate.openFirst() { return }
     answered += 1
     let useCanary = entry.supportsCanary && drafts.sshExecCanary(for: entry)
     let alias = drafts.sshExecCanaryTarget(for: entry)

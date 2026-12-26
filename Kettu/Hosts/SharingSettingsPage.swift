@@ -114,6 +114,7 @@ private struct PublishedPageRow: View {
   @State private var asking = false
   @State private var busy = false
   @State private var failure: String?
+  @Environment(AppModel.self) private var app
   @Environment(\.openURL) private var openURL
 
   private var title: String { artifact?.title ?? page.shortURL }
@@ -159,8 +160,16 @@ private struct PublishedPageRow: View {
     PopButton(items: {
       [
         .row(String(localized: "Copy link"), icon: .link) {
-          UIPasteboard.general.string =
-            page.code.map { String(localized: "\(page.url)\nAccess code: \($0)") } ?? page.url
+          if let code = page.code {
+            SensitiveClipboard.copy(String(localized: "\(page.url)\nAccess code: \(code)"))
+            app.toast = Toast(
+              message: String(localized: "Copied · clears in 60s"),
+              action: String(localized: "OK"),
+              seconds: 3.0
+            ) {}
+          } else {
+            UIPasteboard.general.string = page.url
+          }
         },
         .row(String(localized: "Open in Safari"), icon: .browser) {
           Task {
@@ -185,7 +194,8 @@ private struct PublishedPageRow: View {
 
   /// "Version 4 · 2 hours ago · Kettu".
   private var line: String {
-    let ago = Date(timeIntervalSince1970: page.publishedAt / 1000).formatted(.relative(presentation: .named))
+    let ago = Date(timeIntervalSince1970: host.clock.local(page.publishedAt) / 1000).formatted(
+      .relative(presentation: .named))
     let place = page.target == .cloudflare ? "Cloudflare" : "Kettu"
     return String(localized: "Version \(page.version) · \(ago) · \(place)")
   }

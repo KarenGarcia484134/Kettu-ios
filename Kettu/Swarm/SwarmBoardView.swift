@@ -19,11 +19,11 @@ struct SwarmBoardView: View {
   @State private var flashedMessageId: String?
 
   private var agentById: [String: SwarmLaneAgent] {
-    Dictionary(uniqueKeysWithValues: agents.map { ($0.id.lowercased(), $0) })
+    Dictionary(agents.map { ($0.id.lowercased(), $0) }, uniquingKeysWith: { _, last in last })
   }
 
   private var messageById: [String: SwarmBoardMessage] {
-    Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
+    Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
   }
 
   /// Ordered member tabs: `you` first when any message involves you, then speakers & all agents.

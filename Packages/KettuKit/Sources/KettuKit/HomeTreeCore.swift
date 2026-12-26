@@ -202,8 +202,27 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
   /// steps' sessions. Read-only `bot_work` sessions delegate their own permissions to their Bot.
   public var ownWaits: Bool {
     switch kind {
-    case .session(let summary): summary.origin != .botWork && summary.waits
-    case .task(let task): task.status == .running && task.needsYou
+    case .session(let summary): return summary.origin != .botWork && summary.waits
+    case .task(let task):
+      guard task.status == .running && task.needsYou else { return false }
+      let stepSessionWaits = children.contains { child in
+        if case .step(_, let session) = child.kind { return session?.waits == true }
+        return false
+      }
+      if let kinds = task.needKinds, !kinds.isEmpty {
+        if kinds.contains(where: { $0 != "asking" }) { return true }
+        // Keep the task waiting when a step that needs the user has no loaded session here
+        // (for example, while sessions are missing or the step runs on another host).
+        if children.contains(where: \.waits) { return false }
+        return task.steps.contains { step in
+          step.state == .needsYou
+            && !children.contains { child in
+              if case .step(let s, let session) = child.kind { return s.id == step.id && session != nil }
+              return false
+            }
+        }
+      }
+      return !stepSessionWaits
     }
   }
 
@@ -242,7 +261,14 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
       if summary.origin != .botWork && summary.waits { count += 1 }
     case .task(let task):
       if task.status == .running && task.needsYou {
-        count += max(1, task.steps.count { $0.state == .needsYou })
+        if ownWaits {
+          count += max(1, task.steps.count { $0.state == .needsYou })
+        } else {
+          count += children.count { child in
+            if case .step(_, let session) = child.kind { return session?.waits == true }
+            return false
+          }
+        }
       }
     }
     return count

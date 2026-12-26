@@ -141,7 +141,7 @@ public struct RoutineRun: Codable, Hashable, Sendable, Identifiable {
   /// Scheduled times it stands for: more than 1 for a catch-up or merged skips.
   public var count: Int
   public var status: RunStatus
-  /// Why it was skipped: "overlap" or "plan_limit".
+  /// Why it was skipped: "overlap", "plan_limit", "bot_limit" or "bot_unavailable".
   public var reason: String?
   /// nil for a skip, and once the session is deleted or removed.
   public var sessionId: String?
@@ -359,6 +359,23 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
   /// falling back to the first listed agent or `"claude-code"` when the host has none yet.
   public static func defaultAgent(in agents: [AgentStatus]) -> String {
     agents.menuAgents.first?.id ?? agents.listedAgents.first?.id ?? "claude-code"
+  }
+
+  /// Keeps the chosen computer while it is still listed (even offline); otherwise picks the first
+  /// connected one.
+  public static func selectedHostId(
+    chosenId: String?,
+    hosts: [(id: String, isConnected: Bool)]
+  ) -> String? {
+    if let chosenId, hosts.contains(where: { $0.id == chosenId }) {
+      return chosenId
+    }
+    return hosts.first(where: \.isConnected)?.id
+  }
+
+  /// Whether syncing a host should fill in default project and agent values for `hostId`.
+  public static func shouldResetPlace(hostId: String, isConnected: Bool, placedHostId: String?) -> Bool {
+    isConnected && placedHostId != hostId
   }
 
   public var schedule: Schedule { trigger.schedule }

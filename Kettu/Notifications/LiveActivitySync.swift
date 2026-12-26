@@ -251,8 +251,8 @@ enum LiveActivityPicker {
       let errored = visible.filter { summary in
         guard summary.attention == .error, summary.lastTurn?.reason != .limit else { return false }
         let at = summary.lastTurn?.endedAt ?? summary.updatedAt
-        guard (hostNowMs - at) <= errorMaxAge * 1000 else { return false }
-        let key = "error:\(host.id):\(summary.id):\(Int(at))"
+        guard let atInt = GeometrySafety.finiteInt(at), (hostNowMs - at) <= errorMaxAge * 1000 else { return false }
+        let key = "error:\(host.id):\(summary.id):\(atInt)"
         return !dismissed.isDismissed(key, now: now)
       }
       if let picked = LiveActivitySessionPicker.pickByTimestamp(
@@ -261,7 +261,8 @@ enum LiveActivityPicker {
       {
         let latest = picked.session
         let endedAt = latest.lastTurn?.endedAt ?? latest.updatedAt
-        let dismissKey = "error:\(host.id):\(latest.id):\(Int(endedAt))"
+        let endedKey = GeometrySafety.finiteInt(endedAt).map(String.init) ?? "invalid"
+        let dismissKey = "error:\(host.id):\(latest.id):\(endedKey)"
         var fields: [String: JSONValue] = [
           "kind": "error",
           "sessionId": .string(latest.id),
@@ -395,16 +396,19 @@ enum LiveActivityPicker {
       let limitPaused = visible.filter { summary in
         guard summary.lastTurn?.reason == .limit else { return false }
         let at = summary.lastTurn?.endedAt ?? summary.updatedAt
-        guard (hostNowMs - at) <= limitSessionMaxAge * 1000 else { return false }
+        guard let atInt = GeometrySafety.finiteInt(at), (hostNowMs - at) <= limitSessionMaxAge * 1000 else {
+          return false
+        }
         if let resetsAt = summary.lastTurn?.limit?.resetsAt, resetsAt <= nowMs { return false }
-        let key = "limit:\(host.id):\(summary.agentId):\(Int(at))"
+        let key = "limit:\(host.id):\(summary.agentId):\(atInt)"
         return !dismissed.isDismissed(key, now: now)
       }
       if let paused = limitPaused.max(by: {
         ($0.lastTurn?.endedAt ?? $0.updatedAt) < ($1.lastTurn?.endedAt ?? $1.updatedAt)
       }) {
         let pausedAt = paused.lastTurn?.endedAt ?? paused.updatedAt
-        let dismissKey = "limit:\(host.id):\(paused.agentId):\(Int(pausedAt))"
+        let pausedKey = GeometrySafety.finiteInt(pausedAt).map(String.init) ?? "invalid"
+        let dismissKey = "limit:\(host.id):\(paused.agentId):\(pausedKey)"
         var fields: [String: JSONValue] = [
           "kind": "limit",
           "agentId": .string(paused.agentId),
@@ -463,7 +467,8 @@ enum LiveActivityPicker {
   /// alerts once and stays away when the user put it away.
   @MainActor
   private static func replyKey(_ summary: SessionSummary, _ last: LastTurn, on host: HostModel) -> String {
-    "ended:\(host.id):\(summary.id):\(Int(last.endedAt))"
+    let ended = GeometrySafety.finiteInt(last.endedAt).map(String.init) ?? "invalid"
+    return "ended:\(host.id):\(summary.id):\(ended)"
   }
 
   /// A session that replied: done, or still waiting on background tasks.

@@ -326,4 +326,74 @@ struct AskedSubjectTests {
   func ordinaryTextIsLeftAsItIs(text: String) {
     #expect(VisibleText.marked(text) == text)
   }
+
+  @Test func cardCommandFitKeepsCommandsReadableAndUsesTwoLinesWhenRoomAllows() {
+    #expect(AskedSubject.CardCommandFit.minFontSize >= 11)
+    let width = AskedSubject.CardCommandFit.expandedIslandWidth
+
+    // Short commands fit on one line at full size.
+    let short = AskedSubject.cardCommandFit("npm test", maxLines: 2, availableWidth: width)
+    #expect(short.fitsWhole && short.lines == 1)
+
+    let push = AskedSubject.cardCommandFit("git push -u origin fix/streak-reset", maxLines: 1, availableWidth: width)
+    #expect(push.fitsWhole && push.lines == 1)
+
+    // A 45-character command still fits on one line above the readable floor.
+    let medium = AskedSubject.cardCommandFit(
+      "git commit -m \"fix: handle empty list safely\"", maxLines: 1, availableWidth: width)
+    #expect(medium.fitsWhole && medium.lines == 1)
+
+    // A 60-character ASCII command cannot fit on one line at a readable size, so one-line slots
+    // fall back to Open instead of shrinking to ~8pt; two-line slots show it whole across two lines.
+    let sixtyAscii = "cp -R build/web ../shop-live/public --remove-destination -v2"
+    let sixtyOneLine = AskedSubject.cardCommandFit(sixtyAscii, maxLines: 1, availableWidth: width)
+    #expect(!sixtyOneLine.fitsWhole)
+    let sixtyTwoLines = AskedSubject.cardCommandFit(sixtyAscii, maxLines: 2, availableWidth: width)
+    #expect(sixtyTwoLines.fitsWhole && sixtyTwoLines.lines == 2)
+
+    // A 30-CJK command (60 columns) behaves the same: Open on one line, whole across two lines.
+    let thirtyCjk = "备份今天的数据并把旧的报告移到归档目录然后通知值班的同事们查"
+    #expect(!AskedSubject.cardCommandFit(thirtyCjk, maxLines: 1, availableWidth: width).fitsWhole)
+    let cjkTwoLines = AskedSubject.cardCommandFit(thirtyCjk, maxLines: 2, availableWidth: width)
+    #expect(cjkTwoLines.fitsWhole && cjkTwoLines.lines == 2)
+
+    // Over 60 columns never allows directly even with two lines.
+    let thirtyOneCjk = "备份今天的数据并把旧的报告移到归档目录然后通知值班的同事们查看"
+    #expect(!AskedSubject.cardCommandFit(thirtyOneCjk, maxLines: 2, availableWidth: width).fitsWhole)
+
+    // Narrow available width rejects commands that would truncate.
+    #expect(
+      !AskedSubject.cardCommandFit("git push -u origin fix/streak-reset", maxLines: 1, availableWidth: 140).fitsWhole)
+  }
+
+  @Test func cardCommandFitRejectsIncompleteOrUnsafeInputs() {
+    let width = AskedSubject.CardCommandFit.expandedIslandWidth
+    let rejected = [
+      "",
+      "   ",
+      "npm test\nnode reset.mjs",
+      "npm test && node reset.mjs",
+      "npm test || node reset.mjs",
+      "npm test; node reset.mjs",
+      "npm test | cat",
+      "npm te\u{200B}st",
+      "rm \u{202E}txt.sh",
+      "ls\u{1B}[8m",
+      "npm test" + String(repeating: " ", count: 16) + "x",
+      String(repeating: "\u{2E3B}", count: 22) + "x",
+    ]
+    for command in rejected {
+      #expect(
+        !AskedSubject.cardCommandFit(command, maxLines: 2, availableWidth: width).fitsWhole,
+        "\(command.debugDescription)")
+    }
+    // Non-command file paths still respect readable width, newlines, and invisible characters.
+    #expect(
+      AskedSubject.cardCommandFit("Sources/App/Main.swift", maxLines: 1, availableWidth: width, isCommand: false)
+        .fitsWhole)
+    #expect(
+      !AskedSubject.cardCommandFit("a.swift\nb.swift", maxLines: 2, availableWidth: width, isCommand: false).fitsWhole)
+    #expect(
+      !AskedSubject.cardCommandFit("a\u{200B}.swift", maxLines: 2, availableWidth: width, isCommand: false).fitsWhole)
+  }
 }

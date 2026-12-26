@@ -349,8 +349,9 @@ struct ArchiveSheet: View {
       return Text("Running \(Text(verbatim: command).font(Typography.mono(12.5, relativeTo: .caption)))")
     }
     if kid.working || work[kid.id]?.turn == true { return Text("Running") }
-    if Date.now.timeIntervalSince1970 * 1000 - kid.updatedAt < 60_000 { return Text("Idle") }
-    let ago = RelativeTime.short(kid.updatedAt)
+    let updatedAt = ask.host.clock.local(kid.updatedAt)
+    if Date.now.timeIntervalSince1970 * 1000 - updatedAt < 60_000 { return Text("Idle") }
+    let ago = RelativeTime.short(updatedAt)
     return Text("Idle · finished \(ago) ago")
   }
 }

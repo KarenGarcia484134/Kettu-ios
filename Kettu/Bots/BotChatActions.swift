@@ -102,6 +102,13 @@ struct BotChatGone: Equatable {
   let next: String
 }
 
+/// A chat of a Bot asked for from the list beside its page. The page stays when the route names it
+/// already, or names another chat of the same Bot, so it has to be told.
+struct BotChatAsked: Equatable {
+  let id = UUID()
+  let chat: BotFirstMessageTarget
+}
+
 extension BotFirstMessageTarget {
   /// Where an empty chat's draft is kept on this device, until its first message goes.
   var draftKey: String { "bot-chat/\(botId)/\(chatId)" }

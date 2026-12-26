@@ -150,6 +150,16 @@ struct ComputerChips: View {
             .accessibilityValue(away ? Text("Offline") : Text("Online"))
             .accessibilityAddTraits(on ? [.isSelected, .isButton] : .isButton)
             .accessibilityAction { choose(host.id) }
+            .accessibilityActions {
+              if let index = hosts.firstIndex(where: { $0.id == host.id }) {
+                if index > 0 {
+                  Button("Move left") { reorder(host.id, hosts[index - 1].id) }
+                }
+                if index < hosts.count - 1 {
+                  Button("Move right") { reorder(host.id, hosts[index + 1].id) }
+                }
+              }
+            }
           }
         }
         .buttonStyle(.plain)

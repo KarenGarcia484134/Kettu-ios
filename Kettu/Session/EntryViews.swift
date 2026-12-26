@@ -135,7 +135,7 @@ struct ConversationItemView: View, Equatable {
     case .botNotice(let entry):
       BotNoticeCard(entry: entry, model: model)
     case .botEvent(let entry):
-      BotEventLine(entry: entry)
+      BotEventLine(entry: entry, clock: model.host.clock)
     case .botDelivery(let entry):
       BotDeliveryCard(entry: entry, model: model)
     case .routineChange(let entry):

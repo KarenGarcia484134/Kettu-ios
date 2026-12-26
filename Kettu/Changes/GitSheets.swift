@@ -13,9 +13,15 @@ struct CommitSheet: View {
   let andPush: Bool
   @State private var subject = ""
   @State private var details = ""
+  private struct PushFailure {
+    let publish: Bool
+    let message: String
+  }
+
   /// The message as last drafted, so the note goes once it is changed.
   @State private var drafted: (subject: String, details: String)?
   @State private var drafting = false
+  @State private var pushFailure: PushFailure?
   @FocusState private var focused: Bool
   @Environment(\.putAway) private var putAway
 
@@ -91,6 +97,15 @@ struct CommitSheet: View {
     }
     .drawerHeight(.fit, fill: Palette.card)
     .task { await draft() }
+    .alert(
+      pushFailure?.publish == true
+        ? String(localized: "Committed, but couldn't publish") : String(localized: "Committed, but couldn't push"),
+      isPresented: Binding(get: { pushFailure != nil }, set: { if !$0 { pushFailure = nil } })
+    ) {
+      Button("OK", role: .cancel) { putAway() }
+    } message: {
+      Text(pushFailure?.message ?? "")
+    }
   }
 
   /// The message in one field: the summary line over the description, and Draft again at its corner.
@@ -150,7 +165,10 @@ struct CommitSheet: View {
     guard again || subject.isEmpty, !model.ticked.isEmpty else { return }
     drafting = true
     defer { drafting = false }
+    let before = (subject: subject, details: details)
     guard let text = try? await model.draftMessage() else { return }
+    // What was typed while the model was writing stays.
+    guard subject == before.subject, details == before.details else { return }
     let parts = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
     let head = String(parts.first ?? "").trimmingCharacters(in: .whitespaces)
     let body = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
@@ -165,7 +183,18 @@ struct CommitSheet: View {
     Task {
       guard await model.commit(message: message, paths: paths) else { return }
       if push {
-        if publish { _ = await model.publish() } else { _ = await model.pushNow() }
+        let pushed = publish ? await model.publish() : await model.pushNow()
+        guard pushed else {
+          // Consume `actionError` so only this alert says the commit succeeded before the push failed.
+          let fallback =
+            publish
+            ? String(localized: "The commit is saved on this computer. Try publishing again from Changes.")
+            : String(localized: "The commit is saved on this computer. Try pushing again from Changes.")
+          let reason = model.actionError
+          model.actionError = nil
+          pushFailure = PushFailure(publish: publish, message: reason ?? fallback)
+          return
+        }
       }
       putAway()
     }
@@ -178,6 +207,8 @@ struct CreatePullRequestSheet: View {
   let model: ChangesModel
   @State private var title: String
   @State private var details = ""
+  /// The title and description the fields opened with.
+  @State private var suggested: (title: String, body: String)
   @State private var base: String
   @State private var draft = false
   @State private var branches: [String] = []
@@ -191,6 +222,7 @@ struct CreatePullRequestSheet: View {
     self.model = model
     let status = model.status
     let suggested = Self.suggest(branch: status?.head.branch ?? "", subjects: status?.commits.map(\.subject) ?? [])
+    _suggested = State(initialValue: suggested)
     _title = State(initialValue: suggested.title)
     _details = State(initialValue: suggested.body)
     _base = State(initialValue: status?.defaultBranch ?? "")
@@ -209,6 +241,15 @@ struct CreatePullRequestSheet: View {
   }
 
   private var unpushed: Int { model.status?.upstream?.ahead ?? 0 }
+
+  /// The branches to choose the base from: the default one, then the others as the computer lists
+  /// them, the latest commit first.
+  private var bases: [String] {
+    let first = model.status?.defaultBranch ?? base
+    let others = branches.filter { $0 != first }
+    let chosen = base == first || others.contains(base) ? [] : [base]
+    return ([first] + chosen + others).filter { !$0.isEmpty }
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
@@ -241,11 +282,10 @@ struct CreatePullRequestSheet: View {
       }
       .padding(.horizontal, 16)
       DrawerCard {
-        PopButton(items: {
-          Set(branches + [base]).filter { !$0.isEmpty }.sorted().map { name in
-            .row(name, icon: .branch, on: name == base) { base = name }
-          }
-        }) {
+        PickButton(
+          title: Text("Base"), prompt: Text("Find a branch"),
+          items: bases.map { name in .row(name, icon: .branch, on: name == base) { base = name } }
+        ) {
           HStack(spacing: 8) {
             Text("Base").foregroundStyle(Palette.ink)
             Spacer(minLength: 8)
@@ -285,13 +325,16 @@ struct CreatePullRequestSheet: View {
   /// Asks the host's lightweight model for the title and description against the base, replacing
   /// the suggestion only while the user has not changed it; a host that cannot keeps the suggestion.
   private func draft() async {
+    // Picking another base cancels the draft on its way and starts this again.
+    drafting = false
     guard !base.isEmpty, base != model.status?.head.branch else { return }
-    let untouched = drafted.map { $0.title == title && $0.body == details } ?? true
-    guard untouched else { return }
+    let filled = drafted.map { (title: $0.title, body: $0.body) } ?? suggested
+    guard title == filled.title, details == filled.body else { return }
     drafting = true
-    defer { drafting = false }
+    defer { if !Task.isCancelled { drafting = false } }
     guard let draft = try? await model.host.client.gitPullRequestDraft(model.projectPath, base: base) else { return }
-    guard drafted.map({ $0.title == title && $0.body == details }) ?? true else { return }
+    // A cancelled request can still answer, with the draft for the base before.
+    guard !Task.isCancelled, title == filled.title, details == filled.body else { return }
     title = draft.title
     details = draft.body
     drafted = draft

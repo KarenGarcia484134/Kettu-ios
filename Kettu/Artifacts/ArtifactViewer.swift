@@ -217,12 +217,15 @@ final class ArtifactViewerModel {
   }
 
   /// Runs a comment change and reports a failure; the host's `artifacts.comments` brings the rest.
-  func comments(_ action: @escaping () async throws -> Void) async {
+  @discardableResult
+  func comments(_ action: @escaping () async throws -> Void) async -> Bool {
     do {
       try await action()
       await loadComments()
+      return true
     } catch {
       actionError = host.words(for: error)
+      return false
     }
   }
 
@@ -511,6 +514,8 @@ struct ArtifactViewer: View {
       }
     }
     .animation(.easeOut(duration: 0.2), value: offline)
+    // No inline text input here; ignore keyboard bottom insets so bottom overlays stay at the foot.
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .allowsHitTesting(!(menuOpen && !menuHidden))
     .overlay {
       // A tap or drag outside the open menu closes it and does not reach the page.
@@ -575,13 +580,23 @@ struct ArtifactViewer: View {
     .onChange(of: openSession) { _, next in if next != nil { menuOpen = false } }
     .onDisappear { menuOpen = false }
     .drawer(item: $sheet) { sheet in
-      switch sheet {
-      case .versions: VersionsSheet(model: model)
-      case .comments:
-        CommentsSheet(model: model, page: commentPage?.page, path: commentPage?.path ?? ArtifactPaths.entry) {
-          openSession = $0
+      Group {
+        switch sheet {
+        case .versions: VersionsSheet(model: model)
+        case .comments:
+          CommentsSheet(model: model, page: commentPage?.page, path: commentPage?.path ?? ArtifactPaths.entry) {
+            openSession = $0
+          }
+        case .share: ShareSheet(model: model)
         }
-      case .share: ShareSheet(model: model)
+      }
+      .alert(
+        "Something went wrong",
+        isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })
+      ) {
+        Button("OK", role: .cancel) {}
+      } message: {
+        Text(model.actionError ?? "")
       }
     }
     .task {
@@ -601,7 +616,8 @@ struct ArtifactViewer: View {
     }
     .alert(
       "Something went wrong",
-      isPresented: Binding(get: { model.actionError != nil }, set: { _ in model.actionError = nil })
+      isPresented: Binding(
+        get: { sheet == nil && model.actionError != nil }, set: { if !$0 { model.actionError = nil } })
     ) {
       Button("OK", role: .cancel) {}
     } message: {

@@ -78,15 +78,7 @@ struct YouView: View {
     .task { await app.account.refresh() }
     .task { await NotificationsModel.shared.refreshAuthorization() }
     .task { stored = await StoredPart.total(app) }
-    .alert(
-      "Couldn't sign in", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }),
-      presenting: failure
-    ) { failure in
-      if failure == .deviceLimit { Link("Manage devices on kettu.sh", destination: app.account.devicesURL) }
-      Button("OK", role: .cancel) {}
-    } message: { failure in
-      Text(failure.notice)
-    }
+    .signInFailureAlert($failure, devicesURL: app.account.devicesURL)
   }
 
   @ViewBuilder private func signedIn(_ account: SignedInAccount) -> some View {

@@ -336,14 +336,25 @@ extension RoutineFormat {
     case .timedOut: return run.error?.message ?? String(localized: "It reached its time limit.")
     case .cancelled: return String(localized: "Stopped by you.")
     case .interrupted: return String(localized: "Interrupted: Kettu closed on the computer.")
-    case .skipped:
-      return run.reason == "plan_limit"
-        ? String(localized: "Skipped, near the plan limit.")
-        : String(localized: "Skipped, the run before was still going.")
+    case .skipped: return skipped(run)
     default:
       let first = run.output?.split(whereSeparator: \.isNewline).lazy
         .map { plain(String($0)) }.first { !$0.isEmpty }
       return first ?? String(localized: "Finished with nothing to say.")
+    }
+  }
+
+  /// Why a run was skipped, in the desktop's words. For a Bot's reasons, and ones the app does
+  /// not know, what the computer says.
+  private static func skipped(_ run: RoutineRun) -> String {
+    let said = run.error?.message ?? ""
+    switch run.reason {
+    case "plan_limit": return String(localized: "Skipped: near the plan limit.")
+    case "overlap": return String(localized: "Skipped: the last run was still working.")
+    case _ where !said.isEmpty: return String(localized: "Skipped: \(said)")
+    case "bot_limit": return String(localized: "Skipped: its Bot reached a limit.")
+    case "bot_unavailable": return String(localized: "Skipped: its Bot can’t work right now.")
+    default: return String(localized: "Skipped.")
     }
   }
 

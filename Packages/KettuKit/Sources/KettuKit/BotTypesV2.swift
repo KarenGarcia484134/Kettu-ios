@@ -232,7 +232,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       if let intVal = try? c.decodeIfPresent(Int64.self, forKey: .grantedAt) {
         grantedAt = intVal
       } else if let doubleVal = try? c.decodeIfPresent(Double.self, forKey: .grantedAt) {
-        grantedAt = Int64(doubleVal.rounded())
+        grantedAt = GeometrySafety.finiteInt64(doubleVal, rounding: .toNearestOrAwayFromZero)
       } else {
         grantedAt = nil
       }
@@ -431,6 +431,8 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
   /// 对应会话 ID；新建空白对话尚未发首条消息时为 nil。
   public var sessionId: String?
   public var title: String
+  /// True when the user manually renamed this chat; absent/nil when auto-titled or untitled.
+  public var titleManuallySet: Bool?
   public var archived: Bool
   public var createdAt: Double
   public var updatedAt: Double
@@ -448,8 +450,38 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     kind == .channel && channel?.direct != true
   }
 
+  /// Resolves the chat's display title, honoring `titleManuallySet`:
+  /// - Default (main) chats return a title only when manually renamed; otherwise `nil` so callers
+  ///   show the localized "Main chat" label even if an auto-title is present.
+  /// - Channel chats prefer `channel.chatTitle` unless manually renamed, in which case `title`
+  ///   and `summaryTitle` win.
+  /// - Non-default personal chats (and archived chats) prefer `title`, then `summaryTitle`, then
+  ///   `channel.chatTitle`.
+  public func resolvedTitle(summaryTitle: String? = nil, isDefault: Bool = false) -> String? {
+    let manual = titleManuallySet == true
+    if isDefault {
+      guard manual else { return nil }
+      return Self.firstNonEmpty([title, summaryTitle])
+    }
+    if kind == .channel && !manual {
+      return Self.firstNonEmpty([channel?.chatTitle, title, summaryTitle])
+    }
+    return Self.firstNonEmpty([title, summaryTitle, channel?.chatTitle])
+  }
+
+  private static func firstNonEmpty(_ candidates: [String?]) -> String? {
+    for candidate in candidates {
+      guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+        continue
+      }
+      return trimmed
+    }
+    return nil
+  }
+
   public init(
     id: String, kind: BotChatKind, sessionId: String? = nil, title: String = "",
+    titleManuallySet: Bool? = nil,
     archived: Bool = false, createdAt: Double = 0, updatedAt: Double = 0,
     level: BotGrantLevel? = nil, channel: BotChatChannel? = nil
   ) {
@@ -457,6 +489,7 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     self.kind = kind
     self.sessionId = sessionId
     self.title = title
+    self.titleManuallySet = titleManuallySet
     self.archived = archived
     self.createdAt = createdAt
     self.updatedAt = updatedAt
@@ -470,6 +503,7 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     kind = try c.decodeIfPresent(BotChatKind.self, forKey: .kind) ?? .user
     sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
     title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+    titleManuallySet = try c.decodeIfPresent(Bool.self, forKey: .titleManuallySet)
     archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
     createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
     updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt) ?? 0

@@ -703,7 +703,12 @@ private struct SessionToolsGrid: View {
     return SessionToolTile(.artifacts, Text("Artifacts")) {
       onSelectPanel(.artifacts)
     } note: {
-      if shown > 0 { Text(shown, format: .number) } else { Text("None") }
+      if shown > 0 {
+        Text(shown, format: .number)
+      } else {
+        // "None" is also the choice of none, which other languages word differently.
+        Text(LocalizedStringResource("artifacts.tile.none", defaultValue: "None"))
+      }
     }
   }
 

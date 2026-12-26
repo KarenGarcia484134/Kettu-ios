@@ -6,8 +6,9 @@ import UIKit
 enum ReplyType {
   static let leading: CGFloat = 1.65
 
-  static func font(_ size: CGFloat = 16, weight: UIFont.Weight = .regular) -> UIFont {
-    Typography.system(size, weight, like: .callout)
+  static func font(_ size: CGFloat = 16, weight: UIFont.Weight = .regular, sizeChoice: Int? = nil) -> UIFont {
+    let traits = sizeChoice.flatMap { TextSizeChoice.effectiveTraits($0) }
+    return Typography.system(size, weight, like: .callout, for: .reply, traitsOverride: traits)
   }
 
   /// The space between lines that brings `font` to `leading` times its size.
@@ -15,6 +16,25 @@ enum ReplyType {
 
   static func mono(_ size: CGFloat) -> UIFont {
     .monospacedSystemFont(ofSize: size, weight: .regular)
+  }
+
+  /// Inline code scaled with Code size when explicitly chosen, otherwise proportional to the
+  /// surrounding reply font so defaults match existing rendering.
+  static func inlineCode(
+    for font: UIFont, baseSize: CGFloat = 16, style: UIFont.TextStyle = .callout, codeChoice: Int? = nil
+  ) -> UIFont {
+    if let codeChoice {
+      if TextSizeChoice.sizes.indices.contains(codeChoice) {
+        let pt = (baseSize * 0.9 * 2).rounded() / 2
+        return Typography.codeMonoUI(pt, like: style, traits: TextSizeChoice.traits(codeChoice))
+      }
+      return mono((font.pointSize * 0.9 * 2).rounded() / 2)
+    }
+    if let codeTraits = Typography.codeSizeTraits {
+      let pt = (baseSize * 0.9 * 2).rounded() / 2
+      return Typography.codeMonoUI(pt, like: style, traits: codeTraits)
+    }
+    return mono((font.pointSize * 0.9 * 2).rounded() / 2)
   }
 }
 
@@ -193,6 +213,11 @@ struct ReplyAttributes {
   let pr: PullRequestRef?
   var references = ReferenceContext()
   let traits: UITraitCollection
+  /// Base point size and text style of `font`, used to scale inline code when Code size is set.
+  var baseSize: CGFloat = 16
+  var baseStyle: UIFont.TextStyle = .callout
+  /// Explicit or stored Code size choice, or nil to read `Typography.codeSizeTraits`.
+  var codeChoice: Int?
   /// Notes what the text read that is drawn or read later, for a text kept for reuse.
   var lookups: ReplyLookups?
 
@@ -221,11 +246,13 @@ struct ReplyAttributes {
       if intent.contains(.code), let tex = MathMarkup.tex(string) {
         out.append(
           InlineMath.attributed(
-            tex, font: font, base: attributes, dark: traits.userInterfaceStyle == .dark, lookups: lookups))
+            tex, font: font, base: attributes, dark: traits.userInterfaceStyle == .dark, lookups: lookups,
+            baseSize: baseSize, style: baseStyle, codeChoice: codeChoice))
         continue
       }
       if intent.contains(.code) {
-        attributes[.font] = ReplyType.mono((font.pointSize * 0.9 * 2).rounded() / 2)
+        attributes[.font] = ReplyType.inlineCode(
+          for: font, baseSize: baseSize, style: baseStyle, codeChoice: codeChoice)
         attributes[.foregroundColor] = UIColor(Palette.codeInline)
         attributes[.codeGround] = UIColor(Palette.codeInlineBg).resolvedColor(with: traits)
         out.append(NSAttributedString(string: string, attributes: attributes))
@@ -319,26 +346,62 @@ struct ReplyAttributes {
   /// by identity, so a text built again with the same icons reads as unchanged to its text view.
   nonisolated final class KeyedTextAttachment: NSTextAttachment, @unchecked Sendable {
     let cacheKey: String
+    /// When true (inline math), scales down proportionally only if wider than the available line
+    /// width so large-font or narrow-column inline formulas never clip off the trailing edge.
+    let fitsLineWidth: Bool
 
-    init(image: UIImage, cacheKey: String) {
+    init(image: UIImage, cacheKey: String, fitsLineWidth: Bool = false) {
       self.cacheKey = cacheKey
+      self.fitsLineWidth = fitsLineWidth
       super.init(data: nil, ofType: nil)
       self.image = image
     }
 
     override init(data contentData: Data?, ofType uti: String?) {
       cacheKey = ""
+      fitsLineWidth = false
       super.init(data: contentData, ofType: uti)
     }
 
     required init?(coder: NSCoder) {
       cacheKey = ""
+      fitsLineWidth = false
       super.init(coder: coder)
+    }
+
+    override func attachmentBounds(
+      for attributes: [NSAttributedString.Key: Any],
+      location: any NSTextLocation,
+      textContainer: NSTextContainer?,
+      proposedLineFragment: CGRect,
+      position: CGPoint
+    ) -> CGRect {
+      let base = super.attachmentBounds(
+        for: attributes,
+        location: location,
+        textContainer: textContainer,
+        proposedLineFragment: proposedLineFragment,
+        position: position
+      )
+      guard fitsLineWidth, base.width > 0 else { return base }
+      let containerWidth = textContainer?.size.width ?? 0
+      guard containerWidth.isFinite, containerWidth > 0, containerWidth < 100_000 else { return base }
+      let style = attributes[.paragraphStyle] as? NSParagraphStyle
+      let indent = max(style?.firstLineHeadIndent ?? 0, style?.headIndent ?? 0)
+      let available = max(24, containerWidth - indent)
+      guard base.width > available else { return base }
+      let scale = available / base.width
+      return CGRect(
+        x: base.origin.x,
+        y: base.origin.y * scale,
+        width: available,
+        height: base.height * scale
+      )
     }
 
     override func isEqual(_ object: Any?) -> Bool {
       guard let other = object as? KeyedTextAttachment else { return false }
-      return cacheKey == other.cacheKey && bounds == other.bounds
+      return cacheKey == other.cacheKey && bounds == other.bounds && fitsLineWidth == other.fitsLineWidth
     }
 
     override var hash: Int {
@@ -346,6 +409,7 @@ struct ReplyAttributes {
       hasher.combine(cacheKey)
       hasher.combine(bounds.width)
       hasher.combine(bounds.height)
+      hasher.combine(fitsLineWidth)
       return hasher.finalize()
     }
   }
@@ -520,7 +584,8 @@ final class ReplyTextCoordinator: NSObject, UITextViewDelegate, NSTextLayoutMana
   {
     guard case .link(let url) = textItem.content else { return .init(menu: defaultMenu) }
     if let card = threadRefs?.card(url) { return referenceMenu(card, url, in: textView.window) }
-    guard opens(url) else { return nil }
+    // An artifact link has no menu: the default one would hand its address to the system.
+    guard opens(url), Artifacts.id(link: url.absoluteString) == nil else { return nil }
     if LocalFileLink.isLocalURL(url) {
       var actions: [UIMenuElement] = []
       if let openURL {
@@ -540,9 +605,12 @@ final class ReplyTextCoordinator: NSObject, UITextViewDelegate, NSTextLayoutMana
     return .init(menu: defaultMenu)
   }
 
-  /// A link this reply opens: a web, mail or file link, or a session or request the device lists.
+  /// A link this reply opens: a web, mail or file link, a session or request the device lists, or
+  /// an artifact.
   func opens(_ url: URL) -> Bool {
-    ReplyTextView.opens(url) || threadRefs != nil && ThreadRefs.parse(link: url.absoluteString) != nil
+    ReplyTextView.opens(url)
+      || threadRefs != nil
+        && (ThreadRefs.parse(link: url.absoluteString) != nil || Artifacts.id(link: url.absoluteString) != nil)
   }
 
   private func referenceMenu(_ card: ThreadRefCard, _ url: URL, in window: UIWindow?) -> UITextItem.MenuConfiguration {
@@ -1056,9 +1124,21 @@ struct OpenFileLinkAction: Equatable {
   static func == (_: Self, _: Self) -> Bool { true }
 }
 
+/// Opens a sent or carried file attachment from a session thread. Equatable as a constant so
+/// setting it in the environment never invalidates thread rows.
+struct OpenAttachmentAction: Equatable {
+  let handler: (Attachment) -> Void
+
+  func callAsFunction(_ attachment: Attachment) { handler(attachment) }
+
+  static func == (_: Self, _: Self) -> Bool { true }
+}
+
 extension EnvironmentValues {
   /// Opens the side chat about a selected passage; nil where there is none.
   @Entry var sideChatPassage: SideChatPassage? = nil
   /// Opens a local file-path link in the media viewer or file preview; nil where none is wired.
   @Entry var openFileLink: OpenFileLinkAction? = nil
+  /// Opens a sent or carried attachment in the appropriate viewer; nil where none is wired.
+  @Entry var openAttachment: OpenAttachmentAction? = nil
 }

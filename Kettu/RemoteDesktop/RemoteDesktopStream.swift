@@ -1090,9 +1090,14 @@ final class RemoteDesktopStream {
           return
         }
       }
-      if started, binarySession == nil, viewerId == nil || phase.isEnded || !hasRenderedFrame {
-        openStream(bypassBackoff: false)
-      } else if started, usingLegacyRpc {
+      if RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
+        started: started,
+        ended: phase.isEnded,
+        hasBinarySession: binarySession != nil,
+        hasViewerId: viewerId != nil,
+        hasRenderedFrame: hasRenderedFrame,
+        usingLegacyRpc: usingLegacyRpc
+      ) {
         openStream(bypassBackoff: false)
       }
 

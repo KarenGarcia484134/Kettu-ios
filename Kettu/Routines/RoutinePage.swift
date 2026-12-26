@@ -70,6 +70,7 @@ struct RoutinePage: View {
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if let routine { bar(routine) }
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .navigationDestination(item: $setup) { page in
       if let routine {
         switch page {
@@ -547,20 +548,24 @@ private struct RoutinePromptPage: View {
   let store: RoutinesStore
   let host: HostModel
   let routine: Routine
-  @State private var text: String
+  @State private var edit: RoutinePromptEdit
+  @State private var pendingSaves = 0
+  @State private var saveTask: Task<Void, Never>?
   @FocusState private var focused: Bool
 
   init(store: RoutinesStore, host: HostModel, routine: Routine) {
     self.store = store
     self.host = host
     self.routine = routine
-    _text = State(initialValue: routine.prompt)
+    _edit = State(initialValue: RoutinePromptEdit(prompt: store.routine(host.id, routine.id)?.prompt ?? routine.prompt))
   }
+
+  private var current: String { store.routine(host.id, routine.id)?.prompt ?? routine.prompt }
 
   var body: some View {
     Form {
       Section {
-        TextField("What should the agent do each time?", text: $text, axis: .vertical)
+        TextField("What should the agent do each time?", text: $edit.text, axis: .vertical)
           .font(Typography.scaled(16, relativeTo: .callout))
           .lineSpacing(4)
           .lineLimit(6...)
@@ -578,17 +583,37 @@ private struct RoutinePromptPage: View {
         ToolbarItem(placement: .topBarTrailing) { Button("Done") { focused = false }.fontWeight(.medium) }
       }
     }
+    .onChange(of: current) {
+      if pendingSaves == 0 { edit.sync(remote: current, focused: focused) }
+    }
     .onChange(of: focused) { if !focused { save() } }
     .onDisappear(perform: save)
+    .routineFailure(store)
   }
 
   private func save() {
-    let saved = store.routine(host.id, routine.id)?.prompt ?? routine.prompt
-    guard text != saved else { return }
-    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      text = saved
-    } else {
-      store.update(host, routine.id, [.prompt(text)])
+    let saved = current
+    guard let attempt = edit.commit(remote: saved, canSync: pendingSaves == 0) else { return }
+    pendingSaves += 1
+    let prior = saveTask
+    let host = host
+    let store = store
+    let routineId = routine.id
+    saveTask = Task {
+      defer {
+        pendingSaves -= 1
+        if pendingSaves == 0 { saveTask = nil }
+      }
+      await prior?.value
+      do {
+        let updated = try await host.client.updateRoutine(routineId, [.prompt(attempt.prompt)])
+        if edit.succeeded(id: attempt.id, prompt: updated.prompt) {
+          store.put(host.id, updated)
+        }
+      } catch {
+        edit.failed(id: attempt.id)
+        store.actionError = host.words(for: error)
+      }
     }
   }
 }
@@ -682,7 +707,7 @@ private struct RoutineRunsPage: View {
 
   private func outcome(_ run: RoutineRun) -> String {
     let words = RoutineFormat.outcome(run)
-    if run.count > 1, run.status == .skipped { return String(localized: "\(run.count) times: \(words)") }
+    if run.count > 1, run.status == .skipped { return String(localized: "\(run.count) times · \(words)") }
     switch run.trigger {
     case .manual: return String(localized: "Run by you · \(words)")
     case .catchUp: return String(localized: "Caught up · \(words)")

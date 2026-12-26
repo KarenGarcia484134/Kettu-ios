@@ -553,12 +553,13 @@ struct CardCanvas<Content: View>: View {
 /// Allow and Deny, the options of a question, or Open for what cannot be answered from a card.
 struct InlineAnswers: View {
   let row: SessionsSnapshot.Row
+  var allowsInline = true
   var height: CGFloat = 38
   var gap: CGFloat = 8
   var font: CGFloat = 15
 
   var body: some View {
-    if let notice = row.inlineNotice {
+    if allowsInline, let notice = row.inlineNotice {
       HStack(spacing: gap) {
         if notice.deny != nil {
           Button(intent: DenyRequestIntent(notice)) {

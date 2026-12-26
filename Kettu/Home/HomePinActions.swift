@@ -44,10 +44,15 @@ struct PinPickerTarget: Identifiable {
         computerName: host.displayName
       )
     case .task(let host, let task):
-      let scratch = host.homeTree.first(where: { $0.task?.id == task.id })?.scratch ?? false
+      let currentTask = host.tasks[task.id] ?? task
+      let node = host.homeTree.first(where: { $0.task?.id == task.id })
+      let current = TaskPinTransition.effectiveScope(
+        taskScope: currentTask.effectivePinScope,
+        originSessionScope: node?.startedHereSession?.effectivePinScope
+      )
       return PinMenuInput(
-        kind: .task(scratch: scratch),
-        current: task.effectivePinScope,
+        kind: .task(scratch: node?.scratch ?? false),
+        current: current,
         showsComputerLevel: showsComputerLevel,
         supportsSidebarPins: host.supportsSidebarPins,
         computerName: host.displayName
@@ -196,27 +201,69 @@ extension AppModel {
   }
 
   func pinTask(_ host: HostModel, _ task: TaskSummary, to scope: PinScope?, showToast: Bool = true) {
-    let previous = task.effectivePinScope
-    guard previous != scope else { return }
+    let currentTask = host.tasks[task.id] ?? task
     let node = host.homeTree.first(where: { $0.task?.id == task.id })
-    let projectPath: String? = (node?.scratch == true) ? nil : task.projectPath
+    let origin = node?.startedHereSession
+    let transition = TaskPinTransition.plan(
+      taskScope: currentTask.effectivePinScope,
+      originSessionScope: origin?.effectivePinScope,
+      target: scope
+    )
+    guard !transition.isNoOp else { return }
+    let projectPath: String? = (node?.scratch == true) ? nil : currentTask.projectPath
     let destination: PinDestination =
       switch scope {
       case .sidebar: .topPinned
       case .global: showsComputerLevel ? .computer(hostId: host.id) : .topPinned
       case .project, nil: .project(hostId: host.id, path: projectPath)
       }
+    let originId = origin?.id
     let noteId =
       showToast
       ? showPinToastIfNeeded(scope: scope, destination: destination) { [weak self] in
-        guard let self, let current = host.tasks[task.id] else { return }
-        self.pinTask(host, current, to: previous, showToast: false)
+        guard let self else { return }
+        self.applyTaskPinChanges(
+          host,
+          taskId: task.id,
+          taskChange: transition.undoTaskChange,
+          originSessionId: originId,
+          originSessionChange: transition.undoOriginSessionChange
+        )
       }
       : nil
+    applyTaskPinChanges(
+      host,
+      taskId: task.id,
+      taskChange: transition.taskChange,
+      originSessionId: originId,
+      originSessionChange: transition.originSessionChange
+    ) { [weak self] in
+      self?.clearToastIfMatching(noteId)
+    }
+  }
+
+  private func applyTaskPinChanges(
+    _ host: HostModel,
+    taskId: String,
+    taskChange: TaskPinTransition.Change,
+    originSessionId: String?,
+    originSessionChange: TaskPinTransition.Change,
+    failed: @escaping () -> Void = {}
+  ) {
     animateHomePinChange {
-      unfoldPinnedIfNeeded(for: scope)
-      host.pinTask(task.id, to: scope) { [weak self] in
-        self?.clearToastIfMatching(noteId)
+      if case .set(let scope) = taskChange { unfoldPinnedIfNeeded(for: scope) }
+      if case .set(let scope) = originSessionChange { unfoldPinnedIfNeeded(for: scope) }
+      switch taskChange {
+      case .unchanged: break
+      case .set(let scope): host.pinTask(taskId, to: scope, failed: failed)
+      case .unpin: host.pinTask(taskId, to: nil, failed: failed)
+      }
+      if let originSessionId {
+        switch originSessionChange {
+        case .unchanged: break
+        case .set(let scope): host.pinSession(originSessionId, to: scope, failed: failed)
+        case .unpin: host.pinSession(originSessionId, to: nil, failed: failed)
+        }
       }
     }
   }

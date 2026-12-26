@@ -124,12 +124,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
       return
     }
     if let optionId = notice.questionOptionId(for: action) {
-      await NotificationsModel.shared.answerOption(notice, optionId: optionId, isQuestion: true, allows: false)
+      await NotificationsModel.shared.answerOption(
+        notice, optionId: optionId, isQuestion: true, allows: false, fromNotification: true)
       return
     }
     switch action {
-    case PushNotice.allowAction: await NotificationsModel.shared.answer(notice, allow: true)
-    case PushNotice.denyAction: await NotificationsModel.shared.answer(notice, allow: false)
+    case PushNotice.allowAction: await NotificationsModel.shared.answer(notice, allow: true, fromNotification: true)
+    case PushNotice.denyAction: await NotificationsModel.shared.answer(notice, allow: false, fromNotification: true)
     case PushNotice.quietAction: NotificationsModel.shared.quietBot(notice)
     case PushNotice.muteAction: await NotificationsModel.shared.muteFromNotification(notice)
     case UNNotificationDefaultActionIdentifier, PushNotice.openAction:

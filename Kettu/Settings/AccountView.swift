@@ -11,6 +11,7 @@ struct AccountView: View {
   @State private var clients: [AccountClient]?
   @State private var failed = false
   @State private var problem: String?
+  @State private var signInFailure: SignInFailure?
   @State private var signingOutClient: AccountClient?
   @State private var confirmingSwitch = false
   @State private var switching = false
@@ -78,7 +79,9 @@ struct AccountView: View {
       await app.account.refresh()
       await load()
     }
-    .onChange(of: app.account.isSignedIn) { if !app.account.isSignedIn && !switching { dismiss() } }
+    .onChange(of: app.account.isSignedIn) {
+      if !app.account.isSignedIn && !switching && signInFailure == nil { dismiss() }
+    }
     .alert(
       signingOutClient.map { String(localized: "Sign out \($0.name)?") } ?? "",
       isPresented: Binding(get: { signingOutClient != nil }, set: { if !$0 { signingOutClient = nil } }),
@@ -110,6 +113,9 @@ struct AccountView: View {
       Button("OK", role: .cancel) {}
     } message: {
       Text(problem ?? "")
+    }
+    .signInFailureAlert($signInFailure, devicesURL: app.account.devicesURL) {
+      if !app.account.isSignedIn { dismiss() }
     }
   }
 
@@ -178,8 +184,7 @@ struct AccountView: View {
       await app.account.signOut()
       let result = await app.account.signIn(using: webAuthenticationSession)
       if case .signedOut(_, let failed?) = result {
-        problem = failed.notice
-        dismiss()
+        signInFailure = failed
       } else if app.account.isSignedIn {
         await load()
       } else {

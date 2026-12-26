@@ -45,7 +45,7 @@ enum HomeRowEnd: Equatable {
     }
     if let pull = node.session?.pr { return .pull(pull, unread: node.unseen) }
     if node.unseen { return .unread }
-    return node.updatedAt > 0 ? .time(RelativeTime.brief(node.updatedAt)) : .none
+    return node.updatedAt > 0 ? .time(RelativeTime.brief(node.host.clock.local(node.updatedAt))) : .none
   }
 }
 
@@ -106,8 +106,10 @@ struct HomeRowEndView: View {
 extension RelativeTime {
   /// The shortest a row can say it: "Now", "4m", "3h", "2d", then the day.
   static func brief(_ ms: Double, now: Date = .now) -> String {
+    guard ms.isFinite else { return "" }
     let date = Date(timeIntervalSince1970: ms / 1000)
     let seconds = now.timeIntervalSince(date)
+    guard seconds.isFinite else { return "" }
     if seconds < 60 { return String(localized: "Now") }
     if seconds < 3600 { return String(localized: "\(Int(seconds / 60))m") }
     if seconds < 86_400 { return String(localized: "\(Int(seconds / 3600))h") }

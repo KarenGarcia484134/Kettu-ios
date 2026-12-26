@@ -97,7 +97,8 @@ struct SurfacesPage: View {
     if let initialFocus {
       switch initialFocus {
       case .device:
-        if let firstDevice = deviceList.first { return .device(firstDevice.id) }
+        // The one tapped or shown last, so a page built again as an iPad turns stays on it.
+        if let device = devices.selected(in: sessionId) { return .device(device.id) }
         if let opening { return opening }
         if devicesOffered { return nil }
       case .terminal:
@@ -350,7 +351,7 @@ struct SurfacesPage: View {
           .padding(.horizontal, 12)
         }
         .scrollIndicators(.hidden)
-        .onChange(of: shown) { _, surface in
+        .onChange(of: shown, initial: true) { _, surface in
           if let surface { withAnimation { proxy.scrollTo(surface) } }
         }
       }

@@ -53,7 +53,7 @@ enum AppRoute: Hashable {
   /// Push-style full-page New Bot flow (with optional proposal prefill).
   case newBot(NewBotRoute)
   /// The document a task's round handed in, to read and review over the task's page.
-  case taskDocument(TaskRef, roundId: String)
+  case taskDocument(TaskRef, roundId: String, toReview: Bool = false)
   case search
   /// Unified Inbox (blocking requests + non-blocking Agent messages + Running now).
   case overview
@@ -139,6 +139,23 @@ enum AppRoute: Hashable {
     case .you, .language, .phoneReport: true
     default: false
     }
+  }
+
+  /// The Bot's chat page this route opens. No chat id means the main chat.
+  var botPage: (ref: BotRef, chatId: String?, draftQuote: String?)? {
+    switch self {
+    case .bot(let ref): (ref, nil, nil)
+    case .botChat(let route):
+      (BotRef(hostId: route.hostId, botId: route.botId), route.chatId, route.draftQuote)
+    default: nil
+    }
+  }
+
+  /// What keeps a page beside the list the same page: the chats of one Bot share one, which switches
+  /// between them. A quote to write under gets a page of its own.
+  var pageIdentity: AppRoute {
+    if let page = botPage, page.draftQuote == nil { return .bot(page.ref) }
+    return self
   }
 
   /// 转换为供 KettuKit 导航规划器检查的抽象路由节点。
@@ -275,7 +292,7 @@ extension MainView {
       app.startNewSession(
         NewSessionTarget(
           hostId: share.hostId, projectPath: share.projectPath, agentId: share.agentId, draft: share.draft,
-          files: share.files))
+          shareId: share.id))
     }
   }
 }
@@ -326,7 +343,18 @@ struct RouteView: View {
   let route: AppRoute
   @Environment(AppModel.self) private var app
 
-  var body: some View {
+  var body: some View { page.id(ownPage) }
+
+  /// A link can put another session or task where one is on screen. Named by what it shows, such a
+  /// page is then a new one that reads it, not the old one with its state.
+  private var ownPage: AppRoute? {
+    switch route {
+    case .session, .task, .routineRun: route
+    default: nil
+    }
+  }
+
+  @ViewBuilder private var page: some View {
     switch route {
     case .session(let ref):
       if let host = app.host(ref.hostId) { SessionScreen(model: host.session(ref.sessionId)) }
@@ -344,9 +372,12 @@ struct RouteView: View {
       }
     case .task(let ref):
       if let host = app.host(ref.hostId) { TaskScreen(host: host, taskId: ref.taskId) }
-    case .bot(let ref):
-      if let host = app.host(ref.hostId) {
-        BotChatView(host: host, botId: ref.botId, chatId: host.bot(ref.botId)?.defaultChat?.id ?? "main")
+    // One case for both, so that a page told of another chat of its Bot is still the same page.
+    case .bot, .botChat:
+      if let page = route.botPage, let host = app.host(page.ref.hostId) {
+        BotChatView(
+          host: host, botId: page.ref.botId,
+          chatId: page.chatId ?? host.bot(page.ref.botId)?.defaultChat?.id ?? "main", draftQuote: page.draftQuote)
       }
     case .botAbout(let ref, let chatSessionId):
       if let host = app.host(ref.hostId) {
@@ -356,10 +387,6 @@ struct RouteView: View {
       if let host = app.host(ref.hostId) {
         SurfacesPage(session: host.session(ref.sessionId), initialFocus: .chatTerminals)
           .toolbarVisibility(.hidden, for: .tabBar)
-      }
-    case .botChat(let route):
-      if let host = app.host(route.hostId) {
-        BotChatView(host: host, botId: route.botId, chatId: route.chatId, draftQuote: route.draftQuote)
       }
     case .botPanel(let route):
       if let host = app.host(route.hostId) {
@@ -375,8 +402,10 @@ struct RouteView: View {
       }
     case .newBot(let route):
       NewBotPage(hostId: route.hostId, prefill: route.prefill)
-    case .taskDocument(let ref, let roundId):
-      if let host = app.host(ref.hostId) { TaskDocumentScreen(host: host, taskId: ref.taskId, roundId: roundId) }
+    case .taskDocument(let ref, let roundId, let toReview):
+      if let host = app.host(ref.hostId) {
+        TaskDocumentScreen(host: host, taskId: ref.taskId, roundId: roundId, toReview: toReview)
+      }
     case .search: SearchView()
     case .overview: NeedPage()
     case .inboxDetail(let route): InboxDetailPage(initialRoute: route)

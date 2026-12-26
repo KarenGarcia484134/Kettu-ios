@@ -288,7 +288,7 @@ struct BotWebhookDetailPage: View {
           }
 
           Section {
-            LabeledContent("Secret rotated", value: BotV2Labels.relativeTime(webhook.secretAt))
+            LabeledContent("Secret rotated", value: BotV2Labels.relativeTime(host.clock.local(webhook.secretAt)))
             Button {
               confirmRotate = true
             } label: {
@@ -626,10 +626,12 @@ struct BotWebhookSecretDrawer: View {
               .font(Typography.mono(12.5, relativeTo: .caption))
               .textSelection(.enabled)
             Button {
-              UIPasteboard.general.string = tokenUrl
+              SensitiveClipboard.copy(tokenUrl)
               copiedTokenUrl = true
             } label: {
-              Label(copiedTokenUrl ? "Copied URL" : "Copy URL with token", image: copiedTokenUrl ? .check : .copy)
+              Label(
+                copiedTokenUrl ? "Copied · clears in 60s" : "Copy URL with token",
+                image: copiedTokenUrl ? .check : .copy)
             }
           }
         }
@@ -640,10 +642,10 @@ struct BotWebhookSecretDrawer: View {
             .foregroundStyle(Palette.primaryInk)
             .textSelection(.enabled)
           Button {
-            UIPasteboard.general.string = result.secret
+            SensitiveClipboard.copy(result.secret)
             copiedSecret = true
           } label: {
-            Label(copiedSecret ? "Copied secret" : "Copy secret", image: copiedSecret ? .check : .copy)
+            Label(copiedSecret ? "Copied · clears in 60s" : "Copy secret", image: copiedSecret ? .check : .copy)
           }
         }
       }

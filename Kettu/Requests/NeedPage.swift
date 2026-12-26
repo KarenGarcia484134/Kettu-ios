@@ -292,7 +292,7 @@ private struct OverviewMessageRow: View {
       } end: {
         HStack(spacing: 7) {
           TimelineView(.periodic(from: .now, by: 30)) { context in
-            Text(verbatim: RelativeTime.short(item.createdAt, now: context.date))
+            Text(verbatim: RelativeTime.short(host?.clock.local(item.createdAt) ?? item.createdAt, now: context.date))
           }
           if item.unread {
             Circle().fill(Palette.control).frame(width: 8, height: 8).accessibilityLabel("Unread")
