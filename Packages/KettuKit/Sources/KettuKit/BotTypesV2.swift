@@ -439,6 +439,8 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
   /// 单条对话覆盖的权限级别；为空时沿用 Bot 的 `chatLevel` 或群上限。
   public var level: BotGrantLevel?
   public var channel: BotChatChannel?
+  /// The conversation of the account it stands for, in an external Bot's chats.
+  public var external: ExternalChatRef?
 
   /// 是否可作为 Bot 默认对话候选（未归档且非外部渠道对话）。
   public var isDefaultCandidate: Bool {
@@ -483,7 +485,7 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     id: String, kind: BotChatKind, sessionId: String? = nil, title: String = "",
     titleManuallySet: Bool? = nil,
     archived: Bool = false, createdAt: Double = 0, updatedAt: Double = 0,
-    level: BotGrantLevel? = nil, channel: BotChatChannel? = nil
+    level: BotGrantLevel? = nil, channel: BotChatChannel? = nil, external: ExternalChatRef? = nil
   ) {
     self.id = id
     self.kind = kind
@@ -495,6 +497,7 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     self.updatedAt = updatedAt
     self.level = level
     self.channel = channel
+    self.external = external
   }
 
   public init(from decoder: any Decoder) throws {
@@ -509,6 +512,7 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt) ?? 0
     level = try c.decodeIfPresent(BotGrantLevel.self, forKey: .level)
     channel = try c.decodeIfPresent(BotChatChannel.self, forKey: .channel)
+    external = try? c.decodeIfPresent(ExternalChatRef.self, forKey: .external)
   }
 }
 
@@ -780,11 +784,14 @@ public struct BotHandoffView: Codable, Hashable, Sendable, Identifiable {
   public var endedAt: Double?
   public var summary: String?
   public var error: String?
+  /// The chat of an external Bot the job was sent in.
+  public var chatId: String?
 
   public init(
     id: String, fromBotId: String? = nil, toBotId: String, fromSessionId: String = "",
     title: String = "", chain: [String] = [], status: BotHandoffStatus = .running,
-    createdAt: Double = 0, endedAt: Double? = nil, summary: String? = nil, error: String? = nil
+    createdAt: Double = 0, endedAt: Double? = nil, summary: String? = nil, error: String? = nil,
+    chatId: String? = nil
   ) {
     self.id = id
     self.fromBotId = fromBotId
@@ -797,6 +804,7 @@ public struct BotHandoffView: Codable, Hashable, Sendable, Identifiable {
     self.endedAt = endedAt
     self.summary = summary
     self.error = error
+    self.chatId = chatId
   }
 
   public init(from decoder: any Decoder) throws {
@@ -812,6 +820,7 @@ public struct BotHandoffView: Codable, Hashable, Sendable, Identifiable {
     endedAt = try c.decodeIfPresent(Double.self, forKey: .endedAt)
     summary = try c.decodeIfPresent(String.self, forKey: .summary)
     error = try c.decodeIfPresent(String.self, forKey: .error)
+    chatId = try c.decodeIfPresent(String.self, forKey: .chatId)
   }
 }
 
@@ -836,13 +845,15 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
   /// True when this ask only requests registering an unregistered local folder as a sidebar project.
   public var registerProjectOnly: Bool
   public var ssh: SshAsk?
+  /// Set when it asks instead whether another Bot may be handed a job.
+  public var handoff: BotHandoffAsk?
 
   public var id: String { "\(sessionId):\(entryId)" }
 
   public init(
     sessionId: String, entryId: String, projectName: String? = nil, hostName: String = "",
     level: BotGrantLevel = .read, expiresAt: Double = 0, registerProjectOnly: Bool = false,
-    ssh: SshAsk? = nil
+    ssh: SshAsk? = nil, handoff: BotHandoffAsk? = nil
   ) {
     self.sessionId = sessionId
     self.entryId = entryId
@@ -852,6 +863,7 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
     self.expiresAt = expiresAt
     self.registerProjectOnly = registerProjectOnly
     self.ssh = ssh
+    self.handoff = handoff
   }
 
   public init(from decoder: any Decoder) throws {
@@ -864,6 +876,7 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
     expiresAt = try c.decodeIfPresent(Double.self, forKey: .expiresAt) ?? 0
     registerProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .registerProjectOnly) ?? false
     ssh = try c.decodeIfPresent(SshAsk.self, forKey: .ssh)
+    handoff = try? c.decodeIfPresent(BotHandoffAsk.self, forKey: .handoff)
   }
 }
 
@@ -1037,6 +1050,8 @@ public struct BotDelivery: Codable, Hashable, Sendable {
   public var cleanedAt: Double?
   public var empty: Bool?
   public var stoppedAt: Double?
+  /// When a stuck rule-based delivery is being triaged by the Bot's owning chat via its work report.
+  public var triaging: Bool?
   /// When its result was handed on, which leaves nothing for the user to decide.
   public var passedAt: Double?
   public var reportedAt: Double
@@ -1046,10 +1061,15 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     steps.contains { $0.kind == .merge && $0.state == .done }
   }
 
-  /// Whether something may still be decided on it: the user has not gone on in the chat, and it is not
-  /// merged, discarded or cleaned up.
+  /// Whether the delivery already opened a pull request (by completed `pr` step or recorded number).
+  public var hasPr: Bool {
+    steps.contains { $0.kind == .pr && ($0.state == .done || $0.pr != nil) }
+  }
+
+  /// Whether something may still be decided on it: the user has not gone on in the chat, the Bot
+  /// chat is not triaging it, and it is not merged, discarded or cleaned up.
   private var isOpen: Bool {
-    empty != true && choice != .discard && cleanedAt == nil && passedAt == nil && !isMerged
+    empty != true && choice != .discard && cleanedAt == nil && passedAt == nil && triaging != true && !isMerged
   }
 
   /// Whether the user went on in the chat, or its session is back at work, so nothing is answered on it any more.
@@ -1102,7 +1122,8 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     summary: String, checks: [BotDeliveryCheck] = [], checksMs: Double? = nil, rule: String? = nil,
     steps: [BotDeliveryStep] = [], base: String? = nil, added: Int? = nil, removed: Int? = nil,
     files: Int? = nil, held: Bool? = nil, choice: BotDeliveryChoice? = nil, cleanedAt: Double? = nil,
-    empty: Bool? = nil, stoppedAt: Double? = nil, reportedAt: Double = 0
+    empty: Bool? = nil, stoppedAt: Double? = nil, triaging: Bool? = nil, passedAt: Double? = nil,
+    reportedAt: Double = 0
   ) {
     self.summary = summary
     self.checks = checks
@@ -1118,6 +1139,8 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     self.cleanedAt = cleanedAt
     self.empty = empty
     self.stoppedAt = stoppedAt
+    self.triaging = triaging
+    self.passedAt = passedAt
     self.reportedAt = reportedAt
   }
 
@@ -1137,6 +1160,7 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     cleanedAt = try c.decodeIfPresent(Double.self, forKey: .cleanedAt)
     empty = try c.decodeIfPresent(Bool.self, forKey: .empty)
     stoppedAt = try c.decodeIfPresent(Double.self, forKey: .stoppedAt)
+    triaging = try c.decodeIfPresent(Bool.self, forKey: .triaging)
     passedAt = try c.decodeIfPresent(Double.self, forKey: .passedAt)
     reportedAt = try c.decodeIfPresent(Double.self, forKey: .reportedAt) ?? 0
   }
@@ -1805,6 +1829,8 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
   public var existingProjects: [String]
   public var reason: String
   public var level: BotGrantLevel?
+  /// Set when the card asks instead whether another Bot may be handed this job.
+  public var handoff: BotHandoffAsk?
   public var expiresAt: Double
   public var outcome: BotTargetAccessOutcome?
   public var device: FromDevice?
@@ -1820,7 +1846,7 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
   private enum CodingKeys: String, CodingKey {
     case id, botId, botName, botHandle, hostId, hostName, platform, online
     case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder, registerProjectOnly
-    case availableProjects, existingProjects, reason, level, expiresAt, outcome, device, after
+    case availableProjects, existingProjects, reason, level, handoff, expiresAt, outcome, device, after
   }
 
   public init(
@@ -1830,6 +1856,7 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     requestedProjectName: String? = nil, requestedFolder: Bool? = nil,
     registerProjectOnly: Bool = false, availableProjects: [ProjectItem] = [],
     existingProjects: [String] = [], reason: String = "", level: BotGrantLevel? = nil,
+    handoff: BotHandoffAsk? = nil,
     expiresAt: Double = 0, outcome: BotTargetAccessOutcome? = nil, device: FromDevice? = nil,
     after: String? = nil
   ) {
@@ -1850,6 +1877,7 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     self.existingProjects = existingProjects
     self.reason = reason
     self.level = level
+    self.handoff = handoff
     self.expiresAt = expiresAt
     self.outcome = outcome
     self.device = device
@@ -1875,6 +1903,7 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     existingProjects = try c.decodeIfPresent([String].self, forKey: .existingProjects) ?? []
     reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
     level = try c.decodeIfPresent(BotGrantLevel.self, forKey: .level)
+    handoff = try? c.decodeIfPresent(BotHandoffAsk.self, forKey: .handoff)
     expiresAt = try c.decodeIfPresent(Double.self, forKey: .expiresAt) ?? 0
     if let raw = try c.decodeIfPresent(JSONValue.self, forKey: .outcome), raw != .null {
       outcome = BotTargetAccessOutcome(json: raw)

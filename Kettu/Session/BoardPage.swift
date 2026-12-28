@@ -337,19 +337,11 @@ struct BoardList: View {
   }
 
   @ViewBuilder private func artifactLink(_ id: String, @ViewBuilder label: () -> some View) -> some View {
-    if openTask != nil {
-      Button {
-        putAway()
-        app.open(.artifact(hostId: host.id, id: id, sheet: nil))
-      } label: {
-        label()
-      }
-    } else {
-      NavigationLink {
-        ArtifactViewer(host: host, id: id)
-      } label: {
-        label()
-      }
+    Button {
+      if openTask != nil { putAway() }
+      app.open(.artifact(hostId: host.id, id: id, sheet: nil))
+    } label: {
+      label()
     }
   }
 
@@ -542,6 +534,7 @@ struct BackgroundTaskPage: View {
       .padding(.bottom, 8)
     }
     .ignoresSafeArea(.keyboard, edges: .bottom)
+    .kettuScrollEdgeSoftTop()
     .navigationTitle(Text(verbatim: command))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
@@ -550,6 +543,7 @@ struct BackgroundTaskPage: View {
           Text(verbatim: command).font(Typography.mono(16, relativeTo: .headline)).fontWeight(.semibold).lineLimit(1)
           Text("Background command").font(.footnote).foregroundStyle(Palette.ink3)
         }
+        .modifier(TitleGround())
       }
     }
     .stopFailedAlert($failure)

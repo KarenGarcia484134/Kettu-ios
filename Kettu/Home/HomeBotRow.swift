@@ -4,7 +4,7 @@ import SwiftUI
 /// What a Bot does now, as its row says it: a word in front when there is one to say, then the
 /// thing it is about.
 struct HomeBotLine: Equatable {
-  enum State: Equatable { case waits, runs, done, paused, quiet }
+  enum State: Equatable { case waits, runs, done, paused, quiet, signedOut }
 
   let state: State
   let text: String
@@ -17,7 +17,10 @@ struct HomeBotLine: Equatable {
     let requests = host.requests(forBot: bot.id)
     let latest = requests.filter { $0.endedAt != nil }.max { ($0.endedAt ?? 0) < ($1.endedAt ?? 0) }
     at = bot.lastActivityAt ?? latest?.endedAt
-    if bot.needsYouCount > 0 || bot.status == .needsYou || host.waitingBotWorkCount(for: bot.id) > 0 {
+    if bot.externalTrouble == .signedOut, !bot.paused {
+      state = .signedOut
+      text = ""
+    } else if bot.needsYouCount > 0 || bot.status == .needsYou || host.waitingBotWorkCount(for: bot.id) > 0 {
       state = .waits
       text = requests.first { $0.status == .waitingUser }?.title ?? Self.chatTitle(bot, host) ?? bot.description
     } else if bot.paused {
@@ -28,11 +31,19 @@ struct HomeBotLine: Equatable {
       text = requests.first { $0.status == .running }?.title ?? Self.chatTitle(bot, host) ?? bot.description
     } else if bot.unread {
       state = .done
-      text = Self.said(latest) ?? Self.chatTitle(bot, host) ?? bot.description
+      text =
+        (bot.isExternal ? Self.replied(bot, host) : Self.said(latest) ?? Self.chatTitle(bot, host))
+        ?? bot.description
     } else {
       state = .quiet
-      text = Self.said(latest) ?? bot.description
+      text = (bot.isExternal ? Self.replied(bot, host) : Self.said(latest)) ?? bot.description
     }
+  }
+
+  /// The last thing an external Bot said in its main chat: it does no jobs of its own to tell of.
+  @MainActor private static func replied(_ bot: BotView, _ host: HostModel) -> String? {
+    let said = (bot.defaultChat?.sessionId ?? bot.mainSessionId).flatMap { host.summary($0)?.lastTurn?.summary }
+    return said.flatMap { $0.isEmpty ? nil : ReplyAccessibilityText.plain($0) }
   }
 
   private static func said(_ request: BotRequest?) -> String? {
@@ -99,7 +110,8 @@ struct HomeBotRow: View {
             Text(verbatim: bot.name).font(Typography.scaled(17, .semibold, relativeTo: .body))
               .foregroundStyle(Palette.ink)
               .layoutPriority(large ? 1 : 0)
-            AgentMark(bot.agentId, size: 15)
+            // An external Bot's picture is its service's mark already.
+            if bot.externalMark == nil { AgentMark(bot.agentId, size: 15) }
             if let place { Text(verbatim: place).font(Typography.facts).foregroundStyle(Palette.faint) }
             Spacer(minLength: 8)
             HomeRowEndView(end(line))
@@ -108,7 +120,8 @@ struct HomeBotRow: View {
           if word != nil || !line.text.isEmpty || chats > 1 && !large {
             HStack(spacing: 5) {
               if let word {
-                word.fontWeight(.semibold).foregroundStyle(line.state == .waits ? Palette.att : Palette.ink)
+                word.fontWeight(.semibold)
+                  .foregroundStyle(line.state == .waits || line.state == .signedOut ? Palette.att : Palette.ink)
                   .layoutPriority(1)
               }
               Text(verbatim: line.text).foregroundStyle(Palette.ink2)
@@ -174,8 +187,9 @@ struct HomeBotRow: View {
     switch state {
     case .waits: Text("Needs you")
     case .runs: Text("Working")
-    case .done: Text("Done")
+    case .done: bot.isExternal ? nil : Text("Done")
     case .paused: Text("Paused")
+    case .signedOut: Text("Needs sign-in")
     case .quiet: nil
     }
   }
@@ -185,7 +199,7 @@ struct HomeBotRow: View {
     case .waits: .waits
     case .runs: .runs(live: host.state.isConnected, step: nil)
     case .done: .unread
-    case .paused, .quiet: line.at.map { .time(RelativeTime.brief(host.clock.local($0))) } ?? .none
+    case .paused, .quiet, .signedOut: line.at.map { .time(RelativeTime.brief(host.clock.local($0))) } ?? .none
     }
   }
 }
@@ -345,18 +359,20 @@ struct HomeBotMenu: View {
     let host = item.host
     let live = host.state.isConnected
     Section {
-      Button {
-        Task {
-          if let chat = try? await host.newBotChat(bot.id) {
-            app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: chat.chatId)))
-          } else {
-            app.open(BotRef(hostId: host.id, botId: bot.id))
+      if bot.canStartChat {
+        Button {
+          Task {
+            if let chat = try? await host.newBotChat(bot.id) {
+              app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: chat.chatId)))
+            } else {
+              app.open(BotRef(hostId: host.id, botId: bot.id))
+            }
           }
+        } label: {
+          Label("New chat", image: .newSession)
         }
-      } label: {
-        Label("New chat", image: .newSession)
+        .disabled(!live || bot.paused && bot.isExternal || bot.externalTrouble != nil)
       }
-      .disabled(!live)
       Button {
         app.open(.botPanel(BotPanelRoute(hostId: host.id, botId: bot.id, tab: .tasks)))
       } label: {

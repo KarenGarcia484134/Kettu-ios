@@ -107,6 +107,7 @@
 				Tasks/TaskRing.swift,
 				Theme/AgentMark.swift,
 				Theme/AgentMarkArt.swift,
+				Theme/ExternalMarkArt.swift,
 				Theme/FoxMark.swift,
 				Theme/HostIcon.swift,
 				Theme/IconImage.swift,
@@ -125,6 +126,7 @@
 			membershipExceptions = (
 				Theme/AgentMark.swift,
 				Theme/AgentMarkArt.swift,
+				Theme/ExternalMarkArt.swift,
 				Theme/HostIcon.swift,
 				Theme/IconImage.swift,
 				Theme/IconNames.swift,

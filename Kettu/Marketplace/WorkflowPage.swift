@@ -651,7 +651,7 @@ struct WorkflowFileSheet: View {
         if read, failure == nil, hasDiff || hasTimes { header }
         content
       }
-      .navigationTitle(Text(verbatim: title))
+      .kettuNavigationTitle(Text(verbatim: title), ground: Color(.systemBackground))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { SheetCloseButton() }
@@ -701,7 +701,6 @@ struct WorkflowFileSheet: View {
         }
         .padding(.bottom, 24)
       }
-      .kettuScrollEdgeHardTop()
     } else if let code {
       CodeView(code: code)
     } else if let failure {

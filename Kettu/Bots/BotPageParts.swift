@@ -84,6 +84,7 @@ extension BotDisplay {
   /// A chat's name: its manual title when renamed, its channel's or session's title otherwise,
   /// else what kind of chat it is.
   @MainActor static func chatTitle(_ chat: BotChat, bot: BotView, on host: HostModel) -> String {
+    if bot.isExternalMain(chat) { return String(localized: "Main chat") }
     let summaryTitle = chat.sessionId.flatMap { host.summary($0)?.title }
     let isDefault = bot.isDefaultChat(chat)
     if let resolved = chat.resolvedTitle(summaryTitle: summaryTitle, isDefault: isDefault) { return resolved }
@@ -99,14 +100,26 @@ extension HostModel {
     return cachedAt
   }
 
-  /// Saves a change to a Bot; what went wrong shows as the computer's error.
+  /// Saves a change to a Bot that builds on nothing; what went wrong shows as the computer's error.
   func saveBot(_ botId: String, _ changes: BotChanges) {
+    editBot(botId) { _ in changes }
+  }
+
+  /// Saves a change built on the Bot as the saves before it left it.
+  func editBot(_ botId: String, _ change: @escaping @MainActor (BotView) -> BotChanges) {
     Task {
       do {
-        _ = try await updateBot(botId, changes: changes)
+        try await editBotInTurn(botId, change)
       } catch {
         actionError = words(for: error)
       }
+    }
+  }
+
+  func editBotInTurn(_ botId: String, _ change: @escaping @MainActor (BotView) -> BotChanges) async throws {
+    try await saves.run("bot/\(botId)") { [self] in
+      guard let bot = bots.first(where: { $0.id == botId }) else { return }
+      _ = try await updateBot(botId, changes: change(bot))
     }
   }
 }

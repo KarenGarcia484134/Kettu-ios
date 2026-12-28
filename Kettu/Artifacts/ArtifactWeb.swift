@@ -619,6 +619,9 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
   /// The viewer's page reports how far it scrolled, so the share capsule can step aside.
   var onScroll: ((CGFloat) -> Void)?
   var scrolling: NSKeyValueObservation?
+  /// The viewer's page reports its own color, for the title over it.
+  var onColor: ((UIColor) -> Void)?
+  var coloring: NSKeyValueObservation?
 
   init(origin: String) {
     self.origin = origin

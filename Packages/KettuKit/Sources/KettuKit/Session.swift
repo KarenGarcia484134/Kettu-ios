@@ -292,10 +292,13 @@ public struct FromHandoff: Codable, Hashable, Sendable, Identifiable {
   public var result: String?
   public var tookMs: Double
   public var files: [FromHandoffFile]?
+  /// Sent by the Bot on its own after the job's answer had gone back.
+  public var later: Bool?
 
   public init(
     id: String, botId: String, name: String, avatar: BotAvatar? = nil, title: String,
-    status: Status, result: String? = nil, tookMs: Double = 0, files: [FromHandoffFile]? = nil
+    status: Status, result: String? = nil, tookMs: Double = 0, files: [FromHandoffFile]? = nil,
+    later: Bool? = nil
   ) {
     self.id = id
     self.botId = botId
@@ -306,10 +309,11 @@ public struct FromHandoff: Codable, Hashable, Sendable, Identifiable {
     self.result = result
     self.tookMs = tookMs
     self.files = files
+    self.later = later
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, botId, name, avatar, title, status, result, tookMs, files
+    case id, botId, name, avatar, title, status, result, tookMs, files, later
   }
 
   public init(from decoder: any Decoder) throws {
@@ -323,6 +327,7 @@ public struct FromHandoff: Codable, Hashable, Sendable, Identifiable {
     result = try c.decodeIfPresent(String.self, forKey: .result)
     tookMs = try c.decodeIfPresent(Double.self, forKey: .tookMs) ?? 0
     files = try c.decodeIfPresent([FromHandoffFile].self, forKey: .files)
+    later = try? c.decodeIfPresent(Bool.self, forKey: .later)
   }
 }
 
@@ -381,6 +386,8 @@ public struct FromSession: Codable, Hashable, Sendable {
   public var bot: FromBot?
   /// Set on Kettu's report of a job handed to a Bot: drawn as a structured handoff result card.
   public var handoff: FromHandoff?
+  /// Set on a job handed to an external Bot, whose account got these words as they are.
+  public var job: FromExternalJob?
 
   /// The agent's name and how its turn ended; a nil reason for a failure.
   public struct Ended: Codable, Hashable, Sendable {
@@ -406,7 +413,8 @@ public struct FromSession: Codable, Hashable, Sendable {
 
   public init(
     sessionId: String, title: String?, report: Bool? = nil, ended: Ended? = nil,
-    hostId: String? = nil, hostName: String? = nil, bot: FromBot? = nil, handoff: FromHandoff? = nil
+    hostId: String? = nil, hostName: String? = nil, bot: FromBot? = nil, handoff: FromHandoff? = nil,
+    job: FromExternalJob? = nil
   ) {
     self.sessionId = sessionId
     self.title = title
@@ -416,6 +424,7 @@ public struct FromSession: Codable, Hashable, Sendable {
     self.hostName = hostName
     self.bot = bot
     self.handoff = handoff
+    self.job = job
   }
 }
 

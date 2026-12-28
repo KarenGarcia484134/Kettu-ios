@@ -49,7 +49,9 @@ public struct RemoteDesktopClipboardPart: Hashable, Sendable {
       pieces.append(String(decoding: units[at..<end], as: UTF16.self))
       at = end
     }
-    return pieces.enumerated().map { Self(id: id, part: $0.offset, parts: pieces.count, text: $0.element, paste: paste) }
+    return pieces.enumerated().map {
+      Self(id: id, part: $0.offset, parts: pieces.count, text: $0.element, paste: paste)
+    }
   }
 }
 

@@ -29,6 +29,65 @@ public final class AccountStore: Sendable {
   func remove() throws {
     try store.delete(account: Self.item)
   }
+
+  /// Stable process-local key identifying the backing Keychain item or secret store so concurrent
+  /// `KettuAccount` instances serialize single-use refresh-token rotations.
+  var coordinatorKey: String {
+    if let keychain = store as? KeychainStore {
+      return "keychain:\(keychain.service):\(keychain.accessGroup ?? ""):\(keychain.sharedAccessGroupSuffix ?? "")"
+    }
+    if type(of: store) is AnyClass {
+      return "object:\(ObjectIdentifier(store as AnyObject))"
+    }
+    return "store:\(ObjectIdentifier(self))"
+  }
+}
+
+/// Serializes single-use refresh-token rotations across all `KettuAccount` instances backed by
+/// the same `AccountStore` in this process so overlapping background wakes and foreground launches
+/// never spend the same refresh token twice.
+private actor AccountRefreshCoordinator {
+  static let shared = AccountRefreshCoordinator()
+
+  struct RefreshResult: Sendable {
+    let tokens: TokenSet
+    let usedRefreshToken: String
+    let stored: AccountStore.Stored
+  }
+
+  private struct InFlight {
+    let id: UInt64
+    let task: Task<RefreshResult, any Error>
+  }
+
+  private var nextId: UInt64 = 0
+  private var inFlight: [String: InFlight] = [:]
+
+  func waitIfRefreshing(key: String) async {
+    guard let existing = inFlight[key] else { return }
+    _ = try? await existing.task.value
+  }
+
+  func refresh(
+    key: String,
+    perform: @escaping @Sendable () async throws -> RefreshResult
+  ) async throws -> RefreshResult {
+    if let existing = inFlight[key] {
+      return try await existing.task.value
+    }
+    nextId &+= 1
+    let id = nextId
+    let task = Task<RefreshResult, any Error> {
+      try await perform()
+    }
+    inFlight[key] = InFlight(id: id, task: task)
+    defer {
+      if inFlight[key]?.id == id {
+        inFlight[key] = nil
+      }
+    }
+    return try await task.value
+  }
 }
 
 /// The app's Kettu account: signing in through the website with PKCE, the system's web sign-in
@@ -46,11 +105,17 @@ public actor KettuAccount {
 
   private let service: AccountService
   private let store: AccountStore
-  private let client: AccountClientInfo
+  private var client: AccountClientInfo
   private let language: @Sendable () -> String
   private var stored: AccountStore.Stored?
+  /// The kept sign-in could not be read, as before the first unlock, so whether there is one is not
+  /// known yet; `readStored` asks again.
+  private var unread = false
   private var access: (token: String, expiresAt: Date)?
   private var refreshing: Task<String, any Error>?
+  /// Refresh tokens already spent by this actor, preventing fallback to a stale Keychain value
+  /// if a previous Keychain write failed.
+  private var consumedRefreshTokens: Set<String> = []
   /// Changes whenever the sign-in is replaced or forgotten, so late answers are dropped.
   private var generation = 0
   private var syncedMetadataGeneration: Int?
@@ -78,10 +143,31 @@ public actor KettuAccount {
     } catch {
       Logger.account.error("Could not read the sign-in: \(error.localizedDescription)")
       stored = nil
+      unread = true
     }
     status = stored.map { .signedIn($0.account) } ?? .signedOut
     launchStatus = status
   }
+
+  /// Reads the sign-in again when it could not be read before; true when this call brought it back.
+  /// A sign-in made meanwhile is left as it is.
+  @discardableResult
+  public func readStored() -> Bool {
+    guard unread, case .signedOut = status else { return false }
+    do {
+      stored = try store.read()
+    } catch {
+      Logger.account.error("Could not read the sign-in: \(error.localizedDescription)")
+      return false
+    }
+    unread = false
+    guard let stored else { return false }
+    set(.signedIn(stored.account))
+    return true
+  }
+
+  /// Takes this device's description anew, since not all of it can be read before the first unlock.
+  public func describe(_ client: AccountClientInfo) { self.client = client }
 
   /// The status now, then each change.
   public nonisolated func statuses() -> AsyncStream<AccountStatus> {
@@ -105,6 +191,8 @@ public actor KettuAccount {
   /// Signs in through the website, opened with `web`, and returns how it ended. Cancelling the
   /// task, or the user closing the page, leaves the app signed out without a failure.
   public func signIn(with web: WebSignIn) async -> AccountStatus {
+    // A kept sign-in that can be read by now is taken up rather than replaced.
+    readStored()
     guard case .signedOut = status else { return status }
     let pkce = PKCE()
     let state = randomToken(bytes: 24)
@@ -174,6 +262,10 @@ public actor KettuAccount {
     if case .signingIn = status { return cancelSignIn() }
     // After a refresh in flight, so the token revoked is the newest.
     _ = try? await refreshing?.value
+    await AccountRefreshCoordinator.shared.waitIfRefreshing(key: store.coordinatorKey)
+    if let persisted = try? store.read() {
+      stored = persisted
+    }
     guard let token = stored?.refreshToken else { return }
     do {
       try await service.revoke(token)
@@ -338,30 +430,88 @@ public actor KettuAccount {
   }
 
   private func refresh() async throws -> String {
-    guard let token = stored?.refreshToken else { throw SignedOut() }
-    let refreshing = generation
-    let tokens = try await service.refresh(token)
-    guard refreshing == generation, var kept = stored else {
-      let service = service
-      Task { try? await service.revoke(tokens.refreshToken) }
+    guard let initialStored = stored else { throw SignedOut() }
+    let refreshingGeneration = generation
+    let store = self.store
+    let service = self.service
+    let consumed = self.consumedRefreshTokens
+    let result: AccountRefreshCoordinator.RefreshResult
+    do {
+      result = try await AccountRefreshCoordinator.shared.refresh(key: store.coordinatorKey) {
+        let currentStored: AccountStore.Stored
+        do {
+          if let persisted = try store.read() {
+            if persisted.refreshToken == initialStored.refreshToken || !consumed.contains(persisted.refreshToken) {
+              currentStored = persisted
+            } else {
+              currentStored = initialStored
+            }
+          } else {
+            throw SignedOut()
+          }
+        } catch is SignedOut {
+          throw SignedOut()
+        } catch {
+          Logger.account.error("Could not re-read the sign-in before refresh: \(error.localizedDescription)")
+          currentStored = initialStored
+        }
+        let tokens = try await service.refresh(currentStored.refreshToken)
+        var updated = currentStored
+        updated.refreshToken = tokens.refreshToken
+        let shouldWrite: Bool
+        do {
+          if let persisted = try store.read() {
+            shouldWrite =
+              persisted.refreshToken == currentStored.refreshToken
+              || consumed.contains(persisted.refreshToken)
+          } else {
+            shouldWrite = false
+          }
+        } catch {
+          shouldWrite = true
+        }
+        guard shouldWrite else {
+          Task { try? await service.revoke(tokens.refreshToken) }
+          throw SignedOut()
+        }
+        // Persist the rotated refresh token before releasing waiters so no concurrent or
+        // subsequent caller can read the spent token from Keychain.
+        do {
+          try store.write(updated)
+        } catch {
+          Logger.account.error("Could not keep the new refresh token: \(error.localizedDescription)")
+        }
+        return AccountRefreshCoordinator.RefreshResult(
+          tokens: tokens, usedRefreshToken: currentStored.refreshToken, stored: updated)
+      }
+    } catch is SignedOut {
+      if refreshingGeneration == generation, case .signedIn = status {
+        do {
+          if try store.read() == nil { forget(nil) }
+        } catch {}
+      }
       throw SignedOut()
     }
-    kept.refreshToken = tokens.refreshToken
-    stored = kept
-    access = (tokens.accessToken, tokens.accessExpiresAt)
-    // If this fails, the next launch sends the old token, which signs this device out.
-    do { try store.write(kept) } catch {
-      Logger.account.error("Could not keep the new refresh token: \(error.localizedDescription)")
+    consumedRefreshTokens.insert(result.usedRefreshToken)
+    guard refreshingGeneration == generation, stored != nil else {
+      if (try? store.read())?.refreshToken != result.tokens.refreshToken {
+        Task { try? await service.revoke(result.tokens.refreshToken) }
+      }
+      throw SignedOut()
     }
-    return tokens.accessToken
+    stored = result.stored
+    access = (result.tokens.accessToken, result.tokens.accessExpiresAt)
+    return result.tokens.accessToken
   }
 
   private func keep(_ tokens: TokenSet, _ account: SignedInAccount) throws {
     let kept = AccountStore.Stored(refreshToken: tokens.refreshToken, account: account)
     try store.write(kept)
+    unread = false
     generation += 1
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
+    consumedRefreshTokens.removeAll()
     stored = kept
     access = (tokens.accessToken, tokens.accessExpiresAt)
     set(.signedIn(account))
@@ -386,6 +536,7 @@ public actor KettuAccount {
     generation += 1
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
+    consumedRefreshTokens.removeAll()
     stored = nil
     access = nil
     set(.signedOut(reason: reason, failure: nil))

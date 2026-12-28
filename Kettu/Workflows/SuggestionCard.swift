@@ -803,7 +803,7 @@ private struct SuggestionFileSheet: View {
           ProgressView()
         }
       }
-      .navigationTitle(Text(verbatim: SuggestionText.name(card)))
+      .kettuNavigationTitle(Text(verbatim: SuggestionText.name(card)), ground: Color(.systemBackground))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { SheetCloseButton() }

@@ -10,6 +10,7 @@ struct GenUiCardView: View {
   let entry: GenUiEntry
   let model: SessionModel
 
+  @Environment(\.openInPlace) private var openInPlace
   @Environment(AppModel.self) private var app
   @State private var draftState: GenUiState
   @State private var busy = false
@@ -82,7 +83,7 @@ struct GenUiCardView: View {
 
     return VStack(alignment: .leading, spacing: 0) {
       Button {
-        withAnimation(.snappy(duration: 0.22)) { expanded.toggle() }
+        openInPlace { expanded.toggle() }
       } label: {
         HStack(spacing: 8) {
           Image(icon: isSubmitted ? .checkCircle : .xCircle)
@@ -499,6 +500,7 @@ private struct GenUiWaitingDot: View {
 /// Quiet semantic action line rendered inside user turns in place of raw JSON passive GenUI bubbles.
 struct GenUiActionRow: View {
   let notice: GenUiActionNotice
+  @Environment(\.openInPlace) private var openInPlace
   @State private var open = false
 
   private var formattedPayload: String {
@@ -534,7 +536,7 @@ struct GenUiActionRow: View {
           .lineLimit(2)
           .multilineTextAlignment(.leading)
         Button {
-          withAnimation(.snappy(duration: 0.2)) { open.toggle() }
+          openInPlace { open.toggle() }
         } label: {
           HStack(spacing: 2) {
             Text(open ? "Hide" : "Parameters")

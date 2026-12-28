@@ -70,6 +70,7 @@ enum SshSessionCopy {
 private struct SshTargetListView: View {
   let targets: [SshEntryTarget]
   var collapseLimit: Int = 6
+  @Environment(\.openInPlace) private var openInPlace
   @State private var expanded = false
 
   private var shown: [SshEntryTarget] {
@@ -89,7 +90,7 @@ private struct SshTargetListView: View {
       }
       if targets.count > collapseLimit {
         Button {
-          withAnimation(.easeOut(duration: 0.18)) { expanded.toggle() }
+          openInPlace { expanded.toggle() }
         } label: {
           HStack(spacing: 4) {
             Image(icon: expanded ? .chevronDown : .chevronRight)
@@ -518,6 +519,7 @@ private struct SshAccessHeaderView: View {
 struct SshAccessLine: View {
   let entry: SshAccessEntry
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @State private var expanded = false
   @State private var revoking = false
   @State private var failure: String?
@@ -560,7 +562,7 @@ struct SshAccessLine: View {
       HStack(alignment: .center, spacing: 8) {
         Button {
           guard !entry.targets.isEmpty else { return }
-          withAnimation(.snappy(duration: 0.22)) { expanded.toggle() }
+          openInPlace { expanded.toggle() }
         } label: {
           HStack(spacing: 7) {
             Image(icon: isGrantedActiveOutcome ? .checkCircle : .xCircle)
@@ -1029,6 +1031,7 @@ struct SshCanaryReviewCard: View {
 /// 命令执行结算摘要行（`phase == .settled`），支持展开逐节点输出检查。
 struct SshExecSettledLine: View {
   let entry: SshExecEntry
+  @Environment(\.openInPlace) private var openInPlace
   @State private var expanded = false
 
   private var nodes: [SshExecNodeOutcome] { entry.outcome?.nodes ?? [] }
@@ -1076,7 +1079,7 @@ struct SshExecSettledLine: View {
     VStack(alignment: .leading, spacing: 6) {
       Button {
         guard !nodes.isEmpty else { return }
-        withAnimation(.snappy(duration: 0.22)) { expanded.toggle() }
+        openInPlace { expanded.toggle() }
       } label: {
         HStack(spacing: 7) {
           Image(icon: isOk ? .checkCircle : isPartialOrBroken ? .alert : .xCircle)

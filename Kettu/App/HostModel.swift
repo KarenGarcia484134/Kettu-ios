@@ -9,6 +9,8 @@ final class HostModel: Identifiable {
   /// The host as the lists show it, its name, system and version as it last said.
   private(set) var info: HostInfo
   let client: HostClient
+  /// Saves that replace a whole list or object wait here for the one before them.
+  let saves = SaveQueue()
   /// How far this device's clock is from the host's, for the times that run since one it sent.
   var clock: HostClock { client.clock }
   /// The sessions the host's clock was asked of since it connected.
@@ -69,6 +71,8 @@ final class HostModel: Identifiable {
   var supportsSidebarPins: Bool { noProject?.supportsSidebarPins == true }
   /// 按 Bot ID 索引的外部会话待确认记忆提议缓存。
   private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
+  /// The sign-ins at external Bots' services that were started here.
+  let externalSignIns = ExternalSignIns()
   /// 跨机目标主机与托管项目快照缓存（来自 `bots.listTargets`）。
   private(set) var botTargets: [BotHostTarget] = []
   /// 宿主机上托管的 SSH 服务器列表缓存（来自 `sshVault.get`）。
@@ -79,7 +83,9 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var hasLoadedHostSshLeases = false
   @ObservationIgnored private var loadedSshLeaseSessions: Set<String> = []
   @ObservationIgnored private var botAvatarImages: [String: UIImage] = [:]
-  @ObservationIgnored private var botAvatarTasks: [String: Task<UIImage?, Never>] = [:]
+  /// The pictures among them to read from the host again. They show until it answers.
+  @ObservationIgnored private var staleBotAvatars: Set<String> = []
+  @ObservationIgnored private var botAvatarTasks: [String: Task<(image: UIImage, kept: Data?)?, Never>] = [:]
   @ObservationIgnored private var botAvatarGenerations: [String: Int] = [:]
   private(set) var botAvatarVersions: [String: Int] = [:]
   /// Home's tree, built whole when a session moves in it or the tasks change, and otherwise only
@@ -197,8 +203,12 @@ final class HostModel: Identifiable {
   @ObservationIgnored private(set) var deviceCache: DeviceCache?
   /// Where its sessions' drafts are kept; nil once the host is removed, like the cache.
   @ObservationIgnored private var drafts: DraftStore?
+  /// The editor's unsaved files, which outlive the pages that edit them.
+  @ObservationIgnored private let fileDrafts = FileDrafts()
   /// Notes written for tasks' waiting steps, and the steps whose answer is on its way.
   var taskDrafts: [String: String] = [:]
+  /// What was typed in the Commit and Create pull request sheets, until the write it was for goes through.
+  var gitDrafts: [String: GitMessage] = [:]
   var taskSends: Set<String> = []
   /// The lists went stale only because the connection dropped, so a resumed session makes them
   /// live again.
@@ -481,7 +491,7 @@ final class HostModel: Identifiable {
 
   /// An agent by the name the host gives it, or "the agent" when the host lists none by its id.
   func agentName(_ agentId: String?) -> String {
-    agents.first { $0.id == agentId }?.name ?? cache.agentName(nil)
+    agents.first { $0.id == agentId }?.name ?? cache.agentName(agentId)
   }
 
   /// The harness an agent runs, as the host names it: Claude Code for `claude-code~work` too.
@@ -552,7 +562,30 @@ final class HostModel: Identifiable {
     deviceCache = nil
     drafts?.remove(host: id)
     drafts = nil
+    fileDrafts.removeAll()
     client.artifactCache.clearAll()
+  }
+
+  /// The file's unsaved edits, kept from an editor that went away without the user closing it.
+  func fileDraft(_ projectPath: String, path: String) -> FileDraft? {
+    fileDrafts.draft(path, in: projectPath, on: id, store: drafts)
+  }
+
+  /// The unsaved edits to bring back over the file as just read, dropping those it already holds.
+  func unsavedFileDraft(_ projectPath: String, path: String, current: String) -> FileDraft? {
+    fileDrafts.unsaved(path, in: projectPath, on: id, current: current, store: drafts)
+  }
+
+  func keepFileDraft(_ draft: FileDraft, saved: String, projectPath: String, path: String) {
+    fileDrafts.keep(draft, saved: saved, path: path, in: projectPath, on: id, store: drafts)
+  }
+
+  func removeFileDraft(_ projectPath: String, path: String) {
+    fileDrafts.remove(path, in: projectPath, on: id, store: drafts)
+  }
+
+  func fileSaved(_ sent: String, version: String?, projectPath: String, path: String) {
+    fileDrafts.saved(sent, version: version, path: path, in: projectPath, on: id, store: drafts)
   }
 
   /// The session's draft as this device kept it.
@@ -1530,7 +1563,7 @@ final class HostModel: Identifiable {
   ) async throws -> BotView {
     let updated = try await client.uploadBotAvatar(
       botId: botId, mimeType: mimeType, dataBase64: dataBase64, crop: crop)
-    invalidateBotAvatarCache(botId)
+    invalidateBotAvatarCache(botId, keeping: updated.avatar)
     cache.apply(.botChanged(updated))
     saveLists()
     return updated
@@ -1905,6 +1938,45 @@ final class HostModel: Identifiable {
     }
   }
 
+  // MARK: External Bots
+
+  /// Opens a conversation of an external Bot's account as a chat, and gives the chat's id.
+  func openExternalConversation(_ botId: String, _ conversation: String) async throws -> String {
+    let opened = try await client.openExternalConversation(botId: botId, conversation)
+    cache.applyBotMutation(opened.bot)
+    saveLists()
+    return opened.chatId
+  }
+
+  func setExternalReceive(_ botId: String, _ receive: Bool) {
+    changeExternal { try await $0.setExternalReceive(botId, receive) }
+  }
+
+  func setExternalColor(_ botId: String, _ color: ExternalColor?) {
+    changeExternal { try await $0.setExternalColor(botId, color) }
+  }
+
+  func revokeExternalHandoff(_ botId: String, from other: String) {
+    changeExternal { try await $0.revokeExternalHandoff(botId, from: other) }
+  }
+
+  /// Reads an external Bot anew: when it last heard from its service moves on without a word.
+  func refreshExternal(_ botId: String) async {
+    guard state.isConnected, let bot = try? await client.bot(botId) else { return }
+    cache.applyBotMutation(bot)
+  }
+
+  func retryExternal(_ botId: String) {
+    run { try await self.client.retryExternal(botId) }
+  }
+
+  private func changeExternal(_ change: @escaping (HostClient) async throws -> BotView) {
+    run {
+      self.cache.apply(.botChanged(try await change(self.client)))
+      self.saveLists()
+    }
+  }
+
   func sendBotMain(
     botId: String, text: String, content: [UserContent]? = nil,
     sourceSessionId: String? = nil, sourceHostId: String? = nil, start: BotChatStart? = nil
@@ -2011,33 +2083,38 @@ final class HostModel: Identifiable {
     return updated
   }
 
-  private func botAvatarCacheKey(_ botId: String, file: String?) -> String {
-    "\(botId):\(file ?? "")"
+  private func botAvatarCacheKey(_ botId: String, file: String) -> String {
+    "\(botId):\(file)"
   }
 
-  private func invalidateBotAvatarCache(_ botId: String) {
+  /// Has a Bot's pictures read again. The files `avatar` still uses show meanwhile, and all others
+  /// go, from this device's copy too.
+  private func invalidateBotAvatarCache(_ botId: String, keeping avatar: BotAvatar? = nil) {
     let prefix = "\(botId):"
-    botAvatarImages = botAvatarImages.filter { !$0.key.hasPrefix(prefix) }
+    let files = avatar?.assetFiles ?? []
+    let kept = Set(files.map { botAvatarCacheKey(botId, file: $0) })
+    botAvatarImages = botAvatarImages.filter { !$0.key.hasPrefix(prefix) || kept.contains($0.key) }
+    staleBotAvatars = staleBotAvatars.filter { !$0.hasPrefix(prefix) }
+    for file in files where !BotAvatar.isNamedByContent(file) {
+      staleBotAvatars.insert(botAvatarCacheKey(botId, file: file))
+    }
     for (key, task) in botAvatarTasks where key.hasPrefix(prefix) {
       task.cancel()
       botAvatarTasks.removeValue(forKey: key)
     }
     botAvatarGenerations[botId, default: 0] += 1
     botAvatarVersions[botId, default: 0] += 1
+    deviceCache?.removeAvatars(of: botId, on: id, except: files)
   }
 
   private func invalidateBotAvatarIfChanged(previous: BotView?, incoming: BotView) {
     guard let previous else { return }
-    if previous.avatar != incoming.avatar {
-      invalidateBotAvatarCache(incoming.id)
-    } else if previous.updatedAt != incoming.updatedAt {
-      switch incoming.avatar {
-      case .image, .pack:
-        invalidateBotAvatarCache(incoming.id)
-      case .preset, .monogram:
-        break
-      }
-    }
+    let changed = previous.avatar != incoming.avatar
+    // A file not named by its content may hold another picture whenever the Bot changes.
+    let mayHaveChanged =
+      previous.updatedAt != incoming.updatedAt
+      && incoming.avatar.assetFiles.contains { !BotAvatar.isNamedByContent($0) }
+    if changed || mayHaveChanged { invalidateBotAvatarCache(incoming.id, keeping: incoming.avatar) }
   }
 
   private func invalidateChangedBotAvatars(incoming list: BotList) {
@@ -2051,9 +2128,17 @@ final class HostModel: Identifiable {
     }
   }
 
-  /// Returns a synchronously cached Bot avatar image for `(botId, file)`, if already decoded.
-  func cachedBotAvatarImage(_ botId: String, file: String? = nil) -> UIImage? {
-    botAvatarImages[botAvatarCacheKey(botId, file: file)]
+  /// The Bot's picture this device has now, for the first frame that shows it: the one in memory,
+  /// else its copy on disk, which is read and decoded once.
+  func cachedBotAvatarImage(_ botId: String, file: String) -> UIImage? {
+    let key = botAvatarCacheKey(botId, file: file)
+    if let image = botAvatarImages[key] { return image }
+    guard let data = deviceCache?.avatar(file, of: botId, on: id), let image = AvatarBitmap.picture(data) else {
+      return nil
+    }
+    botAvatarImages[key] = image
+    if !BotAvatar.isNamedByContent(file) { staleBotAvatars.insert(key) }
+    return image
   }
 
   /// Monotonic per-Bot avatar cache version used by views to reload after host-side avatar edits.
@@ -2061,37 +2146,45 @@ final class HostModel: Identifiable {
     botAvatarVersions[botId] ?? 0
   }
 
-  /// Loads and caches a custom uploaded or installed pack Bot avatar image via `bots.readAvatar`,
-  /// decoding raster images (PNG/WebP/JPEG) natively and rasterizing SVG pack assets off-screen.
-  func botAvatarImage(_ botId: String, file: String? = nil) async -> UIImage? {
+  /// The Bot's picture as its host has it, read via `bots.readAvatar` unless the one kept here is
+  /// known to be the same, and kept for the next launch. Nil while the host cannot be asked.
+  ///
+  /// Raster images (PNG/WebP/JPEG) are decoded natively and SVG pack assets drawn off-screen.
+  func botAvatarImage(_ botId: String, file: String) async -> UIImage? {
     let key = botAvatarCacheKey(botId, file: file)
-    if let cached = botAvatarImages[key] { return cached }
+    if let cached = cachedBotAvatarImage(botId, file: file), !staleBotAvatars.contains(key) { return cached }
     if let inFlight = botAvatarTasks[key] {
-      return await inFlight.value
+      return await inFlight.value?.image
     }
     guard state.isConnected else { return nil }
     let generation = botAvatarGenerations[botId] ?? 0
     let client = self.client
-    let task = Task<UIImage?, Never> {
+    let task = Task<(image: UIImage, kept: Data?)?, Never> {
       guard let dataUrl = try? await client.readBotAvatar(botId, file: file),
         let asset = BotAvatarAssetData.parse(dataURL: dataUrl)
       else { return nil }
+      // Another picture than the name's still shows, but is not kept under it.
+      let keeps = BotAvatar.isContent(asset.data, of: file)
       if let svg = asset.svgMarkup {
-        return await BlockRenderer.shared.renderSvg(svg)?.image
+        guard let drawn = await BlockRenderer.shared.renderSvg(svg)?.image else { return nil }
+        // Kept as drawn: drawing it again needs a web view, too late for the first frame.
+        return await Task.detached(priority: .userInitiated) { (drawn, keeps ? drawn.pngData() : nil) }.value
       }
       let bytes = asset.data
       return await Task.detached(priority: .userInitiated) {
-        AvatarBitmap.picture(bytes)
+        AvatarBitmap.picture(bytes).map { ($0, keeps ? bytes : nil) }
       }.value
     }
     botAvatarTasks[key] = task
-    let image = await task.value
+    let read = await task.value
     guard (botAvatarGenerations[botId] ?? 0) == generation else { return nil }
     botAvatarTasks.removeValue(forKey: key)
-    if let image {
-      botAvatarImages[key] = image
+    if let read, let kept = read.kept {
+      botAvatarImages[key] = read.image
+      staleBotAvatars.remove(key)
+      deviceCache?.save(avatar: kept, as: file, of: botId, on: id)
     }
-    return image
+    return read?.image
   }
   func markUnread(_ id: String, _ unread: Bool) { run { try await self.client.markUnread(id, unread: unread) } }
 
@@ -2351,6 +2444,7 @@ final class HostModel: Identifiable {
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
         case .botTargetsChanged:
           Task { await self.refreshBotTargets() }
+        case .externalConnect(let state): externalSignIns.hear(state)
         // It carries all of them.
         case .projectsChanged: gaps[.projects] = nil
         default: break
@@ -2564,7 +2658,7 @@ final class HostModel: Identifiable {
     async let targetsList = try? client.botTargets()
     async let hostCloud = try? client.cloudEnabled()
     async let noProjectRead = try? client.noProject()
-    async let inboxList = try? client.agentInboxList(status: .all)
+    async let inboxList = try? client.agentInboxListResponse(status: .all, finished: true)
     async let providersList = try? client.listProviders()
     async let agentProvidersMap = try? client.listAllAgentProviders()
     async let rdStatusTask: Void = refreshRemoteDesktopStatus()
@@ -2591,7 +2685,7 @@ final class HostModel: Identifiable {
       guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
       cache.load(botPins: botGroups.pins)
     }
-    if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox) }
+    if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox.items, muted: inbox.muted) }
     if let loadedProviders { providers = loadedProviders }
     if let loadedAgentProviders { agentProviders = loadedAgentProviders }
     guard !work.isInterrupted else { return }

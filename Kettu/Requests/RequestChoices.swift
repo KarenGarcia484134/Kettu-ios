@@ -146,6 +146,24 @@ extension OpenRequest {
         },
         decline("decline", Text("Don’t")) { answerer.botChange(e.id, decision: .decline) },
       ]
+    case .botTargetAccess(let e) where e.handoff != nil:
+      func answer(_ decision: BotTargetAccessDecision) {
+        answerer.botTargetAccess(
+          e.id, decision: decision, projectMode: decision == .decline ? nil : .allProjects,
+          projectPaths: decision == .decline ? nil : [])
+      }
+      guard let outside = e.handoff?.external else {
+        return [
+          decline("decline", Text("Don’t")) { answer(.decline) },
+          main("once", Text("Hand it over")) { answer(.allowOnce) },
+        ]
+      }
+      var answers = [
+        decline("decline", Text("Deny")) { answer(.decline) },
+        main("once", Text("Just this once")) { answer(.allowOnce) },
+      ]
+      if outside.always { answers.append(alwaysAnswer("perm", Text("Always allow")) { answer(.allowPermanent) }) }
+      return answers
     case .botTargetAccess(let e):
       let mode: BotHostProjectMode = e.requestedProjectPath == nil ? .allProjects : .selectedProjects
       let paths: [String]? = e.requestedProjectPath.map { [$0] }
@@ -321,6 +339,12 @@ extension OpenRequest {
     }
   }
 
+  /// Where a job it asks to hand over would go, outside Kettu.
+  var service: ExternalProvider? {
+    if case .botTargetAccess(let entry) = self { return entry.handoff?.external?.provider }
+    return nil
+  }
+
   /// The request's mark: the tool's kind, the surface it asks for, or what it is.
   var icon: ImageResource {
     switch self {
@@ -332,7 +356,7 @@ extension OpenRequest {
     case .mcpChange: .mcp
     case .extensionChange(let e): e.icon
     case .botChange: .bot
-    case .botTargetAccess(let e): e.requestedProjectPath == nil ? .computer : .folder
+    case .botTargetAccess(let e): e.handoff != nil ? .bot : e.requestedProjectPath == nil ? .computer : .folder
     case .botSshAccess: .server
     case .sshAccess: .server
     case .sshExec: .terminal
@@ -429,6 +453,7 @@ extension OpenRequest {
       case .roleEdit: return Text("Update role for \(bold(e.bot.name))")
       }
     case .botTargetAccess(let e):
+      if let handoff = e.handoff { return Text("\(bold(e.botName)) wants to hand work to \(bold(handoff.name))") }
       let target = e.requestedProjectName ?? e.hostName
       if e.registerProjectOnly {
         return Text("Register \(bold(target)) as project")

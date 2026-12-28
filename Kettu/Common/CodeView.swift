@@ -65,8 +65,6 @@ struct CodeView: View {
         }
         .padding(.top, 6)
       }
-      // Lines scrolled under the bar would show through its title.
-      .kettuScrollEdgeHardTop()
       .task {
         guard let marked else { return }
         proxy.scrollTo(marked, anchor: .center)

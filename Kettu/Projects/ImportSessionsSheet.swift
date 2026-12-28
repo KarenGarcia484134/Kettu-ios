@@ -94,7 +94,7 @@ struct ImportSessionsSheet: View {
         }
       }
       .deskForm()
-      .kettuNavigationTitle(Text("Import sessions"), subtitle: project.name)
+      .kettuNavigationTitle(Text("Import sessions"), subtitle: project.name, ground: Palette.desk)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {

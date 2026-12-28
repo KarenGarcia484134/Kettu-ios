@@ -14,7 +14,14 @@ struct BotWorkPage: View {
   private var online: Bool { host.state.isConnected }
 
   var body: some View {
-    if let bot = host.bot(botId) {
+    if let bot = host.bot(botId), bot.isExternal {
+      ExternalJobsView(host: host, bot: bot)
+        .background(Palette.app.ignoresSafeArea())
+        .kettuNavigationTitle(Text("Handed to it")) {
+          BotNavSubtitle(bot: bot, host: host, ground: Palette.app)
+        }
+        .navigationBarTitleDisplayMode(.inline)
+    } else if let bot = host.bot(botId) {
       Group {
         switch tab {
         case .tasks: BotTasksView(host: host, bot: bot) { opened = $0 }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // Domain models for Kettu Bots: persistent cross-computer coordinators, origami/monogram/image
@@ -315,6 +316,33 @@ public enum BotAvatar: Codable, Hashable, Sendable {
       let primary = pack.primaryFile
       return primary.isEmpty ? nil : primary
     }
+  }
+
+  /// Every image file this avatar is drawn from.
+  public var assetFiles: Set<String> {
+    var files: Set<String> = []
+    if let primaryAssetFile { files.insert(primaryAssetFile) }
+    if case .pack(let pack) = self { files.formUnion(pack.stateFiles?.values.filter { !$0.isEmpty } ?? []) }
+    return files
+  }
+
+  /// Whether the host named `file` after its content (`avatar.<12 hex digits>.png`), so a copy under
+  /// that name is never out of date. An avatar set on an older host keeps a name such as `avatar.png`,
+  /// whatever picture is behind it.
+  public static func isNamedByContent(_ file: String) -> Bool { digest(in: file) != nil }
+
+  /// Whether `data` can be kept as `file`. The host answers with the avatar a Bot has now, whichever
+  /// file was asked for, so a read that crosses a change brings another picture than the name's.
+  public static func isContent(_ data: Data, of file: String) -> Bool {
+    guard let digest = digest(in: file) else { return true }
+    return SHA256.hash(data: data).prefix(6).map { String(format: "%02x", $0) }.joined() == digest
+  }
+
+  private static func digest(in file: String) -> Substring? {
+    let parts = file.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count >= 3 else { return nil }
+    let digest = parts[parts.count - 2]
+    return digest.count == 12 && digest.allSatisfy { $0.isASCII && $0.isHexDigit } ? digest : nil
   }
 
   enum CodingKeys: String, CodingKey {
@@ -1194,6 +1222,10 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   public var grantAsks: [BotGrantAsk]?
   /// 暂停期间拦截的渠道或 Webhook 来电记录。
   public var pausedCalls: [BotPausedCall]?
+  /// The account at another service its assistant lives in; nil for a Bot Kettu runs itself.
+  public var external: ExternalBotAccount?
+  /// How that account does.
+  public var externalState: ExternalBotState?
 
   public init(
     id: String, name: String, handle: String, description: String = "",
@@ -1215,7 +1247,8 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     lastActivityAt: Double? = nil, webhookBaseUrl: String? = nil,
     webhookDeliveries: [BotWebhookDelivery]? = nil, channelReplies: [BotChannelReplyWait]? = nil,
     handoffs: [BotHandoffView]? = nil, grantAsks: [BotGrantAsk]? = nil,
-    pausedCalls: [BotPausedCall]? = nil
+    pausedCalls: [BotPausedCall]? = nil, external: ExternalBotAccount? = nil,
+    externalState: ExternalBotState? = nil
   ) {
     self.id = id
     self.name = name
@@ -1264,6 +1297,8 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     self.handoffs = handoffs
     self.grantAsks = grantAsks
     self.pausedCalls = pausedCalls
+    self.external = external
+    self.externalState = externalState
   }
 
   public init(from decoder: any Decoder) throws {
@@ -1326,6 +1361,8 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     handoffs = try? c.decodeIfPresent([BotHandoffView].self, forKey: .handoffs)
     grantAsks = try? c.decodeIfPresent([BotGrantAsk].self, forKey: .grantAsks)
     pausedCalls = try? c.decodeIfPresent([BotPausedCall].self, forKey: .pausedCalls)
+    external = try? c.decodeIfPresent(ExternalBotAccount.self, forKey: .external)
+    externalState = try? c.decodeIfPresent(ExternalBotState.self, forKey: .externalState)
   }
 
   /// Returns this Bot's binding for `channelKey`, if present.
@@ -1467,6 +1504,8 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   /// first message is on its way has before the computer says so. The only open chat, with nothing
   /// said in it, is the empty place every Bot has, so there is nothing to do with it.
   public func choices(for chat: BotChat, sessionId: String?) -> BotChatChoices {
+    // Of an external Bot's chats the title and the main one are the account's.
+    if isExternal { return BotChatChoices(archive: !chat.archived && !isExternalMain(chat)) }
     let open = allChats.count { !$0.archived }
     if sessionId?.isEmpty ?? true, open <= 1 { return BotChatChoices() }
     return BotChatChoices(
@@ -1502,6 +1541,8 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
 
   /// 是否满足 30 天闲置清理提示条件（与桌面端 `isBotIdleEligible` 规则完全一致）。
   public func isIdleEligible(now: Double, hasRoutine: Bool, isChannelDefault: Bool = false) -> Bool {
+    // Its account lives on at the service, whether or not it is written to from here.
+    if isExternal { return false }
     if activeCount > 0 || pendingHostCount > 0 { return false }
     if status == .running || status == .needsYou { return false }
     if hasRoutine || isChannelDefault { return false }
@@ -1513,6 +1554,19 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     }
     guard let ref = lastWork ?? (createdAt > 0 ? createdAt : nil) else { return false }
     return now - ref >= Self.idleThresholdMs
+  }
+
+  /// The Bots of one computer that may be offered for cleanup. None while its routines have not been
+  /// read (`routines` is nil), as a routine of any of them might be what still uses it.
+  public static func idle(
+    _ bots: [BotView], routines: [Routine]?, channels: [BotChannelView], now: Double
+  ) -> [BotView] {
+    guard let routines else { return [] }
+    let routined = Set(routines.compactMap(\.botId))
+    return bots.filter { bot in
+      let serves = channels.contains { $0.config.defaultBotId == bot.id || $0.connection(for: bot.id) != nil }
+      return bot.isIdleEligible(now: now, hasRoutine: routined.contains(bot.id), isChannelDefault: serves)
+    }
   }
 
   /// 是否存在待主人处理的事项（含工单、待审群回帖、就地放行卡）。

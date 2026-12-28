@@ -306,7 +306,7 @@ private struct SetupOutputSheet: View {
       .defaultScrollAnchor(.top, for: .alignment)
       .defaultScrollAnchor(.bottom, for: .initialOffset)
       .defaultScrollAnchor(.bottom, for: .sizeChanges)
-      .navigationTitle("Worktree setup output")
+      .kettuNavigationTitle(Text("Worktree setup output"), ground: Color(.systemBackground))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
@@ -329,19 +329,15 @@ private struct SetupOutputSheet: View {
 struct WorktreeGoneBar: View {
   let model: SessionModel
   let summary: SessionSummary
-  @Environment(AppModel.self) private var app
-  @Environment(\.dismiss) private var dismiss
+  let archive: () -> Void
 
   var body: some View {
     NoComposerBar(icon: .branch) {
       Text("This session's worktree and its branch were removed, so it can't continue.")
     } action: {
       if summary.parentId == nil {
-        Button("Archive") {
-          app.archive(model.host, summary)
-          dismiss()
-        }
-        .buttonStyle(.secondary(.small))
+        Button("Archive", action: archive)
+          .buttonStyle(.secondary(.small))
       }
     }
   }

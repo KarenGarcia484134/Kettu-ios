@@ -9,6 +9,8 @@ struct NewBotPage: View {
 
   @Environment(AppModel.self) private var app
 
+  /// Shows the services an account can be connected from, in place of a Bot made here.
+  @State private var connecting = false
   /// The example it starts from; nil for a blank one or one that was suggested.
   @State private var example: BotExampleSpec?
   @State private var home: String
@@ -54,58 +56,23 @@ struct NewBotPage: View {
     Form {
       if prefill == nil {
         Section {
-          starts.formBareRow()
-        } header: {
-          Text("Start from")
-        }
-      }
-      Section {
-        if example == nil { pictureRow }
-        HStack(spacing: 16) {
-          Text("Name").foregroundStyle(Palette.ink)
-          TextField("Name", text: $name, prompt: Text("Such as Dev").foregroundStyle(Palette.faint))
-            .multilineTextAlignment(.trailing)
-            .font(Typography.scaled(15, relativeTo: .subheadline))
-            .foregroundStyle(Palette.ink2)
-            .focused($naming)
-            .submitLabel(.done)
-        }
-        Button {
-          writing = true
-        } label: {
-          HStack(spacing: 12) {
-            BotRowText(Text("Role"), note: Text(verbatim: roleLine))
-              .frame(maxWidth: .infinity, alignment: .leading)
-            Image(icon: .chevronRight).font(Typography.icon(14)).foregroundStyle(Palette.faint)
+          Segmented(selection: $connecting, options: [false, true]) {
+            $0 ? Text("Connect an account") : Text("Make it in Kettu")
           }
-          .contentShape(Rectangle())
+          .formBareRow()
         }
-        .buttonStyle(.plain)
-      } header: {
-        Text("Identity")
       }
-      Section {
-        if let host { homeRow(host) }
-        if let host { agentRow(host) }
-      } header: {
-        Text("Runs on")
-      }
-      Section {
-        ForEach(grants) { grant in place(grant) }
-        Button {
-          adding = true
-        } label: {
-          Label("Add a project, folder or computer", image: .plus).foregroundStyle(Palette.primaryInk)
+      if connecting {
+        Section {
+          ExternalProviderRows(hostId: host?.id)
+        } footer: {
+          FormFootnoteMark {
+            Text(
+              "Its main chat opens as soon as you are connected. Talking to it here is talking to your account there.")
+          }
         }
-        .disabled(!online)
-      } header: {
-        Text("Can touch")
-      } footer: {
-        FormFootnoteMark {
-          Text(
-            "Optional. \(trimmedName.isEmpty ? String(localized: "It") : trimmedName) asks in the chat when it needs more. Channels, webhooks and limits can wait until later."
-          )
-        }
+      } else {
+        own
       }
     }
     .formPage(Text("New Bot"))
@@ -116,8 +83,10 @@ struct NewBotPage: View {
         Button("Close", image: .close) { app.goBack() }.labelStyle(.iconOnly)
       }
       ToolbarItem(placement: .confirmationAction) {
-        Button(creating ? "Creating…" : "Create", action: create)
-          .disabled(trimmedName.isEmpty || !online || creating)
+        if !connecting {
+          Button(creating ? "Creating…" : "Create", action: create)
+            .disabled(trimmedName.isEmpty || !online || creating)
+        }
       }
     }
     .navigationDestination(isPresented: $writing) {
@@ -142,6 +111,65 @@ struct NewBotPage: View {
       await host.refreshBotTargets()
     }
     .failureAlert($failure)
+  }
+
+  /// A Bot made here: what it starts from, who it is, what it runs on and what it can touch.
+  @ViewBuilder private var own: some View {
+    if prefill == nil {
+      Section {
+        starts.formBareRow()
+      } header: {
+        Text("Start from")
+      }
+    }
+    Section {
+      if example == nil { pictureRow }
+      HStack(spacing: 16) {
+        Text("Name").foregroundStyle(Palette.ink)
+        TextField("Name", text: $name, prompt: Text("Such as Dev").foregroundStyle(Palette.faint))
+          .multilineTextAlignment(.trailing)
+          .font(Typography.scaled(15, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink2)
+          .focused($naming)
+          .submitLabel(.done)
+      }
+      Button {
+        writing = true
+      } label: {
+        HStack(spacing: 12) {
+          BotRowText(Text("Role"), note: Text(verbatim: roleLine))
+            .frame(maxWidth: .infinity, alignment: .leading)
+          Image(icon: .chevronRight).font(Typography.icon(14)).foregroundStyle(Palette.faint)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+    } header: {
+      Text("Identity")
+    }
+    Section {
+      if let host { homeRow(host) }
+      if let host { agentRow(host) }
+    } header: {
+      Text("Runs on")
+    }
+    Section {
+      ForEach(grants) { grant in place(grant) }
+      Button {
+        adding = true
+      } label: {
+        Label("Add a project, folder or computer", image: .plus).foregroundStyle(Palette.primaryInk)
+      }
+      .disabled(!online)
+    } header: {
+      Text("Can touch")
+    } footer: {
+      FormFootnoteMark {
+        Text(
+          "Optional. \(trimmedName.isEmpty ? String(localized: "It") : trimmedName) asks in the chat when it needs more. Channels, webhooks and limits can wait until later."
+        )
+      }
+    }
   }
 
   // MARK: Start from

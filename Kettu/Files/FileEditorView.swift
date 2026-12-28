@@ -56,6 +56,8 @@ struct FileEditorView: View {
   @State private var saveError: String?
   @State private var confirmDiscard = false
   @State private var conflictAlert = false
+  /// Waits for a pause in typing before the text is kept; nil once it has been.
+  @State private var keeping: Task<Void, Never>?
 
   // Editor interaction state
   @State private var editorBridge = CodeEditorBridge()
@@ -72,6 +74,7 @@ struct FileEditorView: View {
   @FocusState private var findFieldFocused: Bool
 
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.scenePhase) private var scenePhase
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @AppStorage(TextSizeChoice.codeKey) private var codeTextSize = TextSizeChoice.followsInterface
 
@@ -86,9 +89,12 @@ struct FileEditorView: View {
     self.initialVersion = initialVersion
     self.changes = changes
     self.onSaved = onSaved
-    _text = State(initialValue: initialText)
+    // Edits an earlier editor left come back on the version they started from, so a file that
+    // changed on the computer since is a conflict when saved.
+    let kept = host.fileDraft(projectPath, path: path).flatMap { $0.text == initialText ? nil : $0 }
+    _text = State(initialValue: kept?.text ?? initialText)
     _savedText = State(initialValue: initialText)
-    _version = State(initialValue: initialVersion)
+    _version = State(initialValue: kept?.version ?? initialVersion)
   }
 
   private var fileName: String { FilePath.name(path) }
@@ -120,6 +126,8 @@ struct FileEditorView: View {
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.app)
+        // The text runs up under the title, unless the find card stands between them.
+        .ignoresSafeArea(.container, edges: showingFind ? [] : .top)
       }
       .background(Palette.app)
       .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -159,6 +167,7 @@ struct FileEditorView: View {
                 .lineLimit(1)
             }
           }
+          .modifier(TitleGround())
         }
         ToolbarItem(placement: .topBarTrailing) {
           Button {
@@ -175,11 +184,21 @@ struct FileEditorView: View {
         }
       }
       .interactiveDismissDisabled(isDirty || saving)
-      .onChange(of: text) { recomputeMatches() }
+      .onChange(of: text) {
+        recomputeMatches()
+        keepSoon()
+      }
+      // The system takes the editor down, or the app leaves the screen, before the pause is over.
+      .onDisappear { keepPending() }
+      .onChange(of: scenePhase) { if scenePhase != .active { keepPending() } }
       .onChange(of: findQuery) { recomputeMatches(resetIndex: true) }
       .onChange(of: findOptions) { recomputeMatches(resetIndex: true) }
       .alert("Save changes to \(fileName)?", isPresented: $confirmDiscard) {
-        Button("Don't save", role: .destructive) { dismiss() }
+        Button("Don't save", role: .destructive) {
+          dropPending()
+          host.removeFileDraft(projectPath, path: path)
+          dismiss()
+        }
         Button("Save") { Task { await saveAndDismiss() } }
         Button("Cancel", role: .cancel) {}
       } message: {
@@ -386,6 +405,29 @@ struct FileEditorView: View {
     editorBridge.replaceAll(with: replaced)
   }
 
+  // MARK: Keeping unsaved text
+
+  /// Encoding a large file takes long enough to be felt at every keystroke.
+  private func keepSoon() {
+    keeping?.cancel()
+    keeping = Task {
+      try? await Task.sleep(for: .milliseconds(500))
+      if !Task.isCancelled { keepPending() }
+    }
+  }
+
+  private func keepPending() {
+    guard keeping != nil else { return }
+    dropPending()
+    host.keepFileDraft(
+      FileDraft(text: text, version: version), saved: savedText, projectPath: projectPath, path: path)
+  }
+
+  private func dropPending() {
+    keeping?.cancel()
+    keeping = nil
+  }
+
   // MARK: Save & conflict resolution
 
   private func save(force: Bool) async {
@@ -401,8 +443,11 @@ struct FileEditorView: View {
     do {
       let written = try await host.client.writeFile(
         projectPath, path: path, text: sent, version: force ? nil : version)
+      // What was typed while it was on its way is kept before the saved text moves on.
+      keepPending()
       savedText = sent
       version = written.version
+      host.fileSaved(sent, version: written.version, projectPath: projectPath, path: path)
       onSaved(sent, written)
     } catch let error as HostRequestError where error.isFileConflict && !force {
       conflictAlert = true
@@ -432,6 +477,8 @@ struct FileEditorView: View {
         text = latest
         savedText = latest
         version = latestVersion
+        dropPending()
+        host.removeFileDraft(projectPath, path: path)
         onSaved(latest, FileWritten(version: latestVersion, size: Data(latest.utf8).count))
       }
     } catch {
@@ -493,6 +540,7 @@ private struct CodeEditorRepresentable: UIViewRepresentable {
 
   func makeUIView(context: Context) -> GutterCodeTextView {
     let view = GutterCodeTextView()
+    if #available(iOS 26.0, *) { view.topEdgeEffect.style = .soft }
     view.delegate = context.coordinator
     view.onUndoState = onUndoStateChanged
     view.applyCodeTraits(codeTraits)
@@ -544,6 +592,14 @@ private final class GutterCodeTextView: UITextView {
   private var activeNumFont: UIFont = .monospacedSystemFont(ofSize: 11, weight: .semibold)
   private var lastMatches: [NSRange] = []
   private var lastCurrentIndex = 0
+  /// Where each line of the text starts, kept between edits so that a scroll does not count them again.
+  private var lineStarts: [Int]?
+  /// The part of the text the numbers were last drawn for.
+  private var drawnBounds = CGRect.null
+
+  override var text: String! {
+    didSet { lineStarts = nil }
+  }
 
   init() {
     super.init(frame: .zero, textContainer: nil)
@@ -561,6 +617,8 @@ private final class GutterCodeTextView: UITextView {
     keyboardDismissMode = .interactive
     textContainerInset = UIEdgeInsets(top: 10, left: gutterWidth + 8, bottom: 32, right: 12)
     textContainer.lineFragmentPadding = 0
+    // The gutter is drawn here, and a turned or resized window would stretch the old drawing.
+    contentMode = .redraw
   }
 
   func applyCodeTraits(_ traits: UITraitCollection?) {
@@ -589,6 +647,7 @@ private final class GutterCodeTextView: UITextView {
   }
 
   func refreshVisuals() {
+    lineStarts = nil
     onUndoState?(undoManager?.canUndo ?? false, undoManager?.canRedo ?? false)
     setNeedsDisplay()
   }
@@ -645,35 +704,71 @@ private final class GutterCodeTextView: UITextView {
     textStorage.endEditing()
   }
 
+  /// The numbers are drawn in the view itself, whose picture stays in place while the text scrolls.
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if bounds != drawnBounds { setNeedsDisplay() }
+  }
+
+  private func currentLineStarts() -> [Int] {
+    if let lineStarts { return lineStarts }
+    let ns = textStorage.mutableString
+    var starts = [0]
+    var end = 0
+    var contentsEnd = 0
+    while end < ns.length {
+      ns.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: end, length: 0))
+      // A line break at the very end opens one more line, with nothing on it yet.
+      if end < ns.length || contentsEnd < end { starts.append(end) }
+    }
+    lineStarts = starts
+    return starts
+  }
+
+  /// The line `location` is on, counted from 0.
+  private func line(at location: Int, in starts: [Int]) -> Int {
+    var low = 0
+    var high = starts.count - 1
+    while low < high {
+      let middle = (low + high + 1) / 2
+      if starts[middle] <= location { low = middle } else { high = middle - 1 }
+    }
+    return low
+  }
+
+  /// The first row of `line` in the view, where a long line takes several.
+  private func rowRect(ofLine line: Int, in starts: [Int]) -> CGRect {
+    let start = starts[line]
+    var row: CGRect
+    if start < textStorage.length {
+      row = layoutManager.lineFragmentRect(
+        forGlyphAt: layoutManager.glyphIndexForCharacter(at: start), effectiveRange: nil)
+    } else {
+      row = layoutManager.extraLineFragmentRect
+    }
+    row.origin.y += textContainerInset.top
+    return row
+  }
+
   override func draw(_ rect: CGRect) {
+    drawnBounds = bounds
     guard let ctx = UIGraphicsGetCurrentContext() else {
       super.draw(rect)
       return
     }
-    let ns = text as NSString
-    let visibleRect = CGRect(origin: contentOffset, size: bounds.size)
-    let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
+    let starts = currentLineStarts()
+    let visible = bounds.offsetBy(dx: -textContainerInset.left, dy: -textContainerInset.top)
+    let glyphRange = layoutManager.glyphRange(forBoundingRect: visible, in: textContainer)
     let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+    let firstLine = line(at: charRange.location, in: starts)
+    let lastLine = line(at: NSMaxRange(charRange), in: starts)
+    let currentLine = line(at: selectedRange.location, in: starts)
 
     // Current line highlight
-    let currentLineRange = ns.lineRange(for: NSRange(location: min(selectedRange.location, ns.length), length: 0))
-    let currentGlyphs = layoutManager.glyphRange(forCharacterRange: currentLineRange, actualCharacterRange: nil)
-    if currentGlyphs.length > 0 {
-      var lineRect = layoutManager.lineFragmentRect(forGlyphAt: currentGlyphs.location, effectiveRange: nil)
-      lineRect.origin.y += textContainerInset.top
-      let highlightRect = CGRect(x: 0, y: lineRect.minY, width: bounds.width, height: lineRect.height)
+    let currentRow = rowRect(ofLine: currentLine, in: starts)
+    if currentRow.height > 0 {
       ctx.setFillColor(UIColor(Palette.control).withAlphaComponent(0.08).cgColor)
-      ctx.fill(highlightRect)
-    }
-
-    // Compute line number at start of visible range
-    var lineNumber = 1
-    var scan = 0
-    while scan < charRange.location {
-      let r = ns.lineRange(for: NSRange(location: scan, length: 0))
-      if r.length == 0 { break }
-      lineNumber += 1
-      scan = NSMaxRange(r)
+      ctx.fill(CGRect(x: 0, y: currentRow.minY, width: bounds.width, height: currentRow.height))
     }
 
     let mutedAttrs: [NSAttributedString.Key: Any] = [
@@ -685,31 +780,22 @@ private final class GutterCodeTextView: UITextView {
       .foregroundColor: UIColor(Palette.control),
     ]
 
-    var pos = charRange.location
-    let endPos = min(NSMaxRange(charRange), ns.length)
-    repeat {
-      let lineRange = ns.lineRange(for: NSRange(location: pos, length: 0))
-      let glyphs = layoutManager.glyphRange(forCharacterRange: lineRange, actualCharacterRange: nil)
-      let fragmentRect: CGRect
-      if glyphs.length > 0 {
-        fragmentRect = layoutManager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
-      } else {
-        fragmentRect = layoutManager.extraLineFragmentRect
-      }
-      if fragmentRect.height > 0 {
-        let y = fragmentRect.minY + textContainerInset.top
-        let isCurrent = lineRange.location == currentLineRange.location
+    for line in firstLine...max(firstLine, lastLine) {
+      let row = rowRect(ofLine: line, in: starts)
+      let lineNumber = line + 1
+      if row.height > 0 {
+        let y = row.minY
         let label = "\(lineNumber)" as NSString
-        let attrs = isCurrent ? activeAttrs : mutedAttrs
+        let attrs = line == currentLine ? activeAttrs : mutedAttrs
         let size = label.size(withAttributes: attrs)
         label.draw(
-          at: CGPoint(x: gutterWidth - size.width - 4, y: y + (fragmentRect.height - size.height) / 2),
+          at: CGPoint(x: gutterWidth - size.width - 4, y: y + (row.height - size.height) / 2),
           withAttributes: attrs)
 
         // Git gutter change bar / deletion notch
         if changes?.changed.contains(lineNumber) == true {
           ctx.setFillColor(UIColor(Palette.ghOpen).cgColor)
-          ctx.fill(CGRect(x: 4, y: y, width: 3, height: fragmentRect.height))
+          ctx.fill(CGRect(x: 4, y: y, width: 3, height: row.height))
         } else if changes?.removedBefore.contains(lineNumber) == true {
           ctx.setFillColor(UIColor(Palette.ghClosed).cgColor)
           let path = CGMutablePath()
@@ -721,10 +807,7 @@ private final class GutterCodeTextView: UITextView {
           ctx.fillPath()
         }
       }
-      if lineRange.length == 0 { break }
-      pos = NSMaxRange(lineRange)
-      lineNumber += 1
-    } while pos < endPos
+    }
 
     super.draw(rect)
   }

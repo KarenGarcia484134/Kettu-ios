@@ -418,7 +418,8 @@ extension MarketplaceModel {
       var skill = try await host.client.addSkill(.kettu(id: listing))
       skill.agents = kept.agents
       skill.on = kept.on
-      try await saveSkills((self.kept?.skills ?? []).map { $0.id == kept.id ? skill : $0 })
+      let updated = skill
+      try await editSkills { $0.map { $0.id == kept.id ? updated : $0 } }
       await loadCommunityInstalled(refresh: true)
       show(String(localized: "\(MarketText.title(skill.name)) updated to \(skill.version ?? "")."))
     } catch {
@@ -464,15 +465,16 @@ extension MarketplaceModel {
   /// for its environment go to the key store.
   func updateCommunityServer(_ kept: MarketServer, to server: CatalogServer, values: [String: String] = [:]) async {
     do {
-      try await saveServers(
-        (self.kept?.mcp ?? []).map {
+      try await editServers { list in
+        list.map {
           guard $0.id == kept.id else { return $0 }
           var next = $0
           next.title = server.title
           next.version = server.version
           next.spec = server.spec
           return next
-        })
+        }
+      }
       await loadCommunityInstalled(refresh: true)
       let filled = values.filter { !$0.value.isEmpty }
       if !filled.isEmpty { keys = try await host.client.setMarketKeys(serverId: kept.id, values: filled) }
@@ -701,7 +703,7 @@ extension MarketplaceModel {
     let entry = MarketServer(
       id: "manual:\(UUID().uuidString.lowercased())", name: name, title: name, source: "manual", version: nil,
       spec: McpSpec(json: spec), agents: agents, on: true)
-    try await saveServers((kept?.mcp ?? []) + [entry])
+    try await editServers { $0 + [entry] }
     if !secrets.isEmpty {
       do {
         keys = try await host.client.setMarketKeys(serverId: entry.id, values: secrets)
@@ -726,7 +728,8 @@ extension MarketplaceModel {
     entry.agents = agents
     entry.on = true
     do {
-      try await saveSkills((kept?.skills ?? []).filter { $0.id != entry.id } + [entry])
+      let added = entry
+      try await editSkills { $0.filter { $0.id != added.id } + [added] }
       ready(MarketText.title(entry.name), agents)
       return true
     } catch {

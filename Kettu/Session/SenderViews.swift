@@ -338,7 +338,7 @@ struct HandoffResultCard: View {
             Text(verbatim: handoff.name)
               .threadFont(13.5, .semibold, relativeTo: .footnote)
               .foregroundStyle(Palette.ink)
-            Text(failed ? "could not finish" : "handed back")
+            Text(failed ? "could not finish" : handoff.later == true ? "later added" : "handed back")
               .threadFont(13, relativeTo: .footnote)
               .foregroundStyle(failed ? Palette.dangerStrong : Palette.ink2)
             if let tookLabel {
@@ -394,10 +394,17 @@ struct HandoffResultCard: View {
         }
       }
 
-      Text("This session cannot see \(handoff.name)’s memory or workspace, only what this job handed back")
-        .threadFont(11.5, relativeTo: .caption2)
-        .foregroundStyle(Palette.ink3)
-        .fixedSize(horizontal: false, vertical: true)
+      Group {
+        if model.host.bot(handoff.botId)?.isExternal == true {
+          Text(
+            "This session sees only the answer to this job, none of your other conversations with \(handoff.name)")
+        } else {
+          Text("This session cannot see \(handoff.name)’s memory or workspace, only what this job handed back")
+        }
+      }
+      .threadFont(11.5, relativeTo: .caption2)
+      .foregroundStyle(Palette.ink3)
+      .fixedSize(horizontal: false, vertical: true)
     }
     .padding(12)
     .frame(maxWidth: .infinity, alignment: .leading)

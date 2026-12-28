@@ -266,7 +266,7 @@ struct BotJobDrawer: View {
       .disabled(!host.state.isConnected)
       .drawer(isPresented: $adding) {
         BotAddPlacesDrawer(host: host, name: bot.name, existing: bot.effectiveGrants) { added in
-          host.saveBot(bot.id, BotChanges(grants: BotGrant.merging(bot.effectiveGrants, with: added)))
+          host.editBot(bot.id) { BotChanges(grants: BotGrant.merging($0.effectiveGrants, with: added)) }
         }
       }
     }

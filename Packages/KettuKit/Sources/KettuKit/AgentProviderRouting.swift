@@ -114,14 +114,20 @@ public enum AgentProviderRouting {
   /// Harnesses that reach every provider through the converter.
   private static let bridgedHarnesses: Set<String> = ["glm"]
 
-  private static let codexEffortLevels = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+  private static let codexEffortLevels = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
+  ]
+  /// Modes of Codex itself: it sends the model another level for them, so no provider lists them.
+  private static let codexModes = ["ultra", "persistent"]
   private static let codexDefaultEffortLevels = ["low", "medium", "high", "xhigh"]
   private static let claudeEffortLevels = ["low", "medium", "high", "xhigh", "max"]
   private static let claudeDefaultEffortLevels = ["low", "medium", "high", "max"]
   private static let piEffortLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
   private static let piDefaultEffortLevels = ["off", "minimal", "low", "medium", "high"]
   private static let nonTunableEffortValues: Set<String> = ["", "none", "off", "default"]
-  private static let effortOrder = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+  private static let effortOrder = [
+    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
+  ]
 
   /// Extracts the underlying harness identifier from an agent ID (e.g. `claude-code~work` -> `claude-code`).
   public static func harnessId(of agentId: String) -> String {
@@ -433,6 +439,16 @@ public enum AgentProviderRouting {
     }
   }
 
+  /// The levels a provider lists for its model, with the modes Codex offers for it (`own`) above
+  /// `max`. Levels the user set stay as they are.
+  private static func withCodexModes(_ levels: [String], model: ProviderModel?, own: ConfigOption?) -> [String] {
+    guard let model, model.reasoningLevels?.isEmpty == false, !model.levelsEdited, levels.contains("max") else {
+      return levels
+    }
+    let offered = own?.choices?.map(\.value) ?? []
+    return levels + codexModes.filter { offered.contains($0) && !levels.contains($0) }
+  }
+
   /// Carries an existing effort selection onto a new list of supported levels, lowering to the nearest supported tier.
   public static func carriedEffort(levels: [String], current: String?) -> String? {
     guard let current, !current.isEmpty, !levels.isEmpty else { return nil }
@@ -492,7 +508,10 @@ public enum AgentProviderRouting {
 
     let harness = harnessId(of: agentId)
     guard let optionId = effortOptionId(for: harness) else { return fallbackOption }
-    let levels = effortLevels(for: harness, model: modelMeta)
+    var levels = effortLevels(for: harness, model: modelMeta)
+    if harness == "codex" {
+      levels = withCodexModes(levels, model: modelMeta, own: knownLevels?[providerView.model])
+    }
     guard !levels.isEmpty else { return nil }
     let carried = carriedEffort(levels: levels, current: currentVal)
     let chosen = carried ?? (levels.contains("medium") ? "medium" : levels[0])

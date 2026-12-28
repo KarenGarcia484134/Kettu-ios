@@ -278,14 +278,16 @@ final class AppModel {
     }
     LegacyDefaults.remove(from: defaults)
     ShownLanguage.show(language.localization)
+    agentInbox.app = self
     ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     if defaults.bool(forKey: "welcomeFinished") { phase = .main }
     startKnownHosts()
     // A launch before the first unlock could not read the known hosts.
+    // Nor the sign-in and the settings.
     NotificationCenter.default.addObserver(
       forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
     ) { [weak self] _ in
-      MainActor.assumeIsolated { self?.readKnownHosts() }
+      MainActor.assumeIsolated { self?.readAgain() }
     }
     followAccount()
     followNetwork()
@@ -453,6 +455,13 @@ final class AppModel {
         AgentsGallery.stage(self)
         return
       }
+      if AtLimitGallery.isOn {
+        allHosts = AtLimitGallery.hosts()
+        allHosts.forEach { $0.app = self }
+        phase = .main
+        AtLimitGallery.stage(self)
+        return
+      }
       if BotsGallery.isOn {
         allHosts = BotsGallery.hosts()
         allHosts.forEach { $0.app = self }
@@ -500,7 +509,10 @@ final class AppModel {
         if ArtifactsGallery.isOn { section = .library }
         allHosts.forEach { $0.app = self }
         phase = .main
-        if RoutinesGallery.isOn { section = .routines }
+        if RoutinesGallery.isOn {
+          section = .library
+          paths[.home] = [.routines(hostId: nil)]
+        }
         if HomeGallery.isOn { HomeGallery.stage(self) }
         if YouGallery.isOn { YouGallery.stage(self) }
         if SessionBench.isOn { SessionBench.shared.start(in: self) }
@@ -549,6 +561,23 @@ final class AppModel {
     addKnownHosts()
     startHosts()
     NotificationsModel.shared.syncAll()
+  }
+
+  /// Reads again what a launch before the first unlock could not, once the device is unlocked or
+  /// the app is in front, should the notice of the unlock have been missed.
+  private func readAgain() {
+    readKnownHosts()
+    #if DEBUG
+      if WelcomeGallery.isOn { return }
+    #endif
+    if !localMode && defaults.bool(forKey: "localMode") { localMode = true }
+    if phase == .welcome && defaults.bool(forKey: "welcomeFinished") { phase = .main }
+    Task {
+      // A sign-in that was there all along ends the welcome page, whatever the settings say.
+      guard await account.readStored() else { return }
+      phase = .main
+      if foreground { await account.refresh() }
+    }
   }
 
   /// Starts a new file of known hosts in place of one that does not decode, or takes the old one
@@ -876,7 +905,7 @@ final class AppModel {
     Task { [regions = account.regions] in await regions.setForeground(foreground) }
     if foreground {
       allHosts.forEach { $0.requestsMayDiffer() }
-      readKnownHosts()
+      readAgain()
       startHosts()
       receiveShares()
       if account.isSignedIn { Task { await account.refresh() } }
@@ -992,6 +1021,21 @@ final class AppModel {
     paths[stack] = Array(path.prefix(about))
   }
 
+  /// Opens a Bot in place of the pages it was made on.
+  func openNew(_ bot: BotRef) {
+    var path = paths[stack] ?? []
+    while let last = path.last {
+      switch last {
+      case .newBot, .externalConnect: path.removeLast()
+      default:
+        paths[stack] = path
+        return open(bot)
+      }
+    }
+    paths[stack] = path
+    open(bot)
+  }
+
   /// Opens a page beside the list in place of the one there. Without a list it goes over the page in
   /// front.
   func openInPlace(_ route: AppRoute) {
@@ -1063,6 +1107,49 @@ final class AppModel {
   func open(_ ref: SessionRef, regular: Bool = false) {
     prefetch(ref)
     open(.session(ref))
+  }
+
+  /// Navigates from an artifact screen to its session through the single root NavigationStack
+  /// path instead of registering nested `.navigationDestination(item:)` modifiers. Pops back when
+  /// the target session (or Bot main chat) already sits directly underneath on the stack or as the
+  /// split-view selection.
+  func openSessionFromArtifact(hostId: String, sessionId: String, hasBackButton: Bool = true) {
+    guard let host = host(hostId) else { return }
+    let summary = host.summary(sessionId)
+    let isBotMain = summary?.isBotMain == true
+    let resolvedBot = isBotMain ? summary?.bot.flatMap { resolveBot(for: $0, fallbackHost: host) } : nil
+    let matchedChat = resolvedBot?.bot.chat(forSessionId: sessionId)
+    let defaultChatId = resolvedBot?.bot.defaultChat?.id
+    let isDefaultChat = matchedChat == nil || matchedChat?.id == defaultChatId
+    let target = ArtifactSessionNavigation.resolveTarget(
+      hostId: hostId,
+      sessionId: sessionId,
+      isBotMain: isBotMain,
+      botHomeHostId: resolvedBot?.host.id ?? summary?.bot?.homeHostId,
+      botId: resolvedBot?.bot.id ?? summary?.bot?.botId,
+      botChatId: matchedChat?.id,
+      isDefaultBotChat: isDefaultChat
+    )
+    let currentPath = (paths[stack] ?? []).map(\.artifactNavigationRoute)
+    let splitSelection = selection.map { ($0.hostId, $0.sessionId) }
+    switch ArtifactSessionNavigation.plan(
+      target: target,
+      currentPath: currentPath,
+      splitSelection: splitSelection,
+      defaultBotChatId: defaultChatId,
+      hasBackButton: hasBackButton
+    ) {
+    case .popBack:
+      goBack()
+    case .push(.session(let targetHostId, let targetSessionId)):
+      open(SessionRef(hostId: targetHostId, sessionId: targetSessionId))
+    case .push(.bot(let homeHostId, let botId)):
+      prefetch(SessionRef(hostId: hostId, sessionId: sessionId))
+      open(.bot(BotRef(hostId: homeHostId, botId: botId)))
+    case .push(.botChat(let homeHostId, let botId, let chatId)):
+      prefetch(SessionRef(hostId: hostId, sessionId: sessionId))
+      open(.botChat(BotChatRoute(hostId: homeHostId, botId: botId, chatId: chatId)))
+    }
   }
 
   /// Preserves the active screen across live compact <-> regular transitions (such as folding or
@@ -1151,9 +1238,9 @@ final class AppModel {
     case "home":
       section = .home
       popToRoot()
-    case "overview":
-      section = .home
-      open(.overview)
+    case "inbox", "overview":
+      section = .inbox
+      popToRoot()
     case "pairing":
       openedPairing = PairingStart()
     case "usage":
@@ -1278,17 +1365,18 @@ final class AppModel {
     paths[.home] = [.usage(hostId: scoped ? hostId : nil)]
   }
 
-  /// 外部入口打开例行任务页：优先切到 Routines Tab 根页，仅在当前筛选为其他电脑时压入单主机页。
+  /// Opens the pushed Routines page under Library, scoped to one computer only when the current
+  /// filter is set to a different computer.
   func openExternalRoutines(hostId: String?) {
     pendingExternalBackfill = nil
     let needsScopedPush = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)
-    section = .routines
+    section = .library
     if selection != nil { selection = nil }
-    paths[.home] = needsScopedPush ? [.routines(hostId: hostId)] : []
+    paths[.home] = [.routines(hostId: needsScopedPush ? hostId : nil)]
   }
 
-  /// 冷启动时因缺少本地缓存而先以单层打开的外部会话，在拉取到摘要或详情后静默补齐所属父级页。
+  /// Cold-launch backfill: once a session's summary arrives, inserts its parent container pages.
   func backfillExternalSessionIfNeeded(hostId: String, sessionId: String, sessionView: SessionView? = nil) {
     guard !usesSplitSelection,
       let pending = pendingExternalBackfill,
@@ -1300,7 +1388,8 @@ final class AppModel {
       return
     }
     let currentStack = paths[.home] ?? []
-    guard currentStack.count == 1 else {
+    let canBackfillRoutinePlaceholder = section == .library && currentStack.count == 2
+    guard currentStack.count == 1 || canBackfillRoutinePlaceholder else {
       pendingExternalBackfill = nil
       return
     }
@@ -1329,14 +1418,14 @@ final class AppModel {
     }
 
     let parentRoutes = planned.dropLast().compactMap(appRoute(for:))
-    guard !parentRoutes.isEmpty else {
+    guard !parentRoutes.isEmpty, let leaf = currentStack.last else {
       pendingExternalBackfill = nil
       return
     }
     var transaction = Transaction()
     transaction.disablesAnimations = true
     withTransaction(transaction) {
-      paths[.home] = parentRoutes + currentStack
+      paths[.home] = parentRoutes + [leaf]
     }
     pendingExternalBackfill = nil
   }
@@ -1400,6 +1489,8 @@ final class AppModel {
       .bot(BotRef(hostId: hostId, botId: botId))
     case .botChat(let hostId, let botId, let chatId):
       .botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: chatId))
+    case .routines(let hostId):
+      .routines(hostId: hostId)
     case .routine(let hostId, let routineId):
       .routine(hostId: hostId, routineId: routineId)
     case .routineRun(let hostId, let sessionId):

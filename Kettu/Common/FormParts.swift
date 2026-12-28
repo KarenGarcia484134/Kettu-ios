@@ -44,26 +44,21 @@ struct FormFootnoteMark<Content: View>: View {
   }
 }
 
-/// The bar of a page that opens with its own mark and name: nothing at rest, and the hard edge a
-/// titled bar gets once the page is scrolled, so rows do not run into its buttons. The mark and the
-/// name come into the bar once the page's own are under it.
+/// The bar of a page that opens with its own mark and name: the mark and the name come into the bar
+/// once the page's own are under it.
 private struct HeroTopEdge<Mark: View>: ViewModifier {
   let name: Text
   let mark: Mark
-  @State private var scrolled = false
   @State private var passed = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func body(content: Content) -> some View {
     content
-      .onScrollGeometryChange(for: [Bool].self) {
-        let y = $0.contentOffset.y + $0.contentInsets.top
-        return [y > 6, y > 44]
+      .onScrollGeometryChange(for: Bool.self) {
+        $0.contentOffset.y + $0.contentInsets.top > 44
       } action: { _, now in
-        scrolled = now[0]
-        passed = now[1]
+        passed = now
       }
-      .kettuScrollEdgeTop(hard: scrolled)
       .toolbar {
         ToolbarItem(placement: .principal) {
           HStack(spacing: 7) {
@@ -71,6 +66,7 @@ private struct HeroTopEdge<Mark: View>: ViewModifier {
             name.font(Typography.scaled(17, .semibold, relativeTo: .headline)).foregroundStyle(Palette.ink)
               .lineLimit(1)
           }
+          .modifier(TitleGround(color: Palette.desk))
           .opacity(passed ? 1 : 0)
           .offset(y: passed || reduceMotion ? 0 : 8)
           .animation(.easeOut(duration: 0.2), value: passed)
@@ -84,25 +80,27 @@ private struct HeroTopEdge<Mark: View>: ViewModifier {
 extension View {
   /// A page under Settings: its title small in the bar, on the gray ground.
   func formPage(_ title: Text, density: FormDensity = .regular, wideIcons: Bool = false) -> some View {
-    deskForm(density, wideIcons: wideIcons).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+    deskForm(density, wideIcons: wideIcons)
+      .kettuNavigationTitle(title, ground: Palette.desk)
+      .navigationBarTitleDisplayMode(.inline)
   }
 
-  /// 带文本副标题的表单页：iOS 26+ 使用系统副标题，iOS 18 回退为双行居中标题栏。
+  /// 带文本副标题的表单页。
   func formPage(
     _ title: Text, subtitle: Text, density: FormDensity = .regular, wideIcons: Bool = false
   ) -> some View {
     deskForm(density, wideIcons: wideIcons)
-      .kettuNavigationTitle(title, subtitle: subtitle)
+      .kettuNavigationTitle(title, subtitle: subtitle, ground: Palette.desk)
       .navigationBarTitleDisplayMode(.inline)
   }
 
-  /// 带自定义副标题视图的表单页：iOS 26+ 放在 `.subtitle` 槽位，iOS 18 合并为双行标题。
+  /// 带自定义副标题视图的表单页，如电脑的图标和名称。
   func formPage<Subtitle: View>(
     _ title: Text, density: FormDensity = .regular, wideIcons: Bool = false,
     @ViewBuilder subtitle: @escaping () -> Subtitle
   ) -> some View {
     deskForm(density, wideIcons: wideIcons)
-      .kettuNavigationTitle(title, subtitle: subtitle)
+      .kettuNavigationTitle(title, ground: Palette.desk, subtitle: subtitle)
       .navigationBarTitleDisplayMode(.inline)
   }
 
@@ -129,6 +127,7 @@ extension View {
   func deskForm(_ density: FormDensity = .regular, wideIcons: Bool = false) -> some View {
     formStyle(DeskFormStyle())
       .scrollContentBackground(.hidden)
+      .kettuScrollEdgeSoftTop()
       .background {
         Palette.desk.ignoresSafeArea()
         ThemeBackgroundLayer(region: .window).ignoresSafeArea()

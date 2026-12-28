@@ -773,7 +773,8 @@ public struct HostCache: Sendable {
       botChannels = channels
     case .botGroupsChanged(let state):
       botPins = state.pins
-    case .botTargetsChanged, .botHostOnline, .agentInboxChanged, .providersChanged, .agentProvidersChanged,
+    case .botTargetsChanged, .externalConnect, .botHostOnline, .agentInboxChanged, .providersChanged,
+      .agentProvidersChanged,
       .sessionPatches, .sshLeases, .other:
       break
     }
@@ -1045,8 +1046,11 @@ public struct HostCache: Sendable {
   }
 
   /// An agent by the name the host gives it, or "the agent" when the host lists none by its id.
+  /// An external Bot is its own agent, which no computer lists.
   public func agentName(_ agentId: String?) -> String {
-    agents.first { $0.id == agentId }?.name ?? t("the agent")
+    if let name = agents.first(where: { $0.id == agentId })?.name { return name }
+    guard let service = ExternalProvider(agentId: agentId) else { return t("the agent") }
+    return bots.values.first { $0.agentId == agentId }?.name ?? service.name
   }
 
   /// The host ended the connection for `reason`; one that forgets this device leaves nothing.

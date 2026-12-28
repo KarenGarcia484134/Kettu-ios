@@ -490,7 +490,7 @@ struct SentAttachments: View {
   var contextMenu: (() -> AnyView)? = nil
 
   @Environment(\.sessionUserBubbleAvailableWidth) private var environmentAvailableWidth
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.openInPlace) private var openInPlace
   @Environment(\.openAttachment) private var openAttachment
   @State private var expanded = false
   @State private var measuredWidth: CGFloat = 0
@@ -611,13 +611,7 @@ struct SentAttachments: View {
 
   private func moreTile(remaining: Int) -> some View {
     Button {
-      if reduceMotion {
-        expanded = true
-      } else {
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-          expanded = true
-        }
-      }
+      openInPlace { expanded = true }
     } label: {
       VStack(spacing: 2) {
         Text(verbatim: "+\(remaining)")

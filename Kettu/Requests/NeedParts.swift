@@ -121,6 +121,7 @@ struct NeedBody: View {
         connected: host.state.isConnected, failure: asks.failure(host, sessionId, entryId: item.entryId ?? ask.id),
         openBelow: openBelow, open: open
       )
+      .environment(\.askingProvider, host.summary(sessionId).flatMap { ExternalProvider(agentId: $0.agentId) })
       .id(ask.id)
     } else {
       VStack(spacing: 14) {

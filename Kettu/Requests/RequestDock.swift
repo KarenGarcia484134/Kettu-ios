@@ -66,7 +66,7 @@ struct RequestDock: View {
         own?(request) ?? AnyView(EmptyView())
       default:
         AnswerDock(waiting: !request.calm) {
-          DockHead(icon: icon) {
+          DockHead(icon: icon, service: request.service) {
             if case .permission(let tool) = request {
               Button {
                 shown = Shown(subject: AskedSubject(tool, folder: folder))
@@ -166,6 +166,10 @@ struct RequestDock: View {
       DockScroll { ExtensionChangeDock(entry: entry, host: answerer.host) }
     case .botChange(let entry):
       DockScroll { BotChangeDock(entry: entry, host: answerer.host) }
+    case .botTargetAccess(let entry) where entry.handoff != nil:
+      DockScroll {
+        RequestAsk(request: request, host: answerer.host, computer: computer, folder: folder, drafts: drafts)
+      }
     case .botTargetAccess(let entry):
       RequestAsk(
         request: .botTargetAccess(entry), host: answerer.host, computer: computer, folder: folder, drafts: drafts)
@@ -236,12 +240,13 @@ extension OpenRequest {
 /// instead.
 struct DockHead<Lead: View, Trail: View>: View {
   var icon: ImageResource?
+  var service: ExternalProvider?
   @ViewBuilder var lead: Lead
   @ViewBuilder var trail: Trail
 
   var body: some View {
     HStack(spacing: 8) {
-      if let icon { Image(icon: icon).font(Typography.icon(16)).foregroundStyle(Palette.ink2) }
+      if let icon { AskIcon(icon: icon, service: service).foregroundStyle(Palette.ink2) }
       // The lead takes the whole width up to the trail, 8 points from it, before it truncates.
       lead.lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
       trail.fixedSize()

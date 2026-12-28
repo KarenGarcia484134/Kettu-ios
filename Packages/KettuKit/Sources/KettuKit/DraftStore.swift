@@ -78,11 +78,15 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   public var pending: PendingSend?
   /// The shares whose text is already in the draft.
   public var appliedShares: [UUID]?
+  /// Messages sent from the box that the host has not answered, oldest first, kept so one the app
+  /// closed on can be asked about and put back.
+  public var sending: [Held]
 
   public init(
     text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = [], pending: PendingSend? = nil,
-    appliedShares: [UUID]? = nil
+    appliedShares: [UUID]? = nil, sending: [Held] = []
   ) {
+    self.sending = sending
     self.text = text
     self.items = items
     self.surfaces = surfaces
@@ -100,9 +104,10 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     held = try container.decodeIfPresent([Held].self, forKey: .held) ?? []
     pending = try container.decodeIfPresent(PendingSend.self, forKey: .pending)
     appliedShares = try container.decodeIfPresent([UUID].self, forKey: .appliedShares)
+    sending = try container.decodeIfPresent([Held].self, forKey: .sending) ?? []
   }
 
-  public var isEmpty: Bool { text.isEmpty && items.isEmpty && surfaces.isEmpty && held.isEmpty }
+  public var isEmpty: Bool { text.isEmpty && items.isEmpty && surfaces.isEmpty && held.isEmpty && sending.isEmpty }
 
   /// A box's text once one that did not go is back: ahead of anything written since.
   public static func text(_ unsent: String, aheadOf written: String) -> String {
@@ -134,6 +139,8 @@ public final class DraftStore: Sendable {
 
   private struct State {
     var pending: [URL: Pending] = [:]
+    /// What the write under way took, which is not all on disk yet.
+    var writing: [URL: Pending] = [:]
     var scheduled = false
     var generations: [String: Int] = [:]
   }
@@ -169,7 +176,7 @@ public final class DraftStore: Sendable {
   /// The session's draft as last saved, nil when it has none.
   public func draft(_ sessionId: String, on hostId: String) -> SessionDraft? {
     let file = draftFile(sessionId, on: hostId)
-    if let pending = state.withLock({ $0.pending[file] }) { return pending.draft }
+    if let pending = state.withLock({ $0.pending[file] ?? $0.writing[file] }) { return pending.draft }
     // Missing, or unreadable while the phone is locked.
     guard let data = try? Data(contentsOf: file) else { return nil }
     do {
@@ -201,7 +208,7 @@ public final class DraftStore: Sendable {
   /// New session's draft as last saved, with the host its attachments were added on; nil when it
   /// has none.
   public func newSessionDraft() -> (draft: SessionDraft, hostId: String?)? {
-    if let pending = state.withLock({ $0.pending[newSessionFile] }) {
+    if let pending = state.withLock({ $0.pending[newSessionFile] ?? $0.writing[newSessionFile] }) {
       return pending.draft.map { ($0, pending.hostId) }
     }
     return readNewSession()
@@ -300,8 +307,9 @@ public final class DraftStore: Sendable {
   private func write() {
     let work = state.withLock { state in
       state.scheduled = false
-      defer { state.pending = [:] }
-      return state.pending
+      state.writing = state.pending
+      state.pending = [:]
+      return state.writing
     }
     for (file, item) in work {
       do {
@@ -321,6 +329,7 @@ public final class DraftStore: Sendable {
         }
       }
     }
+    state.withLock { $0.writing = [:] }
   }
 
   private func write(_ item: Pending, to file: URL) throws {

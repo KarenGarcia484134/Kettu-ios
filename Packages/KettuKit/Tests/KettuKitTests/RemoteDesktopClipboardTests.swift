@@ -9,9 +9,15 @@ import Testing
   @Test func whatWasCopiedHereIsPastedOnce() {
     var share = RemoteDesktopClipboardShare()
     #expect(share.paste(change: 4) { "here" } == .carry([Part(id: 0, part: 0, parts: 1, text: "here", paste: true)]))
-    #expect(share.paste(change: 4) { Issue.record("read again"); return nil } == .shortcut)
+    #expect(
+      share.paste(change: 4) {
+        Issue.record("read again"); return nil
+      } == .shortcut)
     #expect(share.paste(change: 5) { "new" } == .carry([Part(id: 1, part: 0, parts: 1, text: "new", paste: true)]))
-    #expect(share.paste(change: nil) { Issue.record("read without a text"); return nil } == .shortcut)
+    #expect(
+      share.paste(change: nil) {
+        Issue.record("read without a text"); return nil
+      } == .shortcut)
   }
 
   @Test func whatWasCopiedThereDoesNotGoBack() {
@@ -29,7 +35,10 @@ import Testing
   @Test func aTextTheUserKeepsBackIsNotAskedForAgain() {
     var share = RemoteDesktopClipboardShare()
     #expect(share.paste(change: 1) { nil } == .shortcut)
-    #expect(share.paste(change: 1) { Issue.record("asked again"); return nil } == .shortcut)
+    #expect(
+      share.paste(change: 1) {
+        Issue.record("asked again"); return nil
+      } == .shortcut)
   }
 
   @Test func longTextsGoInWholePartsUpToTheLimit() {

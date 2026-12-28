@@ -187,7 +187,7 @@ struct KeyboardShortcutsOverlay: View {
         }
       }
       .background(Palette.desk)
-      .navigationTitle("Keyboard shortcuts")
+      .kettuNavigationTitle(Text("Keyboard shortcuts"), ground: Palette.desk)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {

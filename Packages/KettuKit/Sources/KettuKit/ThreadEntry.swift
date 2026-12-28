@@ -272,15 +272,18 @@ public struct UserEntry: Codable, Hashable, Sendable {
   public var sessionMessage = false
   /// It names a channel this version could not read into `channel`.
   public var channelUnread = false
+  /// Set for a message the user wrote in the app of an external Bot's service.
+  public var external: FromExternalApp?
 
   private enum CodingKeys: String, CodingKey {
-    case id, content, at, steered, from, device, approval, kettu, attached, channel, event, shown
+    case id, content, at, steered, from, device, approval, kettu, attached, channel, event, shown, external
   }
 
   public init(
     id: String, content: [UserContent], at: Double? = nil, steered: Bool? = nil, from: FromSession? = nil,
     device: FromDevice? = nil, approval: Bool? = nil, kettu: Bool? = nil, attached: [PluginAttached]? = nil,
-    channel: FromChannel? = nil, kettuEvent: FromKettuEvent? = nil, shown: Bool? = nil, sessionMessage: Bool = false
+    channel: FromChannel? = nil, kettuEvent: FromKettuEvent? = nil, shown: Bool? = nil, sessionMessage: Bool = false,
+    external: FromExternalApp? = nil
   ) {
     self.id = id
     self.content = content
@@ -295,6 +298,7 @@ public struct UserEntry: Codable, Hashable, Sendable {
     self.kettuEvent = kettuEvent
     self.shown = shown
     self.sessionMessage = sessionMessage
+    self.external = external
   }
 
   public init(from decoder: any Decoder) throws {
@@ -311,6 +315,7 @@ public struct UserEntry: Codable, Hashable, Sendable {
     channel = try? c.decodeIfPresent(FromChannel.self, forKey: .channel)
     channelUnread = channel == nil && ((try? c.decodeNil(forKey: .channel)) == false)
     shown = try c.decodeIfPresent(Bool.self, forKey: .shown)
+    external = try? c.decodeIfPresent(FromExternalApp.self, forKey: .external)
     if let rawFrom = try? c.decodeIfPresent(JSONValue.self, forKey: .from),
       let rawEvent = rawFrom["event"]
     {
@@ -335,6 +340,7 @@ public struct UserEntry: Codable, Hashable, Sendable {
     try c.encodeIfPresent(attached, forKey: .attached)
     try c.encodeIfPresent(channel, forKey: .channel)
     try c.encodeIfPresent(shown, forKey: .shown)
+    try c.encodeIfPresent(external, forKey: .external)
   }
 }
 
@@ -344,6 +350,8 @@ public struct AgentEntry: Codable, Hashable, Sendable {
   public var attachments: [ContentRef]
   public var streaming: Bool
   public var at: Double?
+  /// An external Bot's assistant wrote on its own, not in answer to a message.
+  public var proactive: Bool?
 }
 
 public struct ThoughtEntry: Codable, Hashable, Sendable {
@@ -420,6 +428,8 @@ public struct ToolEntry: Codable, Hashable, Sendable {
   public var structured: JSONValue?
   /// An MCP server's request, kept once answered: what it asked, without a form's fields.
   public var elicitation: AskedElicitation?
+  /// The assistant of an external Bot set this going beside the conversation.
+  public var subtask: ExternalSubtask?
 }
 
 extension ToolEntry {
@@ -933,12 +943,35 @@ public struct NoticeEntry: Codable, Hashable, Sendable {
   public var restarted: Bool?
   public var runsOn: JSONValue?
   public var backgroundEnded: Bool?
+  /// An external Bot waits for an answer it takes only in its service's own app.
+  public var answerThere: FromExternalApp?
 }
 
 public struct CompactionEntry: Codable, Hashable, Sendable {
   public var id: String
   public var status: String
   public var summary: String
+  /// What initiated compaction: `"idle"`, `"threshold"`, `"user"`, or nil when omitted/older host.
+  public var trigger: String?
+
+  private enum CodingKeys: String, CodingKey {
+    case id, status, summary, trigger
+  }
+
+  public init(id: String, status: String, summary: String, trigger: String? = nil) {
+    self.id = id
+    self.status = status
+    self.summary = summary
+    self.trigger = trigger
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    status = try c.decode(String.self, forKey: .status)
+    summary = try c.decode(String.self, forKey: .summary)
+    trigger = (try? c.decodeIfPresent(String.self, forKey: .trigger)) ?? nil
+  }
 }
 
 public struct TurnEndEntry: Codable, Hashable, Sendable {
@@ -1104,6 +1137,36 @@ public struct TakeoverEntry: Codable, Hashable, Sendable {
   public var carried: String?
   /// It was asked to summarize the earlier conversation before carrying on.
   public var summarize: Bool?
+  /// Structured details for an automatic quota-limit takeover; nil for manual handoffs.
+  public var atLimit: AtLimitTakeoverDetails?
+
+  private enum CodingKeys: String, CodingKey {
+    case id, agentId, turns, omitted, carried, summarize, atLimit
+  }
+
+  public init(
+    id: String, agentId: String, turns: Int, omitted: Int? = nil, carried: String? = nil,
+    summarize: Bool? = nil, atLimit: AtLimitTakeoverDetails? = nil
+  ) {
+    self.id = id
+    self.agentId = agentId
+    self.turns = turns
+    self.omitted = omitted
+    self.carried = carried
+    self.summarize = summarize
+    self.atLimit = atLimit
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    agentId = try c.decode(String.self, forKey: .agentId)
+    turns = try c.decode(Int.self, forKey: .turns)
+    omitted = try c.decodeIfPresent(Int.self, forKey: .omitted)
+    carried = try c.decodeIfPresent(String.self, forKey: .carried)
+    summarize = try c.decodeIfPresent(Bool.self, forKey: .summarize)
+    atLimit = try? c.decodeIfPresent(AtLimitTakeoverDetails.self, forKey: .atLimit)
+  }
 }
 
 /// A message another session sent to this one: a sub-agent's instructions from its parent.

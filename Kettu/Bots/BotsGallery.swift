@@ -10,6 +10,10 @@
   /// `-KettuBotsLong YES` gives Dev's main chat earlier turns, so it scrolls.
   /// `-KettuBotsMany YES` gives Dev sixteen more chats, most with long names; with `asks`, an old
   /// one waits for the user.
+  /// `-KettuBotsExternal YES` adds Bots whose assistants live in accounts at Muse, cue and dots, and
+  /// `-KettuBotsExternal away` has those accounts signed out, out of reach and paused. With `ask` Muse
+  /// waits for an approval and dots for one in its own app, and with `handoff` Dev asks to hand Muse
+  /// a job. `-KettuBotsConnect duplicate` and `failed` end a sign-in that way.
   /// `-KettuBotsMacs YES` makes every computer a Mac, whose marks are told apart by dots.
   enum BotsGallery {
     static var page: String? {
@@ -71,14 +75,35 @@
     func messages() -> AsyncStream<ChannelMessage> { stream }
 
     func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+      if method == "bots.externalConnect" { return signIn(params) }
       if let answer = try state.withLock({ try $0.answer(method, params) }) { return answer }
       if let answer = base[method] { return answer }
       throw HostRequestError(code: "unknown_method", message: method)
     }
   }
 
+  extension BotsGalleryChannel {
+    /// A sign-in that takes a few seconds, as if the user went to the computer for it.
+    private func signIn(_ params: JSONValue) -> JSONValue {
+      let id = "connect-\(UUID().uuidString)"
+      state.withLock { $0.signIns[id] = ["connectId": .string(id), "phase": "preparing", "percent": nil] }
+      Task { [self] in
+        for (seconds, step) in BotsFixture.signInSteps(params) {
+          try? await Task.sleep(for: .seconds(seconds))
+          let phase = state.withLock { $0.signIn(id, step, params) }
+          guard case .object(let fields) = phase else { return }
+          events.yield(.event(["type": "bot.externalConnect", "state": .object(fields)]))
+          if let botId = fields["botId"]?.stringValue, let bot = state.withLock({ $0.encoded(botId) }) {
+            events.yield(.event(["type": "bot.changed", "bot": bot]))
+          }
+        }
+      }
+      return ["connectId": .string(id)]
+    }
+  }
+
   // Made-up people, projects and paths under /Users/me.
-  private nonisolated struct BotsFixture {
+  nonisolated struct BotsFixture {
     nonisolated enum Computer: CaseIterable { case mac, box, studio }
 
     let now = Date.now.timeIntervalSince1970 * 1000
@@ -99,6 +124,7 @@
     var memories: [String: [MemoryEntry]] = [:]
     var proposals: [String: [BotMemoryProposal]] = [:]
     var routines: [JSONValue] = []
+    var signIns: [String: JSONValue] = [:]
 
     init(computer: Computer, empty: Bool) {
       self.computer = computer
@@ -127,6 +153,9 @@
         guard let index else { throw HostRequestError(code: "not_found", message: botId) }
         return try JSONValue(encoding: bots[index])
       case "bots.channelsList": return try JSONValue(encoding: channels)
+      case "bots.externalOptions", "bots.externalConnectState", "bots.externalConnectCancel",
+        "bots.externalConversations", "bots.externalOpen", "bots.externalUpdate", "bots.externalRetry":
+        return try external(method, params, at: index)
       case "bots.listTargets": return ["targets": try JSONValue(encoding: Self.targets)]
       case "bots.readAvatar": return .null
       case "bots.checkFolder":
@@ -350,6 +379,7 @@
         bot("b-atlas", "Atlas", .penguin, .cyan, chat: "s-atlas"),
         bot("b-nova", "Nova", .rabbit, .amber, chat: nil),
       ]
+      addExternal()
       requests = Self.requests(now, asks: asks)
       proposals["b-dev"] = [
         BotMemoryProposal(
@@ -358,7 +388,10 @@
       ]
       memories["b-dev"] = Self.memories(now)
       routines = Self.routines(now)
-      add("s-dev", "Main chat", bot: bots[0], working: true, asks: asks, entries: earlier() + dev(asks: asks))
+      let handsOver = Self.externalMode == "handoff"
+      add(
+        "s-dev", "Main chat", bot: bots[0], working: !handsOver, asks: asks || handsOver,
+        entries: handsOver ? handingOver() : earlier() + dev(asks: asks))
       add(
         "s-widget", "Widget ideas", bot: bots[0], unread: true,
         entries: [
@@ -490,11 +523,11 @@
       }
     }
 
-    private func said(_ text: String) -> JSONValue {
+    func said(_ text: String) -> JSONValue {
       ["kind": "user", "id": .string("u-\(text.hashValue)"), "content": [["type": "text", "text": .string(text)]]]
     }
 
-    private func wrote(_ text: String, after: Double = 0) -> JSONValue {
+    func wrote(_ text: String, after: Double = 0) -> JSONValue {
       [
         "kind": "agent", "id": .string("a-\(text.hashValue)"), "markdown": .string(text), "attachments": [],
         "streaming": false,
@@ -599,12 +632,15 @@
       ]
     }
 
-    private mutating func add(
+    mutating func add(
       _ id: String, _ title: String, bot: BotView, working: Bool = false, unread: Bool = false, asks: Bool = false,
       entries: [JSONValue]
     ) {
       var row = summary(id, title, bot: bot, role: "main", working: working)
       if unread { row["attention"] = "unread" }
+      if bot.isExternal, let said = entries.last(where: { $0["kind"]?.stringValue == "agent" })?["markdown"] {
+        row["lastTurn"] = ["reason": "end_turn", "endedAt": .double(bot.lastActivityAt ?? now), "summary": said]
+      }
       if asks {
         row["attention"] = "permission"
         row["permissionCount"] = 1

@@ -112,6 +112,8 @@ struct FindBar: View {
     .padding(.leading, 12)
     .padding(.trailing, 6)
     .frame(height: 40)
+    // Glass alone lets the thread's words show through between those typed here.
+    .background(Palette.card.opacity(0.84), in: Capsule())
     .kettuGlass(in: Capsule())
     .padding(.horizontal, 16)
   }

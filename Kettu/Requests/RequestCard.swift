@@ -133,7 +133,7 @@ struct RequestAsk: View {
   }
 
   var body: some View {
-    AskCard(icon: icon, title: title, risk: request.risk) { content }
+    AskCard(icon: icon, title: title, risk: request.risk, service: request.service) { content }
       .drawer(item: $wholeDiff) { diff in
         VStack(spacing: 0) {
           DrawerBar(title: diff.title)
@@ -163,7 +163,7 @@ struct RequestAsk: View {
   private var icon: ImageResource {
     switch request {
     case .permission(let tool): PermissionWords.of(tool, folder: folder).icon
-    case .botTargetAccess(let e):
+    case .botTargetAccess(let e) where e.handoff == nil:
       e.registerProjectOnly ? .folderAdd : drafts.botTargetLevel(for: e) == .read ? .eye : .edit
     default: request.icon
     }
@@ -172,7 +172,7 @@ struct RequestAsk: View {
   private var title: Text {
     switch request {
     case .permission(let tool): return PermissionWords.of(tool, folder: folder).title
-    case .botTargetAccess(let e) where !e.registerProjectOnly:
+    case .botTargetAccess(let e) where !e.registerProjectOnly && e.handoff == nil:
       let place = e.requestedProjectName ?? e.hostName
       return switch drafts.botTargetLevel(for: e) {
       case .read: Text("Read files in \(place)")
@@ -269,7 +269,12 @@ struct RequestAsk: View {
     case .botChange(let e):
       if !e.bot.description.isEmpty { AskFact(icon: .bot, text: Text(verbatim: e.bot.description), lines: 3) }
       if e.action == .delete { AskFact(icon: .alert, text: Text("It can’t be undone")) }
-    case .botTargetAccess(let e): botTarget(e)
+    case .botTargetAccess(let e):
+      if let handoff = e.handoff {
+        BotHandoffWords(handoff: handoff).padding(.top, 10)
+      } else {
+        botTarget(e)
+      }
     case .botSshAccess(let e):
       AskCode(text: e.endpoint)
       AskFact(icon: .server, text: Text(verbatim: BotV2Labels.sshLevelTitle(e.level)))

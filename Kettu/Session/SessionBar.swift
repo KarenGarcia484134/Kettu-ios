@@ -31,6 +31,8 @@ struct SessionTitleLabel: View {
   var opens = true
   /// At the start of the page instead of centered in the bar.
   var leading = false
+  /// The plan is drawn over the line under the title, which only holds its room.
+  var planBelow = false
 
   private var inlineOpenOn: Int { hideViewersInSubtitle ? 0 : openOn }
 
@@ -55,7 +57,9 @@ struct SessionTitleLabel: View {
             .background(Palette.selected, in: Circle())
         }
       }
-      if let connecting {
+      if planBelow {
+        PlanTitleLine.room
+      } else if let connecting {
         HStack(spacing: 6) {
           ConnectionMark(signal: back ? .online : connecting.signal, size: 6)
           Text(verbatim: back ? String(localized: "Back online") : connecting.signalSentence).lineLimit(1)

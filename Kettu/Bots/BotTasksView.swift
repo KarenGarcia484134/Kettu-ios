@@ -219,11 +219,19 @@ struct BotTasksView: View {
       $0.id == ask.id || $0.id == ask.entryId
     }
     return BotWaitCard {
-      BotRowTile(raised: true) { Image(icon: ask.ssh != nil ? .server : .folder).font(Typography.icon(17)) }
+      BotRowTile(raised: true) {
+        if let handoff = ask.handoff {
+          BotHandoffMark(handoff: handoff, host: host, size: 22)
+        } else {
+          Image(icon: ask.ssh != nil ? .server : .folder).font(Typography.icon(17))
+        }
+      }
     } content: {
-      waitTitle(ask.ssh?.alias ?? ask.projectName ?? ask.hostName)
+      waitTitle(ask.handoff?.name ?? ask.ssh?.alias ?? ask.projectName ?? ask.hostName)
       Group {
-        if let ssh = ask.ssh {
+        if let handoff = ask.handoff {
+          Text("Wants to hand it work: \(VisibleText.marked(handoff.text))").lineLimit(4)
+        } else if let ssh = ask.ssh {
           Text("Wants SSH from \(ask.hostName): \(BotV2Labels.sshLevelTitle(ssh.level))")
         } else if ask.registerProjectOnly {
           Text("Wants to add this folder on \(ask.hostName) as a project")
@@ -860,7 +868,7 @@ struct BotTaskDetailView: View {
         .kettuAnchoredBottomBar {
           bottomActionBar(req)
         }
-        .kettuNavigationTitle(Text("Task details"), subtitle: bot.name)
+        .kettuNavigationTitle(Text("Task details"), subtitle: bot.name, ground: Palette.desk)
         .navigationBarTitleDisplayMode(.inline)
         .drawer(isPresented: $moveOpen) {
           BotMoveRequestDrawer(host: host, bot: bot, request: req) { _ in }
@@ -1101,6 +1109,8 @@ private struct BotTaskProgressTimeline: View {
       if let d = request.delivery {
         if d.isPassed {
           .done
+        } else if d.triaging == true {
+          .active
         } else if d.steps.contains(where: { $0.state == .failed }) {
           .failed
         } else if d.steps.contains(where: { $0.state == .running }) || d.waits {
@@ -1377,9 +1387,11 @@ struct BotDeliveryDetailBlock: View {
         }
       } else if delivery.awaitsChoice {
         HStack(spacing: 8) {
-          Button("Push & PR") { onAction(.pushPr) }
-            .buttonStyle(.secondary(.regular, fill: true))
-            .disabled(busy || disabled)
+          if !delivery.hasPr {
+            Button("Push & PR") { onAction(.pushPr) }
+              .buttonStyle(.secondary(.regular, fill: true))
+              .disabled(busy || disabled)
+          }
           Button("Merge") { onAction(.merge) }
             .buttonStyle(.secondary(.regular, fill: true))
             .disabled(busy || disabled)

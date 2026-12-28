@@ -722,7 +722,9 @@ private struct PublishCheckPage: View {
       .padding(16)
     }
     .background(Palette.desk)
-    .navigationTitle(draftId == nil ? Text("Publish from a folder") : Text("Review and publish"))
+    .kettuNavigationTitle(
+      draftId == nil ? Text("Publish from a folder") : Text("Review and publish"), ground: Palette.desk
+    )
     .navigationBarTitleDisplayMode(.inline)
     .task(id: attempt) {
       plan = nil
@@ -1109,7 +1111,7 @@ struct MineListingPage: View {
     }
     .deskForm()
     .contentMargins(.top, -16, for: .scrollContent)
-    .navigationTitle(Text(verbatim: ""))
+    .kettuNavigationTitle(Text(verbatim: ""))
     .navigationBarTitleDisplayMode(.inline)
     .safeAreaInset(edge: .bottom, spacing: 0) {
       MarketBar {

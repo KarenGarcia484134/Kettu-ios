@@ -30,7 +30,7 @@ struct WorkflowTasksPage: View {
       .frame(maxWidth: .infinity)
     }
     .deskGround()
-    .kettuNavigationTitle(Text("Workflow tasks"), subtitle: subtitle)
+    .kettuNavigationTitle(Text("Workflow tasks"), subtitle: subtitle, ground: Palette.desk)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {

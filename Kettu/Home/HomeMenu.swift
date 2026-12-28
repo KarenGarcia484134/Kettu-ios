@@ -151,6 +151,41 @@ extension AppModel {
   }
 }
 
+/// A session in an archive confirm sheet, with what it runs.
+struct ArchiveSessionRow: View {
+  let host: HostModel
+  let session: SessionSummary
+  let work: RunningWork?
+
+  var body: some View {
+    HStack(spacing: 10) {
+      Bubble(size: 24) { AgentMark(session.agentId, size: 13) }
+        .overlay(alignment: .bottomTrailing) {
+          if session.working { TypingBadge(live: true).scaleEffect(0.8).offset(x: 6, y: 4) }
+        }
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: session.shownTitle).font(Typography.scaled(15, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink).lineLimit(1)
+        line.font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3).lineLimit(1)
+      }
+      Spacer(minLength: 0)
+    }
+    .frame(minHeight: 52)
+  }
+
+  /// "Running pnpm bench", "Running", or "Idle · finished 4 min ago".
+  private var line: Text {
+    if let command = work?.commands.first {
+      return Text("Running \(Text(verbatim: command).font(Typography.mono(12.5, relativeTo: .caption)))")
+    }
+    if session.working || work?.turn == true { return Text("Running") }
+    let updatedAt = host.clock.local(session.updatedAt)
+    if Date.now.timeIntervalSince1970 * 1000 - updatedAt < 60_000 { return Text("Idle") }
+    let ago = RelativeTime.short(updatedAt)
+    return Text("Idle · finished \(ago) ago")
+  }
+}
+
 /// Archives a session and leaves what hangs under it in the list, with Undo. A host before 0.1.13
 /// takes no choice and archives the whole tree.
 @MainActor func archiveOnly(app: AppModel, host: HostModel, summary: SessionSummary) {
@@ -247,7 +282,7 @@ private struct RenameSessionAlert: ViewModifier {
   }
 }
 
-/// Archiving a session while sessions under it still run.
+/// Archiving a session while it, or a session under it, still runs.
 struct ArchiveAsk: Identifiable {
   let host: HostModel
   let summary: SessionSummary
@@ -255,23 +290,85 @@ struct ArchiveAsk: Identifiable {
   var id: String { summary.id }
 }
 
-/// The confirm sheet before archiving with sub-sessions that run: each sub-session with what it
-/// runs, a warning that archiving all stops it, then Archive only this, Stop and archive all and
-/// Cancel.
+extension ArchiveAsk {
+  /// Nil when archiving the session stops nothing that runs, so it needs no question.
+  @MainActor init?(host: HostModel, stopping summary: SessionSummary) {
+    let kids = host.subSessions(of: summary.id)
+    guard ArchiveStake(summary, subSessions: kids).asks else { return nil }
+    self.init(host: host, summary: summary, kids: kids)
+  }
+}
+
+/// The confirm sheet before archiving stops work. With sub-sessions: each one with what it runs, a
+/// warning, then Archive only this, Stop and archive all and Cancel. Without: the warning, then
+/// Stop and archive and Cancel.
 struct ArchiveSheet: View {
   let ask: ArchiveAsk
+  /// Called once the session is archived, by either button.
+  var archived: () -> Void = {}
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @State private var work: [String: RunningWork] = [:]
 
   var body: some View {
+    if ask.kids.isEmpty { alone } else { tree }
+  }
+
+  private var title: some View {
+    Text("Archive \u{201C}\(ask.summary.shownTitle)\u{201D}?")
+      .font(Typography.scaled(20, .semibold, relativeTo: .title3))
+      .foregroundStyle(Palette.ink)
+      .lineLimit(2)
+      .padding(.horizontal, 20)
+      .padding(.top, 28)
+  }
+
+  /// What archiving stops that Undo does not bring back.
+  private var warning: Text {
+    let stake = ArchiveStake(ask.summary, subSessions: ask.kids)
+    if !stake.own {
+      return Text("Archiving all stops what the sub-sessions are running, and Undo does not bring it back.")
+    }
+    if stake.subSessions {
+      return Text(
+        "Archiving stops what this session is running, and archiving all stops the sub-sessions too. Undo does not bring it back."
+      )
+    }
+    return Text("Archiving stops what this session is running, and Undo does not bring it back.")
+  }
+
+  /// The session by itself, while its own turn runs.
+  private var alone: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text("Archive \u{201C}\(ask.summary.shownTitle)\u{201D}?")
-        .font(Typography.scaled(20, .semibold, relativeTo: .title3))
-        .foregroundStyle(Palette.ink)
-        .lineLimit(2)
-        .padding(.horizontal, 20)
-        .padding(.top, 28)
+      title
+      Banner(tone: .warn, icon: .alert) {
+        warning.fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(.horizontal, 20)
+      .padding(.top, 14)
+      VStack(spacing: 8) {
+        Button {
+          app.archive(ask.host, ask.summary)
+          dismiss()
+          archived()
+        } label: {
+          Text("Stop and archive")
+        }
+        .buttonStyle(.danger(.large, fill: true))
+        Button("Cancel") { dismiss() }
+          .buttonStyle(.ghost(.large, fill: true))
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 16)
+      Spacer(minLength: 0)
+    }
+    .presentationDetents([.medium, .large])
+    .kettuSheet()
+  }
+
+  private var tree: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      title
       Text("It has \(ask.kids.count) sub-sessions:")
         .font(Typography.scaled(15, relativeTo: .subheadline))
         .foregroundStyle(Palette.ink2)
@@ -279,7 +376,7 @@ struct ArchiveSheet: View {
         .padding(.top, 14)
       VStack(spacing: 0) {
         ForEach(Array(ask.kids.enumerated()), id: \.element.id) { index, kid in
-          kidRow(kid)
+          ArchiveSessionRow(host: ask.host, session: kid, work: work[kid.id])
             .overlay(alignment: .top) {
               if index > 0 { Rectangle().fill(Palette.line).frame(height: 0.5) }
             }
@@ -291,8 +388,7 @@ struct ArchiveSheet: View {
       .padding(.horizontal, 20)
       .padding(.top, 8)
       Banner(tone: .warn, icon: .alert) {
-        Text("Archiving all stops what the sub-sessions are running, and Undo does not bring it back.")
-          .fixedSize(horizontal: false, vertical: true)
+        warning.fixedSize(horizontal: false, vertical: true)
       }
       .padding(.horizontal, 20)
       .padding(.top, 12)
@@ -300,6 +396,7 @@ struct ArchiveSheet: View {
         Button {
           archiveOnly(app: app, host: ask.host, summary: ask.summary)
           dismiss()
+          archived()
         } label: {
           Text("Archive only this")
         }
@@ -307,6 +404,7 @@ struct ArchiveSheet: View {
         Button {
           app.archive(ask.host, ask.summary)
           dismiss()
+          archived()
         } label: {
           Text("Stop and archive all")
         }
@@ -325,33 +423,5 @@ struct ArchiveSheet: View {
       guard let found = try? await ask.host.client.runningWork(ids) else { return }
       work = Dictionary(found.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
     }
-  }
-
-  private func kidRow(_ kid: SessionSummary) -> some View {
-    HStack(spacing: 10) {
-      Bubble(size: 24) { AgentMark(kid.agentId, size: 13) }
-        .overlay(alignment: .bottomTrailing) {
-          if kid.working { TypingBadge(live: true).scaleEffect(0.8).offset(x: 6, y: 4) }
-        }
-      VStack(alignment: .leading, spacing: 1) {
-        Text(verbatim: kid.shownTitle).font(Typography.scaled(15, relativeTo: .subheadline))
-          .foregroundStyle(Palette.ink).lineLimit(1)
-        line(kid).font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3).lineLimit(1)
-      }
-      Spacer(minLength: 0)
-    }
-    .frame(minHeight: 52)
-  }
-
-  /// "Running pnpm bench", "Running", or "Idle · finished 4 min ago".
-  private func line(_ kid: SessionSummary) -> Text {
-    if let command = work[kid.id]?.commands.first {
-      return Text("Running \(Text(verbatim: command).font(Typography.mono(12.5, relativeTo: .caption)))")
-    }
-    if kid.working || work[kid.id]?.turn == true { return Text("Running") }
-    let updatedAt = ask.host.clock.local(kid.updatedAt)
-    if Date.now.timeIntervalSince1970 * 1000 - updatedAt < 60_000 { return Text("Idle") }
-    let ago = RelativeTime.short(updatedAt)
-    return Text("Idle · finished \(ago) ago")
   }
 }

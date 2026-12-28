@@ -96,7 +96,7 @@ struct TerminalPage: View {
       }
     }
     .background(TerminalPalette.ground)
-    .kettuNavigationTitle(Text("Terminal")) {
+    .kettuNavigationTitle(Text("Terminal"), ground: TerminalPalette.ground) {
       HStack(spacing: 4) {
         if whole {
           HostIcon(host.info, size: 11, relativeTo: .caption)

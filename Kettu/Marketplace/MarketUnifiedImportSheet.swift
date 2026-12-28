@@ -32,7 +32,7 @@ struct MarketUnifiedImportSheet: View {
         }
       }
       .deskForm()
-      .navigationTitle(Text("Import from your agents"))
+      .kettuNavigationTitle(Text("Import from your agents"), ground: Palette.desk)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {

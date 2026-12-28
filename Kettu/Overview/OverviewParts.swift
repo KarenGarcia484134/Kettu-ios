@@ -132,7 +132,7 @@ enum InboxCopy {
     case .botChange(let e):
       return e.bot.name
     case .botTargetAccess(let e):
-      return e.requestedProjectName ?? e.hostName
+      return e.handoff?.name ?? e.requestedProjectName ?? e.hostName
     case .botSshAccess(let e):
       return e.alias.isEmpty ? e.endpoint : e.alias
     case .sshExec(let e):

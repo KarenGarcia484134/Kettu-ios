@@ -196,6 +196,8 @@ struct AskCard<Content: View>: View {
   let icon: ImageResource
   let title: Text
   var risk = PermissionRisk.safe
+  /// The service a job would go to, whose mark stands for the request.
+  var service: ExternalProvider?
   @ViewBuilder let content: Content
 
   var body: some View {
@@ -203,7 +205,7 @@ struct AskCard<Content: View>: View {
     let destroys = risk == .destructive
     VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Image(icon: icon).font(Typography.icon(16))
+        AskIcon(icon: icon, service: service)
           .foregroundStyle(destroys ? Palette.denyInk : Palette.ink2)
           .frame(width: 18)
           .accessibilityHidden(true)
@@ -231,6 +233,24 @@ extension AskCard where Content == EmptyView {
 
 extension EnvironmentValues {
   @Entry fileprivate var askRisk = PermissionRisk.safe
+  /// The service of the external Bot whose requests these are.
+  @Entry var askingProvider: ExternalProvider?
+}
+
+/// The mark of what is asked. An external Bot does not say what kind of thing it asks for, so the
+/// mark of its service stands there.
+struct AskIcon: View {
+  let icon: ImageResource
+  var service: ExternalProvider?
+  @Environment(\.askingProvider) private var asking
+
+  var body: some View {
+    if let provider = service ?? (icon == .sparkles ? asking : nil) {
+      AgentMark(provider, size: 17).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
+    } else {
+      Image(icon: icon).font(Typography.icon(16))
+    }
+  }
 }
 
 struct RiskTag: View {

@@ -84,8 +84,8 @@ extension HostCache {
   }
 }
 
-/// What this device keeps of its hosts on disk, so each launch draws the lists and an offline host's
-/// recent conversations before any host answers. Saves are written together once they pause, or a
+/// What this device keeps of its hosts on disk, so each launch draws the lists, the Bots' pictures
+/// and an offline host's recent conversations before any host answers. Saves are written together once they pause, or a
 /// while after the first while they keep coming, off the caller's thread; the files are left out of
 /// backups and unreadable while the phone is locked.
 public final class DeviceCache: Sendable {
@@ -317,6 +317,43 @@ public final class DeviceCache: Sendable {
     }
   }
 
+  // MARK: Bots' pictures
+
+  /// A Bot's avatar file as this device last read it from the host.
+  public func avatar(_ file: String, of botId: String, on hostId: String) -> Data? {
+    try? Data(contentsOf: avatarFile(file, of: botId, on: hostId))
+  }
+
+  /// Keeps a Bot's avatar file, so the next launch draws it before the host answers.
+  public func save(avatar data: Data, as file: String, of botId: String, on hostId: String) {
+    let target = avatarFile(file, of: botId, on: hostId)
+    let (generation, cleared) = state.withLock { ($0.generations[hostId, default: 0], $0.cleared) }
+    queue.async {
+      guard self.state.withLock({ $0.generations[hostId, default: 0] == generation && $0.cleared == cleared }) else {
+        return
+      }
+      do {
+        try self.write(data, to: target)
+      } catch {
+        Logger.cache.error("Could not write a Bot's picture: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  /// Deletes a Bot's avatar files but `kept`, the ones its avatar still uses.
+  public func removeAvatars(of botId: String, on hostId: String, except kept: Set<String> = []) {
+    let target = avatarFolder(of: botId, on: hostId)
+    let names = Set(kept.map(Self.fileName))
+    queue.async {
+      let files = try? FileManager.default.contentsOfDirectory(at: target, includingPropertiesForKeys: nil)
+      for file in files ?? [] where !names.contains(file.lastPathComponent) {
+        try? FileManager.default.removeItem(at: file)
+      }
+    }
+  }
+
+  // MARK: Removing
+
   /// Deletes all this device saved of the host, and what was still waiting to be written.
   public func remove(_ hostId: String) {
     state.withLock { state in
@@ -353,7 +390,7 @@ public final class DeviceCache: Sendable {
     }
   }
 
-  /// The bytes the saved lists and threads take on disk.
+  /// The bytes the saved lists, threads and pictures take on disk.
   public func size() -> Int64 {
     KeptCopies(folders: [folder]).size()
   }
@@ -410,8 +447,14 @@ public final class DeviceCache: Sendable {
       // Read on the main actor first; `write()` leaves it waiting until then.
       return
     }
-    let fileManager = FileManager.default
-    try fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try write(data, to: file)
+    guard case .thread = content else { return }
+    try? FileManager.default.setAttributes([.modificationDate: content.savedAt], ofItemAtPath: file.path)
+    evictThreads(in: file.deletingLastPathComponent())
+  }
+
+  private func write(_ data: Data, to file: URL) throws {
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
     var root = folder
     var values = URLResourceValues()
     values.isExcludedFromBackup = true
@@ -419,9 +462,6 @@ public final class DeviceCache: Sendable {
     // Unless open, so a write in the background after the phone locks still lands.
     try data.write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
     state.withLock { $0.bytesWritten += data.count }
-    guard case .thread = content else { return }
-    try? fileManager.setAttributes([.modificationDate: content.savedAt], ofItemAtPath: file.path)
-    evictThreads(in: file.deletingLastPathComponent())
   }
 
   /// The thread's latest entries within the limits, or nil when it has entries and none fits. An
@@ -488,6 +528,14 @@ public final class DeviceCache: Sendable {
 
   private func threadFile(_ sessionId: String, on hostId: String) -> URL {
     hostFolder(hostId).appending(path: "threads/\(Self.fileName(sessionId)).json")
+  }
+
+  private func avatarFolder(of botId: String, on hostId: String) -> URL {
+    hostFolder(hostId).appending(path: "avatars/\(Self.fileName(botId))", directoryHint: .isDirectory)
+  }
+
+  private func avatarFile(_ file: String, of botId: String, on hostId: String) -> URL {
+    avatarFolder(of: botId, on: hostId).appending(path: Self.fileName(file))
   }
 
   /// Ids come from the host, so they name no file directly.

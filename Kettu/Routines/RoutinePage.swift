@@ -58,7 +58,7 @@ struct RoutinePage: View {
       .frame(maxWidth: .infinity)
     }
     .deskGround()
-    .kettuNavigationTitle(Text(verbatim: routine?.name ?? "")) { subtitle(routine) }
+    .kettuNavigationTitle(Text(verbatim: routine?.name ?? ""), ground: Palette.desk) { subtitle(routine) }
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       if let routine {
@@ -671,7 +671,7 @@ private struct RoutineRunsPage: View {
       .frame(maxWidth: .infinity)
     }
     .deskGround()
-    .navigationTitle(Text("All runs"))
+    .kettuNavigationTitle(Text("All runs"), ground: Palette.desk)
     .navigationBarTitleDisplayMode(.inline)
   }
 

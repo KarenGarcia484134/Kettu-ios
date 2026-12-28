@@ -76,6 +76,21 @@ struct ComposerArea: View {
     return model.host.bot(botId)
   }
 
+  /// The Bot, when the words go to its account at another service.
+  private var externalBot: BotView? {
+    currentBot.flatMap { $0.isExternal ? $0 : nil }
+  }
+
+  /// Why nothing can be written to that account now.
+  private var externalLock: LocalizedStringResource? { externalBot?.externalLock }
+
+  /// The draft can go now.
+  private var canSend: Bool {
+    guard model.canSend else { return false }
+    guard let externalBot else { return true }
+    return externalBot.externalLock == nil && externalBot.externalRefusal(model.attachments) == nil
+  }
+
   /// The agent the next message goes to: the one picked to take over, or the session's own.
   private var agentId: String { model.switchingTo ?? session.agentId }
   private var agentName: String { model.host.agentName(agentId) }
@@ -104,9 +119,12 @@ struct ComposerArea: View {
     }
   }
 
-  /// The permission request a typed reply answers: it is denied with the words as what to do instead.
+  /// The permission request a typed reply answers: it is denied with the words as what to do
+  /// instead. An external Bot's service takes no words with an answer, so there they are a message.
   private var waiting: ToolEntry? {
-    if case .permission(let tool) = model.dockRequest { tool } else { nil }
+    guard externalBot == nil else { return nil }
+    if case .permission(let tool) = model.dockRequest { return tool }
+    return nil
   }
 
   /// The draft's GitHub links, with the reference each names.
@@ -130,7 +148,8 @@ struct ComposerArea: View {
 
   /// The agent's commands with Kettu's, those of plugins and of the user's own folder.
   private var commands: [SlashCommand] {
-    session.commands.merged(withKettu: HostPlugins.of(model.host).commands)
+    guard externalBot == nil else { return [] }
+    return session.commands.merged(withKettu: HostPlugins.of(model.host).commands)
   }
 
   /// Active `/word` slash completion query at the caret while focused.
@@ -158,7 +177,7 @@ struct ComposerArea: View {
 
   /// Whether the `@` mention picker can offer files, session browser tabs, terminals, devices, or plugins.
   private var canOpenMention: Bool {
-    guard model.host.state.isConnected else { return false }
+    guard model.host.state.isConnected, externalBot == nil else { return false }
     return canMentionFiles || session.origin == .user
       || !model.host.browserTabs.tabs(for: model.id).isEmpty
       || !SessionResource.of(model, matching: "").isEmpty
@@ -222,7 +241,7 @@ struct ComposerArea: View {
       if asked { openModelMenu() }
     }
     .onReceive(NotificationCenter.default.publisher(for: .kettuAddFiles)) { _ in
-      guard isActiveScreen, connected, model.attachments.canAttach else { return }
+      guard isActiveScreen, connected, externalBot == nil, model.attachments.canAttach else { return }
       choosingFiles = true
     }
     .onReceive(NotificationCenter.default.publisher(for: .kettuOpenAttachMenu)) { _ in
@@ -230,12 +249,12 @@ struct ComposerArea: View {
       attachDialogOpen = true
     }
     .confirmationDialog("Attach", isPresented: $attachDialogOpen, titleVisibility: .hidden) {
-      if model.attachments.canAttach {
+      if model.attachments.canAttach, externalLock == nil, externalBot?.external?.provider.abilities.images != false {
         Button("Photos") { choosingPhotos = true }
         if CameraPicker.isAvailable {
           Button("Take photo") { takingPhoto = true }
         }
-        Button("Choose files") { choosingFiles = true }
+        if externalBot == nil { Button("Choose files") { choosingFiles = true } }
       }
       if let mentionAction {
         Button("Mention", action: mentionAction)
@@ -341,7 +360,7 @@ struct ComposerArea: View {
           .transition(.move(edge: .bottom).combined(with: .opacity))
       } else if !displayedQueue.isEmpty {
         let canTuckUnderTray =
-          model.held.isEmpty
+          model.held.isEmpty && model.unconfirmed.isEmpty
         ComposerQueue(
           model: model,
           queue: displayedQueue,
@@ -354,10 +373,12 @@ struct ComposerArea: View {
         )
         .zIndex(0)
       }
-      if !model.held.isEmpty {
+      if let refusal = externalBot?.externalRefusal(model.attachments) { ComposerRefusal(words: refusal) }
+      if !model.held.isEmpty || !model.unconfirmed.isEmpty {
         HeldMessages(model: model).transition(.move(edge: .bottom).combined(with: .opacity))
       }
-      ComposerTray(dimmed: !connected && !reconnecting, folded: isKeyboardDocked) {
+      // An external Bot has no project, and its computer is under its name.
+      ComposerTray(dimmed: !connected && !reconnecting, folded: isKeyboardDocked || externalBot != nil) {
         if model.historyOpen {
           HistoryList(
             project: isBotMainComposer
@@ -383,7 +404,7 @@ struct ComposerArea: View {
           cacheNoticeRow(cacheNotice).transition(.opacity)
         }
       }
-      .typing(!model.historyOpen && (connected || reconnecting) ? $focused : nil)
+      .typing(!model.historyOpen && (connected || reconnecting) && externalLock == nil ? $focused : nil)
       .onGeometryChange(for: CGFloat?.self) {
         let frame = $0.frame(in: .global)
         return GeometrySafety.isValidRect(frame) ? frame.minY : nil
@@ -472,7 +493,7 @@ struct ComposerArea: View {
         AttachmentTray(attachments: model.attachments, pasteAsText: insertAtCaret).padding(.horizontal, 8)
       }
       Group {
-        if connected || reconnecting {
+        if (connected || reconnecting) && externalLock == nil {
           // A hardware keyboard moves through the slash menu, picks with Return or Tab, and accepts
           // an empty-box next-message suggestion on Tab.
           let slash = activeSlash
@@ -508,7 +529,8 @@ struct ComposerArea: View {
               : slash?.range,
             caret: $caret, moveCaret: $moveCaret,
             onPaste: { text in
-              (text as NSString).length > Self.pastedTextChars && model.attachments.attachPastedText(text)
+              externalBot == nil && (text as NSString).length > Self.pastedTextChars
+                && model.attachments.attachPastedText(text)
             },
             returnToSend: returnToSend,
             canSubmit: canReturnSubmit,
@@ -541,7 +563,24 @@ struct ComposerArea: View {
     }
   }
 
-  private var controlRow: some View {
+  @ViewBuilder private var controlRow: some View {
+    if let bot = externalBot, let provider = bot.external?.provider {
+      let open = connected && externalLock == nil
+      HStack(spacing: 6) {
+        ExternalComposerControls(
+          bot: bot, provider: provider, attachments: model.attachments, open: open,
+          choosePhotos: { choosingPhotos = true }, takePhoto: { takingPhoto = true })
+        Spacer(minLength: 0)
+        actionControls
+          .layoutPriority(3)
+          .offline(externalLock != nil)
+      }
+    } else {
+      agentControlRow
+    }
+  }
+
+  private var agentControlRow: some View {
     let mode = options.first { $0.category == .mode }
     return HStack(spacing: 6) {
       AttachMenu(
@@ -595,19 +634,18 @@ struct ComposerArea: View {
   /// Whether pressing Return (or Cmd+Return) can submit the current draft.
   private var canReturnSubmit: Bool {
     guard connected || reconnecting else { return false }
-    if waiting != nil { return model.canSend }
-    return model.canSend
+    return canSend
   }
 
   /// Submits the current draft using the exact same delivery action as the Send button, or with
   /// `now` as its Send now does: into the running turn where the agent can steer, else queued.
   private func submitFromReturn(now: Bool = false) {
     guard connected || reconnecting else { return }
-    if let waiting, model.canSend {
+    if let waiting, canSend {
       model.deny(waiting)
       return
     }
-    if model.canSend {
+    if canSend {
       if now { model.send(runningMode: .steer) } else { sendCurrentDraft() }
     }
   }
@@ -625,7 +663,7 @@ struct ComposerArea: View {
         queue: displayedQueue,
         queuePaused: session.queuePaused,
         hasDraftContent: model.hasDraftContent,
-        canSendDraft: model.canSend,
+        canSendDraft: canSend,
         hasWaitingPermission: waiting != nil,
         isSwitchingAgent: model.switchingTo != nil,
         isConnected: connected,
@@ -1146,6 +1184,7 @@ struct ComposerArea: View {
 
   private var placeholder: LocalizedStringResource {
     if offline { return "You can send when \(model.host.displayName) is back" }
+    if let externalLock { return externalLock }
     if reconnecting { return "Reply…" }
     if session.status == .starting { return "Starting \(agentName)…" }
     if waiting != nil { return "Tell \(agentName) what to do instead" }

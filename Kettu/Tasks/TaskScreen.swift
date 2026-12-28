@@ -264,6 +264,7 @@ struct TaskScreen: View {
     }
     .ignoresSafeArea(.keyboard, edges: .bottom)
     .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
+    .kettuScrollEdgeSoftTop()
     .kettuSafeAreaBar(edge: .top) {
       TaskViewSwitch(chart: $chart)
         .padding(.top, 6)
@@ -376,6 +377,7 @@ struct TaskScreen: View {
         }
         Text(subtitle(summary)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
       }
+      .modifier(TitleGround())
       .frame(maxWidth: 270)
       .contentShape(Rectangle())
     }

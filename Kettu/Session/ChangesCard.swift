@@ -7,6 +7,7 @@ import SwiftUI
 struct ChangesCard: View {
   let files: [FileChange]
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @State private var opened: Set<String> = []
   @State private var all = false
 
@@ -40,7 +41,7 @@ struct ChangesCard: View {
       }
       if ranked.count > 3 {
         Button {
-          all.toggle()
+          openInPlace { all.toggle() }
         } label: {
           HStack(spacing: 4) {
             if all { Text("Show less") } else { Text("Show ^[\(ranked.count - 3) more file](inflect: true)") }

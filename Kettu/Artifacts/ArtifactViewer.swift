@@ -395,12 +395,14 @@ struct ArtifactViewer: View {
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @Environment(\.openURL) private var openURL
+  @Environment(\.isSplitRoot) private var isSplitRoot
   @State private var model: ArtifactViewerModel
   @State private var controls = CanvasControls()
   @State private var sheet: ViewerSheet?
+  /// The color of the page itself, as the web view reads it from the page.
+  @State private var pageColor: UIColor?
   @State private var renaming = false
   @State private var showDocumentSource = false
-  @State private var openSession: SessionRef?
   /// More's menu, open under its button.
   @State private var menuOpen = false
   /// An export's share sheet is up: the menu steps out of sight but stays, since the share sheet
@@ -418,6 +420,7 @@ struct ArtifactViewer: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   @Environment(\.verticalSizeClass) private var verticalSizeClass
+  @Environment(\.colorScheme) private var colorScheme
 
   /// True on portrait-locked phones where a manual rotation override button is helpful
   /// (hidden on iPad and unfolded iPhone Duo where all orientations rotate freely).
@@ -571,13 +574,10 @@ struct ArtifactViewer: View {
     .toolbarVisibility(.hidden, for: .tabBar)
     .toolbarVisibility(chromeHidden ? .hidden : .visible, for: .navigationBar)
     .statusBarHidden(chromeHidden)
+    .kettuScrollEdgeSoftTop()
     .navigationTitle(model.title)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar { toolbar }
-    .navigationDestination(item: $openSession) { ref in
-      if let host = app.host(ref.hostId) { SessionScreen(model: host.session(ref.sessionId)) }
-    }
-    .onChange(of: openSession) { _, next in if next != nil { menuOpen = false } }
     .onDisappear { menuOpen = false }
     .drawer(item: $sheet) { sheet in
       Group {
@@ -585,7 +585,7 @@ struct ArtifactViewer: View {
         case .versions: VersionsSheet(model: model)
         case .comments:
           CommentsSheet(model: model, page: commentPage?.page, path: commentPage?.path ?? ArtifactPaths.entry) {
-            openSession = $0
+            jumpToSession($0)
           }
         case .share: ShareSheet(model: model)
         }
@@ -750,6 +750,7 @@ struct ArtifactViewer: View {
         ArtifactPage(
           configuration: configuration, origin: model.handler.origin, url: model.handler.url(version: shown.version),
           onBlocked: { model.blocked = $0 }, onStopped: { model.stopped = true }, onScroll: scrolled,
+          onColor: { pageColor = $0 },
           pins: sheet == .comments ? Comments.pins(model.threads ?? []) : [],
           mark: { [handler = model.handler] in handler.marks[ArtifactPaths.entry] }
         )
@@ -798,6 +799,13 @@ struct ArtifactViewer: View {
 
   // MARK: Bars
 
+  /// What the title lies on: the page's own color, or the app's where the title could not be read on it.
+  private var titleGround: Color {
+    guard case .page? = model.shown?.kind else { return Palette.desk }
+    guard let pageColor, pageColor.isDark == (colorScheme == .dark) else { return Palette.app }
+    return Color(pageColor)
+  }
+
   @ToolbarContentBuilder private var toolbar: some ToolbarContent {
     ToolbarItem(placement: .principal) {
       Button {
@@ -829,6 +837,7 @@ struct ArtifactViewer: View {
             .lineLimit(1)
           }
         }
+        .modifier(TitleGround(color: titleGround))
         .frame(maxWidth: 232)
       }
       .buttonStyle(.plain)
@@ -975,8 +984,7 @@ struct ArtifactViewer: View {
         }
         if host.summaries[summary.sessionId] != nil {
           MenuButton(title: Text("Open its session")) {
-            closeMenu()
-            openSession = SessionRef(hostId: host.id, sessionId: summary.sessionId)
+            jumpToSession(SessionRef(hostId: host.id, sessionId: summary.sessionId))
           } lead: {
             MenuIcon(.chat)
           }
@@ -1241,11 +1249,28 @@ struct ArtifactViewer: View {
     return parts.joined(separator: " · ")
   }
 
+  /// Routes session jumps through the single root NavigationStack path instead of a nested
+  /// `.navigationDestination(item:)` modifier, closing any open overlay or drawer first so iOS 18
+  /// navigation transitions never wedge on concurrent presentation state changes.
+  private func jumpToSession(_ ref: SessionRef) {
+    menuOpen = false
+    let hasBack = !isSplitRoot
+    if sheet != nil {
+      sheet = nil
+      Task { @MainActor in
+        try? await Task.sleep(for: .milliseconds(50))
+        app.openSessionFromArtifact(hostId: ref.hostId, sessionId: ref.sessionId, hasBackButton: hasBack)
+      }
+    } else {
+      app.openSessionFromArtifact(hostId: ref.hostId, sessionId: ref.sessionId, hasBackButton: hasBack)
+    }
+  }
+
   /// The agent changing it now, as an ink name tag; it opens the agent's session.
   private func writingTag(_ active: ArtifactSession) -> some View {
     let summary = host.summaries[active.sessionId]
     return Button {
-      openSession = SessionRef(hostId: host.id, sessionId: active.sessionId)
+      jumpToSession(SessionRef(hostId: host.id, sessionId: active.sessionId))
     } label: {
       HStack(spacing: 5) {
         if let agentId = summary?.agentId {
@@ -1544,6 +1569,15 @@ private struct StatusCapsule: View {
   }
 }
 
+extension UIColor {
+  /// Whether light words are the ones to read on it.
+  fileprivate var isDark: Bool {
+    var white: CGFloat = 1
+    getWhite(&white, alpha: nil)
+    return white < 0.5
+  }
+}
+
 /// A single page filling the screen, live and interactive.
 struct ArtifactPage: UIViewRepresentable {
   let configuration: WKWebViewConfiguration
@@ -1553,6 +1587,8 @@ struct ArtifactPage: UIViewRepresentable {
   let onStopped: () -> Void
   /// How far the page moved down since the last call; up is negative.
   var onScroll: ((CGFloat) -> Void)?
+  /// The page's own color, once it draws and whenever it changes.
+  var onColor: ((UIColor) -> Void)?
   /// The open comments' pins, while the comments show.
   var pins: [CommentPinPlace] = []
   /// The mark the page's elements were served with.
@@ -1565,7 +1601,11 @@ struct ArtifactPage: UIViewRepresentable {
     // The app's ground until the page draws, so a dark viewer does not flash white while it loads.
     view.isOpaque = false
     view.backgroundColor = UIColor(Palette.app)
+    if #available(iOS 26.0, *) { view.scrollView.topEdgeEffect.style = .soft }
     let guardian = context.coordinator
+    guardian.coloring = view.observe(\.underPageBackgroundColor) { view, _ in
+      MainActor.assumeIsolated { if let color = view.underPageBackgroundColor { guardian.onColor?(color) } }
+    }
     var last: CGFloat = 0
     guardian.scrolling = view.scrollView.observe(\.contentOffset, options: [.new]) { scrollView, _ in
       let y = scrollView.contentOffset.y
@@ -1583,6 +1623,7 @@ struct ArtifactPage: UIViewRepresentable {
     context.coordinator.onBlocked = onBlocked
     context.coordinator.onStopped = onStopped
     context.coordinator.onScroll = onScroll
+    context.coordinator.onColor = onColor
     context.coordinator.pinMark = mark
     if context.coordinator.home != url { load(view, context.coordinator) }
     let style: UIUserInterfaceStyle = context.environment.colorScheme == .dark ? .dark : .light
@@ -1591,6 +1632,21 @@ struct ArtifactPage: UIViewRepresentable {
       context.coordinator.pinStyle = style
       context.coordinator.showPins(view)
     }
+  }
+
+  static func dismantleUIView(_ view: WKWebView, coordinator: ArtifactWebGuard) {
+    coordinator.coloring?.invalidate()
+    coordinator.coloring = nil
+    coordinator.scrolling?.invalidate()
+    coordinator.scrolling = nil
+    coordinator.onBlocked = nil
+    coordinator.onStopped = nil
+    coordinator.onScroll = nil
+    coordinator.onColor = nil
+    coordinator.onLoaded = nil
+    view.navigationDelegate = nil
+    view.uiDelegate = nil
+    view.stopLoading()
   }
 
   private func load(_ view: WKWebView, _ guardian: ArtifactWebGuard) {

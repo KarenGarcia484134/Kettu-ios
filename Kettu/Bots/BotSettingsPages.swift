@@ -8,7 +8,17 @@ struct BotSettingsPage: View {
   let page: BotSettingsRoute.Tab
 
   var body: some View {
-    if let bot = host.bot(botId) {
+    if let bot = host.bot(botId), let account = bot.external {
+      switch page {
+      case .identity, .role: BotIdentityPage(host: host, bot: bot)
+      case .agent: ExternalConnectionPage(host: host, bot: bot, account: account)
+      case .others: ExternalOthersPage(host: host, bot: bot, account: account)
+      case .notifications: BotNotificationsPage(host: host, bot: bot)
+      case .lifecycle: ExternalLifecyclePage(host: host, bot: bot, account: account)
+      // The rest is at the service.
+      default: BotAboutView(host: host, botId: botId)
+      }
+    } else if let bot = host.bot(botId) {
       switch page {
       case .about: BotAboutView(host: host, botId: botId)
       case .identity: BotIdentityPage(host: host, bot: bot)
@@ -35,7 +45,8 @@ struct BotSettingsPage: View {
 
 // MARK: - Identity
 
-/// A Bot's picture, name, handle and what it says it is, and its role.
+/// A Bot's picture, name, handle and what it says it is, and its role, or the color that tells an
+/// external one apart.
 struct BotIdentityPage: View {
   let host: HostModel
   let bot: BotView
@@ -101,21 +112,10 @@ struct BotIdentityPage: View {
         }
         field("In a line", $summary)
       }
-      Section {
-        BotRoleCard(bot: bot)
-      } header: {
-        HStack {
-          Text("Role")
-          Spacer()
-          NavigationLink(value: AppRoute.botSettings(BotSettingsRoute(hostId: host.id, botId: bot.id, tab: .role))) {
-            Text(bot.roleMarkdown.isEmpty ? "Write" : "Edit").fontWeight(.regular).foregroundStyle(Palette.primaryInk)
-          }
-          .buttonStyle(.plain)
-        }
-      } footer: {
-        FormFootnoteMark {
-          Text("Every job \(bot.name) starts begins with this. \(bot.name) can suggest changes; you confirm them.")
-        }
+      if let account = bot.external {
+        ExternalPictureSection(host: host, bot: bot, account: account)
+      } else {
+        roleSection
       }
     }
     .botPage(Text("Identity"), bot: bot, on: host)
@@ -128,6 +128,25 @@ struct BotIdentityPage: View {
     .drawer(isPresented: $picking) {
       BotAvatarPicker(initialAvatar: bot.avatar, botName: bot.name, host: host, botId: bot.id) { picked in
         if picked != bot.avatar { host.saveBot(bot.id, BotChanges(avatar: picked)) }
+      }
+    }
+  }
+
+  private var roleSection: some View {
+    Section {
+      BotRoleCard(bot: bot)
+    } header: {
+      HStack {
+        Text("Role")
+        Spacer()
+        NavigationLink(value: AppRoute.botSettings(BotSettingsRoute(hostId: host.id, botId: bot.id, tab: .role))) {
+          Text(bot.roleMarkdown.isEmpty ? "Write" : "Edit").fontWeight(.regular).foregroundStyle(Palette.primaryInk)
+        }
+        .buttonStyle(.plain)
+      }
+    } footer: {
+      FormFootnoteMark {
+        Text("Every job \(bot.name) starts begins with this. \(bot.name) can suggest changes; you confirm them.")
       }
     }
   }
@@ -283,7 +302,7 @@ struct BotRoleEditor: View {
         .padding(.bottom, 8)
     }
     .background(Palette.desk.ignoresSafeArea())
-    .kettuNavigationTitle(Text(verbatim: "ROLE.md"), subtitle: name)
+    .kettuNavigationTitle(Text(verbatim: "ROLE.md"), subtitle: name, ground: Palette.desk)
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden()
     .toolbar {
@@ -518,10 +537,12 @@ struct BotOthersPage: View {
     .padding(.leading, -2)
   }
 
-  private func change(_ edit: (inout BotCollab) -> Void) {
-    var next = collab
-    edit(&next)
-    host.saveBot(bot.id, BotChanges(collab: next))
+  private func change(_ edit: @escaping (inout BotCollab) -> Void) {
+    host.editBot(bot.id) {
+      var next = $0.collab ?? .standard
+      edit(&next)
+      return BotChanges(collab: next)
+    }
   }
 
   private func allow(_ id: String, _ on: Bool) {
@@ -599,10 +620,16 @@ struct BotNotificationsPage: View {
   var body: some View {
     Form {
       Section {
-        row(
-          "When it waits for you", "A missing grant, a question, or a delivery its role doesn’t cover", \.waiting)
-        row("When it finishes", "A piece of work is done and its result is back in the chat", \.done)
-        row("When it doesn’t get done", "It failed, an approval timed out or it expired", \.failed)
+        if bot.isExternal {
+          row("When it waits for you", "It asks you to approve something", \.waiting)
+          row("When a message arrives", "It answered you, or wrote on its own", \.done)
+          row("When something fails", "A message was not sent, or the service had an error", \.failed)
+        } else {
+          row(
+            "When it waits for you", "A missing grant, a question, or a delivery its role doesn’t cover", \.waiting)
+          row("When it finishes", "A piece of work is done and its result is back in the chat", \.done)
+          row("When it doesn’t get done", "It failed, an approval timed out or it expired", \.failed)
+        }
       }
       .disabled(!host.state.isConnected)
     }
@@ -617,9 +644,11 @@ struct BotNotificationsPage: View {
       isOn: Binding(
         get: { notify[keyPath: part] },
         set: { on in
-          var next = notify
-          next[keyPath: part] = on
-          host.saveBot(bot.id, BotChanges(notify: next))
+          host.editBot(bot.id) {
+            var next = $0.notify ?? .standard
+            next[keyPath: part] = on
+            return BotChanges(notify: next)
+          }
         })
     ) { BotRowText(Text(title), note: Text(note)) }
   }
@@ -674,9 +703,11 @@ struct BotLimitsPage: View {
   }
 
   private func set(_ part: WritableKeyPath<BotLimits, Int?>, _ value: Int?) {
-    var next = bot.limits
-    next[keyPath: part] = value
-    host.saveBot(bot.id, BotChanges(limits: next))
+    host.editBot(bot.id) {
+      var next = $0.limits
+      next[keyPath: part] = value
+      return BotChanges(limits: next)
+    }
   }
 }
 

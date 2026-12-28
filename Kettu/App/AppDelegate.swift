@@ -18,6 +18,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     LiveAnswers.dismiss = { dismissKey in
       await NotificationsModel.shared.dismissLiveActivity(dismissKey: dismissKey)
     }
+    if #unavailable(iOS 26.0) {
+      // The bar's material alone marks its edge, with no line across the page.
+      let bar = UINavigationBarAppearance()
+      bar.configureWithDefaultBackground()
+      bar.shadowColor = .clear
+      UINavigationBar.appearance().standardAppearance = bar
+      UINavigationBar.appearance().compactAppearance = bar
+    }
     #if DEBUG
       SystemGallery.start()
     #endif

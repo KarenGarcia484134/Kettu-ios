@@ -259,6 +259,7 @@ struct ExtensionChangeDock: View {
 struct ExtensionChangeLine: View {
   let entry: ExtensionChangeEntry
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @Environment(AppModel.self) private var app
   @State private var open = false
   @State private var undoing = false
@@ -271,7 +272,7 @@ struct ExtensionChangeLine: View {
           .accessibilityHidden(true)
         if entry.items.count > 1 {
           Button {
-            withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+            openInPlace { open.toggle() }
           } label: {
             HStack(spacing: 7) {
               words.lineLimit(1)

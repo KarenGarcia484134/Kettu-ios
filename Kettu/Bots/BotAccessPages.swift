@@ -20,7 +20,9 @@ struct BotProjectsPage: View {
   /// What it waits for an answer to, read from the chats it asked in.
   private var asking: [(ask: BotGrantAsk, entry: BotTargetAccessEntry)] {
     (bot.grantAsks ?? []).compactMap { ask in
-      guard case .botTargetAccess(let entry)? = asks.ask(host, ask.sessionId, entryId: ask.entryId) else { return nil }
+      guard ask.handoff == nil,
+        case .botTargetAccess(let entry)? = asks.ask(host, ask.sessionId, entryId: ask.entryId)
+      else { return nil }
       return (ask, entry)
     }
   }
@@ -85,7 +87,7 @@ struct BotProjectsPage: View {
     }
     .drawer(isPresented: $adding) {
       BotAddPlacesDrawer(host: host, name: bot.name, existing: bot.effectiveGrants) { added in
-        host.saveBot(bot.id, BotChanges(grants: BotGrant.merging(bot.effectiveGrants, with: added)))
+        host.editBot(bot.id) { BotChanges(grants: BotGrant.merging($0.effectiveGrants, with: added)) }
       }
     }
     .alert(
@@ -163,11 +165,11 @@ struct BotProjectsPage: View {
   }
 
   private func change(_ grant: BotGrant) {
-    host.saveBot(bot.id, BotChanges(grants: BotGrant.merging(bot.effectiveGrants, with: [grant])))
+    host.editBot(bot.id) { BotChanges(grants: BotGrant.merging($0.effectiveGrants, with: [grant])) }
   }
 
   private func remove(_ grant: BotGrant) {
-    host.saveBot(bot.id, BotChanges(grants: bot.effectiveGrants.filter { $0.id != grant.id }))
+    host.editBot(bot.id) { BotChanges(grants: $0.effectiveGrants.filter { $0.id != grant.id }) }
   }
 }
 
@@ -682,7 +684,7 @@ struct BotServersPage: View {
     }
     .drawer(isPresented: $adding) {
       BotAddServersDrawer(host: host, name: bot.name, existing: bot.effectiveGrants) { added in
-        host.saveBot(bot.id, BotChanges(grants: BotGrant.merging(bot.effectiveGrants, with: added)))
+        host.editBot(bot.id) { BotChanges(grants: BotGrant.merging($0.effectiveGrants, with: added)) }
       }
     }
     .task(id: online) { if online { await host.refreshSshServers() } }
@@ -717,11 +719,11 @@ struct BotServersPage: View {
   }
 
   private func change(_ grant: BotGrant) {
-    host.saveBot(bot.id, BotChanges(grants: BotGrant.merging(bot.effectiveGrants, with: [grant])))
+    host.editBot(bot.id) { BotChanges(grants: BotGrant.merging($0.effectiveGrants, with: [grant])) }
   }
 
   private func remove(_ grant: BotGrant) {
-    host.saveBot(bot.id, BotChanges(grants: bot.effectiveGrants.filter { $0.id != grant.id }))
+    host.editBot(bot.id) { BotChanges(grants: $0.effectiveGrants.filter { $0.id != grant.id }) }
   }
 }
 

@@ -195,7 +195,7 @@ struct KettuPluginPage: View {
     }
     .deskForm()
     .contentMargins(.top, -6, for: .scrollContent)
-    .navigationTitle(Text(verbatim: ""))
+    .kettuNavigationTitle(Text(verbatim: ""))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       if let link = (plugin?.contents.repository ?? plugin?.contents.homepage).flatMap(URL.init(string:)) {

@@ -213,7 +213,7 @@ nonisolated struct DocumentBlock: Identifiable, Sendable {
 
   static func parse(_ markdown: String) -> [DocumentBlock] {
     let stripped = MarkdownHtmlComments.strip(markdown)
-    let prepared = MediaReferences.prepareMarkdown(MathMarkup.prepare(stripped))
+    let prepared = CJKMarkdown.prepare(MediaReferences.prepareMarkdown(MathMarkup.prepare(stripped)))
     let options = AttributedString.MarkdownParsingOptions(
       interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
     guard let parsed = try? AttributedString(markdown: prepared, options: options) else {

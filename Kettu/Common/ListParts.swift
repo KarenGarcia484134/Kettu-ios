@@ -260,17 +260,44 @@ struct Answers: View {
   }
 }
 
-/// The ground under a top bar once the page scrolls under it: solid up to the screen's top, then
-/// fading into the page, so no text or chart shows through the bar.
+/// The page's color behind a title and the line under it, with no edge: the page runs up to the
+/// screen's top, and only the words keep clear of what scrolls under them.
+struct TitleGround: ViewModifier {
+  var color = Palette.app
+
+  func body(content: Content) -> some View {
+    // Before iOS 26 a bar has a ground of its own.
+    if #available(iOS 26.0, *) {
+      content.background {
+        Capsule().fill(color.opacity(0.86))
+          .padding(.horizontal, -8)
+          .padding(.vertical, -3)
+          .blur(radius: 9)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+      }
+    } else {
+      content
+    }
+  }
+}
+
+/// The ground under a top bar once the page scrolls under it, where the system has no soft edge of its
+/// own: it covers the bar, whose buttons have no ground there, and fades out with no line under it.
 struct TopBarGround: View {
   let shown: Bool
 
   var body: some View {
-    VStack(spacing: 0) {
-      Palette.app.ignoresSafeArea(edges: .top).frame(height: 0)
-      LinearGradient(colors: [Palette.app, Palette.app.opacity(0)], startPoint: .top, endPoint: .bottom)
-        .frame(height: 18)
-    }
+    LinearGradient(
+      stops: [
+        .init(color: Palette.app, location: 0.6),
+        .init(color: Palette.app.opacity(0.92), location: 0.8),
+        .init(color: Palette.app.opacity(0), location: 1),
+      ],
+      startPoint: .top, endPoint: .bottom
+    )
+    .ignoresSafeArea(edges: .top)
+    .frame(height: 14)
     .opacity(shown ? 1 : 0)
     .animation(.easeOut(duration: 0.15), value: shown)
     .allowsHitTesting(false)

@@ -50,7 +50,7 @@ enum BackgroundResponder {
       guard let known = store.hosts.first(where: { $0.signingId == signingHostId }) else {
         throw ConnectionError.unknownHost
       }
-      channel = makeStandaloneChannel(to: known)
+      channel = await makeStandaloneChannel(to: known)
     }
 
     let messages = channel.messages()
@@ -94,42 +94,27 @@ enum BackgroundResponder {
     func mark() { value.withLock { $0 = true } }
   }
 
-  /// Builds a lightweight standalone `RemoteChannel` for cold background intent execution.
+  /// Builds a lightweight standalone `RemoteChannel` for cold background intent execution,
+  /// reusing the shared `KettuAccount` and activated `RelayRegionService`.
   @MainActor
-  private static func makeStandaloneChannel(to host: KnownHost) -> RemoteChannel {
-    let services = CloudServices.current
+  private static func makeStandaloneChannel(to host: KnownHost) async -> RemoteChannel {
+    let runtime = SharedAccountRuntime.current()
+    await runtime.core.describe(AccountModel.client)
+    _ = await runtime.core.readStored()
+    let status = await runtime.core.status
+    runtime.signedInId.set(status.account?.profile.id)
+    let relayOn = UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true
+    let preference = RelayPreference(
+      rawValue: UserDefaults.standard.string(forKey: AccountModel.preferredRelayKey))
+    await runtime.regions.setPreference(preference)
+    await runtime.regions.setActive(status.account != nil && relayOn)
+
     let device = UIDevice.current
-    #if arch(arm64)
-      let arch = "arm64"
-    #else
-      let arch = "x86_64"
-    #endif
     let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
-    let platform = device.canonicalPlatform
-    let accountClient = AccountClientInfo(
-      name: device.model, os: platform, arch: arch, version: version)
-    let language: @Sendable () -> String = {
-      (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first)?.hasPrefix("zh") == true ? "zh-CN" : "en"
-    }
-    let core = KettuAccount(
-      service: AccountService(base: services.account), client: accountClient, language: language)
-    let accountId = core.launchStatus.account?.profile.id
-    let preference = RelayPreference(rawValue: UserDefaults.standard.string(forKey: AccountModel.preferredRelayKey))
-    let regions = RelayRegionService(
-      main: services.relay, keys: services.regionKeys,
-      file: (AppGroup.container ?? URL.applicationSupportDirectory).appending(path: "relay-regions.json"),
-      accessToken: { await core.accessToken(refused: $0) },
-      exchange: { try await core.relayToken() },
-      preference: preference)
-    let relayAccess = RemoteChannel.RelayAccess(
-      main: services.relay,
-      token: { await regions.token(refused: $0) },
-      regions: regions,
-      allowed: { UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true })
-    let clientInfo = ClientInfo(version: version ?? "0.0.0", platform: platform)
+    let clientInfo = ClientInfo(version: version ?? "0.0.0", platform: device.canonicalPlatform)
     let deviceKeys = DeviceKeyStore.shared
     return RemoteChannel(
-      host: host, client: clientInfo, deviceKey: { try deviceKeys.key() }, relay: relayAccess,
-      account: { accountId })
+      host: host, client: clientInfo, deviceKey: { try deviceKeys.key() }, relay: runtime.relayAccess,
+      account: runtime.signedInId.read)
   }
 }

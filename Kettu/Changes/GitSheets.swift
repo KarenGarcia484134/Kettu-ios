@@ -4,6 +4,22 @@ import SwiftUI
 // The Changes page's Git writes that need more than a tap: committing chosen files, opening a pull
 // request and switching or making a branch.
 
+/// A commit message, or a pull request's title and description.
+struct GitMessage: Equatable {
+  var title: String
+  var body: String
+}
+
+extension ChangesModel {
+  /// Where a sheet's text is kept in `gitDrafts`: by project and branch.
+  fileprivate func draftKey(_ sheet: String) -> String { "\(sheet)\n\(projectPath)\n\(status?.head.branch ?? "")" }
+
+  /// Keeps what was typed, and forgets text that is still what the sheet filled in.
+  fileprivate func keep(_ text: GitMessage, filled: GitMessage, at key: String) {
+    host.gitDrafts[key] = text == filled || text == GitMessage(title: "", body: "") ? nil : text
+  }
+}
+
 /// Commit to the branch: a message the host's lightweight model drafts from the ticked files, which
 /// can be changed or drafted again, the files with their ticks, then Commit, and Commit and push
 /// where the branch can be pushed. Nothing is staged apart: the ticked files are the commit.
@@ -24,6 +40,14 @@ struct CommitSheet: View {
   @State private var pushFailure: PushFailure?
   @FocusState private var focused: Bool
   @Environment(\.putAway) private var putAway
+
+  init(model: ChangesModel, andPush: Bool) {
+    self.model = model
+    self.andPush = andPush
+    let kept = model.host.gitDrafts[model.draftKey("commit")]
+    _subject = State(initialValue: kept?.title ?? "")
+    _details = State(initialValue: kept?.body ?? "")
+  }
 
   private var status: GitStatus? { model.status }
   private var canPush: Bool { status?.pushTarget != nil }
@@ -97,6 +121,8 @@ struct CommitSheet: View {
     }
     .drawerHeight(.fit, fill: Palette.card)
     .task { await draft() }
+    .onChange(of: subject) { keep() }
+    .onChange(of: details) { keep() }
     .alert(
       pushFailure?.publish == true
         ? String(localized: "Committed, but couldn't publish") : String(localized: "Committed, but couldn't push"),
@@ -160,9 +186,15 @@ struct CommitSheet: View {
     }
   }
 
+  private func keep() {
+    model.keep(
+      GitMessage(title: subject, body: details),
+      filled: GitMessage(title: drafted?.subject ?? "", body: drafted?.details ?? ""), at: model.draftKey("commit"))
+  }
+
   /// Asks the host's lightweight model for a message; a host that cannot leaves the field to the user.
   private func draft(again: Bool = false) async {
-    guard again || subject.isEmpty, !model.ticked.isEmpty else { return }
+    guard again || (subject.isEmpty && details.isEmpty), !model.ticked.isEmpty else { return }
     drafting = true
     defer { drafting = false }
     let before = (subject: subject, details: details)
@@ -180,8 +212,10 @@ struct CommitSheet: View {
   private func commit(push: Bool) {
     let paths = model.ticked.map(\.path)
     let publish = model.status?.upstream == nil
+    let key = model.draftKey("commit")
     Task {
       guard await model.commit(message: message, paths: paths) else { return }
+      model.host.gitDrafts[key] = nil
       if push {
         let pushed = publish ? await model.publish() : await model.pushNow()
         guard pushed else {
@@ -223,8 +257,9 @@ struct CreatePullRequestSheet: View {
     let status = model.status
     let suggested = Self.suggest(branch: status?.head.branch ?? "", subjects: status?.commits.map(\.subject) ?? [])
     _suggested = State(initialValue: suggested)
-    _title = State(initialValue: suggested.title)
-    _details = State(initialValue: suggested.body)
+    let kept = model.host.gitDrafts[model.draftKey("pullRequest")]
+    _title = State(initialValue: kept?.title ?? suggested.title)
+    _details = State(initialValue: kept?.body ?? suggested.body)
     _base = State(initialValue: status?.defaultBranch ?? "")
   }
 
@@ -320,6 +355,15 @@ struct CreatePullRequestSheet: View {
       branches = (list?.branches.map(\.name) ?? []).filter { $0 != model.status?.head.branch }
     }
     .task(id: base) { await draft() }
+    .onChange(of: title) { keep() }
+    .onChange(of: details) { keep() }
+  }
+
+  private func keep() {
+    let filled = drafted.map { GitMessage(title: $0.title, body: $0.body) }
+    model.keep(
+      GitMessage(title: title, body: details),
+      filled: filled ?? GitMessage(title: suggested.title, body: suggested.body), at: model.draftKey("pullRequest"))
   }
 
   /// Asks the host's lightweight model for the title and description against the base, replacing
@@ -349,12 +393,15 @@ struct CreatePullRequestSheet: View {
 
   private func create() {
     busy = true
+    let key = model.draftKey("pullRequest")
     Task {
       defer { busy = false }
       if unpushed > 0 {
         guard await model.pushNow() else { return }
       }
-      if await model.createPullRequest(title: title, body: details, base: base, draft: draft) { putAway() }
+      guard await model.createPullRequest(title: title, body: details, base: base, draft: draft) else { return }
+      model.host.gitDrafts[key] = nil
+      putAway()
     }
   }
 }

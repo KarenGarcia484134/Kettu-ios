@@ -26,28 +26,107 @@ enum HomeRowEnd: Equatable {
   case waits
   case runs(live: Bool, step: String?)
   case background(live: Bool)
+  case limitWait(String, spoken: String)
+  case limitStopped
   case failed(Bool)
+  case done
   case unread
   case time(String)
   case pull(PullRequestRef, unread: Bool)
 
-  static func of(_ node: HomeNode, run: RunLine?) -> HomeRowEnd {
-    if node.needsYou { return .waits }
+  @MainActor
+  static func of(_ node: HomeNode, run: RunLine?, rolledUp: Bool = true) -> HomeRowEnd {
+    let waits = rolledUp ? node.needsYou : (node.ownWaits || node.askingSubagent != nil)
+    if waits { return .waits }
     if let task = node.task, task.status == .running {
       return task.error ? .failed(false) : .time(task.at.map { "\($0)/\(task.steps.count)" } ?? "")
     }
-    if HomeGroup(node) == .running {
+    let runs = rolledUp ? (HomeGroup(node) == .running) : (node.ownRuns || node.allSubagents.contains(where: \.working))
+    if runs {
       return .runs(live: node.host.state.isConnected, step: run?.plan.map { "\($0.number)/\($0.total)" })
+    }
+    if let session = node.session, let limitState = limitEnd(for: session, host: node.host) {
+      return limitState
     }
     switch node.session.flatMap(RowEnding.init) {
     case .limit?: return .failed(true)
     case .failed?: return .failed(false)
     default: break
     }
-    if node.hasBackgroundWork { return .background(live: node.host.state.isConnected) }
-    if let pull = node.session?.pr { return .pull(pull, unread: node.unseen) }
-    if node.unseen { return .unread }
+    let background =
+      rolledUp
+      ? node.hasBackgroundWork
+      : (node.session?.hasBackgroundWork == true || node.allSubagents.contains(where: \.hasBackgroundWork))
+    if background { return .background(live: node.host.state.isConnected) }
+    let unseen = rolledUp ? node.core.hasUnread : node.unseen
+    if let pull = node.session?.pr { return .pull(pull, unread: unseen) }
+    if unseen { return .unread }
     return node.updatedAt > 0 ? .time(RelativeTime.brief(node.host.clock.local(node.updatedAt))) : .none
+  }
+
+  @MainActor
+  static func of(_ child: HomeChild, host: HostModel, run: RunLine?) -> HomeRowEnd {
+    if child.waits { return .waits }
+    if case .step(let step, _) = child.kind, step.state == .needsYou { return .waits }
+    if child.running {
+      return .runs(live: host.state.isConnected, step: run?.plan.map { "\($0.number)/\($0.total)" })
+    }
+    if let session = child.session, let limitState = limitEnd(for: session, host: host) {
+      return limitState
+    }
+    switch child.session.flatMap(RowEnding.init) {
+    case .limit?: return .failed(true)
+    case .failed?: return .failed(false)
+    default: break
+    }
+    if case .step(let step, _) = child.kind, step.state == .error { return .failed(false) }
+    if child.hasBackgroundWork { return .background(live: host.state.isConnected) }
+    if case .step(let step, let session) = child.kind, step.state == .done {
+      if session?.attention == .unread { return .unread }
+      return .done
+    }
+    let unseen = child.session?.attention == .unread
+    if let pull = child.session?.pr { return .pull(pull, unread: unseen) }
+    if unseen { return .unread }
+    return child.updatedAt > 0 ? .time(RelativeTime.brief(host.clock.local(child.updatedAt))) : .none
+  }
+
+  /// Quota-exhausted wait/stop badge for hosts reporting `lastTurn.continuesAt` (number or null).
+  /// Older hosts omit `continuesAt` (`continueSchedule == nil`), returning nil to keep "Limit".
+  @MainActor
+  static func limitEnd(for session: SessionSummary, host: HostModel) -> HomeRowEnd? {
+    guard !session.working,
+      session.status == .ready || session.status == .closed,
+      let turn = session.lastTurn,
+      turn.isQuotaLimit,
+      let schedule = turn.continueSchedule
+    else { return nil }
+
+    let now = Date.now.timeIntervalSince1970 * 1000
+    switch schedule {
+    case .at(let ms):
+      let localMs = host.clock.local(ms)
+      guard localMs > now else { return nil }
+      let isToday = Calendar.current.isDateInToday(UsageFormat.date(localMs))
+      let display: String =
+        if isToday {
+          String(localized: "Continues \(UsageFormat.clock(localMs))")
+        } else {
+          String(localized: "Continues on \(UsageFormat.resetShort(localMs))")
+        }
+      let fullTime = UsageFormat.reset(localMs)
+      let spoken: String =
+        if let by = turn.continuesBy, by != session.agentId {
+          String(localized: "\(host.agentName(by)) continues at \(fullTime)")
+        } else {
+          String(localized: "Continues at \(fullTime)")
+        }
+      return .limitWait(display, spoken: spoken)
+    case .stopped:
+      let resetsAt = turn.limit?.resetsAt ?? turn.retryAt
+      if let resetsAt, host.clock.local(resetsAt) <= now { return nil }
+      return .limitStopped
+    }
   }
 }
 
@@ -71,8 +150,22 @@ struct HomeRowEndView: View {
       case .background(let live):
         DotMatrix(phase: .chase, size: 14, tint: Palette.ink3, live: live).frame(width: 18)
           .accessibilityLabel("Background work")
+      case .limitWait(let text, let spoken):
+        Text(verbatim: text)
+          .foregroundStyle(Palette.ink2)
+          .accessibilityLabel(Text(verbatim: spoken))
+      case .limitStopped:
+        Text(LocalizedStringResource("atLimit.home.stopped", defaultValue: "Stopped"))
+          .fontWeight(.medium)
+          .foregroundStyle(Palette.warning)
       case .failed(let limited):
         Text(limited ? "Limit" : "Failed").fontWeight(.medium).foregroundStyle(Palette.danger)
+      case .done:
+        Image(icon: .check)
+          .font(Typography.icon(13, .semibold))
+          .foregroundStyle(Palette.success)
+          .frame(width: 18)
+          .accessibilityLabel("Done")
       case .unread: unread
       case .time(let text): Text(verbatim: text).foregroundStyle(Palette.ink3)
       case .pull(let pull, let unseen):

@@ -197,21 +197,8 @@ struct PluginConsentSheet: View {
           ready(plan)
         }
       }
-      .formPage(replaces ? Text("Replace \(name)") : Text("Install \(name)"))
+      .formPage(replaces ? Text("Replace \(name)") : Text("Install \(name)"), computer: host)
       .toolbar {
-        ToolbarItem(placement: .principal) {
-          VStack(spacing: 1) {
-            Group { replaces ? Text("Replace \(name)") : Text("Install \(name)") }
-              .font(Typography.navTitle).foregroundStyle(Palette.ink).lineLimit(1)
-            HStack(spacing: 4) {
-              HostIcon(host.info, size: 11, relativeTo: .caption)
-              Text(verbatim: host.displayName).lineLimit(1)
-            }
-            .font(Typography.scaled(12.5, relativeTo: .caption))
-            .foregroundStyle(Palette.ink3)
-          }
-          .accessibilityElement(children: .combine)
-        }
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") { dismiss() }
         }
@@ -404,20 +391,8 @@ struct PluginUpdateSheet: View {
           }
         }
       }
-      .formPage(Text("Update"))
+      .formPage(heading, computer: host)
       .toolbar {
-        ToolbarItem(placement: .principal) {
-          VStack(spacing: 1) {
-            heading.font(Typography.navTitle).foregroundStyle(Palette.ink).lineLimit(1)
-            HStack(spacing: 4) {
-              HostIcon(host.info, size: 11, relativeTo: .caption)
-              Text(verbatim: host.displayName).lineLimit(1)
-            }
-            .font(Typography.scaled(12.5, relativeTo: .caption))
-            .foregroundStyle(Palette.ink3)
-          }
-          .accessibilityElement(children: .combine)
-        }
         ToolbarItem(placement: .cancellationAction) {
           Button("Stay on current version") { Task { await stay() } }
             .disabled(busy || plugin?.held == nil)

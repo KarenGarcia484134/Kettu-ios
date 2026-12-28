@@ -89,6 +89,8 @@ struct BotChatView: View {
   @State private var pendingModel: PendingBotModel?
   @State private var showPausedCalls = false
   @State private var showAllChats = false
+  /// An external Bot's account's conversations, for the menu of its chats.
+  @State private var conversations: [ExternalConversation] = []
   @State private var showArchived = false
   @State private var header = BotHeaderState()
   /// The room an empty chat has between its header and the composer.
@@ -268,9 +270,19 @@ struct BotChatView: View {
             .onAppear { applyQuoteIfNeeded(sessionId: sessionId) }
             .onScrollGeometryChange(for: Bool.self) { scroll in
               // A thread that fits stays at its top, however far a finger pulls it.
-              let insets = scroll.contentInsets.top + scroll.contentInsets.bottom
-              let room = scroll.contentSize.height + insets - scroll.containerSize.height
-              return min(scroll.contentOffset.y + scroll.contentInsets.top, room) < 24
+              let topInset = scroll.contentInsets.top
+              let bottomInset = scroll.contentInsets.bottom
+              let contentHeight = scroll.contentSize.height
+              let containerHeight = scroll.containerSize.height
+              let offsetY = scroll.contentOffset.y
+              guard topInset.isFinite, bottomInset.isFinite, contentHeight.isFinite, containerHeight.isFinite,
+                offsetY.isFinite
+              else {
+                return false
+              }
+              let insets = topInset + bottomInset
+              let room = contentHeight + insets - containerHeight
+              return min(offsetY + topInset, room) < 24
             } action: { _, atTop in
               header.setAtTop(atTop)
             }
@@ -282,7 +294,11 @@ struct BotChatView: View {
           VStack(spacing: 0) {
             BotChatHeader(bot: bot, host: host, line: headline(bot), state: header, open: headerCtx.onOpenAbout)
               .zIndex(1)
-            if bot.paused, host.state.isConnected { pausedBar(bot).underBotHeader() }
+            if bot.isExternal {
+              ExternalStateBar(host: host, bot: bot).underBotHeader()
+            } else if bot.paused, host.state.isConnected {
+              pausedBar(bot).underBotHeader()
+            }
           }
         }
         .environment(\.botHeader, header)
@@ -303,6 +319,7 @@ struct BotChatView: View {
         .background(Palette.app)
       }
     }
+    .task(id: conversationsKey) { await readConversations() }
     .drawer(isPresented: $showPausedCalls) {
       if let bot { BotPausedCallsDrawer(bot: bot) }
     }
@@ -311,7 +328,10 @@ struct BotChatView: View {
       Color.clear.frame(width: 44, height: 1)
         .padding(.trailing, 12)
         .drawer(isPresented: $showAllChats) {
-          BotAllChatsDrawer(host: host, botId: botId, current: shownChatId) { switchToChat($0) }
+          BotAllChatsDrawer(
+            host: host, botId: botId, current: shownChatId, conversations: conversations,
+            openConversation: openConversation
+          ) { switchToChat($0) }
         }
         .drawer(isPresented: $showArchived) {
           BotArchivedChatsDrawer(host: host, botId: botId) { switchToChat($0) }
@@ -618,7 +638,7 @@ struct BotChatView: View {
     if isDefaultChat {
       let state = BotDisplay.stateLine(for: bot, on: host, computers: app.hosts.count)
       let summaryTitle = chat?.sessionId.flatMap { host.summary($0)?.title }
-      guard let renamed = chat?.resolvedTitle(summaryTitle: summaryTitle, isDefault: true) else {
+      guard !bot.isExternal, let renamed = chat?.resolvedTitle(summaryTitle: summaryTitle, isDefault: true) else {
         return state
       }
       let text = state.text.isEmpty ? renamed : "\(renamed) · \(state.text)"
@@ -670,8 +690,33 @@ struct BotChatView: View {
 
   private func chatItems(_ bot: BotView) -> [PopItem] {
     BotChatsMenu.items(
-      bot, on: host, current: shownChatId, pick: { switchToChat($0) }, new: { startNewChat(bot) },
-      all: { showAllChats = true }, archived: { showArchived = true }, this: thisChatItems(bot))
+      bot, on: host, current: shownChatId, conversations: conversations, pick: { switchToChat($0) },
+      open: openConversation, new: { startNewChat(bot) }, all: { showAllChats = true },
+      archived: { showArchived = true }, this: thisChatItems(bot))
+  }
+
+  /// When the account's conversations are read anew: once it can be reached, and with each chat
+  /// opened or put away.
+  private var conversationsKey: String? {
+    guard let bot, bot.external?.provider.abilities.conversations == true, host.state.isConnected,
+      bot.externalTrouble == nil
+    else { return nil }
+    return "\(bot.id)/\(bot.allChats.count { !$0.archived })"
+  }
+
+  private func readConversations() async {
+    guard conversationsKey != nil, let list = try? await host.client.externalConversations(botId) else { return }
+    conversations = list
+  }
+
+  private func openConversation(_ id: String) {
+    Task {
+      do {
+        switchToChat(try await host.openExternalConversation(botId, id))
+      } catch {
+        host.actionError = host.words(for: error)
+      }
+    }
   }
 
   private var shownChatId: String { chatResolution?.effectiveChatId ?? currentChatId }
@@ -679,13 +724,15 @@ struct BotChatView: View {
   /// What can be done with the chat on screen.
   private func thisChatItems(_ bot: BotView) -> [PopItem] {
     let choices = currentChatChoices
-    guard let chat, choices.rename else { return [] }
+    guard let chat, choices.rename || bot.isExternal else { return [] }
     let offline = !host.state.isConnected
-    var items: [PopItem] = [
-      .row(String(localized: "Rename"), icon: .rename, disabled: offline) {
-        renameTarget = chat
-      }
-    ]
+    var items: [PopItem] = []
+    if choices.rename {
+      items.append(
+        .row(String(localized: "Rename"), icon: .rename, disabled: offline) {
+          renameTarget = chat
+        })
+    }
     if choices.makeMain {
       items.append(
         .row(String(localized: "Make it the main chat"), icon: .home, disabled: offline) {
@@ -789,7 +836,20 @@ struct BotChatView: View {
     let headerCtx = makeHeaderContext(bot: bot)
     return ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        if isDefaultChat {
+        if let provider = bot.external?.provider {
+          Text(
+            chat.map(bot.isExternalMain) == true
+              ? "Talking to it here is talking to your account there."
+              : "This starts a new conversation in your \(provider.name) account, which the \(provider.name) app shows too."
+          )
+          .font(Typography.scaled(14.5, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink3)
+          .multilineTextAlignment(.center)
+          .lineSpacing(2)
+          .padding(.horizontal, 40)
+          .frame(maxWidth: .infinity)
+          .padding(.top, 6)
+        } else if isDefaultChat {
           let _ = dynamicTypeSize
           Text(
             "Hi, I’m \(bot.name). I split work into jobs, hand each to a session, and report back here. What should I take care of first?"
@@ -810,7 +870,7 @@ struct BotChatView: View {
             .padding(.top, 6)
         }
         Spacer(minLength: 24)
-        starters(bot)
+        if !bot.isExternal { starters(bot) }
       }
       .frame(maxWidth: 680)
       .frame(minHeight: emptyHeight, alignment: .top)
@@ -862,9 +922,7 @@ struct BotChatView: View {
       ToolbarItem(placement: .principal) {
         BotNavTitleView(context: headerCtx)
       }
-      ToolbarItem(placement: .topBarTrailing) {
-        BotNavTrailingActions(context: headerCtx)
-      }
+      BotNavTrailingActions(context: headerCtx)
     }
     .task(id: host.id) {
       await HostPlugins.of(host).follow()
@@ -912,7 +970,7 @@ struct BotChatView: View {
 
   private func followFirstPrepared(for bot: BotView) async {
     let agent = firstAgentId(for: bot)
-    guard !agent.isEmpty else { return }
+    guard !agent.isEmpty, !bot.isExternal else { return }
     let key = firstPreparedKey(for: bot)
     host.claimPrepared(key)
     defer { host.releasePrepared(key) }
@@ -959,7 +1017,8 @@ struct BotChatView: View {
   }
 
   private func firstCommands(for bot: BotView) -> [SlashCommand] {
-    SlashQuery.botEmptyCommands(
+    guard !bot.isExternal else { return [] }
+    return SlashQuery.botEmptyCommands(
       agentCommands: firstAgentCommands(for: bot),
       kettuCommands: HostPlugins.of(host).commands
     )
@@ -1043,14 +1102,7 @@ struct BotChatView: View {
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
       }
-      if let sendError {
-        Text(verbatim: sendError)
-          .font(Typography.facts)
-          .foregroundStyle(Palette.danger)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 18)
-          .padding(.bottom, 6)
-      }
+      if let words = sendError ?? bot.externalRefusal(activeFirstAttachments) { ComposerRefusal(words: words) }
       firstMessageComposer(
         bot,
         header: header,
@@ -1105,7 +1157,10 @@ struct BotChatView: View {
     let attachments = activeFirstAttachments
     let hasAttachments = !(attachments?.isEmpty ?? true)
     let attachmentsReady = attachments?.isReady ?? true
-    let canSend = (!trimmed.isEmpty || hasAttachments) && attachmentsReady && !sendingFirst && connected
+    let lock = bot.externalLock
+    let canSend =
+      (!trimmed.isEmpty || hasAttachments) && attachmentsReady && !sendingFirst && connected && lock == nil
+      && bot.externalRefusal(attachments) == nil
     let placeholderText: LocalizedStringResource =
       "Message \(bot.name)…"
     let agentId = firstAgentId(for: bot)
@@ -1123,7 +1178,7 @@ struct BotChatView: View {
           .padding(.horizontal, 8)
         }
         Group {
-          if connected {
+          if connected, lock == nil {
             PlainTextEditor(
               placeholder: placeholderText,
               text: $firstDraft,
@@ -1136,7 +1191,7 @@ struct BotChatView: View {
               caret: $firstCaret,
               moveCaret: $firstMoveCaret,
               onPaste: { text in
-                (text as NSString).length > Self.pastedTextChars
+                !bot.isExternal && (text as NSString).length > Self.pastedTextChars
                   && (activeFirstAttachments?.attachPastedText(text) ?? false)
               },
               returnToSend: returnToSend,
@@ -1148,7 +1203,7 @@ struct BotChatView: View {
               syncFirstSlashPopover(text: input.text, caret: input.caret, commands: firstCommands(for: bot))
             }
           } else {
-            Text("\(host.displayName) is offline")
+            Text(connected ? lock ?? "" : "\(host.displayName) is offline")
               .font(.callout)
               .foregroundStyle(Palette.faint)
               .lineLimit(2, reservesSpace: true)
@@ -1158,21 +1213,27 @@ struct BotChatView: View {
         .padding(.horizontal, 8)
 
         HStack(spacing: 6) {
-          AttachMenu(
-            attachments: attachments,
-            commands: commands,
-            addCommand: { pickFirstSlashCommand($0, replacing: activeSlash) },
-            choosePhotos: { firstChoosingPhotos = true },
-            takePhoto: { firstTakingPhoto = true },
-            chooseFiles: { firstChoosingFiles = true },
-            command: commands.isEmpty ? nil : { startFirstCommand() },
-            quickDispatch: header.onQuickDispatch
-          )
-          .layoutPriority(3)
-          .disabled(!connected)
-          .opacity(connected ? 1 : 0.38)
+          if let provider = bot.external?.provider {
+            ExternalComposerControls(
+              bot: bot, provider: provider, attachments: attachments, open: connected && lock == nil,
+              choosePhotos: { firstChoosingPhotos = true }, takePhoto: { firstTakingPhoto = true })
+          } else {
+            AttachMenu(
+              attachments: attachments,
+              commands: commands,
+              addCommand: { pickFirstSlashCommand($0, replacing: activeSlash) },
+              choosePhotos: { firstChoosingPhotos = true },
+              takePhoto: { firstTakingPhoto = true },
+              chooseFiles: { firstChoosingFiles = true },
+              command: commands.isEmpty ? nil : { startFirstCommand() },
+              quickDispatch: header.onQuickDispatch
+            )
+            .layoutPriority(3)
+            .disabled(!connected)
+            .opacity(connected ? 1 : 0.38)
+          }
 
-          if let modeOption {
+          if let modeOption, !bot.isExternal {
             ModeButton(mode: modeOption) { firstModeItems(for: bot, header: header) }
               .layoutPriority(1)
               .disabled(!connected)
@@ -1181,26 +1242,28 @@ struct BotChatView: View {
 
           Spacer(minLength: 0)
 
-          let chip = ModelChipLabel(host: host, agentId: agentId, options: options, online: connected)
-          Button {
-            choosingFirstModel = true
-          } label: {
-            chip
+          if !bot.isExternal {
+            let chip = ModelChipLabel(host: host, agentId: agentId, options: options, online: connected)
+            Button {
+              choosingFirstModel = true
+            } label: {
+              chip
+            }
+            .buttonStyle(ComposerChipStyle(open: choosingFirstModel, inset: 10))
+            .drawer(isPresented: $choosingFirstModel) {
+              AgentPanel(
+                host: host, agentId: agentId, options: options,
+                set: { setFirstModelOption($0, value: $1, for: bot) },
+                choose: { picked, values, _ in
+                  switchFirstAgent(picked, for: bot)
+                  for (id, value) in values { setFirstModelOption(id, value: value, for: bot) }
+                })
+            }
+            .layoutPriority(2)
+            .disabled(!connected)
+            .opacity(connected ? 1 : 0.38)
+            .accessibilityLabel(chip.words)
           }
-          .buttonStyle(ComposerChipStyle(open: choosingFirstModel, inset: 10))
-          .drawer(isPresented: $choosingFirstModel) {
-            AgentPanel(
-              host: host, agentId: agentId, options: options,
-              set: { setFirstModelOption($0, value: $1, for: bot) },
-              choose: { picked, values, _ in
-                switchFirstAgent(picked, for: bot)
-                for (id, value) in values { setFirstModelOption(id, value: value, for: bot) }
-              })
-          }
-          .layoutPriority(2)
-          .disabled(!connected)
-          .opacity(connected ? 1 : 0.38)
-          .accessibilityLabel(chip.words)
 
           Button {
             sendFirstMessage(bot: bot, text: trimmed)
@@ -1214,14 +1277,14 @@ struct BotChatView: View {
           }
           .buttonStyle(.plain)
           .disabled(!canSend)
-          .opacity(connected ? 1 : 0.38)
+          .opacity(connected && lock == nil ? 1 : 0.38)
           .accessibilityLabel("Send")
         }
       }
     } row: {
       EmptyView()
     }
-    .typing(connected ? $firstFocused : nil)
+    .typing(connected && lock == nil ? $firstFocused : nil)
   }
 
   private func firstModeItems(for bot: BotView, header: BotChatHeaderContext) -> [PopItem] {

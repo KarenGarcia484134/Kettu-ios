@@ -82,6 +82,7 @@ struct StepCheckCard: View {
   let tool: ToolEntry
   let kind: StepCheck
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @State private var open = true
 
   private var host: HostModel { model.host }
@@ -114,7 +115,7 @@ struct StepCheckCard: View {
     let name = ToolName.of(tool, projectPath: model.folder, session: host.sessionTitle)
     let time = model.duration(of: .tool(tool)).map(StepTime.text)
     return Button {
-      open.toggle()
+      openInPlace { open.toggle() }
     } label: {
       HStack(spacing: WorkMetrics.gap) {
         Image(icon: .chevronRight)

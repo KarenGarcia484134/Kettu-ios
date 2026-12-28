@@ -40,7 +40,7 @@ struct WorkflowsPage: View {
     }
     .deskForm()
     .toolbar {
-      ToolbarItem(placement: .principal) { title(host) }
+      ToolbarItem(placement: .principal) { title(host).modifier(TitleGround(color: Palette.desk)) }
       ToolbarItem(placement: .topBarTrailing) {
         PopButton(items: { adds }) { Image(icon: .plus) }
           .disabled(!host.state.isConnected)

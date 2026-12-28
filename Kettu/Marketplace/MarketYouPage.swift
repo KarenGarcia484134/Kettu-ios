@@ -55,7 +55,7 @@ struct MarketYouPage: View {
     }
     .deskForm()
     .contentMargins(.top, -10, for: .scrollContent)
-    .navigationTitle(Text("Your page"))
+    .kettuNavigationTitle(Text("Your page"), ground: Palette.desk)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       if let handle = publisherHandle, let url = URL(string: "https://kettu.sh/marketplace/@\(handle)") {

@@ -653,7 +653,9 @@ private struct TaskDocumentCompare: View {
           ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
       }
-      .navigationTitle(Text("Version \(document.version) against \(document.version - 1)"))
+      .kettuNavigationTitle(
+        Text("Version \(document.version) against \(document.version - 1)"), ground: Color(.systemBackground)
+      )
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .topBarTrailing) { SheetCloseButton() }

@@ -281,7 +281,7 @@ struct ModelSources {
     _ model: ProviderModel, _ item: ModelOrigins.Item, of provider: HostModelProvider, speaking: ProviderProtocol
   ) -> Draft {
     let gone = model.missingUpstream == true
-    let window = model.contextWindow.map(ProviderFormat.contextTokens)
+    let window = model.contextWindow(for: agentId).map(ProviderFormat.contextTokens)
     let facts = ModelFacts.of(ConfigOption.Choice(value: model.id, name: item.name), agentId: agentId)
     let mode = AgentProviderRouting.classifySwitch(
       agentId: agentId, hasTurns: hasTurns, current: currentProviderTarget,

@@ -117,7 +117,7 @@ struct HostFileBrowserPage: View {
       NavigationStack {
         QuickLookPreview(url: item.url)
           .ignoresSafeArea(edges: .bottom)
-          .navigationTitle(Text(verbatim: item.name))
+          .kettuNavigationTitle(Text(verbatim: item.name), ground: Color(.systemBackground))
           .navigationBarTitleDisplayMode(.inline)
           .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -629,7 +629,9 @@ private struct HostFsTextEditorPage: View {
   @State private var editable = false
   @State private var loading = true
   @State private var saving = false
+  @State private var loadError: String?
   @State private var error: String?
+  @State private var confirmDiscard = false
   @Environment(\.dismiss) private var dismiss
 
   private var isDirty: Bool { editable && text != originalText }
@@ -638,6 +640,14 @@ private struct HostFsTextEditorPage: View {
     Group {
       if loading {
         ProgressView()
+      } else if let loadError {
+        ContentUnavailableView {
+          Label("Couldn't read file", image: .alert)
+        } description: {
+          Text(verbatim: loadError)
+        } actions: {
+          Button("Try again") { Task { await load() } }
+        }
       } else if editable {
         TextEditor(text: $text)
           .font(Typography.mono(13.5, relativeTo: .body))
@@ -652,11 +662,18 @@ private struct HostFsTextEditorPage: View {
         }
       }
     }
-    .navigationTitle(Text(verbatim: entry.name))
+    .kettuNavigationTitle(Text(verbatim: entry.name), ground: Color(.systemBackground))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       ToolbarItem(placement: .cancellationAction) {
-        Button("Close") { dismiss() }
+        Button("Close") {
+          if isDirty {
+            confirmDiscard = true
+          } else {
+            dismiss()
+          }
+        }
+        .disabled(saving)
       }
       if editable {
         ToolbarItem(placement: .confirmationAction) {
@@ -665,12 +682,21 @@ private struct HostFsTextEditorPage: View {
         }
       }
     }
+    .interactiveDismissDisabled(isDirty || saving)
     .task { await load() }
+    .alert("Save changes to \(entry.name)?", isPresented: $confirmDiscard) {
+      Button("Don't save", role: .destructive) { dismiss() }
+      Button("Save") { Task { await saveAndDismiss() } }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("Your changes are lost if you don't save them.")
+    }
     .failureAlert($error)
   }
 
   private func load() async {
     loading = true
+    loadError = nil
     defer { loading = false }
     do {
       switch try await host.client.fsRead(path: entry.path, asText: true) {
@@ -680,23 +706,30 @@ private struct HostFsTextEditorPage: View {
         version = ver
         editable = canEdit && entry.writable
       default:
-        error = String(localized: "This file cannot be displayed as text.")
+        loadError = String(localized: "This file cannot be displayed as text.")
       }
     } catch {
-      self.error = error.localizedDescription
+      loadError = error.localizedDescription
     }
   }
 
   private func save() async {
     saving = true
     defer { saving = false }
+    // What is typed while the write is out is still unsaved.
+    let sent = text
     do {
-      let written = try await host.client.fsWrite(path: entry.path, text: text, version: version)
+      let written = try await host.client.fsWrite(path: entry.path, text: sent, version: version)
       version = written.version
-      originalText = text
+      originalText = sent
       onSaved()
     } catch {
       self.error = error.localizedDescription
     }
+  }
+
+  private func saveAndDismiss() async {
+    await save()
+    if !isDirty, error == nil { dismiss() }
   }
 }

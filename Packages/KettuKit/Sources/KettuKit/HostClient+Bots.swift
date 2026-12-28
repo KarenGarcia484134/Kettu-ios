@@ -2,7 +2,7 @@ import Foundation
 
 extension HostRequestError {
   /// 当连接的宿主机早于对应 Bot RPC 方法时为 true。
-  var isMethodUnavailable: Bool {
+  public var isMethodUnavailable: Bool {
     code == "unknown_method" || code == "method_not_found"
   }
 }

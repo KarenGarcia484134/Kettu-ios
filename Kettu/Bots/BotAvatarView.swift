@@ -23,10 +23,19 @@ struct BotAvatarView: View {
   /// 安静模式（如头像选择宫格中仅静态展示，不循环播放动画）。
   var quiet: Bool = false
 
+  /// The latest picture of `loadedBot`, which stays until the one asked for has been read.
   @State private var loadedImage: UIImage?
-  @State private var loadedIdentity: String?
+  @State private var loadedBot: String?
 
   private var cornerRadius: CGFloat { size * 0.265 }
+
+  /// The Bot whose service's mark stands in for the picture it has not been given.
+  private var marked: BotView? {
+    guard let botId, let bot = host?.bot(botId), bot.external?.provider.showsMark(for: avatar) == true else {
+      return nil
+    }
+    return bot
+  }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -66,39 +75,27 @@ struct BotAvatarView: View {
     avatar.primaryAssetFile
   }
 
-  private func avatarIdentity(hostId: String, botId: String, version: Int) -> String {
-    switch avatar {
-    case .image(let file, _):
-      return "\(hostId)/\(botId)/\(version)/img/\(file)"
-    case .pack(let pack):
-      return "\(hostId)/\(botId)/\(version)/pack/\(pack.packId)/\(pack.avatarId)/\(pack.primaryFile)"
-    case .preset, .monogram:
-      return ""
-    }
+  /// The Bot across computers, as a row may be given another one.
+  private var shownBot: String? {
+    guard let host, let botId else { return nil }
+    return "\(host.id)/\(botId)"
   }
 
   private var imageLoadKey: String? {
-    guard let host, let botId, let file = targetAssetFile ?? primaryAssetFile else { return nil }
+    guard let host, let botId, let shownBot, let file = targetAssetFile ?? primaryAssetFile else { return nil }
     let connected = host.state.isConnected ? "1" : "0"
-    let version = host.botAvatarVersion(botId)
-    let identity = avatarIdentity(hostId: host.id, botId: botId, version: version)
-    return "\(identity)/\(connected)/\(file)"
+    return "\(shownBot)/\(host.botAvatarVersion(botId))/\(connected)/\(file)"
   }
 
   private var displayedAssetImage: UIImage? {
+    if let target = targetAssetFile, let cached = cachedImage(target) { return cached }
+    if loadedBot == shownBot, let loadedImage { return loadedImage }
+    return primaryAssetFile.flatMap(cachedImage)
+  }
+
+  private func cachedImage(_ file: String) -> UIImage? {
     guard let host, let botId else { return nil }
-    let version = host.botAvatarVersion(botId)
-    let identity = avatarIdentity(hostId: host.id, botId: botId, version: version)
-    if let target = targetAssetFile, let cached = host.cachedBotAvatarImage(botId, file: target) {
-      return cached
-    }
-    if loadedIdentity == identity, let loadedImage {
-      return loadedImage
-    }
-    if let primary = primaryAssetFile, let cachedPrimary = host.cachedBotAvatarImage(botId, file: primary) {
-      return cachedPrimary
-    }
-    return nil
+    return host.cachedBotAvatarImage(botId, file: file)
   }
 
   @ViewBuilder private var content: some View {
@@ -116,7 +113,13 @@ struct BotAvatarView: View {
         )
       }
     case .monogram(let text, let palette):
-      monogramTile(text: text, palette: palette)
+      if let marked, let account = marked.external {
+        ExternalFace(
+          provider: account.provider, color: account.color, size: size,
+          away: marked.paused || marked.externalTrouble != nil)
+      } else {
+        monogramTile(text: text, palette: palette)
+      }
     case .image(_, let crop):
       if let image = displayedAssetImage {
         let scale = max(1.0, min(4.0, crop?.scale ?? 1.0))
@@ -218,46 +221,26 @@ struct BotAvatarView: View {
   private func loadCustomImageIfNeeded() async {
     guard let host, let botId, let target = targetAssetFile ?? primaryAssetFile else {
       loadedImage = nil
-      loadedIdentity = nil
+      loadedBot = nil
       return
     }
-    let version = host.botAvatarVersion(botId)
-    let identity = avatarIdentity(hostId: host.id, botId: botId, version: version)
-    if loadedIdentity != identity {
-      loadedIdentity = identity
-      loadedImage =
-        host.cachedBotAvatarImage(botId, file: target)
-        ?? primaryAssetFile.flatMap { host.cachedBotAvatarImage(botId, file: $0) }
+    if loadedBot != shownBot {
+      loadedBot = shownBot
+      loadedImage = nil
     }
-    if let cached = host.cachedBotAvatarImage(botId, file: target) {
-      loadedImage = cached
-      return
-    }
-    let fetched: UIImage?
-    switch avatar {
-    case .image:
-      fetched = await host.botAvatarImage(botId, file: target)
-    case .pack:
-      if let stateImage = await host.botAvatarImage(botId, file: target) {
-        fetched = stateImage
-      } else if let primary = primaryAssetFile, primary != target {
-        fetched = await host.botAvatarImage(botId, file: primary)
-      } else {
-        fetched = nil
+    var files = [target]
+    // The resting picture stands in for a state whose own cannot be read.
+    if let primary = primaryAssetFile, primary != target { files.append(primary) }
+    for file in files {
+      let read = await host.botAvatarImage(botId, file: file)
+      guard !Task.isCancelled else { return }
+      if let image = read ?? cachedImage(file) {
+        loadedImage = image
+        return
       }
-    case .preset, .monogram:
-      fetched = nil
     }
-    guard !Task.isCancelled else { return }
-    if let fetched {
-      loadedIdentity = identity
-      loadedImage = fetched
-    } else if let primary = primaryAssetFile,
-      let fallback = host.cachedBotAvatarImage(botId, file: primary)
-    {
-      loadedIdentity = identity
-      loadedImage = fallback
-    }
+    // Out of reach, the picture it had is still the best guess.
+    if host.state.isConnected { loadedImage = nil }
   }
 }
 

@@ -381,7 +381,7 @@ private struct DiagramViewer: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(Palette.app)
-      .navigationTitle(title)
+      .kettuNavigationTitle(title)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {

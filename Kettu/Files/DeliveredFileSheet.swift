@@ -131,7 +131,6 @@ private struct DeliveredFilePage: View {
           .padding(.horizontal, 20)
           .padding(.vertical, 8)
       }
-      .kettuScrollEdgeHardTop()
     case .web(let html):
       DeliveredWebPage(html: html).ignoresSafeArea(edges: .bottom)
     case .quickLook(let url):
@@ -405,7 +404,6 @@ private struct SentAttachmentPage: View {
           .padding(.horizontal, 20)
           .padding(.vertical, 8)
       }
-      .kettuScrollEdgeHardTop()
     case .web(let html):
       DeliveredWebPage(html: html).ignoresSafeArea(edges: .bottom)
     case .quickLook(let url):

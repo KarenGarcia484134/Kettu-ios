@@ -91,7 +91,7 @@ struct MarketPublicPublisherPage: View {
     }
     .deskForm()
     .contentMargins(.top, -10, for: .scrollContent)
-    .navigationTitle(Text(verbatim: ""))
+    .kettuNavigationTitle(Text(verbatim: ""))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       if let shareURL = publicURL {

@@ -50,13 +50,14 @@ struct PermissionCard: View {
 struct DockedAskLine<Card: View>: View {
   let request: OpenRequest
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @ViewBuilder let card: Card
   @State private var open = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Button {
-        withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+        openInPlace { open.toggle() }
       } label: {
         DoneLine(
           mark: .quiet(request.icon), answer: String(localized: "Needs you"),
@@ -138,6 +139,7 @@ struct AnsweredLine: View {
   var details: (() -> Void)?
   /// What `details` opens is shown.
   var detailsOpen = false
+  @Environment(\.openInPlace) private var openInPlace
   @State private var open = false
 
   /// The paired device that answered, unless it was this one.
@@ -162,7 +164,7 @@ struct AnsweredLine: View {
     VStack(alignment: .leading, spacing: 6) {
       Button {
         if hasQuestions {
-          withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+          openInPlace { open.toggle() }
         } else {
           details?()
         }

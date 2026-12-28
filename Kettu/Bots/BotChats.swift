@@ -16,7 +16,7 @@ import SwiftUI
 
   /// The main chat, then the others by when they were last used, without those put away.
   static func all(_ bot: BotView, on host: HostModel, current: String) -> (main: BotChatLine, others: [BotChatLine]) {
-    let main = bot.defaultChat
+    let main = bot.externalMainChat ?? bot.defaultChat
     let others = bot.allChats.filter { !$0.archived && $0.id != main?.id }.sorted { $0.updatedAt > $1.updatedAt }
     return (
       BotChatLine(main, isMain: true, bot: bot, on: host, current: current),
@@ -55,6 +55,28 @@ import SwiftUI
   }
 }
 
+extension BotView {
+  /// The open chat that is the account's main conversation; nil for a Bot made in Kettu.
+  fileprivate var externalMainChat: BotChat? {
+    isExternal ? allChats.first { !$0.archived && isExternalMain($0) } : nil
+  }
+
+  /// The account's conversations that are open in no chat here, the last used first.
+  fileprivate func elsewhere(_ conversations: [ExternalConversation]) -> [ExternalConversation] {
+    let here = Set(allChats.compactMap { $0.external?.id })
+    return conversations.filter { $0.chatId == nil && !here.contains($0.id) }
+      .sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
+  }
+}
+
+extension ExternalConversation {
+  fileprivate var shownTitle: String { title.isEmpty ? String(localized: "Untitled") : title }
+
+  @MainActor fileprivate func time(on host: HostModel) -> String? {
+    updatedAt.map { BotV2Labels.shortRowTime(host.clock.local($0)) }
+  }
+}
+
 /// The dot of a chat with something new.
 private struct BotChatDot: View {
   var body: some View {
@@ -69,22 +91,44 @@ private struct BotChatDot: View {
 @MainActor enum BotChatsMenu {
   private static let most = 5
   private static let recent = 4
+  /// How many of an account's other conversations it lists.
+  private static let few = 3
 
+  /// An external Bot's lists the account's `conversations` that are not open here too, which
+  /// `open` opens as chats.
   static func items(
-    _ bot: BotView, on host: HostModel, current: String, pick: @escaping (String) -> Void,
+    _ bot: BotView, on host: HostModel, current: String, conversations: [ExternalConversation] = [],
+    pick: @escaping (String) -> Void, open: @escaping @MainActor (String) -> Void = { _ in },
     new: @escaping @MainActor () -> Void, all: @escaping @MainActor () -> Void,
     archived: @escaping @MainActor () -> Void, this: [PopItem]
   ) -> [PopItem] {
     let (main, others) = BotChatLine.all(bot, on: host, current: current)
+    let elsewhere = bot.elsewhere(conversations)
     let listed = others.count > most ? short(others) : others
     var items = ([main] + listed).map { row($0, pick: pick) }
-    if listed.count < others.count {
+    if let provider = bot.external?.provider, !elsewhere.isEmpty {
+      items.insert(.head(String(localized: "Opened in Kettu")), at: 0)
+      items.append(.line)
+      items.append(.head(String(localized: "Other conversations in \(provider.appName)")))
+      items += elsewhere.prefix(few).map { one in
+        .row(
+          one.shownTitle, icon: .chat, value: one.time(on: host), disabled: !host.state.isConnected
+        ) { open(one.id) }
+      }
+    }
+    if listed.count < others.count || elsewhere.count > few {
       let shown = Set(listed.map(\.id))
-      items.append(allRow(others.count + 1, hidden: others.filter { !shown.contains($0.id) }, action: all))
+      items.append(
+        allRow(
+          others.count + 1 + elsewhere.count, hidden: others.filter { !shown.contains($0.id) }, action: all))
     }
     items.append(.line)
-    items.append(
-      .row(String(localized: "New chat"), icon: .newSession, disabled: !host.state.isConnected, action: new))
+    if bot.canStartChat {
+      let locked = bot.isExternal && (bot.paused || bot.externalTrouble != nil)
+      items.append(
+        .row(
+          String(localized: "New chat"), icon: .newSession, disabled: !host.state.isConnected || locked, action: new))
+    }
     if !this.isEmpty { items.append(.more(String(localized: "This chat"), icon: .edit, this)) }
     let away = bot.allChats.count { $0.archived }
     if away > 0 {
@@ -131,30 +175,48 @@ struct BotAllChatsDrawer: View {
   let host: HostModel
   let botId: String
   let current: String
+  /// An external Bot's: the account's conversations, and opening one that is in no chat here yet.
+  var conversations: [ExternalConversation] = []
+  var openConversation: (String) -> Void = { _ in }
   let open: (String) -> Void
 
   @State private var query = ""
   @Environment(\.putAway) private var putAway
 
+  private var words: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
   private var lines: [BotChatLine] {
     guard let bot = host.bot(botId) else { return [] }
     let (main, others) = BotChatLine.all(bot, on: host, current: current)
-    let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
     return ([main] + others).filter { words.isEmpty || $0.name.localizedCaseInsensitiveContains(words) }
+  }
+
+  private var elsewhere: [ExternalConversation] {
+    (host.bot(botId)?.elsewhere(conversations) ?? []).filter {
+      words.isEmpty || $0.shownTitle.localizedCaseInsensitiveContains(words)
+    }
   }
 
   var body: some View {
     let lines = lines
+    let elsewhere = elsewhere
     VStack(spacing: 0) {
       DrawerBar(title: Text("All chats"))
       SearchField(prompt: Text("Search chats"), text: $query, raised: true)
         .padding(.horizontal, 16).padding(.bottom, 4)
-      if lines.isEmpty {
+      if lines.isEmpty && elsewhere.isEmpty {
         ContentUnavailableView.search(text: query)
       } else {
         Form {
-          Section {
-            ForEach(lines) { line in row(line) }
+          if elsewhere.isEmpty {
+            Section { ForEach(lines) { line in row(line) } }
+          } else {
+            if !lines.isEmpty {
+              Section("Opened in Kettu") { ForEach(lines) { line in row(line) } }
+            }
+            Section("Other conversations in \(host.bot(botId)?.external?.provider.appName ?? "")") {
+              ForEach(elsewhere) { one in row(one) }
+            }
           }
         }
         .deskForm()
@@ -184,6 +246,28 @@ struct BotAllChatsDrawer: View {
     }
     .buttonStyle(.plain)
     .accessibilityAddTraits(line.on ? .isSelected : [])
+  }
+
+  private func row(_ one: ExternalConversation) -> some View {
+    Button {
+      putAway()
+      openConversation(one.id)
+    } label: {
+      HStack(spacing: 10) {
+        Label {
+          Text(verbatim: one.shownTitle).foregroundStyle(Palette.ink).lineLimit(2).multilineTextAlignment(.leading)
+        } icon: {
+          Image(icon: .chat)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if let time = one.time(on: host) {
+          Text(verbatim: time).font(Typography.facts).foregroundStyle(Palette.ink3).fixedSize()
+        }
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(!host.state.isConnected)
   }
 
   @ViewBuilder private func mark(_ line: BotChatLine) -> some View {
@@ -241,7 +325,11 @@ struct BotArchivedChatsDrawer: View {
             ForEach(chats) { chat in row(chat) }
           } footer: {
             FormFootnoteMark {
-              Text("What was learned in them stays in the shared memory.")
+              if let provider = bot?.external?.provider {
+                Text("They are put away in Kettu alone and stay in \(provider.appName).")
+              } else {
+                Text("What was learned in them stays in the shared memory.")
+              }
             }
           }
         }
@@ -281,12 +369,14 @@ struct BotArchivedChatsDrawer: View {
         .disabled(!online || busy == chat.id)
     }
     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-      Button(role: .destructive) {
-        deleting = chat
-      } label: {
-        Label("Delete", image: .trash)
+      if bot?.isExternal != true {
+        Button(role: .destructive) {
+          deleting = chat
+        } label: {
+          Label("Delete", image: .trash)
+        }
+        .disabled(!online)
       }
-      .disabled(!online)
     }
     .contextMenu {
       Button {
@@ -295,12 +385,14 @@ struct BotArchivedChatsDrawer: View {
         Label("Restore", image: .undo)
       }
       .disabled(!online)
-      Button(role: .destructive) {
-        deleting = chat
-      } label: {
-        Label("Delete…", image: .trash)
+      if bot?.isExternal != true {
+        Button(role: .destructive) {
+          deleting = chat
+        } label: {
+          Label("Delete…", image: .trash)
+        }
+        .disabled(!online)
       }
-      .disabled(!online)
     }
   }
 

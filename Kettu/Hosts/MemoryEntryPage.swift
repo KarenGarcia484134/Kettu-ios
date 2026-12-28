@@ -445,7 +445,7 @@ private struct MemoryEditor: View {
       }
     }
     .deskForm()
-    .navigationTitle(id == nil ? Text("Add memory") : Text("Edit memory"))
+    .kettuNavigationTitle(id == nil ? Text("Add memory") : Text("Edit memory"), ground: Palette.desk)
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden()
     .toolbar {

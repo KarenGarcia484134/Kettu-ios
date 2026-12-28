@@ -255,7 +255,7 @@ public enum MathMarkup {
 
   // MARK: - 围栏与块级前缀辅助
 
-  private struct FenceMarker {
+  struct FenceMarker {
     let marker: Character
     let count: Int
   }
@@ -278,7 +278,7 @@ public enum MathMarkup {
     let endIndex: Int
   }
 
-  private static func indentWidth(_ line: String) -> Int {
+  static func indentWidth(_ line: String) -> Int {
     var width = 0
     for ch in line {
       if ch == " " {
@@ -348,7 +348,7 @@ public enum MathMarkup {
   }
 
   /// 识别 CommonMark 围栏代码块开标签（支持引用前缀、可选列表前缀与最多 3 空格缩进）。
-  private static func openingFence(
+  static func openingFence(
     _ line: String, allowListPrefix: Bool = false, inList: Bool = false
   ) -> FenceMarker? {
     let start: String.Index
@@ -378,7 +378,7 @@ public enum MathMarkup {
   }
 
   /// 判断行是否为匹配的围栏代码块闭合行。
-  private static func closesFence(_ line: String, opening: FenceMarker) -> Bool {
+  static func closesFence(_ line: String, opening: FenceMarker) -> Bool {
     let (quoteEnd, _) = parseQuotePrefix(line)
     guard quoteEnd < line.endIndex, line[quoteEnd] == opening.marker else { return false }
     var i = quoteEnd
@@ -426,7 +426,7 @@ public enum MathMarkup {
     return nil
   }
 
-  private static func isListItem(_ line: String) -> Bool {
+  static func isListItem(_ line: String) -> Bool {
     let (quoteEnd, _) = parseQuotePrefix(line)
     guard quoteEnd < line.endIndex else { return false }
     if parseListMarkerEnd(line, from: quoteEnd) != nil { return true }
