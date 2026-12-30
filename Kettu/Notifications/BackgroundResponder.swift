@@ -77,14 +77,22 @@ enum BackgroundResponder {
     let went = WentOut()
     do {
       return try await withHostClient(signingHostId: signingHostId, app: app, timeout: timeout) { client, _ in
-        // Any answer, a refusal too, says the host is reached.
-        _ = try? await client.checkSend(requestId, to: scope)
+        do {
+          _ = try await client.checkSend(requestId, to: scope)
+        } catch  where BackgroundSendProbe.indicatesHostReached(error) {
+          // A host-level refusal (such as `unknown_method` on older hosts) still proves the host answered.
+        }
         try Task.checkCancellation()
         went.mark()
         return try await operation(client, requestId)
       }
     } catch is TimedOut where went.isMarked {
       throw HostRequestError(code: "timeout", message: "")
+    } catch {
+      if !went.isMarked {
+        throw BackgroundSendProbe.preSendFailure(error)
+      }
+      throw error
     }
   }
 

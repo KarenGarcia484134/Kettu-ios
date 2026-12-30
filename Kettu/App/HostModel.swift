@@ -496,9 +496,7 @@ final class HostModel: Identifiable {
 
   /// The harness an agent runs, as the host names it: Claude Code for `claude-code~work` too.
   func harnessName(_ agentId: String?) -> String {
-    guard let agentId else { return agentName(nil) }
-    let harness = AgentMark.harness(agentId)
-    return agents.contains { $0.id == harness } ? agentName(harness) : agentName(agentId)
+    AgentHarnessNaming.resolve(agentId: agentId, agents: agents, fallbackAgentName: agentName)
   }
 
   /// "Lin's Mac mini" for a teammate's host.
@@ -1218,6 +1216,12 @@ final class HostModel: Identifiable {
     }
   }
 
+  /// Updates local task cache immediately after a task mutation RPC (`tasks.cancel` / `tasks.update`).
+  func applyTaskSummary(_ summary: TaskSummary) {
+    cache.apply(.taskChanged(summary))
+    HomeBoard.refreshNow()
+  }
+
   /// Archives a workflow task optimistically (clearing any pin) and rolls back on failure.
   func archiveTask(_ id: String, failed: @escaping () -> Void = {}) {
     let at = Date.now.timeIntervalSince1970 * 1000
@@ -1322,6 +1326,24 @@ final class HostModel: Identifiable {
       current = summary.parentId.flatMap { self.summary($0) }
     }
     return false
+  }
+
+  /// Returns the archived project that owns `summary`, or nil when the session is scratch or in an
+  /// active project. Sessions in an archived project stay read-only until the project is restored.
+  func archivedProject(for summary: SessionSummary?) -> Project? {
+    guard let summary, !summary.scratch, !summary.projectPath.isEmpty else { return nil }
+    return projects.first { $0.path == summary.projectPath && $0.archivedAt != nil }
+  }
+
+  /// Restores an archived project on its host (`projects.unarchive`).
+  func unarchiveProject(_ path: String) {
+    Task {
+      do {
+        _ = try await self.client.unarchiveProject(path)
+      } catch {
+        self.actionError = self.words(for: error)
+      }
+    }
   }
 
   /// Archived sessions, latest first: top-level user sessions and archived `bot_work` sessions

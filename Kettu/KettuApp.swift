@@ -1,5 +1,6 @@
 import KettuKit
 import SwiftUI
+import UIKit
 
 @main
 struct KettuApp: App {
@@ -66,11 +67,50 @@ struct KettuApp: App {
   }
 
   private var root: some View {
+    WindowSceneRoot(
+      shared: app,
+      themeStore: themeStore,
+      appearance: appearance,
+      textSize: textSize,
+      replyTextSize: replyTextSize,
+      codeTextSize: codeTextSize,
+      drawnTextSize: $drawnTextSize
+    )
+  }
+}
+
+/// Lazily caches one per-window `AppModel` per `WindowGroup` scene without performing side effects
+/// inside `State(initialValue:)` whenever `KettuApp.body` re-evaluates.
+private final class WindowModelSlot {
+  private var model: AppModel?
+
+  func resolve(sharing root: AppModel) -> AppModel {
+    if let model { return model }
+    let created = AppModel(sharing: root)
+    model = created
+    return created
+  }
+}
+
+/// Hosts one independent `WindowGroup` scene with its own navigation-scoped `AppModel` sharing the
+/// single app-wide host/account/store core.
+private struct WindowSceneRoot: View {
+  let shared: AppModel
+  let themeStore: ThemeStore
+  let appearance: Appearance
+  let textSize: Int
+  let replyTextSize: Int
+  let codeTextSize: Int
+  @Binding var drawnTextSize: Int
+  @State private var slot = WindowModelSlot()
+
+  var body: some View {
+    let windowApp = slot.resolve(sharing: shared)
     let _ = themeStore.generation
-    let onlineHostId = themeStore.targetHost(in: app)?.id
-    return RootView()
+    let onlineHostId = themeStore.targetHost(in: windowApp)?.id
+    RootView()
       .modifier(LanguageStage())
-      .environment(app)
+      .environment(windowApp)
       .environment(themeStore)
       .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
       .toggleStyle(.soft)
@@ -98,7 +138,7 @@ struct KettuApp: App {
         TextSizeChoice.applyCode(next)
       }
       .task(id: onlineHostId) {
-        if let host = themeStore.targetHost(in: app) {
+        if let host = themeStore.targetHost(in: windowApp) {
           await themeStore.refresh(from: host)
         }
       }
@@ -168,6 +208,11 @@ struct RootView: View {
       case .main: MainView()
       }
     }
+    .background {
+      WindowSceneObserver(app: app)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
+    }
     .onChange(of: app.phase == .main, initial: true) { _, main in app.lock.showsMain(main) }
     // Its first phase counts too: the model starts in the background until the scene says otherwise.
     .onChange(of: scenePhase, initial: true) { old, new in
@@ -175,14 +220,121 @@ struct RootView: View {
         // Refresh the Live Activity as soon as the app begins leaving the foreground so the
         // Dynamic Island already reflects the focused session before the swipe-up transition ends.
         NotificationsModel.shared.syncLiveActivitiesNow(force: true)
+        // Flush pending Overview workflow approvals immediately rather than waiting for .background.
+        app.overviewStore.flushOnLeavingForeground()
       }
-      app.setForeground(new != .background)
+      app.scenePhaseChanged(from: old, to: new)
       app.lock.sceneChanged(from: old, to: new)
     }
     .localNetworkNote(isPresented: Binding(get: { app.needsLocalNetworkNote }, set: { _ in })) {
       app.continueAfterLocalNetworkNote()
     }
     .linkConfirmation()
+  }
+}
+
+/// Tracks this scene's hosting `UIWindow` so touches, key-window changes, scene activation, and
+/// text editing identify which iPad window is active for global shortcuts and external links.
+private struct WindowSceneObserver: UIViewRepresentable {
+  let app: AppModel
+
+  func makeUIView(context: Context) -> ObserverView {
+    let view = ObserverView()
+    view.isUserInteractionEnabled = false
+    view.backgroundColor = .clear
+    view.app = app
+    return view
+  }
+
+  func updateUIView(_ view: ObserverView, context: Context) {
+    view.app = app
+    view.syncWindow()
+  }
+
+  static func dismantleUIView(_ view: ObserverView, coordinator: ()) {
+    view.teardown()
+  }
+
+  final class ObserverView: UIView {
+    weak var app: AppModel?
+    private weak var observedWindow: UIWindow?
+    private let touchWatch = WindowTouchWatch()
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      syncWindow()
+    }
+
+    func syncWindow() {
+      guard observedWindow !== window else { return }
+      teardown()
+      guard let window else {
+        app?.attachWindow(nil)
+        return
+      }
+      observedWindow = window
+      app?.attachWindow(window)
+      touchWatch.onTouch = { [weak self] in self?.app?.markWindowActive() }
+      window.addGestureRecognizer(touchWatch)
+
+      let center = NotificationCenter.default
+      center.addObserver(
+        self, selector: #selector(windowBecameActive), name: UIWindow.didBecomeKeyNotification, object: window)
+      if let scene = window.windowScene {
+        center.addObserver(
+          self, selector: #selector(windowBecameActive), name: UIScene.didActivateNotification, object: scene)
+      }
+      center.addObserver(
+        self, selector: #selector(textEditingBegan(_:)), name: UITextField.textDidBeginEditingNotification, object: nil)
+      center.addObserver(
+        self, selector: #selector(textEditingBegan(_:)), name: UITextView.textDidBeginEditingNotification, object: nil)
+    }
+
+    @objc private func windowBecameActive() {
+      app?.markWindowActive()
+    }
+
+    @objc private func textEditingBegan(_ notification: Notification) {
+      guard let view = notification.object as? UIView, view.window === observedWindow else { return }
+      app?.markWindowActive()
+    }
+
+    func teardown() {
+      NotificationCenter.default.removeObserver(self)
+      observedWindow?.removeGestureRecognizer(touchWatch)
+      observedWindow = nil
+    }
+
+    isolated deinit {
+      teardown()
+    }
+  }
+
+  /// Passive touch observer on the scene's `UIWindow` that marks the window active on touch-down
+  /// and fails immediately so it never delays or blocks any gesture recognizer.
+  final class WindowTouchWatch: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    var onTouch: () -> Void = {}
+
+    init() {
+      super.init(target: nil, action: nil)
+      cancelsTouchesInView = false
+      delaysTouchesEnded = false
+      requiresExclusiveTouchType = false
+      delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+      onTouch()
+      state = .failed
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    func gestureRecognizer(
+      _ gestureRecognizer: UIGestureRecognizer,
+      shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool { true }
   }
 }
 

@@ -153,6 +153,8 @@ private struct TaskNeedDock: View {
   @State private var chosen: String?
   @State private var comments: Int?
   @State private var typing = false
+  @State private var needsSendBackReason = false
+  @FocusState private var noteFocused: Bool
 
   private var host: HostModel { model.host }
   private var key: String { host.stepKey(view.id, need) }
@@ -339,7 +341,12 @@ private struct TaskNeedDock: View {
       .padding(.horizontal, 2)
     }
     TaskDockField(
-      placeholder: String(localized: "What \(agent) should change, if you send it back"), text: draft)
+      placeholder: needsSendBackReason
+        ? String(localized: "Say why you’re sending it back…")
+        : String(localized: "What \(agent) should change, if you send it back"),
+      text: draft
+    )
+    .focused($noteFocused)
   }
 
   /// What a round reported and handed in: its note, its document and its files.
@@ -461,7 +468,13 @@ private struct TaskNeedDock: View {
           .buttonStyle(ApproveButtonStyle(dock: true))
         } others: {
           Button {
-            Task { await model.review(round.id, approve: false, note: note.noteValue) }
+            if note.noteValue == nil && (comments ?? 0) == 0 {
+              needsSendBackReason = true
+              noteFocused = true
+            } else {
+              needsSendBackReason = false
+              Task { await model.review(round.id, approve: false, note: note.noteValue) }
+            }
           } label: {
             Label {
               Text("Send back")

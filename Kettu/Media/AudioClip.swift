@@ -23,15 +23,17 @@ struct AudioSource: Hashable, Identifiable {
     let key = CarriedBytes.key(sessionId: sessionId, entryId: entryId, index: index)
     CarriedBytes.keep(key, base64: data, mimeType: mimeType)
     origin = .carried(key: key)
-    self.name =
-      name ?? String(localized: "Audio file name", defaultValue: "Sound") + "."
+    let fallback =
+      String(localized: "Audio file name", defaultValue: "Sound") + "."
       + (CarriedBytes.fileExtension(mimeType) ?? "m4a")
+    self.name = MediaFileSafety.safeFileName(name, fallback: fallback)
   }
 
   /// A sound file a reply names.
   init(path: String, projectPath: String, sessionId: String) {
     origin = .file(projectPath: projectPath, path: path, sessionId: sessionId)
-    name = MediaReferences.displayName(for: path)
+    let fallback = String(localized: "Audio file name", defaultValue: "Sound") + ".m4a"
+    name = MediaFileSafety.safeFileName(MediaReferences.displayName(for: path), fallback: fallback)
   }
 }
 
@@ -142,8 +144,24 @@ final class AudioPlayback: NSObject, AVAudioPlayerDelegate {
   private(set) var unplayable: Set<AudioSource.Origin> = []
   private var rates: [AudioSource.Origin: Float] = [:]
   @ObservationIgnored private var player: AVAudioPlayer?
+  @ObservationIgnored private var interruptedOrigin: AudioSource.Origin?
 
   static let speeds: [Float] = [1, 1.25, 1.5, 2, 0.75]
+
+  override init() {
+    super.init()
+    MediaAudioSessionCoordinator.shared.registerLifecycleHandlers(
+      for: .voiceClip,
+      onInterruptionBegan: { [weak self] in
+        self?.handleInterruptionBegan()
+      },
+      onInterruptionEnded: { [weak self] shouldResume in
+        self?.handleInterruptionEnded(shouldResume: shouldResume)
+      },
+      onRouteOldDeviceUnavailable: { [weak self] in
+        self?.handleRouteOldDeviceUnavailable()
+      })
+  }
 
   func isPlaying(_ origin: AudioSource.Origin) -> Bool { playing && current == origin }
 
@@ -157,8 +175,7 @@ final class AudioPlayback: NSObject, AVAudioPlayerDelegate {
   func toggle(_ origin: AudioSource.Origin, _ audio: LoadedAudio) {
     if current == origin, let player {
       if player.isPlaying {
-        player.pause()
-        playing = false
+        pauseActivePlayer(player)
       } else {
         start(player, origin)
       }
@@ -167,6 +184,7 @@ final class AudioPlayback: NSObject, AVAudioPlayerDelegate {
     stop()
     guard let player = try? AVAudioPlayer(contentsOf: audio.file) else {
       unplayable.insert(origin)
+      MediaAudioSessionCoordinator.shared.endPlayback(for: .voiceClip)
       return
     }
     player.enableRate = true
@@ -193,19 +211,27 @@ final class AudioPlayback: NSObject, AVAudioPlayerDelegate {
   }
 
   func stop() {
+    interruptedOrigin = nil
     player?.stop()
     player = nil
     current = nil
-    if playing {
-      playing = false
-      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
+    playing = false
+    MediaAudioSessionCoordinator.shared.endPlayback(for: .voiceClip)
+  }
+
+  private func pauseActivePlayer(_ player: AVAudioPlayer) {
+    interruptedOrigin = nil
+    player.pause()
+    playing = false
+    MediaAudioSessionCoordinator.shared.endPlayback(for: .voiceClip)
   }
 
   private func start(_ player: AVAudioPlayer, _ origin: AudioSource.Origin) {
+    interruptedOrigin = nil
     // Played on purpose, so it sounds with the ringer off, as a video does.
-    try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-    try? AVAudioSession.sharedInstance().setActive(true)
+    MediaAudioSessionCoordinator.shared.beginPlayback(for: .voiceClip) { [weak self] in
+      self?.pauseForPreemption()
+    }
     playing = player.play()
     if !playing {
       unplayable.insert(origin)
@@ -213,11 +239,52 @@ final class AudioPlayback: NSObject, AVAudioPlayerDelegate {
     }
   }
 
+  private func pauseForPreemption() {
+    interruptedOrigin = nil
+    player?.pause()
+    playing = false
+    MediaAudioSessionCoordinator.shared.endPlayback(for: .voiceClip)
+  }
+
+  private func handleInterruptionBegan() {
+    guard playing else { return }
+    interruptedOrigin = current
+    player?.pause()
+    playing = false
+  }
+
+  private func handleInterruptionEnded(shouldResume: Bool) {
+    let pendingOrigin = interruptedOrigin
+    interruptedOrigin = nil
+    guard shouldResume, let origin = pendingOrigin, current == origin, let player, !playing else { return }
+    start(player, origin)
+  }
+
+  private func handleRouteOldDeviceUnavailable() {
+    guard playing else { return }
+    interruptedOrigin = nil
+    player?.pause()
+    playing = false
+    MediaAudioSessionCoordinator.shared.endPlayback(for: .voiceClip)
+  }
+
   nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
     Task { @MainActor in
+      guard self.player === player else { return }
+      self.interruptedOrigin = nil
       self.playing = false
       self.player?.currentTime = 0
-      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      MediaAudioSessionCoordinator.shared.endPlayback(for: .voiceClip)
+    }
+  }
+
+  nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
+    Task { @MainActor in
+      guard self.player === player else { return }
+      if let origin = self.current {
+        self.unplayable.insert(origin)
+      }
+      self.stop()
     }
   }
 }

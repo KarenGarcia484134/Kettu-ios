@@ -409,6 +409,7 @@ struct ElicitationLinkCard: View {
   @Environment(\.answersInDock) private var inDock
   @Environment(\.requestAnswerer) private var envAnswerer
   @Environment(\.openURL) private var openURL
+  @State private var answering = false
 
   var body: some View {
     if dock { dockBody } else { card }
@@ -436,22 +437,33 @@ struct ElicitationLinkCard: View {
           .tint(Palette.ink)
       }
     }
-    .disabled(!model.host.state.isConnected)
+    .disabled(!model.host.state.isConnected || answering)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("MCP server request")
   }
 
   private func answer(open: Bool) {
-    guard let permission = tool.permission else { return }
+    guard !answering, let permission = tool.permission else { return }
     if open {
       guard let page = ElicitationSite.web(url), let accept = permission.options.first(where: { $0.kind.allows })
       else { return }
-      if let envAnswerer {
-        envAnswerer.permission(permission.requestId, accept)
-      } else {
-        model.answer(requestId: permission.requestId, optionId: accept.id, allows: true)
+      answering = true
+      let answerer = envAnswerer
+      let sessionModel = model
+      let openPage = openURL
+      Task { @MainActor in
+        defer { answering = false }
+        let approved: Bool
+        if let answerer {
+          approved = await answerer.permissionAndAwait(permission.requestId, accept)
+        } else {
+          approved = await sessionModel.answerAndAwait(
+            requestId: permission.requestId, optionId: accept.id, allows: true)
+        }
+        if approved {
+          openPage(page)
+        }
       }
-      openURL(page)
     } else if let decline = permission.options.first(where: { !$0.kind.allows }) {
       if let envAnswerer {
         envAnswerer.permission(permission.requestId, decline)
@@ -497,7 +509,7 @@ struct ElicitationLinkCard: View {
         ) { item in
           answer(open: item.id == "open")
         }
-        .disabled(!model.host.state.isConnected)
+        .disabled(!model.host.state.isConnected || answering)
         .padding(10)
       }
     }

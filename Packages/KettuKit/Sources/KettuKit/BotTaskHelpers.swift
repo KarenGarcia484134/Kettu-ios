@@ -63,8 +63,7 @@ public struct BotTaskSections: Equatable, Sendable {
 
     var sections = BotTaskSections()
     for req in rows {
-      let ended = req.status.isTerminal || req.status == .approvalTimeout
-      if ended && req.endTimestampMs >= weekStartMs {
+      if req.isEndedForRecord && req.endTimestampMs >= weekStartMs {
         sections.weekCount += 1
       }
       guard req.archivedAt == nil else { continue }
@@ -170,6 +169,28 @@ extension BotRequest {
   /// Effective completion timestamp in milliseconds.
   public var endTimestampMs: Double {
     endedAt ?? updatedAt
+  }
+
+  /// True when this request counts as ended for the 7-day tasks list and entry badge count.
+  public var isEndedForRecord: Bool {
+    status.isTerminal || status == .approvalTimeout
+  }
+
+  /// Collapses retry attempts first, then returns work record rows sorted newest-first.
+  /// When `withinLast7Days` is true, keeps only tasks whose latest attempt ended within the last
+  /// 7 days relative to `now`, keeping the list and `BotTaskSections.weekCount` strictly aligned.
+  public static func workRecordRows(
+    from requests: [BotRequest],
+    withinLast7Days: Bool,
+    now: Date = Date()
+  ) -> [BotRequest] {
+    let weekStartMs = now.timeIntervalSince1970 * 1000 - 7 * 24 * 60 * 60 * 1000
+    let latest = BotRequest.groupedAttempts(requests).rows
+    let filtered =
+      withinLast7Days
+      ? latest.filter { $0.isEndedForRecord && $0.endTimestampMs >= weekStartMs }
+      : latest
+    return filtered.sorted { $0.endTimestampMs > $1.endTimestampMs }
   }
 
   /// True when a delivered change still waits for the user to pick an action or finish steps.
@@ -283,5 +304,142 @@ extension BotRequest {
       if lTop != rTop { return lTop > rTop }
       return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
     }
+  }
+}
+
+extension BotChat {
+  /// Effective latest activity timestamp in epoch ms, merging `BotChat.updatedAt` with the
+  /// corresponding session summary's latest turn and update timestamps so iOS ordering matches desktop.
+  public func activityTimestamp(summary: SessionSummary?) -> Double {
+    max(updatedAt, max(summary?.lastTurn?.endedAt ?? 0, summary?.updatedAt ?? 0))
+  }
+
+  /// Sorts Bot chats by merged activity timestamp descending (newest activity first).
+  public static func sortedByActivity(
+    _ chats: [BotChat],
+    summaryFor: (String) -> SessionSummary?
+  ) -> [BotChat] {
+    chats.sorted { lhs, rhs in
+      let lAt = lhs.activityTimestamp(summary: lhs.sessionId.flatMap(summaryFor))
+      let rAt = rhs.activityTimestamp(summary: rhs.sessionId.flatMap(summaryFor))
+      if lAt != rAt { return lAt > rAt }
+      return lhs.updatedAt > rhs.updatedAt
+    }
+  }
+}
+
+/// One granted project offered in a Bot webhook or channel picker, keeping both the protocol
+/// `BotChannelProject` (with `hostId`) and its computer display name so same-path projects on
+/// different computers remain distinct and clearly labeled.
+public struct BotGrantedProjectChoice: Equatable, Hashable, Sendable, Identifiable {
+  public var project: BotChannelProject
+  public var hostName: String?
+
+  /// Unique identity combining target computer (`hostId`, or `__self__` for home host) and path.
+  public var id: String {
+    "\(project.hostId ?? "__self__"):\(project.path)"
+  }
+
+  public init(project: BotChannelProject, hostName: String? = nil) {
+    self.project = project
+    self.hostName = hostName
+  }
+
+  /// Builds picker choices from effective Bot grants, deduplicating identical `(hostId, path)`
+  /// pairs while preserving same-path projects on different computers.
+  public static func choices(
+    from grants: [BotGrant],
+    homeHostName: String,
+    resolveHostName: (String) -> String? = { _ in nil }
+  ) -> [BotGrantedProjectChoice] {
+    var seen: Set<String> = []
+    var result: [BotGrantedProjectChoice] = []
+    for grant in grants {
+      guard case .project(let hostId, let grantHostName, let path, let name, _) = grant else { continue }
+      let lastComponent = (path as NSString).lastPathComponent
+      let projectName = (name?.isEmpty == false ? name! : nil) ?? (lastComponent.isEmpty ? path : lastComponent)
+      let project = BotChannelProject(hostId: hostId, path: path, name: projectName)
+      let resolvedHostName: String? =
+        if let grantHostName, !grantHostName.isEmpty {
+          grantHostName
+        } else if let hostId, !hostId.isEmpty {
+          resolveHostName(hostId) ?? hostId
+        } else {
+          homeHostName.isEmpty ? nil : homeHostName
+        }
+      let choice = BotGrantedProjectChoice(project: project, hostName: resolvedHostName)
+      if seen.insert(choice.id).inserted {
+        result.append(choice)
+      }
+    }
+    return result
+  }
+
+  /// True when two `BotChannelProject` values target the same `(hostId, path)`, normalizing
+  /// `homeHostId` and `nil` to the Bot's home computer.
+  public static func matches(
+    _ lhs: BotChannelProject?,
+    _ rhs: BotChannelProject?,
+    homeHostId: String? = nil
+  ) -> Bool {
+    guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+    guard lhs.path == rhs.path else { return false }
+    let leftHost = lhs.hostId == homeHostId ? nil : lhs.hostId
+    let rightHost = rhs.hostId == homeHostId ? nil : rhs.hostId
+    return leftHost == rightHost
+  }
+
+  /// Resolves a selected `BotChannelProject` against the offered choices by `(hostId, path)`.
+  /// Preserves `selection` if its grant is no longer present rather than rebinding to another host.
+  public static func resolve(
+    selection: BotChannelProject?,
+    in choices: [BotGrantedProjectChoice],
+    homeHostId: String? = nil
+  ) -> BotChannelProject? {
+    guard let selection else { return nil }
+    if let match = choices.first(where: { matches($0.project, selection, homeHostId: homeHostId) }) {
+      return match.project
+    }
+    return selection
+  }
+
+  /// Project names that appear more than once across `choices` and need computer disambiguation.
+  public static func duplicateNames(in choices: [BotGrantedProjectChoice]) -> Set<String> {
+    var counts: [String: Int] = [:]
+    for choice in choices {
+      counts[choice.project.name, default: 0] += 1
+    }
+    return Set(counts.filter { $0.value > 1 }.keys)
+  }
+
+  /// Closed-picker value text: appends `" · <hostName>"` whenever the project name collides with
+  /// another offered choice.
+  public static func displayValue(
+    for selection: BotChannelProject?,
+    in choices: [BotGrantedProjectChoice],
+    homeHostId: String? = nil,
+    homeHostName: String,
+    resolveHostName: (String) -> String? = { _ in nil },
+    defaultLabel: String
+  ) -> String {
+    guard let selection else { return defaultLabel }
+    let duplicates = duplicateNames(in: choices)
+    if let match = choices.first(where: { matches($0.project, selection, homeHostId: homeHostId) }) {
+      if duplicates.contains(match.project.name), let hostName = match.hostName, !hostName.isEmpty {
+        return "\(match.project.name) · \(hostName)"
+      }
+      return match.project.name
+    }
+    let hostName: String? =
+      if let hostId = selection.hostId, !hostId.isEmpty, hostId != homeHostId {
+        resolveHostName(hostId) ?? hostId
+      } else {
+        homeHostName.isEmpty ? nil : homeHostName
+      }
+    let collides = duplicates.contains(selection.name) || choices.contains { $0.project.name == selection.name }
+    if collides, let hostName, !hostName.isEmpty {
+      return "\(selection.name) · \(hostName)"
+    }
+    return selection.name
   }
 }

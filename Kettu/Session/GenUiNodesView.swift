@@ -462,7 +462,7 @@ private struct GenUiProgressView: View {
       } else {
         node.value ?? 0
       }
-    let maxValue = (node.max ?? 100) > 0 ? (node.max ?? 100) : 100
+    let maxValue = if let m = node.max, m.isFinite, m > 0 { m } else { 100.0 }
     let fraction = min(1, max(0, rawVal.isFinite ? rawVal / maxValue : 0))
 
     VStack(alignment: .leading, spacing: 5) {
@@ -472,7 +472,7 @@ private struct GenUiProgressView: View {
             .threadFont(12.5, relativeTo: .caption)
             .foregroundStyle(Palette.ink2)
           Spacer(minLength: 8)
-          Text(verbatim: "\(Int((fraction * 100).rounded()))%")
+          Text(verbatim: "\(GeometrySafety.safeInt(fraction * 100, in: 0...100))%")
             .threadFont(12.5, .medium, relativeTo: .caption)
             .monospacedDigit()
             .foregroundStyle(Palette.ink2)
@@ -872,13 +872,14 @@ private struct GenUiChartView: View {
   }
 
   private var barChart: some View {
-    let maxVal = max(1.0, node.data.map { abs($0.value) }.max() ?? 1.0)
+    let maxVal = max(1.0, node.data.map { abs(GeometrySafety.finite($0.value)) }.max() ?? 1.0)
     let plotH = max(72, chartHeight - 44)
     return ScrollView(.horizontal, showsIndicators: false) {
       HStack(alignment: .bottom, spacing: 10) {
         ForEach(Array(node.data.enumerated()), id: \.offset) { idx, pt in
           let isSelected = selectedLabel == pt.label
-          let ratio = max(0, pt.value) / maxVal
+          let value = GeometrySafety.nonNegativeFinite(pt.value)
+          let ratio = GeometrySafety.clamped(value / maxVal, min: 0, max: 1)
           let barH = max(4, CGFloat(ratio) * plotH)
           Button {
             pick(pt.label)
@@ -910,7 +911,7 @@ private struct GenUiChartView: View {
   }
 
   private var lineChart: some View {
-    let maxVal = max(1.0, node.data.map { abs($0.value) }.max() ?? 1.0)
+    let maxVal = max(1.0, node.data.map { abs(GeometrySafety.finite($0.value)) }.max() ?? 1.0)
     return GeometryReader { proxy in
       let width = max(120, proxy.size.width)
       let padTop: CGFloat = 24
@@ -921,7 +922,8 @@ private struct GenUiChartView: View {
       let count = max(1, node.data.count)
       let points: [(CGPoint, GenUiChartNode.Point, Int)] = node.data.enumerated().map { idx, pt in
         let x = padX + (count == 1 ? plotW / 2 : (CGFloat(idx) / CGFloat(count - 1)) * plotW)
-        let y = padTop + plotH - CGFloat(max(0, pt.value) / maxVal) * plotH
+        let ratio = GeometrySafety.clamped(GeometrySafety.nonNegativeFinite(pt.value) / maxVal, min: 0, max: 1)
+        let y = padTop + plotH - CGFloat(ratio) * plotH
         return (CGPoint(x: x, y: y), pt, idx)
       }
 
@@ -981,14 +983,16 @@ private struct GenUiChartView: View {
   }
 
   private var donutChart: some View {
-    let total = node.data.reduce(0.0) { $0 + max(0, $1.value) }
+    let rawTotal = node.data.reduce(0.0) { $0 + GeometrySafety.nonNegativeFinite($1.value) }
+    let total = GeometrySafety.nonNegativeFinite(rawTotal)
     let size = min(chartHeight, 148)
     let slices: [(pt: GenUiChartNode.Point, idx: Int, start: Double, end: Double)] = {
       var cursor = 0.0
       return node.data.enumerated().map { idx, pt in
-        let frac = total > 0 ? max(0, pt.value) / total : 0
+        let frac =
+          total > 0 ? GeometrySafety.clamped(GeometrySafety.nonNegativeFinite(pt.value) / total, min: 0, max: 1) : 0
         let start = cursor
-        cursor += frac
+        cursor = min(1, cursor + frac)
         return (pt, idx, start, cursor)
       }
     }()
@@ -1026,7 +1030,10 @@ private struct GenUiChartView: View {
       VStack(alignment: .leading, spacing: 4) {
         ForEach(Array(node.data.enumerated()), id: \.offset) { idx, pt in
           let isSelected = selectedLabel == pt.label
-          let pct = total > 0 ? Int(((max(0, pt.value) / total) * 100).rounded()) : 0
+          let pct =
+            total > 0
+            ? GeometrySafety.safeInt((GeometrySafety.nonNegativeFinite(pt.value) / total) * 100, in: 0...100)
+            : 0
           Button {
             pick(pt.label)
           } label: {
@@ -1064,14 +1071,13 @@ private struct GenUiSliderView: View {
   let ctx: GenUiRenderContext
 
   var body: some View {
-    let raw = ctx.state[node.bind]?.numberValue ?? node.min
-    let clamped = min(node.max, max(node.min, raw))
-    let step = (node.step ?? 1) > 0 ? (node.step ?? 1) : 1
+    let slider = GenUiInputSafety.sliderBounds(min: node.min, max: node.max, step: node.step)
+    let clamped = slider.clamp(ctx.state[node.bind]?.numberValue)
     let binding = Binding<Double>(
       get: { clamped },
       set: { next in
-        guard !ctx.readOnly, !ctx.busy else { return }
-        ctx.onChange(node.bind, .number(next))
+        guard !ctx.readOnly, !ctx.busy, slider.isInteractive, next.isFinite else { return }
+        ctx.onChange(node.bind, .number(slider.clamp(next)))
       }
     )
 
@@ -1087,9 +1093,15 @@ private struct GenUiSliderView: View {
           .monospacedDigit()
           .foregroundStyle(Palette.ink)
       }
-      Slider(value: binding, in: node.min...node.max, step: step)
-        .tint(Palette.control)
-        .disabled(ctx.readOnly || ctx.busy)
+      if slider.isInteractive {
+        Slider(value: binding, in: slider.range, step: slider.step)
+          .tint(Palette.control)
+          .disabled(ctx.readOnly || ctx.busy)
+      } else {
+        Slider(value: .constant(0), in: 0...1)
+          .tint(Palette.control)
+          .disabled(true)
+      }
       if let marks = node.marks, !marks.isEmpty {
         HStack {
           ForEach(Array(marks.enumerated()), id: \.offset) { idx, mark in
@@ -1108,26 +1120,23 @@ private struct GenUiNumberInputView: View {
   let node: GenUiNumberInputNode
   let ctx: GenUiRenderContext
 
-  private var current: Double {
-    ctx.state[node.bind]?.numberValue ?? node.min ?? 0
+  private var bounds: GenUiInputSafety.NumberInputBounds {
+    GenUiInputSafety.numberInputBounds(min: node.min, max: node.max, step: node.step)
   }
 
-  private var step: Double { (node.step ?? 1) > 0 ? (node.step ?? 1) : 1 }
-
-  private func clamp(_ value: Double) -> Double {
-    var out = value
-    if let lo = node.min { out = max(lo, out) }
-    if let hi = node.max { out = min(hi, out) }
-    return out
+  private var current: Double {
+    let raw = ctx.state[node.bind]?.numberValue ?? bounds.min ?? 0
+    return GeometrySafety.finite(raw, fallback: bounds.min ?? 0)
   }
 
   var body: some View {
+    let bounds = self.bounds
     let textBinding = Binding<String>(
       get: { GenUiValue.formatNumber(current) },
       set: { raw in
         guard !ctx.readOnly, !ctx.busy else { return }
         if let parsed = Double(raw.trimmingCharacters(in: .whitespaces)), parsed.isFinite {
-          ctx.onChange(node.bind, .number(clamp(parsed)))
+          ctx.onChange(node.bind, .number(bounds.clamp(parsed)))
         }
       }
     )
@@ -1137,8 +1146,10 @@ private struct GenUiNumberInputView: View {
         .threadFont(13, .medium, relativeTo: .footnote)
         .foregroundStyle(Palette.ink)
       HStack(spacing: 6) {
-        stepButton(icon: .minus, disabled: ctx.readOnly || ctx.busy || (node.min.map { current <= $0 } ?? false)) {
-          ctx.onChange(node.bind, .number(clamp(current - step)))
+        stepButton(icon: .minus, disabled: ctx.readOnly || ctx.busy || (bounds.min.map { current <= $0 } ?? false)) {
+          let next = current - bounds.step
+          guard next.isFinite else { return }
+          ctx.onChange(node.bind, .number(bounds.clamp(next)))
         }
         TextField(node.placeholder ?? "", text: textBinding)
           .keyboardType(.decimalPad)
@@ -1151,8 +1162,10 @@ private struct GenUiNumberInputView: View {
           .frame(height: 34)
           .background(Palette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
           .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
-        stepButton(icon: .plus, disabled: ctx.readOnly || ctx.busy || (node.max.map { current >= $0 } ?? false)) {
-          ctx.onChange(node.bind, .number(clamp(current + step)))
+        stepButton(icon: .plus, disabled: ctx.readOnly || ctx.busy || (bounds.max.map { current >= $0 } ?? false)) {
+          let next = current + bounds.step
+          guard next.isFinite else { return }
+          ctx.onChange(node.bind, .number(bounds.clamp(next)))
         }
         if let unit = node.unit, !unit.isEmpty {
           Text(verbatim: unit)
@@ -1185,12 +1198,7 @@ private struct GenUiTextInputView: View {
       get: { ctx.state[node.bind]?.stringValue ?? "" },
       set: { next in
         guard !ctx.readOnly, !ctx.busy else { return }
-        let limited: String
-        if let maxLen = node.maxLength, next.count > maxLen {
-          limited = String(next.prefix(maxLen))
-        } else {
-          limited = next
-        }
+        let limited = GenUiInputSafety.limitText(next, maxLength: node.maxLength)
         ctx.onChange(node.bind, .string(limited))
       }
     )

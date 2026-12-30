@@ -41,8 +41,10 @@ struct MediaViewer: View {
   @State private var videos: [MediaItem.Source: VideoModel] = [:]
   /// Playback positions remembered when swiping away from a video and restored on return.
   @State private var videoTimes: [MediaItem.Source: CMTime] = [:]
-  /// Temporary folders written for sharing, removed when the viewer closes.
-  @State private var tempFolders: [URL] = []
+  /// Staged temporary files written for sharing, removed safely when the viewer closes.
+  @State private var stagedFiles: [StagedTempMediaFile] = []
+  /// Downloaded video files from `downloadFileToTemp`, removed safely when the viewer closes.
+  @State private var downloadedVideoFiles: [URL] = []
   /// The screen's safe area and the bars' heights, so media sits between the bars and controls stay clear.
   @State private var safeArea = EdgeInsets()
   @State private var topBarHeight: CGFloat = 0
@@ -202,11 +204,16 @@ struct MediaViewer: View {
       videos.values.forEach { $0.stop() }
       videos = [:]
       videoTimes = [:]
-      let folders = tempFolders
-      tempFolders = []
-      if !folders.isEmpty {
+      let staged = stagedFiles
+      stagedFiles = []
+      let downloaded = downloadedVideoFiles
+      downloadedVideoFiles = []
+      if !staged.isEmpty || !downloaded.isEmpty {
         Task.detached(priority: .utility) {
-          for folder in folders { try? FileManager.default.removeItem(at: folder) }
+          for entry in staged { TemporaryFiles.remove(entry) }
+          for file in downloaded {
+            MediaTempStorage.removeVerifiedTempFile(file, expectedDirectoryPrefix: "kettu-dl-")
+          }
         }
       }
     }
@@ -426,6 +433,7 @@ struct MediaViewer: View {
           }
         ) {
           fileURL = downloaded.url
+          downloadedVideoFiles.append(fileURL)
         } else {
           // Fallback to `media.read` for hosts prior to `file.read`.
           let first = try await host.client.readMediaResolvingFallback(
@@ -434,12 +442,10 @@ struct MediaViewer: View {
             throw HostRequestError(code: "unavailable", message: String(localized: "Couldn't download this video."))
           }
           let resolvedPath = first.resolvedPath ?? path
-          let folder = FileManager.default.temporaryDirectory.appending(
-            path: "kettu-vid-\(UUID().uuidString)", directoryHint: .isDirectory)
-          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-          let url = folder.appending(path: media.name)
-          FileManager.default.createFile(atPath: url.path, contents: nil)
-          let handle = try FileHandle(forWritingTo: url)
+          let staged = try TemporaryFiles.createStaged(name: media.name, fallback: "video.mp4")
+          var complete = false
+          defer { if !complete { TemporaryFiles.remove(staged) } }
+          let handle = try FileHandle(forWritingTo: staged.file)
           defer { try? handle.close() }
           if !firstBytes.isEmpty { try handle.write(contentsOf: firstBytes) }
           var received = firstBytes.count
@@ -453,18 +459,23 @@ struct MediaViewer: View {
             received += got
             if info.size > 0 { videoDownloadProgress = min(1, Double(received) / Double(info.size)) }
           }
-          fileURL = url
+          complete = true
+          stagedFiles.append(staged)
+          fileURL = staged.file
         }
       case .blob(let sessionId, let hash):
         let blob = try await host.client.blob(sessionId, hash: hash)
-        fileURL = try TemporaryFiles.write(blob.bytes, name: media.name)
+        let staged = try TemporaryFiles.writeStaged(blob.bytes, name: media.name, fallback: "video.mp4")
+        stagedFiles.append(staged)
+        fileURL = staged.file
       case .carried(let key):
         guard let bytes = await CarriedBytes.dataAsync(key) else {
           throw MediaFailure.unreadable
         }
-        fileURL = try TemporaryFiles.write(bytes, name: media.name)
+        let staged = try TemporaryFiles.writeStaged(bytes, name: media.name, fallback: "video.mp4")
+        stagedFiles.append(staged)
+        fileURL = staged.file
       }
-      tempFolders.append(fileURL.deletingLastPathComponent())
       sharedVideo = SharedFileItem(url: fileURL, name: media.name)
     } catch is CancellationError {
     } catch {
@@ -692,14 +703,13 @@ struct MediaViewer: View {
       let policy: MediaRevalidationPolicy = (forceRevalidate || item.source == initialSource) ? .force : .standard
       let picture = try await MediaLoading.picture(item, host: host, revalidation: policy)
       // Write the shareable temporary file off the main thread so large images never stall UI.
-      let file = try await MediaLoading.shareableAsync(picture, name: item.name)
+      let staged = try await MediaLoading.shareableStagedAsync(picture, name: item.name)
       guard !Task.isCancelled else {
-        let folder = file.deletingLastPathComponent()
-        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: folder) }
+        Task.detached(priority: .utility) { TemporaryFiles.remove(staged) }
         return
       }
-      tempFolders.append(file.deletingLastPathComponent())
-      pictures[item.source] = .ready(picture, file: file)
+      stagedFiles.append(staged)
+      pictures[item.source] = .ready(picture, file: staged.file)
     } catch is CancellationError {
       if case .loading = pictures[item.source] {
         pictures[item.source] = nil

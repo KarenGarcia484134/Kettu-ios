@@ -1099,4 +1099,92 @@ private func sampleInboxItemJSON(
     state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: b1))
     #expect(check(state.senderThread(hostId: "h1", sender: senderB), visible: true, foreground: true))
   }
+
+  @Test func optionSelectionScopesPerMessageAndHandOffPreservesChosenOption() throws {
+    let optionsM1 = [
+      AgentInboxOption(id: "opt-a", title: "Option A"),
+      AgentInboxOption(id: "opt-b", title: "Option B", recommended: true),
+    ]
+    let m1 = AgentInboxItem(
+      id: "m-1", sessionId: "s-1", kind: .handOff, renderKind: .pick,
+      title: "Choose build layout", taskTitle: "Build", createdAt: 100, updatedAt: 100, unread: true,
+      status: .open, options: optionsM1
+    )
+    var selection = AgentInboxOptionSelection()
+    #expect(selection.activeOption(for: m1)?.id == "opt-b")
+
+    selection.select(optionId: "opt-a", forItemId: m1.id)
+    #expect(selection.activeOption(for: m1)?.id == "opt-a")
+
+    // Done on an option-bearing hand-off preserves the picked option instead of sending .approve.
+    let handOffWithOption = AgentInboxHandOffSubmission.resolve(
+      item: m1, selectedOption: selection.activeOption(for: m1)
+    )
+    #expect(handOffWithOption == AgentInboxHandOffSubmission(answer: .reply(option: "opt-a", text: nil), label: nil))
+    #expect(handOffWithOption.answer.json == ["option": "opt-a"])
+
+    // A newly arriving message without options must never receive M1's stale option.
+    let m2NoOptions = AgentInboxItem(
+      id: "m-2", sessionId: "s-1", kind: .handOff, renderKind: .question,
+      title: "Follow-up without options", taskTitle: "Build", createdAt: 200, updatedAt: 200, unread: true,
+      status: .open, options: nil
+    )
+    #expect(selection.activeOption(for: m2NoOptions) == nil)
+    let handOffPlain = AgentInboxHandOffSubmission.resolve(
+      item: m2NoOptions, selectedOption: selection.activeOption(for: m2NoOptions)
+    )
+    #expect(handOffPlain == AgentInboxHandOffSubmission(answer: .approve, label: .done))
+
+    // Even when a newer message reuses the same option IDs, M1's pick must not leak to M3.
+    let m3SameIds = AgentInboxItem(
+      id: "m-3", sessionId: "s-1", kind: .defaultChosen, renderKind: .pick,
+      title: "Second decision", taskTitle: "Build", createdAt: 300, updatedAt: 300, unread: true,
+      status: .open,
+      options: [
+        AgentInboxOption(id: "opt-a", title: "Alpha"),
+        AgentInboxOption(id: "opt-c", title: "Gamma", recommended: true),
+      ]
+    )
+    #expect(selection.activeOption(for: m3SameIds)?.id == "opt-c")
+
+    selection.sync(toItemId: m3SameIds.id)
+    #expect(selection.itemId == m3SameIds.id)
+    #expect(selection.optionId == nil)
+
+    // Completed messages return no active open option.
+    var m1Done = m1
+    m1Done.status = .done
+    #expect(selection.activeOption(for: m1Done) == nil)
+  }
+
+  @Test func approvalConsumesNoteAndDraftReconciliationPreservesUserText() {
+    let declineWithNote = AgentInboxApprovalSubmission.resolve(action: .decline, note: "Hold off on merging")
+    #expect(!declineWithNote.consumesNote)
+
+    let approveEmpty = AgentInboxApprovalSubmission.resolve(action: .primary, note: "   ")
+    #expect(!approveEmpty.consumesNote)
+
+    let sendWithNote = AgentInboxApprovalSubmission.resolve(action: .primary, note: "Wait for CI")
+    #expect(sendWithNote.consumesNote)
+
+    // Restores failed draft when the reply box is still empty on the same target.
+    #expect(
+      InboxReplyDraft.reconcileAfterFailedSend(currentText: "", sentText: "Message 1", sameTarget: true)
+        == "Message 1"
+    )
+    #expect(
+      InboxReplyDraft.reconcileAfterFailedSend(currentText: "  \n ", sentText: "Message 1", sameTarget: true)
+        == "Message 1"
+    )
+    // Preserves a second message typed while the first send was in flight.
+    #expect(
+      InboxReplyDraft.reconcileAfterFailedSend(currentText: "Message 2", sentText: "Message 1", sameTarget: true)
+        == "Message 2"
+    )
+    // Never overwrites another thread's box after navigating away.
+    #expect(
+      InboxReplyDraft.reconcileAfterFailedSend(currentText: "", sentText: "Message 1", sameTarget: false)
+        == ""
+    )
+  }
 }

@@ -84,6 +84,19 @@ public enum LiveActivityReconciler {
     return LiveActivityShown(content).hasContent
   }
 
+  /// Resolves the app host ID for a push's signing host ID without requiring a live `AppModel`,
+  /// checking App Group `PushHosts` first and falling back to persisted `KnownHost` entries.
+  public static func resolveAppHostId(
+    signingHostId: String,
+    pushHosts: PushHosts?,
+    knownHosts: [KnownHost] = []
+  ) -> String? {
+    if let appId = pushHosts?.host(signingHostId)?.appId, !appId.isEmpty {
+      return appId
+    }
+    return knownHosts.first { !$0.wasRemoved && $0.signingId == signingHostId }?.id
+  }
+
   /// Determines whether an active Live Activity should be ended upon receiving a silent `withdraw`
   /// background push while the host is offline.
   ///
@@ -478,5 +491,39 @@ public enum LiveActivitySessionPicker {
       return candidateFocused
     }
     return candidateTimestamp > currentTimestamp
+  }
+}
+
+/// Generation and dismissal tombstone guard that prevents an in-flight Live Activity sync from
+/// overwriting a newer user dismissal or resurrecting a dismissed card.
+public struct LiveActivitySyncGate: Equatable, Sendable {
+  public private(set) var generation: UInt64 = 0
+
+  public init() {}
+
+  /// Captures the current generation when a sync operation is scheduled.
+  public func beginSync() -> UInt64 {
+    generation
+  }
+
+  /// Advances the generation so any in-flight or previously queued sync aborts before writing
+  /// `live-activity.json` or updating/requesting ActivityKit instances.
+  public mutating func invalidateForDismiss() {
+    generation &+= 1
+  }
+
+  /// Returns `true` when no dismissal has occurred since `token` was captured.
+  public func isCurrent(_ token: UInt64) -> Bool {
+    generation == token
+  }
+
+  /// Returns `true` when `dismissKey` is currently recorded as dismissed in `snapshot`.
+  public func shouldSuppressDraft(
+    dismissKey: String?,
+    snapshot: LocalActivitySnapshot,
+    now: Date = .now
+  ) -> Bool {
+    guard let dismissKey, !dismissKey.isEmpty else { return false }
+    return snapshot.isDismissed(dismissKey, now: now)
   }
 }

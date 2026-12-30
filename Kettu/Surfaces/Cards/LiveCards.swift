@@ -877,7 +877,7 @@ private struct IslandClock: View {
   var body: some View {
     IslandWidth { isNarrow in
       if !isNarrow { LiveClock(since: since).foregroundStyle(inks.hot) }
-      IslandDots(size: 14)
+      StillDots(size: 14)
     }
   }
 }
@@ -910,7 +910,8 @@ struct IslandCount<Mark: View>: View {
           if !markLast { number }
         }
       }
-      mark
+      // Keep the narrow fallback static so ViewThatFits never archives a second set of flipbook timers.
+      mark.environment(\.islandMotion, .still)
       Circle().frame(width: 8, height: 8).accessibilityHidden(true)
     }
     .accessibilityElement(children: .ignore)

@@ -137,7 +137,8 @@ struct ArtifactMenuItems: View {
       typedPdfLink(version: version)
     case .web, .canvas:
       ShareLink(
-        item: ArtifactPDF(client: host.client, id: artifact.id, version: version, title: artifact.title),
+        item: ArtifactPDF(
+          client: host.client, hostId: host.id, id: artifact.id, version: version, title: artifact.title),
         preview: SharePreview(artifact.title)
       ) {
         Label {
@@ -205,9 +206,11 @@ struct ArtifactMenuItems: View {
 /// shows it, when the share sheet asks for it.
 struct ArtifactPDF: Transferable {
   let client: HostClient
+  var hostId: String? = nil
   let id: String
   let version: Int
   let title: String
+  var strict = false
 
   static var transferRepresentation: some TransferRepresentation {
     FileRepresentation(exportedContentType: .pdf) { export in
@@ -219,9 +222,11 @@ struct ArtifactPDF: Transferable {
 
   /// The page in a locked-down web view inside the window, under the app's views, then printed.
   @MainActor private func render() async throws -> Data {
-    let handler = ArtifactSchemeHandler(client: client, artifactId: id)
+    let handler = ArtifactSchemeHandler(client: client, artifactId: id, hostId: hostId, strict: strict)
+    // Read version metadata before configuring WebKit so strict artifacts start with `ownRuleList`.
+    let content = try await handler.content(version)
     // One with no page to print would come out as an empty sheet.
-    guard try await !handler.content(version).isUnknown,
+    guard !content.isUnknown,
       let configuration = await ArtifactWeb.configuration(handler),
       let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
     else { throw ArtifactFiles.failure }
@@ -231,7 +236,10 @@ struct ArtifactPDF: Transferable {
     view.isUserInteractionEnabled = false
     // Behind the app's own views, so it draws unseen; a snapshot keeps a lowered alpha.
     window.insertSubview(view, at: 0)
-    defer { view.removeFromSuperview() }
+    defer {
+      view.stopLoading()
+      view.removeFromSuperview()
+    }
     let url = handler.url(version: version)
     guardian.home = url
     let loaded = AsyncStream<Void> { continuation in
@@ -255,10 +263,12 @@ struct ArtifactPDF: Transferable {
 /// share sheet asks for it; the page reads through the computer as it does on screen.
 struct ArtifactPNG: Transferable {
   let client: HostClient
+  var hostId: String? = nil
   let id: String
   let version: Int
   let page: CanvasPage
   let title: String
+  var strict = false
 
   static var transferRepresentation: some TransferRepresentation {
     FileRepresentation(exportedContentType: .png) { export in
@@ -269,11 +279,14 @@ struct ArtifactPNG: Transferable {
   }
 
   @MainActor private func render() async throws -> Data {
-    let handler = ArtifactSchemeHandler(client: client, artifactId: id)
+    let handler = ArtifactSchemeHandler(client: client, artifactId: id, hostId: hostId, strict: strict)
     handler.runtime = true
     handler.reachable = { true }
     defer { handler.closeFrame() }
-    guard let configuration = await ArtifactWeb.configuration(handler),
+    // Read version metadata before configuring WebKit so strict artifacts start with `ownRuleList`.
+    let content = try await handler.content(version)
+    guard !content.isUnknown,
+      let configuration = await ArtifactWeb.configuration(handler),
       let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
     else { throw ArtifactFiles.failure }
     let guardian = ArtifactWebGuard(origin: handler.origin)
@@ -283,7 +296,10 @@ struct ArtifactPNG: Transferable {
     view.scrollView.contentInsetAdjustmentBehavior = .never
     // Behind the app's own views, so it draws unseen; a snapshot keeps a lowered alpha.
     window.insertSubview(view, at: 0)
-    defer { view.removeFromSuperview() }
+    defer {
+      view.stopLoading()
+      view.removeFromSuperview()
+    }
     let url = handler.url(version: version, page: page)
     guardian.home = url
     let loaded = AsyncStream<Void> { continuation in

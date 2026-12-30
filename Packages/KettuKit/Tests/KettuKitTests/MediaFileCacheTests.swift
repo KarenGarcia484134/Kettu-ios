@@ -1143,4 +1143,325 @@ struct MediaFileCacheTests {
     let lengths = channel.state.withLock { $0.requests.map(\.length) }
     #expect(lengths == [1024, 0, 0, 1024])
   }
+
+  // MARK: - Deduplicated Cancellation Spin-Loop Regression (#1151)
+
+  @Test func cancelledLoadFileBytesWhileUnwindingDoesNotSpinLoopSurvivingCaller() async throws {
+    let clock = FakeClock()
+    let cache = Self.holdingCache(clock)
+    let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "spin-file.png", sessionId: "s1")
+
+    let firstEntered = Mutex<CheckedContinuation<Void, Never>?>(nil)
+    let firstStarted = Mutex(false)
+    let firstGate = Mutex<CheckedContinuation<Void, Never>?>(nil)
+    let callCount = Mutex(0)
+
+    let callerA = Task {
+      try await cache.loadFileBytes(
+        for: key,
+        maxBytes: 1024,
+        probe: { Self.fileRead(bytes: Data("stale".utf8), mtimeMs: 100, version: "v1", probeOnly: true) },
+        readFull: {
+          callCount.withLock { $0 += 1 }
+          // Intentionally ignore task cancellation and stay blocked until the test releases `firstGate`,
+          // simulating slow unwinding or non-cancellable work where `defer` has not run yet.
+          await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            firstGate.withLock { $0 = cont }
+            let notify = firstEntered.withLock { pending -> CheckedContinuation<Void, Never>? in
+              firstStarted.withLock { $0 = true }
+              let c = pending
+              pending = nil
+              return c
+            }
+            notify?.resume()
+          }
+          return Self.fileRead(bytes: Data("stale".utf8), mtimeMs: 100, version: "v1")
+        })
+    }
+
+    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+      let already = firstEntered.withLock { pending -> Bool in
+        if firstStarted.withLock({ $0 }) { return true }
+        pending = cont
+        return false
+      }
+      if already { cont.resume() }
+    }
+
+    // Cancel Caller A while its underlying `readFull` is STILL blocked (its `defer` has NOT executed).
+    callerA.cancel()
+    let aResult = await callerA.result
+    if case .failure(let err) = aResult {
+      #expect(err is CancellationError)
+    } else {
+      Issue.record("Expected cancelled callerA to throw CancellationError")
+    }
+
+    // Caller B must NOT spin-loop waiting for Caller A's blocked `defer`; it must start fresh and
+    // return immediately while `firstGate` is still held.
+    let freshBytes = Data("fresh-v2".utf8)
+    let callerBResult = try await cache.loadFileBytes(
+      for: key,
+      maxBytes: 1024,
+      probe: { Self.fileRead(bytes: freshBytes, mtimeMs: 200, version: "v2", probeOnly: true) },
+      readFull: {
+        callCount.withLock { $0 += 1 }
+        return Self.fileRead(bytes: freshBytes, mtimeMs: 200, version: "v2")
+      })
+    #expect(callerBResult.data == freshBytes)
+    #expect(callCount.withLock { $0 } == 2)
+
+    // Now let Caller A's abandoned operation unwind; it must not overwrite Caller B's cached v2 bytes.
+    firstGate.withLock { gate in
+      let c = gate
+      gate = nil
+      return c
+    }?.resume()
+    try await Task.sleep(for: .milliseconds(15))
+
+    let cachedAfter = try await cache.loadFileBytes(
+      for: key,
+      maxBytes: 1024,
+      probe: {
+        Issue.record("Expected warm v2 hit after abandoned callerA unwound")
+        return .notFound
+      },
+      readFull: {
+        Issue.record("Expected warm v2 hit after abandoned callerA unwound")
+        return .notFound
+      })
+    #expect(cachedAfter.data == freshBytes)
+    #expect(cachedAfter.revision == callerBResult.revision)
+  }
+
+  @Test func cancelledLoadImmutableBytesWhileUnwindingDoesNotSpinLoopSurvivingCaller() async throws {
+    let cache = Self.holdingCache(FakeClock())
+    let key = MediaCacheKey.carried(hostId: "h1", key: "s1/e1#0")
+
+    let firstEntered = Mutex<CheckedContinuation<Void, Never>?>(nil)
+    let firstStarted = Mutex(false)
+    let firstGate = Mutex<CheckedContinuation<Void, Never>?>(nil)
+    let fetchCount = Mutex(0)
+
+    let callerA = Task {
+      try await cache.loadImmutableBytes(for: key) {
+        fetchCount.withLock { $0 += 1 }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+          firstGate.withLock { $0 = cont }
+          let notify = firstEntered.withLock { pending -> CheckedContinuation<Void, Never>? in
+            firstStarted.withLock { $0 = true }
+            let c = pending
+            pending = nil
+            return c
+          }
+          notify?.resume()
+        }
+        return Data("stale-carried".utf8)
+      }
+    }
+
+    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+      let already = firstEntered.withLock { pending -> Bool in
+        if firstStarted.withLock({ $0 }) { return true }
+        pending = cont
+        return false
+      }
+      if already { cont.resume() }
+    }
+
+    callerA.cancel()
+    let aResult = await callerA.result
+    if case .failure(let err) = aResult {
+      #expect(err is CancellationError)
+    } else {
+      Issue.record("Expected cancelled immutable callerA to throw CancellationError")
+    }
+
+    // Surviving caller completes immediately while Caller A's blocked decode is still unwinding.
+    let expected = Data("fresh-carried".utf8)
+    let bPayload = try await cache.loadImmutableBytes(for: key) {
+      fetchCount.withLock { $0 += 1 }
+      return expected
+    }
+    #expect(bPayload.data == expected)
+    #expect(fetchCount.withLock { $0 } == 2)
+
+    // Release blocked Caller A and verify cache stays untouched.
+    firstGate.withLock { gate in
+      let c = gate
+      gate = nil
+      return c
+    }?.resume()
+    try await Task.sleep(for: .milliseconds(15))
+
+    let hit = try await cache.loadImmutableBytes(for: key) {
+      Issue.record("Expected cached immutable bytes after abandoned fetch unwound")
+      return Data()
+    }
+    #expect(hit.data == expected)
+  }
+
+  @Test func cancelledThumbnailProbeWhileUnwindingDoesNotSpinLoopSurvivingCaller() async throws {
+    let clock = FakeClock()
+    // Empty byte store + holding thumbnail store forces `loadFileThumbnail` through `runThumbnailProbe`.
+    let cache = MediaResourceCache<StubThumbnail>(
+      bytes: EmptyStore(),
+      thumbnails: HoldingStore(),
+      revalidationInterval: .seconds(5),
+      now: { clock.now })
+    let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "spin-thumb.png", sessionId: "s1")
+    let variant = MediaThumbnailVariant(width: 38, height: 26, scale: 2)
+    let imageBytes = Data("thumb-v1".utf8)
+
+    // Populate warm thumbnail and fingerprint metadata (bytes are immediately dropped by EmptyStore).
+    let initial = try await cache.loadFileThumbnail(
+      for: key,
+      variant: variant,
+      maxBytes: 1024,
+      probe: { Self.fileRead(bytes: imageBytes, mtimeMs: 100, version: "v1", probeOnly: true) },
+      readFull: { Self.fileRead(bytes: imageBytes, mtimeMs: 100, version: "v1") },
+      decode: { data, _ in (StubThumbnail(tag: "t1", bytes: data), data.count) })
+    #expect(initial.thumbnail.bytes == imageBytes)
+
+    // Expire freshness so the next `loadFileThumbnail` enters `runThumbnailProbe`.
+    clock.advance(by: .seconds(10))
+
+    let firstEntered = Mutex<CheckedContinuation<Void, Never>?>(nil)
+    let firstStarted = Mutex(false)
+    let firstGate = Mutex<CheckedContinuation<Void, Never>?>(nil)
+    let probeCount = Mutex(0)
+
+    let callerA = Task {
+      try await cache.loadFileThumbnail(
+        for: key,
+        variant: variant,
+        maxBytes: 1024,
+        probe: {
+          probeCount.withLock { $0 += 1 }
+          await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            firstGate.withLock { $0 = cont }
+            let notify = firstEntered.withLock { pending -> CheckedContinuation<Void, Never>? in
+              firstStarted.withLock { $0 = true }
+              let c = pending
+              pending = nil
+              return c
+            }
+            notify?.resume()
+          }
+          return Self.fileRead(bytes: imageBytes, mtimeMs: 100, version: "v1", probeOnly: true)
+        },
+        readFull: { Self.fileRead(bytes: imageBytes, mtimeMs: 100, version: "v1") },
+        decode: { data, _ in (StubThumbnail(tag: "t1", bytes: data), data.count) })
+    }
+
+    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+      let already = firstEntered.withLock { pending -> Bool in
+        if firstStarted.withLock({ $0 }) { return true }
+        pending = cont
+        return false
+      }
+      if already { cont.resume() }
+    }
+
+    callerA.cancel()
+    let aResult = await callerA.result
+    if case .failure(let err) = aResult {
+      #expect(err is CancellationError)
+    } else {
+      Issue.record("Expected cancelled thumbnail probe callerA to throw CancellationError")
+    }
+
+    // Caller B must complete immediately without spinning on Caller A's blocked probe.
+    let callerB = try await cache.loadFileThumbnail(
+      for: key,
+      variant: variant,
+      maxBytes: 1024,
+      probe: {
+        probeCount.withLock { $0 += 1 }
+        return Self.fileRead(bytes: imageBytes, mtimeMs: 100, version: "v1", probeOnly: true)
+      },
+      readFull: {
+        Issue.record("Unchanged thumbnail probe should not trigger full read")
+        return .notFound
+      },
+      decode: { _, _ in
+        Issue.record("Unchanged thumbnail probe should reuse warm thumbnail without re-decoding")
+        return (StubThumbnail(tag: "unexpected", bytes: Data()), 0)
+      })
+    #expect(callerB.thumbnail == initial.thumbnail)
+    #expect(callerB.revision == initial.revision)
+    #expect(probeCount.withLock { $0 } == 2)
+
+    firstGate.withLock { gate in
+      let c = gate
+      gate = nil
+      return c
+    }?.resume()
+  }
+
+  @Test func operationOriginatedCancellationErrorPropagatesWithoutInfiniteRetry() async throws {
+    let cache = Self.holdingCache(FakeClock())
+    let immutableKey = MediaCacheKey.blob(hostId: "h1", sessionId: "s1", hash: "cancel-self")
+    let fileKey = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "cancel-self.png", sessionId: "s1")
+
+    let immutableCalls = Mutex(0)
+    await #expect(throws: CancellationError.self) {
+      _ = try await cache.loadImmutableBytes(for: immutableKey) {
+        immutableCalls.withLock { $0 += 1 }
+        throw CancellationError()
+      }
+    }
+    #expect(immutableCalls.withLock { $0 } == 1)
+
+    let fileCalls = Mutex(0)
+    await #expect(throws: CancellationError.self) {
+      _ = try await cache.loadFileBytes(
+        for: fileKey,
+        maxBytes: 1024,
+        probe: { throw CancellationError() },
+        readFull: {
+          fileCalls.withLock { $0 += 1 }
+          throw CancellationError()
+        })
+    }
+    #expect(fileCalls.withLock { $0 } == 1)
+  }
+
+  @Test func concurrentCancellationChurnCompletesCleanlyForSurvivingCaller() async throws {
+    let cache = Self.holdingCache(FakeClock())
+    let key = MediaCacheKey.file(hostId: "h1", projectPath: "/p", path: "churn.png", sessionId: "s1")
+    let expected = Data("churn-ok".utf8)
+    let readCount = Mutex(0)
+
+    for round in 0..<8 {
+      cache.invalidateItem(key)
+      let ephemeral = Task {
+        try await cache.loadFileBytes(
+          for: key,
+          maxBytes: 1024,
+          probe: { Self.fileRead(bytes: expected, mtimeMs: Double(round), version: "v\(round)", probeOnly: true) },
+          readFull: {
+            readCount.withLock { $0 += 1 }
+            try await Task.sleep(for: .milliseconds(25))
+            return Self.fileRead(bytes: expected, mtimeMs: Double(round), version: "v\(round)")
+          })
+      }
+      let survivor = Task {
+        try await cache.loadFileBytes(
+          for: key,
+          maxBytes: 1024,
+          probe: { Self.fileRead(bytes: expected, mtimeMs: Double(round), version: "v\(round)", probeOnly: true) },
+          readFull: {
+            readCount.withLock { $0 += 1 }
+            try await Task.sleep(for: .milliseconds(5))
+            return Self.fileRead(bytes: expected, mtimeMs: Double(round), version: "v\(round)")
+          })
+      }
+      ephemeral.cancel()
+      _ = await ephemeral.result
+      let payload = try await survivor.value
+      #expect(payload.data == expected)
+    }
+    #expect(readCount.withLock { $0 } <= 16)
+  }
 }

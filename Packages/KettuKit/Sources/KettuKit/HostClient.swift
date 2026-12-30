@@ -219,10 +219,13 @@ public struct HostClient: Sendable {
   }
 
   /// `requestId` is this message's own id: the host runs one sent again with it once. Hosts before
-  /// they know it drop it.
-  public func prompt(_ sessionId: String, content: [UserContent], requestId: String? = nil) async throws {
+  /// they know it drop it. Pass `unarchive: true` when replying directly to an archived session.
+  public func prompt(
+    _ sessionId: String, content: [UserContent], requestId: String? = nil, unarchive: Bool = false
+  ) async throws {
     var params: JSONObject = ["sessionId": .string(sessionId), "content": try JSONValue(encoding: content)]
     if let requestId { params["requestId"] = .string(requestId) }
+    if unarchive { params["unarchive"] = .bool(true) }
     try await send("sessions.prompt", .object(params))
   }
 
@@ -246,11 +249,16 @@ public struct HostClient: Sendable {
   /// a message built from comments on passages, for its queue row; hosts before 0.1.15 drop it.
   /// `requestId` is as in `prompt`; a repeat gets the first one's answer.
   public func queue(
-    _ sessionId: String, content: [UserContent], comments: QueuedComments? = nil, requestId: String? = nil
+    _ sessionId: String,
+    content: [UserContent],
+    comments: QueuedComments? = nil,
+    requestId: String? = nil,
+    unarchive: Bool = false
   ) async throws -> String? {
     var params: JSONObject = ["sessionId": .string(sessionId), "content": try JSONValue(encoding: content)]
     if let comments { params["comments"] = try JSONValue(encoding: comments) }
     if let requestId { params["requestId"] = .string(requestId) }
+    if unarchive { params["unarchive"] = .bool(true) }
     let result = try await channel.request("sessions.queue", .object(params))
     return result["itemId"]?.stringValue
   }
@@ -272,6 +280,13 @@ public struct HostClient: Sendable {
   /// Sends the queue on again after it paused, as when a turn was stopped or failed.
   public func resumeQueue(_ sessionId: String) async throws {
     try await send("sessions.resumeQueue", ["sessionId": .string(sessionId)])
+  }
+
+  /// Resumes a session that was interrupted while running (e.g. after host restart or disconnect).
+  public func resumeInterrupted(_ sessionId: String) async throws -> Bool {
+    struct Reply: Decodable { let resumed: Bool }
+    let reply: Reply = try await call("sessions.resumeInterrupted", ["sessionId": .string(sessionId)])
+    return reply.resumed
   }
 
   public func cancel(_ sessionId: String) async throws {
@@ -385,10 +400,12 @@ public struct HostClient: Sendable {
 
   /// Hands the session to another agent between turns, with `content` as its first turn; the
   /// conversation so far carries over. `options` are the values chosen for that agent, such as its
-  /// model, and `summarize` has it sum up the earlier conversation first.
+  /// model, and `summarize` has it sum up the earlier conversation first. Pass `unarchive: true`
+  /// when switching while replying directly to an archived session.
   public func switchAgent(
     _ sessionId: String, agentId: String, content: [UserContent], options: [String: ConfigValue] = [:],
-    summarize: Bool = false, provider: SessionProviderArg? = nil, requestId: String? = nil
+    summarize: Bool = false, provider: SessionProviderArg? = nil, requestId: String? = nil,
+    unarchive: Bool = false
   ) async throws {
     var params: JSONObject = [
       "sessionId": .string(sessionId), "agentId": .string(agentId), "content": try JSONValue(encoding: content),
@@ -397,7 +414,23 @@ public struct HostClient: Sendable {
     if summarize { params["summarize"] = .bool(true) }
     if let provider { params["provider"] = provider.json }
     if let requestId { params["requestId"] = .string(requestId) }
+    if unarchive { params["unarchive"] = .bool(true) }
     try await send("sessions.switchAgent", .object(params))
+  }
+
+  /// Runs `send` with `unarchive: true` when the session is archived, so a newer host restores and
+  /// delivers in one step. On a host too old for that, unarchives first and sends again without it.
+  public func restoringArchived<T: Sendable>(
+    _ sessionId: String, unarchive: Bool, send: @Sendable (_ unarchive: Bool) async throws -> T
+  ) async throws -> T {
+    guard unarchive else { return try await send(false) }
+    do {
+      return try await send(true)
+    } catch {
+      guard LegacyUnarchiveFallback.shouldFallback(for: error) else { throw error }
+      try await self.unarchive(sessionId)
+      return try await send(false)
+    }
   }
 
   /// Answers an agent's request to use a mobile device. One answered already, here or elsewhere,

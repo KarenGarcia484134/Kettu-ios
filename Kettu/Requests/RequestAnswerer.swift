@@ -39,46 +39,66 @@ struct RequestAnswerer {
     self.gone = gone
   }
 
-  private func send(allows: Bool, _ call: @escaping (HostClient, String) async throws -> Void) {
-    Task { @MainActor in
-      if allows, !(await AppLock.mayAllow()) { return }
-      sent()
-      do {
-        try await call(host.client, sessionId)
-      } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
-        host.requestsMayDiffer(sessionId)
-        gone()
-      } catch let error as HostRequestError where BotWorkApprovalRouting.shouldFallback(from: error) {
-        if let fallbackHost, let fallbackSessionId {
-          do {
-            try await call(fallbackHost.client, fallbackSessionId)
-            return
-          } catch let fbError as HostRequestError where fbError.answeredAlready || fbError.code == "not_found" {
-            fallbackHost.requestsMayDiffer(fallbackSessionId)
-            gone()
-            return
-          } catch {
-            if let onRestricted {
-              onRestricted()
-            } else {
-              failed(fallbackHost.words(for: error))
-            }
-            return
+  @discardableResult
+  private func perform(
+    allows: Bool, _ call: @escaping (HostClient, String) async throws -> Void
+  ) async -> Bool {
+    if allows, !(await AppLock.mayAllow()) { return false }
+    sent()
+    do {
+      try await call(host.client, sessionId)
+      return true
+    } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
+      host.requestsMayDiffer(sessionId)
+      gone()
+      return false
+    } catch let error as HostRequestError where BotWorkApprovalRouting.shouldFallback(from: error) {
+      if let fallbackHost, let fallbackSessionId {
+        do {
+          try await call(fallbackHost.client, fallbackSessionId)
+          return true
+        } catch let fbError as HostRequestError where fbError.answeredAlready || fbError.code == "not_found" {
+          fallbackHost.requestsMayDiffer(fallbackSessionId)
+          gone()
+          return false
+        } catch {
+          if let onRestricted {
+            onRestricted()
+          } else {
+            failed(fallbackHost.words(for: error))
           }
+          return false
         }
-        if let onRestricted {
-          onRestricted()
-        } else {
-          failed(host.words(for: error))
-        }
-      } catch {
+      }
+      if let onRestricted {
+        onRestricted()
+      } else {
         failed(host.words(for: error))
       }
+      return false
+    } catch {
+      failed(host.words(for: error))
+      return false
+    }
+  }
+
+  private func send(allows: Bool, _ call: @escaping (HostClient, String) async throws -> Void) {
+    Task { @MainActor in
+      _ = await perform(allows: allows, call)
     }
   }
 
   func permission(_ requestId: String, _ option: PendingPermission.Option, note: String? = nil) {
     send(allows: option.kind.allows) {
+      try await $0.respondToPermission($1, requestId: requestId, optionId: option.id, note: note)
+    }
+  }
+
+  /// Sends a permission answer and returns `true` only after approval-lock confirmation (when
+  /// required) and host submission both succeed.
+  @discardableResult
+  func permissionAndAwait(_ requestId: String, _ option: PendingPermission.Option, note: String? = nil) async -> Bool {
+    await perform(allows: option.kind.allows) {
       try await $0.respondToPermission($1, requestId: requestId, optionId: option.id, note: note)
     }
   }

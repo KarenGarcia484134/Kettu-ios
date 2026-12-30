@@ -34,6 +34,8 @@ A Debug build launched with `-KettuGallery YES` (`xcrun simctl launch <simulator
 
 `-KettuGallery panel` opens one computer whose main session has every tool in use; `-KettuPanelThread done`, `running`, `queue`, `stopped`, `failed`, `mentions` or `asks` gives it that thread (`Kettu/Session/SessionGallery.swift`). `-KettuGallery subagents` has sub-agents in every state, and `-KettuSubagents` names the page to open (`Kettu/Session/SubagentGallery.swift`).
 
+`-KettuGallery arch-list` opens the Inbox with summaries of sessions that archived themselves; `arch-sum`, `arch-back` and `arch-bot` open one before a reply, after it restored the session, and from a Bot; `arch-session-auto` and `arch-session-manual` open an archived session itself.
+
 `-KettuGallery refs` opens a thread on made-up computers that names sessions and Bot requests, with every status mark; `-KettuRefPage edges`, `sent`, `long`, `live` or `bot` opens the other cases (`Kettu/Session/ReferenceGallery.swift`). On a new simulator add `-localNetworkNoteShown YES`, or the computers wait for the first launch's note.
 
 `-KettuGallery demo -KettuBotsExternal YES` puts Bots that are accounts at Muse, cue and dots beside the made-up ones (`Kettu/Bots/ExternalBotsGallery.swift`). In place of `YES`, `away` has one signed out, one out of reach and one paused, `ask` has them ask for something, and `handoff` has another Bot ask to hand Muse a job. A sign-in started there goes through its steps in a few seconds; `-KettuBotsConnect duplicate` or `failed` ends it that way.

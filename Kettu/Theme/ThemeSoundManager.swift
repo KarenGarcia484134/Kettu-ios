@@ -192,8 +192,8 @@ final class ThemeSoundManager {
   private func playAudioFile(at url: URL) -> Bool {
     guard FileManager.default.fileExists(atPath: url.path) else { return false }
     do {
-      // Ambient + mixWithOthers respects the hardware Ring/Silent switch and avoids pausing music.
-      try? AVAudioSession.sharedInstance().setCategory(.ambient, options: [.mixWithOthers])
+      // Configure ambient + mixWithOthers when idle without downgrading an active `.playback` session.
+      MediaAudioSessionCoordinator.shared.prepareAmbientCue()
       let audioPlayer = try AVAudioPlayer(contentsOf: url)
       // Respect iOS notification cue length cap and avoid looping.
       guard audioPlayer.duration > 0, audioPlayer.duration <= 30 else { return false }

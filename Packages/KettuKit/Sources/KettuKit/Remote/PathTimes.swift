@@ -246,6 +246,24 @@ extension HostReach {
     }
   }
 
+  /// Privacy-safe path label for diagnostic logs (redacts direct IPs/`.local` names and custom relays).
+  public var redactedPathKey: String {
+    switch self {
+    case .direct(let address):
+      DiagnosticRedaction.redactDirectAddress(address)
+    case .relay(let origin, let region, _, let own):
+      if own {
+        "relay \(DiagnosticRedaction.redactedRelay)"
+      } else if let region, !region.isEmpty {
+        "relay \(region)"
+      } else {
+        "relay \(DiagnosticRedaction.redactRelayOrigin(origin, sendsToken: true))"
+      }
+    case .missed:
+      "missed"
+    }
+  }
+
   var isRelay: Bool {
     if case .relay = self { true } else { false }
   }

@@ -28,7 +28,24 @@ struct TaskFlowchart<Accessory: View>: View {
   private static var bottom: CGFloat { 76 }
 
   var body: some View {
-    let layout = TaskFlowLayout.of(view.workflow) { TaskStepFacts(view, $0)?.height ?? 64 }
+    let layout = TaskFlowLayout.of(
+      view.workflow,
+      edgeLabel: { from, outcomes, back in
+        let name = outcomes.formatted(.list(type: .or).locale(ShownLanguage.locale))
+        guard back else { return name }
+        let names = outcomes.isEmpty ? [""] : outcomes
+        let arrow = view.arrows.first { $0.from == from && names.contains($0.outcome) }
+        let step = view.workflow.steps.first { $0.id == from }
+        let limit =
+          arrow?.limit ?? step?.outcomes.first { outcomes.contains($0.name) }?.limit ?? view.workflow.sendBackLimit
+        let taken = arrow?.taken ?? 0
+        let countLine =
+          taken == 0
+          ? String(localized: "up to \(limit)")
+          : String(localized: "\(taken) of \(limit) used")
+        return countLine.count > name.count ? countLine : name
+      }
+    ) { TaskStepFacts(view, $0)?.height ?? 64 }
     ScrollView([.horizontal, .vertical]) {
       TaskFlowCanvas(view: view, host: host, layout: layout, actions: actions)
         .scaleEffect(zoom, anchor: .topLeading)

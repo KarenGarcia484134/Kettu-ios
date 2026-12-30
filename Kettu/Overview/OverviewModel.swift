@@ -4,7 +4,7 @@ import SwiftUI
 /// Navigation payload pushed when tapping a row in Inbox (or selected beside the list on iPad).
 enum InboxDetailRoute: Hashable {
   case sender(hostId: String, sender: AgentInboxSender)
-  case message(hostId: String, itemId: String)
+  case message(hostId: String, itemId: String, sessionId: String? = nil)
   case doneBlocking(id: String)
 }
 

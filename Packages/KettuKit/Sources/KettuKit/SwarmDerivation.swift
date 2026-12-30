@@ -19,8 +19,19 @@ public enum SwarmMemberColorKey: String, Codable, Hashable, Sendable, CaseIterab
   public static let workerCycle: [SwarmMemberColorKey] = [.purple, .green, .cyan, .pink]
 }
 
+/// Unique composite identifier for a Swarm pending approval scoped to `(sessionId, entryId)`.
+public struct SwarmApprovalKey: Hashable, Sendable {
+  public let sessionId: String
+  public let entryId: String
+
+  public init(sessionId: String, entryId: String) {
+    self.sessionId = sessionId
+    self.entryId = entryId
+  }
+}
+
 /// Pending approval request owned by a Swarm member's Kettu session.
-public struct SwarmPendingApproval: Codable, Hashable, Sendable {
+public struct SwarmPendingApproval: Codable, Hashable, Sendable, Identifiable {
   public var memberName: String
   public var sessionId: String
   public var entryId: String
@@ -32,6 +43,10 @@ public struct SwarmPendingApproval: Codable, Hashable, Sendable {
   public var requestedAt: Double
   public var approveOptionId: String?
   public var rejectOptionId: String?
+
+  public var id: SwarmApprovalKey {
+    SwarmApprovalKey(sessionId: sessionId, entryId: entryId)
+  }
 
   public init(
     memberName: String,

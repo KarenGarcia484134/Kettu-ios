@@ -396,3 +396,309 @@ private final class CheckingHost: HostChannel {
     #expect(DraftStore(folder: folder).draft("s1", on: "h1") == nil)
   }
 }
+
+/// A mock host for artifact comment delivery, marking, and concurrent reply tests.
+private final class CommentSendHost: HostChannel {
+  struct State {
+    var threads: [CommentThread]
+    var queueCalls = 0
+    var queueRequestIds: [String] = []
+    var knownRequestIds: Set<String> = []
+    var markSentCalls: [[String]] = []
+    var replyCalls: [(threadId: String, body: String)] = []
+    var eventOrder: [String] = []
+    var queueErrors: [any Error] = []
+    var commentsErrors: [any Error] = []
+    var markErrors: [any Error] = []
+    var onQueue: (@Sendable (inout State) -> Void)?
+    var onMarkSentStart: (@Sendable () -> Void)?
+  }
+
+  let state: Mutex<State>
+  private let markGate = Mutex<CheckedContinuation<Void, Never>?>(nil)
+  private let holdMarkSent: Mutex<Bool>
+
+  init(threads: [CommentThread], holdMarkSent: Bool = false) {
+    state = Mutex(State(threads: threads))
+    self.holdMarkSent = Mutex(holdMarkSent)
+  }
+
+  func releaseMarkSent() {
+    holdMarkSent.withLock { $0 = false }
+    let continuation = markGate.withLock { gate -> CheckedContinuation<Void, Never>? in
+      let current = gate
+      gate = nil
+      return current
+    }
+    continuation?.resume()
+  }
+
+  func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    switch method {
+    case "sessions.queue":
+      return try state.withLock { state in
+        state.eventOrder.append("queue")
+        state.queueCalls += 1
+        if let id = params["requestId"]?.stringValue {
+          state.queueRequestIds.append(id)
+          state.knownRequestIds.insert(id)
+        }
+        state.onQueue?(&state)
+        if !state.queueErrors.isEmpty { throw state.queueErrors.removeFirst() }
+        return ["itemId": nil]
+      }
+    case "sessions.checkSend":
+      return state.withLock { state in
+        let id = params["requestId"]?.stringValue ?? ""
+        return ["sent": .bool(state.knownRequestIds.contains(id))]
+      }
+    case "artifacts.comments":
+      let threads = try state.withLock { state -> [CommentThread] in
+        state.eventOrder.append("comments")
+        if !state.commentsErrors.isEmpty { throw state.commentsErrors.removeFirst() }
+        return state.threads
+      }
+      return try JSONValue(encoding: threads)
+    case "artifacts.markSent":
+      let shouldHold = holdMarkSent.withLock { $0 }
+      let onStart = state.withLock { state -> (@Sendable () -> Void)? in
+        state.eventOrder.append("markSent.start")
+        return state.onMarkSentStart
+      }
+      onStart?()
+      if shouldHold {
+        await withCheckedContinuation { continuation in
+          let alreadyReleased = holdMarkSent.withLock { held -> Bool in
+            if held {
+              markGate.withLock { $0 = continuation }
+              return false
+            }
+            return true
+          }
+          if alreadyReleased { continuation.resume() }
+        }
+      }
+      return try state.withLock { state in
+        state.eventOrder.append("markSent.end")
+        if !state.markErrors.isEmpty { throw state.markErrors.removeFirst() }
+        let ids: [String] =
+          if case .array(let list) = params["threadIds"] { list.compactMap(\.stringValue) } else { [] }
+        state.markSentCalls.append(ids)
+        let idSet = Set(ids)
+        for index in state.threads.indices where idSet.contains(state.threads[index].id) {
+          state.threads[index].sentAt = 999
+          state.threads[index].sentTo = params["sessionId"]?.stringValue
+        }
+        return .null
+      }
+    case "artifacts.reply":
+      let threadId = params["threadId"]?.stringValue ?? ""
+      let body = params["body"]?.stringValue ?? ""
+      let updated = state.withLock { state -> CommentThread in
+        state.eventOrder.append("reply")
+        state.replyCalls.append((threadId: threadId, body: body))
+        if let index = state.threads.firstIndex(where: { $0.id == threadId }) {
+          let nextTime = (state.threads[index].comments.last?.createdAt ?? 0) + 10
+          state.threads[index].comments.append(
+            ArtifactComment(author: .init(person: "me", session: nil), createdAt: nextTime, body: body))
+          state.threads[index].sentAt = nil
+          state.threads[index].sentTo = nil
+          return state.threads[index]
+        }
+        return CommentThread(
+          id: threadId, anchor: .page(version: 1, page: nil),
+          comments: [ArtifactComment(author: .init(person: "me", session: nil), createdAt: 1, body: body)])
+      }
+      return try JSONValue(encoding: updated)
+    default:
+      return .null
+    }
+  }
+
+  func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+}
+
+private func makeThread(_ id: String, bodies: [String], startAt: Double = 100) -> CommentThread {
+  CommentThread(
+    id: id,
+    anchor: .page(version: 1, page: nil),
+    comments: bodies.enumerated().map { index, body in
+      ArtifactComment(author: .init(person: "me", session: nil), createdAt: startAt + Double(index), body: body)
+    })
+}
+
+@MainActor @Suite struct CommentSendReconciliationTests {
+  @Test func retryAfterMarkSentFailureSkipsQueueAndRepeatsOnlyMarking() async throws {
+    let t1 = makeThread("thr_1", bodies: ["Tighten heading"])
+    let host = CommentSendHost(threads: [t1])
+    // Fail marking first with `offline` (which is not `mayHaveArrived`), then with `timeout`.
+    host.state.withLock {
+      $0.markErrors = [
+        HostRequestError(code: "offline", message: "Offline"),
+        HostRequestError(code: "timeout", message: "Timed out"),
+      ]
+    }
+    let client = HostClient(channel: host)
+    let once = SendOnce(wait: { _ in throw CancellationError() })
+
+    await #expect(throws: HostRequestError.self) {
+      try await once.sendComments(
+        artifactId: "art_1", title: "Spec", version: 1, threads: [t1], on: "h1", to: "s1", client: client)
+    }
+    #expect(host.state.withLock { $0.queueCalls } == 1)
+
+    // First retry still fails marking, and must NOT call sessions.queue again.
+    await #expect(throws: HostRequestError.self) {
+      try await once.sendComments(
+        artifactId: "art_1", title: "Spec", version: 1, threads: [t1], on: "h1", to: "s1", client: client)
+    }
+    #expect(host.state.withLock { $0.queueCalls } == 1)
+
+    // Second retry succeeds at marking alone.
+    let outcome = try await once.sendComments(
+      artifactId: "art_1", title: "Spec", version: 1, threads: [t1], on: "h1", to: "s1", client: client)
+    #expect(outcome == CommentSendOutcome(markedThreadIds: ["thr_1"], skippedChangedThreadIds: [], queued: false))
+    #expect(host.state.withLock { $0.queueCalls } == 1)
+    #expect(host.state.withLock { $0.markSentCalls } == [["thr_1"]])
+  }
+
+  @Test func retryAfterMarkFailureWithAdditionalThreadQueuesOnlyNewThread() async throws {
+    let t1 = makeThread("thr_1", bodies: ["First"])
+    let t2 = makeThread("thr_2", bodies: ["Second"])
+    let host = CommentSendHost(threads: [t1])
+    host.state.withLock { $0.commentsErrors = [HostRequestError(code: "offline", message: "Offline")] }
+    let client = HostClient(channel: host)
+    let once = SendOnce(wait: { _ in throw CancellationError() })
+
+    await #expect(throws: HostRequestError.self) {
+      try await once.sendComments(
+        artifactId: "art_1", title: "Spec", version: 1, threads: [t1], on: "h1", to: "s1", client: client)
+    }
+    #expect(host.state.withLock { $0.queueCalls } == 1)
+
+    host.state.withLock { $0.threads.append(t2) }
+    let outcome = try await once.sendComments(
+      artifactId: "art_1", title: "Spec", version: 1, threads: [t1, t2], on: "h1", to: "s1", client: client)
+    #expect(
+      outcome == CommentSendOutcome(markedThreadIds: ["thr_1", "thr_2"], skippedChangedThreadIds: [], queued: true))
+    #expect(host.state.withLock { $0.queueCalls } == 2)
+    #expect(host.state.withLock { $0.markSentCalls } == [["thr_1", "thr_2"]])
+  }
+
+  @Test func backgroundConfirmPreservesDeliveredStateWhenBackgroundMarkingFails() async throws {
+    let t1 = makeThread("thr_1", bodies: ["Check spacing"])
+    let host = CommentSendHost(threads: [t1])
+    host.state.withLock {
+      $0.queueErrors = [HostRequestError(code: "host_restarted", message: "Dropped")]
+      $0.markErrors = [HostRequestError(code: "offline", message: "Dropped again")]
+    }
+    let client = HostClient(channel: host)
+    let once = SendOnce(wait: { _ in })
+
+    await #expect(throws: HostRequestError.self) {
+      try await once.sendComments(
+        artifactId: "art_1", title: "Spec", version: 1, threads: [t1], on: "h1", to: "s1", client: client)
+    }
+    // Let background confirmation discover the queue arrived and attempt (and fail) marking.
+    for _ in 0..<50 { await Task.yield() }
+    #expect(host.state.withLock { $0.queueCalls } == 1)
+
+    // Manual retry repeats only marking, never queuing a second time.
+    let outcome = try await once.sendComments(
+      artifactId: "art_1", title: "Spec", version: 1, threads: [t1], on: "h1", to: "s1", client: client)
+    #expect(outcome == CommentSendOutcome(markedThreadIds: ["thr_1"], skippedChangedThreadIds: [], queued: false))
+    #expect(host.state.withLock { $0.queueCalls } == 1)
+    #expect(host.state.withLock { $0.markSentCalls } == [["thr_1"]])
+  }
+
+  @Test func replyAddedWhileSendIsInFlightPreventsMarkingThatThreadAsSent() async throws {
+    let t1 = makeThread("thr_1", bodies: ["First comment"])
+    let t2 = makeThread("thr_2", bodies: ["Unchanged comment"])
+    let host = CommentSendHost(threads: [t1, t2])
+    // Simulate a second reply arriving on thr_1 from another device while sessions.queue is in flight.
+    host.state.withLock { state in
+      state.onQueue = { state in
+        state.threads[0].comments.append(
+          ArtifactComment(author: .init(person: "me", session: nil), createdAt: 250, body: "Second reply"))
+      }
+    }
+    let client = HostClient(channel: host)
+    let once = SendOnce(wait: { _ in throw CancellationError() })
+
+    let outcome = try await once.sendComments(
+      artifactId: "art_1", title: "Spec", version: 1, threads: [t1, t2], on: "h1", to: "s1", client: client)
+    #expect(outcome == CommentSendOutcome(markedThreadIds: ["thr_2"], skippedChangedThreadIds: ["thr_1"], queued: true))
+    #expect(host.state.withLock { $0.markSentCalls } == [["thr_2"]])
+    let updatedT1 = host.state.withLock { $0.threads[0] }
+    let updatedT2 = host.state.withLock { $0.threads[1] }
+    #expect(updatedT1.isPending)
+    #expect(!updatedT2.isPending)
+
+    // Sending again delivers the updated thr_1 (with the second reply) and marks it sent.
+    host.state.withLock { $0.onQueue = nil }
+    let second = try await once.sendComments(
+      artifactId: "art_1", title: "Spec", version: 1, threads: [updatedT1], on: "h1", to: "s1", client: client)
+    #expect(second == CommentSendOutcome(markedThreadIds: ["thr_1"], skippedChangedThreadIds: [], queued: true))
+    #expect(host.state.withLock { $0.markSentCalls } == [["thr_2"], ["thr_1"]])
+  }
+
+  @Test func agentReplyDuringSendDoesNotBlockMarkingUserCommentsSent() async throws {
+    let t1 = makeThread("thr_1", bodies: ["Please update"])
+    let host = CommentSendHost(threads: [t1])
+    host.state.withLock { state in
+      state.onQueue = { state in
+        state.threads[0].comments.append(
+          ArtifactComment(author: .init(person: "owner", session: "s1"), createdAt: 250, body: "On it"))
+      }
+    }
+    let client = HostClient(channel: host)
+    let once = SendOnce(wait: { _ in throw CancellationError() })
+
+    let outcome = try await once.sendComments(
+      artifactId: "art_1", title: "Spec", version: 1, threads: [t1], on: "h1", to: "s1", client: client)
+    #expect(outcome == CommentSendOutcome(markedThreadIds: ["thr_1"], skippedChangedThreadIds: [], queued: true))
+    #expect(host.state.withLock { $0.markSentCalls } == [["thr_1"]])
+  }
+
+  @Test func localReplySubmittedWhileMarkSentIsInFlightWaitsUntilAfterMarkSent() async throws {
+    let t1 = makeThread("thr_1", bodies: ["First comment"])
+    let host = CommentSendHost(threads: [t1], holdMarkSent: true)
+    let client = HostClient(channel: host)
+    let once = SendOnce(wait: { _ in throw CancellationError() })
+
+    let markStarted = AsyncStream<Void>.makeStream()
+    host.state.withLock { state in
+      state.onMarkSentStart = { markStarted.continuation.yield(()) }
+    }
+
+    let sendTask = Task {
+      try await once.sendComments(
+        artifactId: "art_1", title: "Spec", version: 1, threads: [t1], on: "h1", to: "s1", client: client)
+    }
+
+    var iterator = markStarted.stream.makeAsyncIterator()
+    _ = await iterator.next()
+
+    // Start a local reply while artifacts.markSent is already on the wire.
+    let replyTask = Task {
+      try await once.replyComment(artifactId: "art_1", on: "h1", threadId: "thr_1") {
+        try await client.reply("art_1", threadId: "thr_1", body: "Follow-up while marking")
+      }
+    }
+    for _ in 0..<20 { await Task.yield() }
+    // The reply has not raced ahead of the in-flight markSent call.
+    #expect(host.state.withLock { $0.replyCalls.isEmpty })
+
+    host.releaseMarkSent()
+    let sendOutcome = try await sendTask.value
+    let repliedThread = try await replyTask.value
+
+    #expect(sendOutcome.markedThreadIds == ["thr_1"])
+    #expect(repliedThread.isPending)
+    #expect(repliedThread.comments.map(\.body) == ["First comment", "Follow-up while marking"])
+    let order = host.state.withLock { $0.eventOrder }
+    let markEndIndex = try #require(order.firstIndex(of: "markSent.end"))
+    let replyIndex = try #require(order.firstIndex(of: "reply"))
+    #expect(markEndIndex < replyIndex)
+  }
+}

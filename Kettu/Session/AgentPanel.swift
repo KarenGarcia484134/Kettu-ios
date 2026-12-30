@@ -34,6 +34,9 @@ struct AgentPanel: View {
   var openPage: ((HostPage) -> Void)?
 
   @State private var place: Place?
+  /// Latched initial other-agent ID when opened with `startsOnOthers`, so background option
+  /// refreshes cannot jump the selection while the drawer is open.
+  @State private var initialOtherId: String?
   @State private var showsMore = false
   @State private var wideEffort = false
   @State private var query = ""
@@ -53,12 +56,22 @@ struct AgentPanel: View {
 
   private var agents: [AgentStatus] { host.agents.menuAgents.filter { $0.disabled != true } }
 
+  private var initialAgentId: String {
+    if startsOnOthers, let initialOtherId, initialOtherId != agentId {
+      return initialOtherId
+    }
+    return AgentPanelSelection.initialAgentId(
+      activeAgentId: agentId,
+      startsOnOthers: startsOnOthers,
+      candidates: agents.map {
+        AgentPanelSelection.Candidate(id: $0.id, requiresOfficialSignIn: host.requiresOfficialSignIn($0))
+      }
+    )
+  }
+
   private var viewed: Place {
     if let place { return place }
-    if startsOnOthers, let other = agents.first(where: { $0.id != agentId && !host.requiresOfficialSignIn($0) }) {
-      return .agent(other.id)
-    }
-    return .agent(agentId)
+    return .agent(initialAgentId)
   }
 
   private func sources(_ id: String) -> ModelSources {
@@ -90,6 +103,19 @@ struct AgentPanel: View {
     }
     .drawerHeight(.half(height), fill: Palette.panel)
     .sensoryFeedback(.selection, trigger: place)
+    .onAppear {
+      if startsOnOthers, initialOtherId == nil {
+        let picked = initialAgentId
+        if picked != agentId { initialOtherId = picked }
+      }
+    }
+    .onChange(of: agentId) { _, _ in
+      place = nil
+      initialOtherId = nil
+    }
+    .onChange(of: startsOnOthers) { _, starts in
+      if !starts { initialOtherId = nil }
+    }
     .task { await host.refreshAgentOptions() }
   }
 
@@ -115,7 +141,9 @@ struct AgentPanel: View {
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
-        .onAppear { reader.scrollTo(agentId) }
+        .onAppear {
+          if case .agent(let id) = viewed { reader.scrollTo(id) }
+        }
       }
       Button {
         open(.agents)
@@ -369,7 +397,7 @@ struct AgentPanel: View {
       if let choice = entry.officialChoice, let option = sources.modelOption {
         values[option.id] = .string(choice.value)
       }
-      choose?(id, values, entry.provider == nil ? nil : selection)
+      choose?(id, values, pickProvider != nil && AgentProviderRouting.supportsModelProviders(id) ? selection : nil)
     }
     putAway()
   }

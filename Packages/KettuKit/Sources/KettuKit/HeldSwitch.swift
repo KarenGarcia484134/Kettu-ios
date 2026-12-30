@@ -80,16 +80,18 @@ extension HostClient {
   /// for both ways, so a message the computer has already runs once.
   public func sendHeld(
     _ sessionId: String, content: [UserContent], comments: QueuedComments? = nil, requestId: String,
-    to target: SessionDraft.Held.Switch, step: SessionDraft.Held.Switch.Step
+    to target: SessionDraft.Held.Switch, step: SessionDraft.Held.Switch.Step, unarchive: Bool = false
   ) async throws -> HeldDelivery {
     switch step {
     case .wait:
       throw HeldMessageWaits()
     case .switchAgent:
       do {
-        try await switchAgent(
-          sessionId, agentId: target.agentId, content: content, options: target.options,
-          summarize: target.summarize, provider: target.provider, requestId: requestId)
+        try await restoringArchived(sessionId, unarchive: unarchive) { unarchive in
+          try await switchAgent(
+            sessionId, agentId: target.agentId, content: content, options: target.options,
+            summarize: target.summarize, provider: target.provider, requestId: requestId, unarchive: unarchive)
+        }
       } catch let error as HostRequestError where error.code == "busy" {
         throw HeldMessageWaits()
       }
@@ -103,6 +105,9 @@ extension HostClient {
     case .queue:
       break
     }
-    return .queued(try await queue(sessionId, content: content, comments: comments, requestId: requestId))
+    return .queued(
+      try await restoringArchived(sessionId, unarchive: unarchive) { unarchive in
+        try await queue(sessionId, content: content, comments: comments, requestId: requestId, unarchive: unarchive)
+      })
   }
 }

@@ -85,7 +85,7 @@ struct InboxSenderInfo {
     let bot =
       thread.sender.kind == .bot
       ? host?.bot(thread.sender.id)
-      : latest.botId.flatMap { host?.bot($0) }
+      : (latest.botId ?? summary?.bot?.botId).flatMap { host?.bot($0) }
 
     let name: String = {
       switch thread.sender.kind {
@@ -98,9 +98,19 @@ struct InboxSenderInfo {
         if let t = task, !t.title.isEmpty { return t.title }
         return latest.taskTitle.isEmpty ? latest.title : latest.taskTitle
       case .session:
-        if !latest.taskTitle.isEmpty { return latest.taskTitle }
-        if let s = summary, !s.shownTitle.isEmpty { return s.shownTitle }
-        return latest.title
+        let workTitle: String = {
+          if !latest.taskTitle.isEmpty { return latest.taskTitle }
+          if let s = summary, !s.shownTitle.isEmpty { return s.shownTitle }
+          return latest.title
+        }()
+        if let bot {
+          if workTitle.isEmpty || workTitle == bot.name { return bot.name }
+          if workTitle.hasPrefix("\(bot.name) · ") || workTitle.hasPrefix("\(bot.name)·") {
+            return workTitle
+          }
+          return "\(bot.name) · \(workTitle)"
+        }
+        return workTitle
       }
     }()
 
@@ -165,6 +175,7 @@ struct InboxView: View {
     .listSectionSpacing(0)
     .contentMargins(.top, 0, for: .scrollContent)
     .contentMargins(.bottom, 24, for: .scrollContent)
+    .kettuScrollEdgeSoftBottom()
     .overlay {
       if threads.isEmpty {
         InboxEmptyState()
@@ -192,7 +203,7 @@ struct InboxView: View {
     switch first {
     case .inboxDetail(.sender(let hostId, let sender)):
       return hostId == thread.hostId && sender == thread.sender
-    case .inboxDetail(.message(let hostId, let itemId)):
+    case .inboxDetail(.message(let hostId, let itemId, _)):
       return hostId == thread.hostId && thread.allItems.contains { $0.id == itemId }
     case .bot(let ref):
       return thread.sender.kind == .bot && ref.hostId == thread.hostId && ref.botId == thread.sender.id
@@ -280,6 +291,8 @@ private struct InboxSenderRow: View {
     let info = InboxSenderInfo.resolve(thread: thread, in: app)
     let reply = app.agentInbox.replies(for: thread).last
     let isFreshOrWaiting = thread.hasUnread || thread.hasWaitingHandOff
+    let isSessionArchived =
+      reply == nil && InboxArchiveState.isSessionArchived(summary: info.summary, item: thread.latest)
     let timestamp = info.host?.clock.local(thread.sortTimestamp) ?? thread.sortTimestamp
 
     Button(action: onOpen) {
@@ -311,6 +324,13 @@ private struct InboxSenderRow: View {
               .tracking(-0.15)
               .lineLimit(type.isAccessibilitySize ? 2 : 1)
               .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isSessionArchived {
+              Text("Archived")
+                .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+                .foregroundStyle(Palette.ink3)
+                .fixedSize()
+            }
 
             trailingMark
           }
@@ -363,13 +383,13 @@ private struct InboxSenderRow: View {
 
   @ViewBuilder
   private func senderMark(info: InboxSenderInfo) -> some View {
-    if thread.sender.kind == .bot, let host = info.host, let bot = info.bot {
+    if let host = info.host, let bot = info.bot {
       BotAvatarView(
         avatar: bot.avatar,
         size: 44,
         host: host,
-        botId: thread.sender.id,
-        fallbackName: info.name,
+        botId: bot.id,
+        fallbackName: bot.name,
         ground: Palette.app,
         showStatusDot: false,
         quiet: false

@@ -55,6 +55,30 @@ extension HostClient {
     try await updateMarketplace(["skills": try JSONValue(encoding: skills)])
   }
 
+  /// Changes the skills Kettu keeps by id, so concurrent edits from this device or another keep
+  /// each other. A host too old for `skillsEdit` reads current settings first when `kept` is nil
+  /// and writes the merged list so existing skills are never wiped.
+  public func editMarketSkills(put: [MarketSkill] = [], remove: [String] = [], kept: [MarketSkill]? = nil)
+    async throws -> MarketSettings
+  {
+    var edit: JSONObject = [:]
+    if !put.isEmpty { edit["put"] = try JSONValue(encoding: put) }
+    if !remove.isEmpty { edit["remove"] = .array(remove.map(JSONValue.string)) }
+    do {
+      let answer = try await channel.request(
+        "settings.update", ["patch": ["marketplace": ["skillsEdit": .object(edit)]]])
+      return try (answer["marketplace"] ?? .null).decode()
+    } catch let error as HostRequestError where error.message.contains("Unknown setting \"marketplace.skillsEdit\"") {
+      let base: [MarketSkill]
+      if let kept {
+        base = kept
+      } else {
+        base = try await marketplace().skills
+      }
+      return try await setMarketSkills(Self.applied(base, put: put, remove: remove))
+    }
+  }
+
   /// 更新被关闭的 Kettu 内置 Skills 列表（对应桌面端 `marketplace.disabledBuiltinSkills`）。
   public func setDisabledBuiltinSkills(_ names: [String]) async throws -> MarketSettings {
     try await updateMarketplace(["disabledBuiltinSkills": .array(names.map(JSONValue.string))])

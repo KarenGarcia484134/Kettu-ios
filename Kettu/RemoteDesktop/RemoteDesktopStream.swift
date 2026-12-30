@@ -132,6 +132,7 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var pausedByScene = false
   @ObservationIgnored private var resumingConnection = false
   @ObservationIgnored private var generation = 0
+  @ObservationIgnored private var displayGeneration = 0
   @ObservationIgnored private var p2pReconnectAttempt = 0
   @ObservationIgnored private var nextPingId = 1
   @ObservationIgnored private var pendingJpegDecodes = 0
@@ -185,6 +186,7 @@ final class RemoteDesktopStream {
   /// True when interactive inputs are currently permitted to be sent to the host.
   var canControl: Bool {
     mode == .control && !touchLocked && viewerId != nil && connectionState.isConnected && !pausedByScene
+      && !isSwitchingDisplay && hasRenderedFrame
   }
 
   /// True when opened in view-only mode because another device holds exclusive control.
@@ -428,47 +430,65 @@ final class RemoteDesktopStream {
   /// Switches the active captured monitor when the host has multiple displays.
   func selectDisplay(_ index: Int) {
     guard viewerId != nil, index != activeDisplayIndex else { return }
+    let previousDisplayIndex = activeDisplayIndex
     releaseHeldButtonIfNeeded()
     inputs.clear()
+    binaryInputFlushTask?.cancel()
+    binaryInputFlushTask = nil
+    stickyModifiers.clear()
     resetCursorForDisplayChange()
     isSwitchingDisplay = true
+    displayGeneration += 1
+    fallbackImage = nil
+    usingJpegFallback = false
+    pendingJpegDecodes = 0
     gate.lost()
+    decoder.reset()
+    decoder.layer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+
     if let session = binarySession {
       activeDisplayIndex = index
       if let target = displays.first(where: { $0.index == index }), target.width > 0, target.height > 0 {
         pictureSize = CGSize(width: target.width, height: target.height)
       }
       session.send(.sessionSelectDisplay(displayIndex: index))
-      displaySwitchTask?.cancel()
-      let gen = generation
-      displaySwitchTask = Task { [weak self] in
-        try? await Task.sleep(for: .milliseconds(600))
-        guard !Task.isCancelled, let self, self.generation == gen else { return }
-        self.displaySwitchTask = nil
-        self.isSwitchingDisplay = false
-      }
+      scheduleDisplaySwitchRecovery(generation: generation, displayGeneration: displayGeneration)
       return
     }
-    guard let currentViewerId = viewerId else { return }
+    guard let currentViewerId = viewerId else {
+      isSwitchingDisplay = false
+      return
+    }
     let gen = generation
+    let switchGen = displayGeneration
+    activeDisplayIndex = index
+    if let target = displays.first(where: { $0.index == index }), target.width > 0, target.height > 0 {
+      pictureSize = CGSize(width: target.width, height: target.height)
+    }
+    scheduleDisplaySwitchRecovery(generation: gen, displayGeneration: switchGen)
     Task { [weak self] in
       guard let self else { return }
-      defer {
-        if self.generation == gen {
-          self.isSwitchingDisplay = false
-        }
-      }
       do {
         let result = try await self.client.selectDisplay(viewerId: currentViewerId, displayIndex: index)
-        guard self.generation == gen, self.viewerId == currentViewerId else { return }
+        guard self.generation == gen, self.displayGeneration == switchGen, self.viewerId == currentViewerId else {
+          return
+        }
         self.activeDisplayIndex = result.activeDisplayIndex
         if result.display.width > 0, result.display.height > 0 {
           self.pictureSize = CGSize(width: result.display.width, height: result.display.height)
         }
         self.resetCursorForDisplayChange()
       } catch {
+        guard self.generation == gen, self.displayGeneration == switchGen else { return }
+        self.activeDisplayIndex = previousDisplayIndex
+        if let previous = self.displays.first(where: { $0.index == previousDisplayIndex }),
+          previous.width > 0, previous.height > 0
+        {
+          self.pictureSize = CGSize(width: previous.width, height: previous.height)
+        }
         self.notice = Notice(
           code: .unknown, rawCode: "display_failed", message: error.localizedDescription, isOwn: true)
+        self.requestKeyframeRecovery()
       }
     }
   }
@@ -1192,19 +1212,15 @@ final class RemoteDesktopStream {
   // MARK: - Decode & Latest-Frame Rendering
 
   private func receiveFrame(_ frame: RemoteDesktopFrame, generation gen: Int, binaryMode: Bool) {
-    if isSwitchingDisplay {
-      if frame.displayIndex != activeDisplayIndex {
-        // Ignore stale in-flight frames from the previous display so they cannot overwrite the
-        // new display's aspect ratio / `pictureSize`.
-        if !binaryMode {
-          recordLegacyAck(seq: frame.seq, decodeMs: nil)
-        }
-        return
+    if isSwitchingDisplay, frame.displayIndex != activeDisplayIndex {
+      // Ignore stale in-flight frames from the previous display so they cannot render or
+      // overwrite the new display's aspect ratio / `pictureSize`.
+      if !binaryMode {
+        recordLegacyAck(seq: frame.seq, decodeMs: nil)
       }
-      isSwitchingDisplay = false
-      displaySwitchTask?.cancel()
-      displaySwitchTask = nil
+      return
     }
+    let frameDisplayGen = displayGeneration
     if frame.width > 0, frame.height > 0 {
       let announced = CGSize(width: frame.width, height: frame.height)
       if pictureSize == nil { pictureSize = announced }
@@ -1216,7 +1232,7 @@ final class RemoteDesktopStream {
     switch gate.admit(frame.kind) {
     case .configure:
       decoder.configure(record: frame.data, codec: .h264) { [weak self] size in
-        guard let self, self.generation == gen else { return }
+        guard let self, self.generation == gen, self.displayGeneration == frameDisplayGen else { return }
         if let size, size.width > 0, size.height > 0 {
           if self.pictureSize != size { self.pictureSize = size }
         } else if size == nil {
@@ -1237,7 +1253,7 @@ final class RemoteDesktopStream {
         let image = await Task.detached(priority: .userInitiated) {
           UIImage(data: data)?.preparingForDisplay()
         }.value
-        guard let self, self.generation == gen else { return }
+        guard let self, self.generation == gen, self.displayGeneration == frameDisplayGen else { return }
         self.pendingJpegDecodes = max(0, self.pendingJpegDecodes - 1)
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         // Render only the latest JPEG frame when bursts queue up.
@@ -1247,6 +1263,7 @@ final class RemoteDesktopStream {
           self.usingJpegFallback = true
           self.codec = .jpeg
           self.hasRenderedFrame = true
+          self.finishDisplaySwitch()
           self.firstFrameWatchdogTask?.cancel()
           self.firstFrameWatchdogTask = nil
           self.updateAverageDecodeMs(decodeMs)
@@ -1274,8 +1291,9 @@ final class RemoteDesktopStream {
 
     case .decode:
       let startedAt = ContinuousClock.now
-      decoder.decode(frame.data, dropStaleDisplay: true) { [weak self] outcome in
-        guard let self, self.generation == gen else { return }
+      let awaitingSwitchFrame = isSwitchingDisplay
+      decoder.decode(frame.data, dropStaleDisplay: !awaitingSwitchFrame) { [weak self] outcome in
+        guard let self, self.generation == gen, self.displayGeneration == frameDisplayGen else { return }
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         switch outcome {
         case .shown(let size):
@@ -1286,6 +1304,7 @@ final class RemoteDesktopStream {
             self.firstFrameWatchdogTask?.cancel()
             self.firstFrameWatchdogTask = nil
           }
+          self.finishDisplaySwitch()
           if self.usingJpegFallback {
             self.usingJpegFallback = false
             self.fallbackImage = nil
@@ -1432,6 +1451,7 @@ final class RemoteDesktopStream {
     stickyModifiers.clear()
     leftButtonHeld = false
     isSwitchingDisplay = false
+    displayGeneration += 1
     cursorSync.releaseLocalControl()
     pendingJpegDecodes = 0
     lastRecovery = nil
@@ -1533,14 +1553,35 @@ final class RemoteDesktopStream {
     }
   }
 
+  private func finishDisplaySwitch() {
+    guard isSwitchingDisplay else { return }
+    isSwitchingDisplay = false
+    displaySwitchTask?.cancel()
+    displaySwitchTask = nil
+  }
+
+  /// Requests a fresh keyframe if the newly selected display's first frame is slow to arrive,
+  /// while keeping input gated until a frame for the new display has actually been drawn.
+  private func scheduleDisplaySwitchRecovery(generation gen: Int, displayGeneration switchGen: Int) {
+    displaySwitchTask?.cancel()
+    displaySwitchTask = Task { [weak self] in
+      let delays: [Duration] = [.milliseconds(1500), .milliseconds(3000)]
+      for delay in delays {
+        try? await Task.sleep(for: delay)
+        guard !Task.isCancelled, let self else { return }
+        guard self.generation == gen, self.displayGeneration == switchGen, self.isSwitchingDisplay else { return }
+        if self.started, self.sceneActive, !self.pausedByScene, self.connectionState.isConnected {
+          self.requestKeyframeRecovery()
+        }
+      }
+    }
+  }
+
   private func applyDisplaysUpdate(_ nextDisplays: [RemoteDesktopDisplay], activeIndex nextIndex: Int) {
     let previousIndex = activeDisplayIndex
     let previousDisplay = activeDisplay
     displays = nextDisplays
     activeDisplayIndex = nextIndex
-    isSwitchingDisplay = false
-    displaySwitchTask?.cancel()
-    displaySwitchTask = nil
     let updatedDisplay = activeDisplay
     if let active = updatedDisplay, active.width > 0, active.height > 0 {
       pictureSize = CGSize(width: active.width, height: active.height)
@@ -1552,7 +1593,23 @@ final class RemoteDesktopStream {
       || previousDisplay?.height != updatedDisplay?.height
       || previousDisplay?.scaleFactor != updatedDisplay?.scaleFactor
     if topologyChanged {
+      releaseHeldButtonIfNeeded()
+      inputs.clear()
+      binaryInputFlushTask?.cancel()
+      binaryInputFlushTask = nil
+      stickyModifiers.clear()
       resetCursorForDisplayChange()
+      if previousIndex != nextIndex {
+        isSwitchingDisplay = true
+        displayGeneration += 1
+        fallbackImage = nil
+        usingJpegFallback = false
+        pendingJpegDecodes = 0
+        gate.lost()
+        decoder.reset()
+        decoder.layer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        scheduleDisplaySwitchRecovery(generation: generation, displayGeneration: displayGeneration)
+      }
     }
   }
 

@@ -15,7 +15,10 @@ enum ArtifactWeb {
   private static var rules: Task<WKContentRuleList?, Never>?
 
   static func ruleList() async -> WKContentRuleList? {
-    if let rules { return await rules.value }
+    if let rules {
+      if let compiled = await rules.value { return compiled }
+      self.rules = nil
+    }
     let task = Task { () -> WKContentRuleList? in
       let escaped = Artifacts.cdns.map { "^" + NSRegularExpression.escapedPattern(for: $0 + "/") }
       let allowed = ["^\(scheme):", "^data:", "^blob:", "^about:"] + escaped
@@ -28,7 +31,9 @@ enum ArtifactWeb {
         forIdentifier: "artifact-cdns", encodedContentRuleList: json)
     }
     rules = task
-    return await task.value
+    let compiled = await task.value
+    if compiled == nil { rules = nil }
+    return compiled
   }
 
   /// The rule list for an artifact whose page read the project's files or asked an agent: only
@@ -36,7 +41,10 @@ enum ArtifactWeb {
   private static var ownRules: Task<WKContentRuleList?, Never>?
 
   static func ownRuleList() async -> WKContentRuleList? {
-    if let ownRules { return await ownRules.value }
+    if let ownRules {
+      if let compiled = await ownRules.value { return compiled }
+      self.ownRules = nil
+    }
     let task = Task { () -> WKContentRuleList? in
       let allowed = ["^\(scheme):", "^data:", "^blob:", "^about:"]
       let list: [[String: Any]] =
@@ -48,7 +56,9 @@ enum ArtifactWeb {
         forIdentifier: "artifact-own", encodedContentRuleList: json)
     }
     ownRules = task
-    return await task.value
+    let compiled = await task.value
+    if compiled == nil { ownRules = nil }
+    return compiled
   }
 
   /// The hosts' page runtime, which gives a page `kettu.use`; bundled with the app.
@@ -171,15 +181,16 @@ enum ArtifactWeb {
   /// A configuration for one artifact's web views; nil when the rule list cannot compile, since
   /// a page must never show without it.
   static func configuration(_ handler: ArtifactSchemeHandler) async -> WKWebViewConfiguration? {
-    guard let configuration = await walledConfiguration() else { return nil }
+    guard let configuration = await walledConfiguration(strict: handler.isStrict) else { return nil }
     configuration.setURLSchemeHandler(handler, forURLScheme: scheme)
+    handler.attachController(configuration.userContentController, strictApplied: handler.isStrict)
     return configuration
   }
 
   /// What any page that is not the app's own runs in, an artifact's or a delivered file's; nil
   /// when the rule list cannot compile.
-  static func walledConfiguration() async -> WKWebViewConfiguration? {
-    guard let rules = await ruleList() else { return nil }
+  static func walledConfiguration(strict: Bool = false) async -> WKWebViewConfiguration? {
+    guard let rules = strict ? await ownRuleList() : await ruleList() else { return nil }
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
     configuration.userContentController.add(rules)
@@ -236,17 +247,81 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   /// The streams the pages hold open, by the name the computer's events give them.
   private var streams: [String: (task: any WKURLSchemeTask, message: JSONValue)] = [:]
   private var streamNames: [ObjectIdentifier: String] = [:]
-  /// Whether a page read beyond the artifact, after which only its own origin loads.
-  private var reading = false
+  /// Generates unique host-side stream names per `WKURLSchemeTask`, preventing canvas frame collisions.
+  private var streamKeys: ArtifactStreamKeyGenerator
+  /// Stable host scope used to persist strict taint across reopens and exports.
+  private let taintScope: String
+  /// Whether this artifact requires the strict own-origin-only sandbox (no CDNs).
+  private(set) var isStrict: Bool
+  /// Primary controller built for this handler, updated alongside any active web view's controller.
+  private weak var primaryController: WKUserContentController?
+  /// Controllers that already have `ownRuleList()` installed.
+  private var strictControllers: Set<ObjectIdentifier> = []
 
   private static let thumbnailPath = "/\(ArtifactPaths.reserved)/thumbnail"
 
   /// Unique scope identifying this host cache and artifact, used to isolate decoded image caches.
   var cacheScope: String { "\(ObjectIdentifier(client.artifactCache))/\(artifactId)" }
 
-  init(client: HostClient, artifactId: String) {
+  init(client: HostClient, artifactId: String, hostId: String? = nil, strict: Bool = false) {
     self.client = client
     self.artifactId = artifactId
+    streamKeys = ArtifactStreamKeyGenerator(origin: origin)
+    let scope = ArtifactStrictStore.scopeKey(
+      hostId: hostId, diskFolderName: client.artifactCache.diskFolder?.lastPathComponent)
+    taintScope = scope
+    let persisted = ArtifactStrictStore.shared.isStrict(scope: scope, artifactId: artifactId)
+    isStrict = strict || persisted
+    if strict, !persisted {
+      ArtifactStrictStore.shared.markStrict(scope: scope, artifactId: artifactId)
+    }
+    super.init()
+  }
+
+  func markStrict() {
+    isStrict = true
+    ArtifactStrictStore.shared.markStrict(scope: taintScope, artifactId: artifactId)
+  }
+
+  func noteStrict(from content: ArtifactContent) {
+    if content.strict { markStrict() }
+  }
+
+  func attachController(_ controller: WKUserContentController, strictApplied: Bool) {
+    primaryController = controller
+    if strictApplied {
+      strictControllers.insert(ObjectIdentifier(controller))
+    }
+  }
+
+  /// Ensures `configuration` uses the strict own-origin-only rule list; returns `false` if the
+  /// strict rule list cannot be compiled so callers fail closed.
+  func enforceStrict(on configuration: WKWebViewConfiguration) async -> Bool {
+    await enforceStrict(on: configuration.userContentController)
+  }
+
+  private func enforceStrict(on controller: WKUserContentController) async -> Bool {
+    let controllerId = ObjectIdentifier(controller)
+    let primaryId = primaryController.map(ObjectIdentifier.init)
+    if isStrict, strictControllers.contains(controllerId),
+      primaryId == nil || strictControllers.contains(primaryId!)
+    {
+      return true
+    }
+    guard let rules = await ArtifactWeb.ownRuleList() else { return false }
+    markStrict()
+    if strictControllers.insert(controllerId).inserted {
+      controller.removeAllContentRuleLists()
+      controller.add(rules)
+    }
+    if let primaryController, primaryController !== controller {
+      let id = ObjectIdentifier(primaryController)
+      if strictControllers.insert(id).inserted {
+        primaryController.removeAllContentRuleLists()
+        primaryController.add(rules)
+      }
+    }
+    return true
   }
 
   /// A version's entry page, or one page of a canvas: an older one's by its place on the entry,
@@ -267,12 +342,15 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   }
 
   func remember(_ content: ArtifactContent) {
+    noteStrict(from: content)
     client.artifactCache.remember(content, for: artifactId)
   }
 
   /// A version as the host lists it, served from the shared per-host cache when available.
   func content(_ version: Int) async throws -> ArtifactContent {
-    try await client.readArtifact(artifactId, version: version)
+    let content = try await client.readArtifact(artifactId, version: version)
+    noteStrict(from: content)
+    return content
   }
 
   /// A file of a version, served from the shared per-host memory/disk cache with in-flight
@@ -302,6 +380,11 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
       } catch {
         answer = .missing
       }
+      if self.isStrict, !(await self.enforceStrict(on: webView.configuration.userContentController)) {
+        guard running.remove(key) != nil else { return }
+        respond(task, .missing)
+        return
+      }
       guard running.remove(key) != nil else { return }
       respond(task, answer)
     }
@@ -311,8 +394,12 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     let key = ObjectIdentifier(task)
     running.remove(key)
     tasks.removeValue(forKey: key)?.cancel()
-    // A page that stops reading a stream ends it on the computer too.
-    if let name = streamNames.removeValue(forKey: key), let open = streams.removeValue(forKey: name) {
+    // A page that stops reading a stream ends it on the computer too, verifying task ownership.
+    if let name = streamNames.removeValue(forKey: key),
+      let open = streams[name],
+      ObjectIdentifier(open.task) == key
+    {
+      streams.removeValue(forKey: name)
       let (v, id) = ArtifactRuntime.header(open.message)
       let cancel: JSONValue = ["v": .int(v), "id": .string(id), "kind": "cancel"]
       Task { [weak self] in _ = try? await self?.send(cancel, stream: name) }
@@ -397,7 +484,15 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     }
     Task {
       let cap = message["cap"]?.stringValue
-      if cap == "files" || cap == "sample" { await readBeyond(webView) }
+      if let cap, Artifacts.isStrictCapability(cap) {
+        guard await readBeyond(webView) else {
+          return answer(
+            task,
+            kind == "use"
+              ? ArtifactRuntime.unavailable(message)
+              : ArtifactRuntime.error(message, code: "failed", "The page's sandbox could not be tightened."))
+        }
+      }
       guard running.contains(key) else { return }
       if kind == "stream" { return await streamed(task, message) }
       let result: JSONValue
@@ -422,15 +517,21 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
 
   /// A stream's answers, one JSON line each, until its last.
   private func streamed(_ task: any WKURLSchemeTask, _ message: JSONValue) async {
-    let name = "\(origin.prefix(8)):\(ArtifactRuntime.header(message).id)"
+    let key = ObjectIdentifier(task)
+    let name = streamKeys.next()
     guard let url = task.request.url,
       let response = HTTPURLResponse(
         url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-        headerFields: Self.headers.merging(["Content-Type": "application/x-ndjson; charset=utf-8"]) { $1 })
-    else { return }
+        headerFields: Self.headers(strict: isStrict).merging(["Content-Type": "application/x-ndjson; charset=utf-8"]) {
+          $1
+        })
+    else {
+      running.remove(key)
+      return
+    }
     task.didReceive(response)
     streams[name] = (task, message)
-    streamNames[ObjectIdentifier(task)] = name
+    streamNames[key] = name
     let last: JSONValue
     do {
       last = try await send(message, stream: name)
@@ -458,19 +559,17 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   }
 
   /// From the first read beyond the artifact, its pages load only from their own origin.
-  private func readBeyond(_ webView: WKWebView) async {
-    guard !reading, let rules = await ArtifactWeb.ownRuleList() else { return }
-    reading = true
-    let controller = webView.configuration.userContentController
-    controller.removeAllContentRuleLists()
-    controller.add(rules)
+  /// Returns `false` if the strict rule list cannot be compiled so callers fail closed.
+  private func readBeyond(_ webView: WKWebView) async -> Bool {
+    await enforceStrict(on: webView.configuration.userContentController)
   }
 
   private func answer(_ task: any WKURLSchemeTask, _ value: JSONValue, status: Int = 200) {
     guard running.remove(ObjectIdentifier(task)) != nil, let url = task.request.url,
       let response = HTTPURLResponse(
         url: url, statusCode: status, httpVersion: "HTTP/1.1",
-        headerFields: Self.headers.merging(["Content-Type": "application/json; charset=utf-8"]) { $1 })
+        headerFields: Self.headers(strict: isStrict).merging(["Content-Type": "application/json; charset=utf-8"]) { $1 }
+      )
     else { return }
     task.didReceive(response)
     task.didReceive((try? JSONEncoder().encode(value)) ?? Data())
@@ -525,7 +624,8 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     let mark = ArtifactSource.newMark()
     marks[served.path] = mark
     var page = ArtifactWeb.withRuntime(
-      Artifacts.withHeadStart(ArtifactSource.markSources(text, mark: mark), Self.headStart), path: served.path,
+      Artifacts.withLeadingHeadStart(ArtifactSource.markSources(text, mark: mark), Self.headStart(strict: isStrict)),
+      path: served.path,
       mark: mark)
     if let desktopWidth, served.page == nil {
       // The last viewport a page declares wins, so this one after its own decides the width.
@@ -556,7 +656,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
       case .file(let data, let type): (200, data, type)
       case .missing: (404, Data(), "text/plain; charset=utf-8")
       }
-    var headers = Self.headers
+    var headers = Self.headers(strict: isStrict)
     headers["Content-Type"] = type
     guard let url = task.request.url,
       let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)
@@ -566,15 +666,20 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     task.didFinish()
   }
 
-  private static let headers = [
-    "Content-Security-Policy": Artifacts.contentSecurityPolicy, "Referrer-Policy": "no-referrer",
-    "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin",
-  ]
+  static func headers(strict: Bool) -> [String: String] {
+    [
+      "Content-Security-Policy": Artifacts.contentSecurityPolicy(strict: strict), "Referrer-Policy": "no-referrer",
+      "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin",
+      "X-DNS-Prefetch-Control": "off",
+    ]
+  }
 
   /// The policy again in the page itself, and no DNS prefetching to carry data out in names. A
   /// delivered file's page, which has no response headers, takes its policy from this alone.
-  static var headStart: String {
-    "<meta http-equiv=\"Content-Security-Policy\" content=\"\(Artifacts.contentSecurityPolicy)\">"
+  static var headStart: String { headStart(strict: false) }
+
+  static func headStart(strict: Bool) -> String {
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"\(Artifacts.contentSecurityPolicy(strict: strict))\">"
       + "<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">"
   }
 

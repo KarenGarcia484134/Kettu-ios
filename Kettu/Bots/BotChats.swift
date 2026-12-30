@@ -17,7 +17,8 @@ import SwiftUI
   /// The main chat, then the others by when they were last used, without those put away.
   static func all(_ bot: BotView, on host: HostModel, current: String) -> (main: BotChatLine, others: [BotChatLine]) {
     let main = bot.externalMainChat ?? bot.defaultChat
-    let others = bot.allChats.filter { !$0.archived && $0.id != main?.id }.sorted { $0.updatedAt > $1.updatedAt }
+    let filtered = bot.allChats.filter { !$0.archived && $0.id != main?.id }
+    let others = BotChat.sortedByActivity(filtered) { host.summary($0) }
     return (
       BotChatLine(main, isMain: true, bot: bot, on: host, current: current),
       others.map { BotChatLine($0, isMain: false, bot: bot, on: host, current: current) }
@@ -36,7 +37,11 @@ import SwiftUI
     waits = summary?.attention == .permission
     unread = summary?.attention == .unread && !on
     working = isMain ? BotDisplay.workingCount(bot, on: host) > 0 : summary?.working == true
-    time = isMain || waits || working || unread || on ? nil : chat.map { BotV2Labels.shortRowTime($0.updatedAt) }
+    let activeAt = chat?.activityTimestamp(summary: summary) ?? 0
+    time =
+      isMain || waits || working || unread || on || activeAt <= 0
+      ? nil
+      : BotV2Labels.shortRowTime(host.clock.local(activeAt))
   }
 
   /// "Telegram · Amigoer" for a channel's chat, else its own name.
@@ -301,9 +306,14 @@ struct BotArchivedChatsDrawer: View {
   private var chats: [BotChat] {
     guard let bot else { return [] }
     let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    return bot.allChats
-      .filter { $0.archived && (words.isEmpty || title($0).localizedCaseInsensitiveContains(words)) }
-      .sorted { $0.updatedAt > $1.updatedAt }
+    let filtered = bot.allChats.filter {
+      $0.archived && (words.isEmpty || title($0).localizedCaseInsensitiveContains(words))
+    }
+    return BotChat.sortedByActivity(filtered) { host.summary($0) }
+  }
+
+  private func activityTimestamp(for chat: BotChat) -> Double {
+    chat.activityTimestamp(summary: chat.sessionId.flatMap { host.summary($0) })
   }
 
   private func title(_ chat: BotChat) -> String {
@@ -350,14 +360,15 @@ struct BotArchivedChatsDrawer: View {
   }
 
   private func row(_ chat: BotChat) -> some View {
-    HStack(spacing: 10) {
+    let activeAt = activityTimestamp(for: chat)
+    return HStack(spacing: 10) {
       Button {
         putAway()
         open(chat.id)
       } label: {
         TwoLineLabel(
           title: Text(verbatim: title(chat)).foregroundStyle(Palette.ink),
-          note: chat.updatedAt > 0 ? Text(verbatim: BotV2Labels.relativeTime(host.clock.local(chat.updatedAt))) : nil,
+          note: activeAt > 0 ? Text(verbatim: BotV2Labels.relativeTime(host.clock.local(activeAt))) : nil,
           icon: .chat
         )
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -61,6 +61,8 @@ enum AppRoute: Hashable {
   case overview
   /// Pushed reading & answering detail page for an Inbox item.
   case inboxDetail(InboxDetailRoute)
+  /// Pushed Overview detail page for a workflow task, session, or routine.
+  case overviewDetail(OverviewDetailRoute)
   case newSession(NewSessionTarget)
   /// Reporting a problem from this iPhone; ticks its crash report when opened from the notice.
   case phoneReport(crash: Bool)
@@ -204,6 +206,8 @@ struct MainView: View {
   var body: some View {
     @Bindable var app = app
     @Bindable var requests = app.requests
+    @Bindable var overviewStore = app.overviewStore
+    let connectedHostIds = Set(app.hosts.filter { $0.state.isConnected }.map(\.id))
     Group {
       if sizeClass == .regular {
         TabletWorkbenchHost(gridBuilder: Self.workbenchGridBuilder) {
@@ -238,6 +242,7 @@ struct MainView: View {
     .environment(bars)
     .popHost()
     .drawer(isPresented: $requests.sheet) { NeedDrawer() }
+    .drawer(isPresented: $overviewStore.reviewQueueSheet) { OverviewWaitingReviewDrawer() }
     .drawer(item: $app.pinning) { PinPlaceDrawer(target: $0) }
     .modifier(RequestReads())
     .pairingRequestSheet(app.pairingRequests)
@@ -264,6 +269,33 @@ struct MainView: View {
       }
     }
     .onChange(of: sharedKey, initial: true) { openShared() }
+    .onChange(of: connectedHostIds) { oldIds, newIds in
+      let dropped = oldIds.subtracting(newIds)
+      for hostId in dropped {
+        app.overviewStore.handleHostDisconnected(hostId: hostId)
+      }
+    }
+    .alert(
+      "Could not send",
+      isPresented: Binding(
+        get: { !app.overviewStore.sendFailureAlert.isEmpty },
+        set: { if !$0 { app.overviewStore.clearSendFailureAlert() } }
+      )
+    ) {
+      Button("OK", role: .cancel) {
+        app.overviewStore.clearSendFailureAlert()
+      }
+    } message: {
+      let lines = app.overviewStore.sendFailureAlert.map { failure in
+        let reason = failure.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        return reason.isEmpty
+          ? "\(failure.title) (\(failure.actionLabel))"
+          : "\(failure.title) (\(failure.actionLabel)): \(reason)"
+      }.joined(separator: "\n")
+      Text(
+        "These items were returned to Needs you:\n\(lines)"
+      )
+    }
     .alert(
       "Something went wrong",
       isPresented: Binding(
@@ -426,6 +458,7 @@ struct RouteView: View {
     case .search: SearchView()
     case .overview: NeedPage()
     case .inboxDetail(let route): InboxDetailPage(initialRoute: route)
+    case .overviewDetail(let route): OverviewDetailPage(route: route)
     case .newSession(let target): NewSessionView(target: target)
     case .phoneReport(let crash): PhoneReportPage(crash: crash)
     case .newSubSession(let parent):

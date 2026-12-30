@@ -324,6 +324,8 @@ public struct ActivityFacts: Hashable, Sendable {
   public var dismissKey: String?
   /// Optional sound scenario override from the host (for example, `bot` or `subtask`).
   public var soundScenario: KettuNotificationSoundScenario?
+  /// Inbox summary item opened when tapping an auto-archive completion notification.
+  public var inboxItemId: String?
 
   public init() {}
 
@@ -375,6 +377,7 @@ public struct ActivityFacts: Hashable, Sendable {
     waitsOnBackground = backgroundTasks != nil || json["waitsOnBackground"]?.boolValue == true
     runningCount = json["runningCount"]?.intValue.flatMap { $0 > 0 ? $0 : nil }
     soundScenario = json["soundScenario"]?.stringValue.flatMap(KettuNotificationSoundScenario.init(rawValue:))
+    inboxItemId = json["inboxItemId"]?.stringValue.flatMap { isPushId($0) ? $0 : nil }
   }
 
   private static func date(_ json: JSONValue?) -> Date? {

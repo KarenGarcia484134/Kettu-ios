@@ -67,9 +67,15 @@ struct RequestBarLabel: View {
 }
 
 extension AppModel {
-  /// Whether the bar shows: only when one or more blocking requests wait for the user.
+  /// Whether the floating request bar shows: hidden on the Overview/Inbox tab to avoid duplication,
+  /// and shown on other tab roots while one or more blocking requests wait.
   fileprivate var barShows: Bool {
-    requests.digest(in: self).any
+    section != .inbox && requests.digest(in: self).any
+  }
+
+  /// Whether the tab bar's bottom accessory slot is active (Overview/Inbox switcher/batch bar, or RequestBar).
+  fileprivate var bottomAccessoryShows: Bool {
+    section == .inbox || barShows
   }
 
   fileprivate func openBar(_ items: [NeedItem]) {
@@ -105,11 +111,18 @@ private struct RequestBarInset: ViewModifier {
   @Environment(AppModel.self) private var app
 
   func body(content: Content) -> some View {
-    let shown = on && app.barShows
+    let showOverviewBar = on && app.section == .inbox
+    let showRequests = on && app.barShows
     content
       .safeAreaInset(edge: .bottom, spacing: 0) {
         VStack(spacing: 0) {
-          if shown {
+          if showOverviewBar {
+            OverviewBottomAccessoryButton()
+              .frame(maxWidth: 560)
+              .padding(.horizontal, 12)
+              .padding(.bottom, 8)
+              .frame(maxWidth: .infinity)
+          } else if showRequests {
             RequestBarButton()
               .frame(maxWidth: 560)
               .padding(.horizontal, 8)
@@ -118,13 +131,14 @@ private struct RequestBarInset: ViewModifier {
               .transition(.move(edge: .bottom).combined(with: .opacity))
           }
         }
-        .animation(.snappy, value: shown)
+        .animation(.snappy, value: showRequests)
       }
       .ignoresSafeArea(.keyboard, edges: .bottom)
   }
 }
 
-/// The request bar in the tab bar's accessory, on every tab root while something waits.
+/// The request bar (or Overview/Inbox switch & batch toolbar on the Overview tab) in the tab bar's
+/// accessory on iOS 26.1+.
 private struct RequestBarAccessory: ViewModifier {
   let on: Bool
   @Environment(AppModel.self) private var app
@@ -132,9 +146,9 @@ private struct RequestBarAccessory: ViewModifier {
   func body(content: Content) -> some View {
     if #available(iOS 26.1, *) {
       // Because `NavigationStack` wraps `TabView`, pushed screens already cover the tab bar and
-      // its accessory. Keeping the accessory enabled while requests wait lets it slide back with
-      // the Tab Dock from frame 0 during interactive swipe-back instead of snapping in on release.
-      let shown = on && app.barShows
+      // its accessory. Keeping the accessory enabled lets it slide back with the Tab Dock from
+      // frame 0 during interactive swipe-back instead of snapping in on release.
+      let shown = on && app.bottomAccessoryShows
       content.tabViewBottomAccessory(isEnabled: shown) { AccessoryRequestBar() }
     } else {
       content
@@ -142,24 +156,30 @@ private struct RequestBarAccessory: ViewModifier {
   }
 }
 
-/// The accessory's content: the bar on the system's glass, small once the tab bar is minimized.
+/// The accessory's content: Overview/Inbox switch (or Edit Mode batch bar) on the Overview tab,
+/// or the floating request bar on other tabs.
 @available(iOS 26.0, *)
 private struct AccessoryRequestBar: View {
   @Environment(AppModel.self) private var app
   @Environment(\.tabViewBottomAccessoryPlacement) private var placement
 
   var body: some View {
-    let items = app.requests.standing(in: app)
     let inline = placement == .inline
-    Button {
-      app.openBar(items)
-    } label: {
-      RequestBarLabel(items: items, inline: inline)
-        .padding(.horizontal, inline ? 10 : 14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
+    if app.section == .inbox {
+      OverviewBottomAccessory(inline: inline)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      let items = app.requests.standing(in: app)
+      Button {
+        app.openBar(items)
+      } label: {
+        RequestBarLabel(items: items, inline: inline)
+          .padding(.horizontal, inline ? 10 : 14)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
     }
-    .buttonStyle(.plain)
   }
 }
 

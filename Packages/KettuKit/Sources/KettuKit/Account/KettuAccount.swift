@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import os
 
 /// What this device keeps of its sign-in: the refresh token, and the account as last read so the
@@ -103,6 +104,12 @@ public actor KettuAccount {
   /// The status the sign-in kept on this device gave at launch, readable at once.
   public nonisolated let launchStatus: AccountStatus
 
+  private struct RefreshInFlight {
+    let id: UInt64
+    let generation: Int
+    let task: Task<String, any Error>
+  }
+
   private let service: AccountService
   private let store: AccountStore
   private var client: AccountClientInfo
@@ -112,7 +119,8 @@ public actor KettuAccount {
   /// known yet; `readStored` asks again.
   private var unread = false
   private var access: (token: String, expiresAt: Date)?
-  private var refreshing: Task<String, any Error>?
+  private var nextRefreshId: UInt64 = 0
+  private var refreshing: RefreshInFlight?
   /// Refresh tokens already spent by this actor, preventing fallback to a stale Keychain value
   /// if a previous Keychain write failed.
   private var consumedRefreshTokens: Set<String> = []
@@ -120,7 +128,10 @@ public actor KettuAccount {
   private var generation = 0
   private var syncedMetadataGeneration: Int?
   private var metadataSyncUnsupportedGeneration: Int?
-  private var watchers: [UUID: AsyncStream<AccountStatus>.Continuation] = [:]
+  /// Ordered list of status watchers so subscribers receive updates in deterministic registration order.
+  private var watchers: [(id: UUID, continuation: AsyncStream<AccountStatus>.Continuation)] = []
+  /// Synchronously updated copy of `status.account?.profile.id` readable off-actor before watchers wake.
+  private let latestAccountId: Mutex<String?>
   private let now: @Sendable () -> Date
 
   /// The sign-in went while a request was out, as by Sign out.
@@ -145,8 +156,15 @@ public actor KettuAccount {
       stored = nil
       unread = true
     }
-    status = stored.map { .signedIn($0.account) } ?? .signedOut
-    launchStatus = status
+    let initialStatus: AccountStatus = stored.map { .signedIn($0.account) } ?? .signedOut
+    status = initialStatus
+    launchStatus = initialStatus
+    latestAccountId = Mutex(initialStatus.account?.profile.id)
+  }
+
+  /// The currently signed-in account id, updated synchronously before status watchers are notified.
+  public nonisolated var currentAccountId: String? {
+    latestAccountId.withLock { $0 }
   }
 
   /// Reads the sign-in again when it could not be read before; true when this call brought it back.
@@ -179,11 +197,13 @@ public actor KettuAccount {
   }
 
   private func watch(_ id: UUID, _ continuation: AsyncStream<AccountStatus>.Continuation) {
-    watchers[id] = continuation
+    watchers.append((id: id, continuation: continuation))
     continuation.yield(status)
   }
 
-  private func unwatch(_ id: UUID) { watchers[id] = nil }
+  private func unwatch(_ id: UUID) {
+    watchers.removeAll { $0.id == id }
+  }
 
   /// A page of the website in the app's language, as `/account/` or `/account/devices/`.
   public nonisolated func page(_ path: String) -> URL { service.page(path, language: language()) }
@@ -261,7 +281,7 @@ public actor KettuAccount {
   public func signOut() async {
     if case .signingIn = status { return cancelSignIn() }
     // After a refresh in flight, so the token revoked is the newest.
-    _ = try? await refreshing?.value
+    _ = try? await refreshing?.task.value
     await AccountRefreshCoordinator.shared.waitIfRefreshing(key: store.coordinatorKey)
     if let persisted = try? store.read() {
       stored = persisted
@@ -301,7 +321,9 @@ public actor KettuAccount {
       }
       await syncClientMetadata(using: token, generation: checking)
     } catch {
-      failed(error)
+      if checking == generation {
+        failed(error)
+      }
     }
     return status
   }
@@ -390,16 +412,37 @@ public actor KettuAccount {
   /// Runs a request with the access token, once more with a new one when the service refused it.
   private func authorized<T: Sendable>(_ request: @Sendable (String) async throws -> T) async throws -> T {
     guard stored != nil, case .signedIn = status else { throw AccountNotSignedIn() }
+    let expectedGeneration = generation
     do {
       let token = try await accessToken(refusing: nil)
-      do {
-        return try await request(token)
-      } catch let error as AccountServiceError where error.code == "invalid_token" {
-        return try await request(try await accessToken(refusing: token))
+      guard generation == expectedGeneration, stored != nil, case .signedIn = status else {
+        throw AccountNotSignedIn()
       }
+      let result: T
+      do {
+        result = try await request(token)
+      } catch let error as AccountServiceError where error.code == "invalid_token" {
+        guard generation == expectedGeneration, stored != nil, case .signedIn = status else {
+          throw AccountNotSignedIn()
+        }
+        let refreshed = try await accessToken(refusing: token)
+        guard generation == expectedGeneration, stored != nil, case .signedIn = status else {
+          throw AccountNotSignedIn()
+        }
+        result = try await request(refreshed)
+      }
+      guard generation == expectedGeneration, stored != nil, case .signedIn = status else {
+        throw AccountNotSignedIn()
+      }
+      return result
     } catch is SignedOut {
       throw AccountNotSignedIn()
+    } catch is AccountNotSignedIn {
+      throw AccountNotSignedIn()
     } catch {
+      guard generation == expectedGeneration else {
+        throw AccountNotSignedIn()
+      }
       failed(error)
       throw error
     }
@@ -410,23 +453,41 @@ public actor KettuAccount {
   /// network. A sign-in the service ended signs out here, which `status` says.
   public func accessToken(refused: String? = nil) async -> String? {
     guard stored != nil, case .signedIn = status else { return nil }
+    let expectedGeneration = generation
     do {
-      return try await accessToken(refusing: refused)
+      let token = try await accessToken(refusing: refused)
+      guard generation == expectedGeneration, stored != nil, case .signedIn = status else { return nil }
+      return token
     } catch {
-      failed(error)
+      if generation == expectedGeneration {
+        failed(error)
+      }
       return nil
     }
   }
 
   private func accessToken(refusing refused: String?) async throws -> String {
+    let expectedGeneration = generation
     if let access, access.token != refused, access.expiresAt > now() { return access.token }
     // One refresh at a time: each use of the refresh token replaces it, and a second use of the
     // old one makes the service sign this device out.
-    if let refreshing { return try await refreshing.value }
+    if let existing = refreshing, existing.generation == expectedGeneration {
+      let token = try await existing.task.value
+      guard generation == expectedGeneration, stored != nil else { throw SignedOut() }
+      return token
+    }
+    nextRefreshId &+= 1
+    let refreshId = nextRefreshId
     let task = Task { try await refresh() }
-    refreshing = task
-    defer { refreshing = nil }
-    return try await task.value
+    refreshing = RefreshInFlight(id: refreshId, generation: expectedGeneration, task: task)
+    defer {
+      if refreshing?.id == refreshId {
+        refreshing = nil
+      }
+    }
+    let token = try await task.value
+    guard generation == expectedGeneration, stored != nil else { throw SignedOut() }
+    return token
   }
 
   private func refresh() async throws -> String {
@@ -509,6 +570,7 @@ public actor KettuAccount {
     try store.write(kept)
     unread = false
     generation += 1
+    refreshing = nil
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
     consumedRefreshTokens.removeAll()
@@ -534,6 +596,7 @@ public actor KettuAccount {
 
   private func forget(_ reason: SignedOutReason?) {
     generation += 1
+    refreshing = nil
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
     consumedRefreshTokens.removeAll()
@@ -549,7 +612,8 @@ public actor KettuAccount {
   private func set(_ next: AccountStatus) -> AccountStatus {
     if next != status {
       status = next
-      for watcher in watchers.values { watcher.yield(next) }
+      latestAccountId.withLock { $0 = next.account?.profile.id }
+      for watcher in watchers { watcher.continuation.yield(next) }
     }
     return status
   }

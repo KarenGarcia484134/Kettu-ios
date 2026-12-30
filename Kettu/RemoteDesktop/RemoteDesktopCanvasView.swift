@@ -30,6 +30,8 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
   let usingJpegFallback: Bool
   let cursor: RemoteDesktopCursorState
   let cursorIncluded: Bool
+  let localCursorEnabled: Bool
+  let hasRenderedFrame: Bool
   let canControl: Bool
   let hasStickyModifiers: Bool
   @Binding var viewport: RemoteDesktopViewport
@@ -49,6 +51,8 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
       usingJpegFallback: usingJpegFallback,
       cursor: cursor,
       cursorIncluded: cursorIncluded,
+      localCursorEnabled: localCursorEnabled,
+      hasRenderedFrame: hasRenderedFrame,
       canControl: canControl,
       hasStickyModifiers: hasStickyModifiers,
       viewport: viewport
@@ -66,6 +70,8 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   private var videoSize = CGSize(width: 1920, height: 1080)
   private var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
   private var cursorIncluded = true
+  private var localCursorEnabled = true
+  private var hasRenderedFrame = false
   private var canControl = false
   private var hasStickyModifiers = false
   private var viewport = RemoteDesktopViewport()
@@ -180,9 +186,12 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     fallbackImageView.isHidden = true
     videoContainer.addSubview(fallbackImageView)
 
-    addSubview(videoContainer)
-    addSubview(cursorPin)
+    // Keep the local pointer inside `videoContainer` (which clips to bounds) so edge-clamped
+    // cursor positions on a second display never draw over the surrounding black letterbox bars.
+    videoContainer.addSubview(cursorPin)
     cursorPin.isUserInteractionEnabled = false
+
+    addSubview(videoContainer)
 
     singleTapGesture.require(toFail: doubleTapGesture)
     singleTapGesture.require(toFail: trackpadDragHoldGesture)
@@ -211,6 +220,8 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     usingJpegFallback: Bool,
     cursor: RemoteDesktopCursorState,
     cursorIncluded: Bool,
+    localCursorEnabled: Bool,
+    hasRenderedFrame: Bool,
     canControl: Bool,
     hasStickyModifiers: Bool,
     viewport: RemoteDesktopViewport
@@ -246,14 +257,20 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
     fallbackImageView.isHidden = !(usingJpegFallback && fallbackImage != nil)
     self.cursor = cursor
     self.cursorIncluded = cursorIncluded
+    self.localCursorEnabled = localCursorEnabled
+    self.hasRenderedFrame = hasRenderedFrame
     self.canControl = canControl
     self.hasStickyModifiers = hasStickyModifiers
     if self.viewport != viewport {
       self.viewport = viewport
       needsRelayout = true
     }
-    updateCursorOverlay()
-    if needsRelayout { setNeedsLayout() }
+    if needsRelayout {
+      if !hasRenderedFrame { cursorPin.isHidden = true }
+      setNeedsLayout()
+    } else {
+      updateCursorOverlay()
+    }
   }
 
   override func layoutSubviews() {
@@ -281,16 +298,20 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func updateCursorOverlay() {
-    let showPin = (touchMode == .trackpad || !cursorIncluded) && cursor.visible && bounds.width > 0 && bounds.height > 0
+    let videoBounds = videoContainer.bounds
+    // When "Draw the pointer here" is off and the video already contains the host pointer, hide
+    // the local pin even in trackpad mode so two pointers never show at once.
+    let wantsLocalPin = (localCursorEnabled && touchMode == .trackpad) || !cursorIncluded
+    let showPin =
+      wantsLocalPin && hasRenderedFrame && cursor.visible && videoBounds.width > 0 && videoBounds.height > 0
     cursorPin.isHidden = !showPin
     guard showPin else { return }
-    let container = RemoteDesktopViewport.Size(width: Double(bounds.width), height: Double(bounds.height))
-    let video = RemoteDesktopViewport.Size(width: Double(videoSize.width), height: Double(videoSize.height))
-    let pt = viewport.viewPoint(forNormalized: cursor.x, y: cursor.y, videoSize: video, containerSize: container)
+    let nx = cursor.x.isFinite ? min(1.0, max(0.0, cursor.x)) : 0.5
+    let ny = cursor.y.isFinite ? min(1.0, max(0.0, cursor.y)) : 0.5
+    let localPoint = CGPoint(x: nx * videoBounds.width, y: ny * videoBounds.height)
     // Draw the pointer at its real size relative to how large the desktop is drawn on this device.
-    let rect = viewport.videoRect(videoSize: video, containerSize: container)
     let scale = RemoteDesktopCursorMetrics.scale(
-      videoRectWidth: rect.width,
+      videoRectWidth: Double(videoBounds.width),
       desktopLogicalWidth: stream.activeDisplayLogicalSize.width
     )
     cursorPin.configure(
@@ -300,7 +321,7 @@ final class RemoteDesktopCanvasUIView: UIView, UIGestureRecognizerDelegate {
       readOnly: !canControl,
       scale: scale
     )
-    cursorPin.positionHotspot(at: CGPoint(x: pt.x, y: pt.y))
+    cursorPin.positionHotspot(at: localPoint)
   }
 
   // MARK: - UIGestureRecognizerDelegate

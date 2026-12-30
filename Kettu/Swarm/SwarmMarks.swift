@@ -246,7 +246,7 @@ struct SwarmThreadApprovalRows: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      ForEach(approvals, id: \.entryId) { approval in
+      ForEach(approvals) { approval in
         HStack(spacing: 8) {
           Image(icon: .alert)
             .font(Typography.icon(14, .medium))

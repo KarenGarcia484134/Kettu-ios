@@ -160,6 +160,12 @@ public actor RelayRegionService {
   private let timing: Timing
   private let now: @Sendable () -> Date
 
+  private struct InFlightExchange {
+    let id: UInt64
+    let epoch: UInt64
+    let task: Task<RelayToken?, Never>
+  }
+
   private var saved = Saved()
   private var list: RegionList?
   /// The main relay's features, nil until read.
@@ -167,7 +173,9 @@ public actor RelayRegionService {
   private var featuresAt: Date?
   private var readingFeatures: Task<Void, Never>?
   private var relay: RelayToken?
-  private var exchanging: Task<RelayToken?, Never>?
+  private var tokenEpoch: UInt64 = 0
+  private var nextExchangeId: UInt64 = 0
+  private var exchanging: InFlightExchange?
   private var reading: Task<Void, Never>?
   private var lastRead: Date?
   private var times: [String: (rtt: Int?, at: Date)] = [:]
@@ -315,13 +323,25 @@ public actor RelayRegionService {
   public func setActive(_ active: Bool) {
     guard self.active != active else { return }
     self.active = active
+    tokenEpoch &+= 1
     if !active {
       relay = nil
-      exchanging?.cancel()
+      exchanging?.task.cancel()
       exchanging = nil
     }
     reschedule()
     changed()
+  }
+
+  /// Discards any cached relay token and invalidates any in-flight exchange (e.g. on sign-out or
+  /// account switch) so stale responses from a previous account can never populate `relay`.
+  public func clearRelayToken() {
+    tokenEpoch &+= 1
+    let had = relay != nil
+    relay = nil
+    exchanging?.task.cancel()
+    exchanging = nil
+    if had { changed() }
   }
 
   /// In the background nothing is read or timed; back in front, what is due is.
@@ -440,40 +460,63 @@ public actor RelayRegionService {
   /// is renewed rather than given again.
   public func token(refused: String?) async -> String? {
     guard active else { return nil }
+    let epoch = tokenEpoch
     guard let access = await accessToken(relay?.token == refused ? nil : refused) else { return nil }
-    guard active else { return nil }
+    guard active, tokenEpoch == epoch else { return nil }
     await readFeatures()
-    guard active else { return nil }
+    guard active, tokenEpoch == epoch else { return nil }
     if let refused, refused == relay?.token { relay = nil }
-    let relayToken = await relayTokenNow()
-    guard active else { return nil }
+    let relayToken = await relayTokenNow(epoch: epoch)
+    guard active, tokenEpoch == epoch else { return nil }
     return relayToken ?? access
   }
 
   /// The relay token, renewed once under `renew` is left of it; nil where the main relay takes
   /// none, or when none can be had.
-  private func relayTokenNow() async -> String? {
+  private func relayTokenNow(epoch expectedEpoch: UInt64? = nil) async -> String? {
+    let epoch = expectedEpoch ?? tokenEpoch
     let supportsRelayTokens =
       features?.contains(Relay.relayTokensFeature) ?? (list != nil || !verifiedForwarded.isEmpty)
-    guard active, supportsRelayTokens else { return nil }
+    guard active, tokenEpoch == epoch, supportsRelayTokens else { return nil }
     if let relay, relay.expiresAt.timeIntervalSince(now()) > timing.renew { return relay.token }
-    return await renewRelayToken()?.token
+    return await renewRelayToken(epoch: epoch)?.token
   }
 
-  /// A new relay token; without one, the one held while it lasts.
-  private func renewRelayToken() async -> RelayToken? {
-    if let exchanging { return await exchanging.value }
-    let exchange = exchange
-    let task = Task { () -> RelayToken? in
-      do {
-        return try await exchange()
-      } catch {
-        Logger.remote.warning("Could not get a relay token: \(error.localizedDescription)")
-        return nil
+  /// A new relay token; without one, the one held while it lasts. Guarded by `tokenEpoch` and task
+  /// identity so a stale exchange finishing after sign-out or account switch is discarded.
+  private func renewRelayToken(epoch: UInt64) async -> RelayToken? {
+    guard active, tokenEpoch == epoch else { return nil }
+    let inFlight: InFlightExchange
+    if let existing = exchanging, existing.epoch == epoch {
+      inFlight = existing
+    } else {
+      exchanging?.task.cancel()
+      let exchange = exchange
+      nextExchangeId &+= 1
+      let id = nextExchangeId
+      let task = Task { () -> RelayToken? in
+        do {
+          return try await exchange()
+        } catch {
+          Logger.remote.warning("Could not get a relay token: \(error.localizedDescription)")
+          return nil
+        }
       }
+      inFlight = InFlightExchange(id: id, epoch: epoch, task: task)
+      exchanging = inFlight
     }
-    exchanging = task
-    let fresh = await task.value
+    let fresh = await inFlight.task.value
+    return finishRelayTokenExchange(id: inFlight.id, epoch: inFlight.epoch, fresh: fresh)
+  }
+
+  private func finishRelayTokenExchange(id: UInt64, epoch: UInt64, fresh: RelayToken?) -> RelayToken? {
+    guard active, tokenEpoch == epoch else {
+      if exchanging?.id == id { exchanging = nil }
+      return nil
+    }
+    guard exchanging?.id == id else {
+      return relay
+    }
     exchanging = nil
     if fresh != nil { Logger.remote.info("Got a relay token") }
     let had = relay != nil

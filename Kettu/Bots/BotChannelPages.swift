@@ -230,10 +230,19 @@ struct BotChannelPage: View {
       }
       if channel.capabilities.group == true { replies }
       Section("Where it works") {
+        let projectChoices = bot.grantedProjectChoices(homeHost: host, resolveHostName: resolveHostName)
+        let workspaceName = String(localized: "\(bot.name)’s workspace")
         BotChoiceRow(
           title: Text("Project"), icon: .folder,
-          value: binding.project?.name ?? String(localized: "\(bot.name)’s workspace")
-        ) { projects(bot) }
+          value: BotGrantedProjectChoice.displayValue(
+            for: binding.project,
+            in: projectChoices,
+            homeHostId: host.id,
+            homeHostName: host.displayName,
+            resolveHostName: resolveHostName,
+            defaultLabel: workspaceName
+          )
+        ) { projects(bot, choices: projectChoices) }
         BotChoiceRow(title: Text("Agent"), icon: .cpu, value: agent(bot)) { agents(bot) }
       }
       .disabled(!online)
@@ -408,15 +417,26 @@ struct BotChannelPage: View {
 
   // MARK: - Where it works
 
-  private func projects(_ bot: BotView) -> [PopItem] {
-    [
+  private func resolveHostName(_ id: String) -> String? {
+    host.botTargets.first { $0.hostId == id }?.name ?? app.host(id)?.displayName
+  }
+
+  private func projects(_ bot: BotView, choices: [BotGrantedProjectChoice]) -> [PopItem] {
+    let duplicates = BotGrantedProjectChoice.duplicateNames(in: choices)
+    return [
       .row(String(localized: "\(bot.name)’s workspace"), icon: .home, on: binding.project == nil) {
         bind(BotChannelBindingPatch(project: .some(nil)))
       }
     ]
-      + bot.grantedProjects.map { project in
-        .row(project.name, art: ProjectFolderMark(size: 16), on: binding.project?.path == project.path) {
-          bind(BotChannelBindingPatch(project: .some(project)))
+      + choices.map { choice in
+        let isSelected = BotGrantedProjectChoice.matches(
+          binding.project,
+          choice.project,
+          homeHostId: host.id
+        )
+        let hostNote = duplicates.contains(choice.project.name) ? choice.hostName : nil
+        return .row(choice.project.name, art: ProjectFolderMark(size: 16), value: hostNote, on: isSelected) {
+          bind(BotChannelBindingPatch(project: .some(choice.project)))
         }
       }
   }
@@ -570,6 +590,18 @@ extension BotView {
       guard case .project(let hostId, _, let path, let name, _) = grant else { return nil }
       return BotChannelProject(hostId: hostId, path: path, name: name ?? SessionLocationInfo.lastPathComponent(path))
     }
+  }
+
+  /// Granted project picker choices carrying both target computer (`hostId`) and computer name.
+  @MainActor func grantedProjectChoices(
+    homeHost: HostModel,
+    resolveHostName: (String) -> String? = { _ in nil }
+  ) -> [BotGrantedProjectChoice] {
+    BotGrantedProjectChoice.choices(
+      from: effectiveGrants,
+      homeHostName: homeHost.displayName,
+      resolveHostName: resolveHostName
+    )
   }
 }
 

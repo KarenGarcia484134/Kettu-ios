@@ -146,6 +146,9 @@ struct MarketInstallSheet: View {
       }
       chosen = Set(allAgents.map(\.id))
     }
+    .task(id: lead.host.state.isConnected) {
+      if lead.host.state.isConnected, lead.kept == nil { await lead.loadKept() }
+    }
   }
 
   // MARK: The choices
@@ -234,7 +237,7 @@ struct MarketInstallSheet: View {
     .disabled(!can)
     .accessibilityAddTraits(on ? .isSelected : [])
     .task(id: host.state.isConnected) {
-      if host.state.isConnected, model.kept == nil { await model.loadKept() }
+      if host.state.isConnected, model.kept == nil || !model.isFollowingKept { await model.loadKept() }
     }
   }
 

@@ -35,6 +35,8 @@ struct RemoteDesktopView: View {
         usingJpegFallback: stream.usingJpegFallback,
         cursor: stream.cursor,
         cursorIncluded: stream.cursorIncluded,
+        localCursorEnabled: stream.localCursorEnabled,
+        hasRenderedFrame: stream.hasRenderedFrame && !stream.isSwitchingDisplay,
         canControl: stream.canControl,
         hasStickyModifiers: stream.stickyModifiers.hasActiveModifiers,
         viewport: $viewport

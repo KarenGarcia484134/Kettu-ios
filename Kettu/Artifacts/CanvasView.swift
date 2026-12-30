@@ -70,8 +70,28 @@ final class CanvasControls {
     view?.syncFocusChromeHidden(next, manual: manual)
   }
 
+  /// Clamps selection and focus to `pageCount`, exiting Focus mode cleanly when no pages remain.
+  func clamp(to pageCount: Int) {
+    let safeCount = max(0, pageCount)
+    if count != safeCount { count = safeCount }
+    let clampedSelected = safeCount > 0 ? min(selected, safeCount - 1) : 0
+    if selected != clampedSelected { selected = clampedSelected }
+    guard let focused else { return }
+    if safeCount == 0 {
+      view?.focus(nil)
+      if self.focused != nil { self.focused = nil }
+      if chromeHidden { chromeHidden = false }
+      if canFillHeight { canFillHeight = false }
+    } else {
+      let clampedFocused = min(focused, safeCount - 1)
+      if self.focused != clampedFocused { self.focused = clampedFocused }
+      if selected != clampedFocused { selected = clampedFocused }
+    }
+  }
+
   /// The next or previous page: the focused one's neighbor, or the selection's on the canvas.
   func step(_ by: Int) {
+    guard count > 0 else { return }
     if let focused {
       view?.focus(min(count - 1, max(0, focused + by)))
     } else {
@@ -223,6 +243,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
       // 离开视图树时立即停止 CADisplayLink（解除强引用环）并回收常驻 WKWebView。
       stopGlide()
       for (index, frame) in live {
+        frame.view.stopLoading()
         frame.view.removeFromSuperview()
         if pageViews.indices.contains(index) { pageViews[index].showName() }
       }
@@ -245,11 +266,26 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     self.layout = layout
     self.version = version
     // A new version may hold other pages: every live page loads it, and a fitted camera fits again.
-    live.values.forEach { $0.view.removeFromSuperview() }
+    live.values.forEach {
+      $0.view.stopLoading()
+      $0.view.removeFromSuperview()
+    }
     live = [:]
     if reshaped { build() }
     selected = min(selected, max(0, layout.pages.count - 1))
-    if let focused = controls.focused { showFocus(min(focused, layout.pages.count - 1)) }
+    if controls.count != layout.pages.count { controls.count = layout.pages.count }
+    if controls.selected != selected { controls.selected = selected }
+    if let focused = controls.focused {
+      if layout.pages.isEmpty {
+        focus(nil)
+      } else {
+        let clamped = min(focused, layout.pages.count - 1)
+        selected = clamped
+        if controls.selected != clamped { controls.selected = clamped }
+        if controls.focused != clamped { controls.focused = clamped }
+        showFocus(clamped)
+      }
+    }
     if fitted, atFit { fit(animated: false) } else { draw() }
   }
 
@@ -503,9 +539,10 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     let wanted = camera.livePages(
       layout.pages, width: bounds.width, height: bounds.height, max: Self.liveLimit)
     for (index, frame) in live where !wanted.contains(index) {
+      frame.view.stopLoading()
       frame.view.removeFromSuperview()
       live[index] = nil
-      pageViews[index].showName()
+      if pageViews.indices.contains(index) { pageViews[index].showName() }
     }
     var added = 0
     for index in wanted where live[index] == nil && !layout.pages[index].page.blank {
@@ -540,6 +577,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
 
   func focus(_ index: Int?) {
     guard let index, layout.pages.indices.contains(index) else {
+      focusView?.stopLoading()
       focusView?.removeFromSuperview()
       focusView = nil
       controls.focused = nil
@@ -556,9 +594,13 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
     draw()
   }
 
-  /// 为当前聚焦页创建独立的全屏可缩放交互视图。
+  /// Creates the full-screen zoomable view for the focused canvas page, or exits Focus mode if out of bounds.
   private func showFocus(_ index: Int) {
-    guard let makeFrame else { return }
+    guard let makeFrame, layout.pages.indices.contains(index) else {
+      focus(nil)
+      return
+    }
+    focusView?.stopLoading()
     focusView?.removeFromSuperview()
     controls.chromeHidden = false
     let page = layout.pages[index].page
@@ -858,6 +900,10 @@ final class FocusedPageView: UIView, UIScrollViewDelegate, UIGestureRecognizerDe
       contentSizeObservation?.invalidate()
       contentSizeObservation = nil
     }
+  }
+
+  func stopLoading() {
+    frameView?.view.stopLoading()
   }
 
   /// 关闭 WKWebView 自身捏合与回弹，保证外层全屏 UIScrollView 丝滑接管缩放平移，同时保留页面点击与溢出滚动。

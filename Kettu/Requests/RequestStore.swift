@@ -132,7 +132,7 @@ extension AppModel {
   var isOverviewInFront: Bool {
     let top: AppRoute? = (regular && selection != nil) ? nil : paths[.home]?.last
     switch top {
-    case .overview, .inboxDetail: return true
+    case .overview, .inboxDetail, .overviewDetail: return true
     default: return false
     }
   }

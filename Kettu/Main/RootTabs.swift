@@ -26,9 +26,9 @@ struct RootTabs: View {
         TabIcon.view(.home, "Home", scheme: scheme)
       }
       Tab(value: Choice.section(.inbox)) {
-        root(.inbox) { StandingPage { InboxView() }.equatable() }
+        root(.inbox) { StandingPage { OverviewTabRootView() }.equatable() }
       } label: {
-        TabIcon.view(.inbox, "Inbox", mark: app.tabMark(.inbox), scheme: scheme)
+        TabIcon.view(.overview, "Overview", mark: app.tabMark(.inbox), scheme: scheme)
       }
       Tab(value: Choice.section(.library)) {
         root(.library) { StandingPage { LibraryView() }.equatable() }
@@ -117,7 +117,7 @@ struct SideTabs: View {
     VStack(spacing: 12) {
       VStack(spacing: 0) {
         tab(.home) { TabIcon.view(.home, "Home", scheme: scheme) }
-        tab(.inbox) { TabIcon.view(.inbox, "Inbox", mark: app.tabMark(.inbox), scheme: scheme) }
+        tab(.inbox) { TabIcon.view(.overview, "Overview", mark: app.tabMark(.inbox), scheme: scheme) }
         tab(.library) { TabIcon.view(.library, "Library", scheme: scheme) }
         tab(.computers) { TabIcon.view(.laptop, "Computers", scheme: scheme) }
       }
@@ -249,13 +249,15 @@ enum TabIcon {
 }
 
 extension AppModel {
-  /// Only the Inbox tab carries a dot: orange when a hand-off waits, else blue when unread.
+  /// Only the Overview/Inbox tab carries a dot: orange when a request or hand-off waits, else blue when unread.
   func tabMark(_ section: AppSection) -> TabMark? {
     guard section == .inbox else { return nil }
-    switch agentInbox.tabDot {
-    case .waiting: return .waiting
-    case .unread: return .unread
-    case .none: return nil
+    if requests.digest(in: self).any || agentInbox.tabDot == .waiting {
+      return .waiting
     }
+    if agentInbox.tabDot == .unread {
+      return .unread
+    }
+    return nil
   }
 }

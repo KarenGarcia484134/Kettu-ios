@@ -1,6 +1,7 @@
 import AppIntents
 import KettuKit
 import SwiftUI
+import Synchronization
 
 /// Sends a message to a Bot's main chat and, when it answers soon, reads the answer out.
 struct MessageBotIntent: AppIntent {
@@ -107,20 +108,39 @@ enum HostActions {
 
   /// How long an action waits for a Bot's answer; iOS ends it at 30 seconds.
   private nonisolated static let answerWithin: Duration = .seconds(18)
+  /// Total background budget for connecting, sending, and optionally waiting for the Bot's reply.
+  private nonisolated static let messageTimeout: Duration = .seconds(27)
+
+  private nonisolated final class DeliveryFlag: Sendable {
+    private let value = Mutex(false)
+    var isMarked: Bool { value.withLock { $0 } }
+    func mark() { value.withLock { $0 = true } }
+  }
 
   static func message(_ bot: BotChoice, _ text: String) async throws -> String? {
     try await AppLock.authorizeBackgroundIntent(reason: String(localized: "Message \(bot.name)"))
     let place = bot.id.split(separator: "/", maxSplits: 1).map(String.init)
     guard place.count == 2, let signingId = signingId(place[0]) else { throw Failure.gone(bot.name) }
     let botId = place[1]
+    let overallDeadline = ContinuousClock.now + messageTimeout
+    let delivered = DeliveryFlag()
     do {
       return try await BackgroundResponder.sendMessage(
-        signingHostId: signingId, app: NotificationsModel.shared.app, timeout: .seconds(27), to: botId
+        signingHostId: signingId, app: NotificationsModel.shared.app, timeout: messageTimeout, to: botId
       ) { client, _ in
         let sent = try await client.sendBotMain(botId: botId, text: text)
-        return await answer(in: sent.sessionId, client: client)
+        delivered.mark()
+        let replyDeadline = BotReplyPoller.replyDeadline(
+          now: ContinuousClock.now, answerWithin: answerWithin, overallDeadline: overallDeadline)
+        return await answer(in: sent.sessionId, client: client, until: replyDeadline)
       }
     } catch {
+      if BotReplyPoller.shouldReturnDeliveredWithoutReply(
+        error: error, delivered: delivered.isMarked, isTimedOut: error is TimedOut,
+        isCallerCancelled: Task.isCancelled)
+      {
+        return nil
+      }
       throw Failure(error, to: bot.name)
     }
   }
@@ -148,23 +168,32 @@ enum HostActions {
     (NotificationsModel.shared.app?.knownHosts ?? KnownHostStore()).hosts.first { $0.id == hostId }?.signingId
   }
 
-  /// What the Bot said to the last message once its turn ends; nil when it takes longer.
-  private nonisolated static func answer(in sessionId: String, client: HostClient) async -> String? {
-    let end = ContinuousClock.now + answerWithin
-    while ContinuousClock.now < end {
-      try? await Task.sleep(for: .seconds(1.5))
-      guard let snapshot = try? await client.snapshot(sessionId), let thread = try? await ThreadState.reading(snapshot)
-      else { continue }
-      guard !thread.session.status.isRunning else { continue }
+  /// What the Bot said to the last message once its turn ends; nil when it takes longer or is cancelled.
+  private nonisolated static func answer(
+    in sessionId: String,
+    client: HostClient,
+    until deadline: ContinuousClock.Instant
+  ) async -> String? {
+    await BotReplyPoller.poll(until: deadline) {
+      guard !Task.isCancelled,
+        let snapshot = try? await client.snapshot(sessionId),
+        !Task.isCancelled,
+        let thread = try? await ThreadState.reading(snapshot),
+        !Task.isCancelled
+      else { return .pending }
+      guard !thread.session.status.isRunning else { return .pending }
       for id in thread.order.reversed() {
         switch thread.byId[id] {
-        case .agent(let entry) where !entry.markdown.isEmpty: return plain(ReplyCard.plain(entry.markdown))
-        case .user: return nil
-        default: continue
+        case .agent(let entry) where !entry.markdown.isEmpty:
+          return .finished(plain(ReplyCard.plain(entry.markdown)))
+        case .user:
+          return .finished(nil)
+        default:
+          continue
         }
       }
+      return .pending
     }
-    return nil
   }
 
   private nonisolated static func plain(_ markdown: String) -> String {

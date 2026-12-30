@@ -6,8 +6,10 @@ import Foundation
 public enum IslandMotion: String, Codable, CaseIterable, Hashable, Sendable {
   case still, gentle, balanced, smooth, smoothest
 
-  /// What everyone starts with: the best it can look. Who minds the battery turns it down.
-  public static let standard = IslandMotion.smoothest
+  /// Still by default so Live Activities mirrored to a Mac menu bar do not continuously redraw via
+  /// staggered timer masks. Users who want motion in the closed Dynamic Island can opt in under
+  /// Settings › Notifications.
+  public static let standard = IslandMotion.still
 
   /// The seconds one round of pictures takes, which the font that turns the pages sets.
   public static let round = 2

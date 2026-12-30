@@ -65,13 +65,15 @@ public struct PushNotice: Codable, Hashable, Sendable {
   public var typed: String?
   /// The answered request's own short text (nil when redacted or absent), used for Live Activity confirmation.
   public var requestText: String?
+  /// Inbox summary item opened when tapping an auto-archive completion notification (`turn-ended`).
+  public var inboxItemId: String?
 
   public init(
     host: String, hostName: String, tag: String, kind: Kind, sessionId: String? = nil, agentId: String? = nil,
     requestId: String? = nil, deviceId: String? = nil, allow: String? = nil, deny: String? = nil,
     quickOptionIds: [String]? = nil, allowsTextReply: Bool? = nil,
     soundScenario: KettuNotificationSoundScenario? = nil, limitLevel: String? = nil,
-    requestText: String? = nil
+    requestText: String? = nil, inboxItemId: String? = nil
   ) {
     self.host = host
     self.hostName = hostName
@@ -88,6 +90,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     self.soundScenario = soundScenario
     self.limitLevel = limitLevel
     self.requestText = requestText
+    self.inboxItemId = inboxItemId
   }
 
   /// The notice of a notification's content; nil for content no notification shows.
@@ -100,6 +103,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
     var quickOptionIds: [String]?
     var allowsTextReply: Bool?
     var requestText: String?
+    var inboxItemId: String?
 
     switch content.kind {
     case .permission(_, let request, let answers):
@@ -126,7 +130,9 @@ public struct PushNotice: Codable, Hashable, Sendable {
           }
         }
       }
-    case .turnEnded: kind = .turnEnded
+    case .turnEnded:
+      kind = .turnEnded
+      inboxItemId = content.facts.inboxItemId
     case .error: kind = .error
     case .routineEnded: kind = .routineEnded
     case .routinePaused(let agent):
@@ -157,7 +163,7 @@ public struct PushNotice: Codable, Hashable, Sendable {
       agentId: agentId, requestId: requestId, deviceId: deviceId, allow: allowId,
       deny: denyId, quickOptionIds: quickOptionIds, allowsTextReply: allowsTextReply,
       soundScenario: content.facts.soundScenario, limitLevel: content.facts.limitLevel,
-      requestText: requestText)
+      requestText: requestText, inboxItemId: inboxItemId)
   }
 
   /// Agent and request text safe to show on the Lock Screen Live Activity confirmation card.
@@ -325,9 +331,11 @@ public struct PushPresentation: Hashable, Sendable {
   private static let mainChatLabels: Set<String> = ["Main chat", "主对话"]
 
   /// Removes the trailing completion marker on turn-ended titles because iOS notifications already
-  /// express completion via their subtitle or Bot mood avatar.
+  /// express completion via their subtitle or Bot mood avatar. Auto-archive completion notices keep
+  /// the Inbox summary headline verbatim.
   private static func cleanTitle(_ rawTitle: String, content: PushContent, kind: PushNotice.Kind) -> String {
     guard kind == .turnEnded else { return rawTitle }
+    if content.facts.inboxItemId != nil { return rawTitle }
     if case .turnEnded(let turn) = content.parts { return turn.session }
     return stripDoneSuffix(rawTitle)
   }
@@ -386,6 +394,9 @@ public struct PushPresentation: Hashable, Sendable {
     case .permission:
       parts.append(isQuestion ? t("Question") : t("Needs approval"))
     case .turnEnded:
+      if notice.inboxItemId != nil {
+        break
+      }
       if let files = content.facts.changedFiles, files > 0 {
         parts.append(files == 1 ? t("Turn finished · 1 file") : t("Turn finished · \(files) files"))
       } else {

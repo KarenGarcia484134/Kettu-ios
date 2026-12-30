@@ -72,9 +72,10 @@ extension HostClient {
   }
 
   /// Changes the servers Kettu keeps by id, so changes made together, here or on another device,
-  /// keep each other. A host too old for edits has the whole list written, from `kept`.
-  public func editMarketServers(put: [MarketServer] = [], remove: [String] = [], kept: [MarketServer]) async throws
-    -> MarketSettings
+  /// keep each other. A host too old for `mcpEdit` reads current settings first when `kept` is nil
+  /// and writes the merged list so existing servers are never wiped.
+  public func editMarketServers(put: [MarketServer] = [], remove: [String] = [], kept: [MarketServer]? = nil)
+    async throws -> MarketSettings
   {
     var edit: JSONObject = [:]
     if !put.isEmpty { edit["put"] = try JSONValue(encoding: put) }
@@ -84,15 +85,21 @@ extension HostClient {
         "settings.update", ["patch": ["marketplace": ["mcpEdit": .object(edit)]]])
       return try (answer["marketplace"] ?? .null).decode()
     } catch let error as HostRequestError where error.message.contains("Unknown setting \"marketplace.mcpEdit\"") {
-      return try await setMarketServers(Self.applied(kept, put: put, remove: remove))
+      let base: [MarketServer]
+      if let kept {
+        base = kept
+      } else {
+        base = try await marketplace().mcp
+      }
+      return try await setMarketServers(Self.applied(base, put: put, remove: remove))
     }
   }
 
-  /// A list with servers put in place by id and others removed, as the host applies an edit.
-  static func applied(_ list: [MarketServer], put: [MarketServer], remove: [String]) -> [MarketServer] {
+  /// A list with entries put in place by id and others removed, as the host applies a list edit.
+  static func applied<T: Identifiable>(_ list: [T], put: [T], remove: [T.ID]) -> [T] {
     var next = list.filter { !remove.contains($0.id) }
-    for server in put {
-      if let at = next.firstIndex(where: { $0.id == server.id }) { next[at] = server } else { next.append(server) }
+    for item in put {
+      if let at = next.firstIndex(where: { $0.id == item.id }) { next[at] = item } else { next.append(item) }
     }
     return next
   }

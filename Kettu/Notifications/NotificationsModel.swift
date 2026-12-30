@@ -520,6 +520,20 @@ final class NotificationsModel {
     return app.host(known.id)
   }
 
+  /// Resolves the app host ID for a notification's signing host ID, falling back to App Group
+  /// `push-hosts.json` and persisted `KnownHostStore` on cold background wake when `app == nil`.
+  private func appHostId(signedAs signingHostId: String) -> String? {
+    if let host = host(signedAs: signingHostId) {
+      return host.id
+    }
+    let pushHosts = AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read() }
+    if let appId = LiveActivityReconciler.resolveAppHostId(signingHostId: signingHostId, pushHosts: pushHosts) {
+      return appId
+    }
+    return LiveActivityReconciler.resolveAppHostId(
+      signingHostId: signingHostId, pushHosts: nil, knownHosts: KnownHostStore().hosts)
+  }
+
   // MARK: What is on screen
 
   /// Clears the notifications that no longer apply and ends Live Activities with nothing waiting,
@@ -571,10 +585,15 @@ final class NotificationsModel {
         }
         guard host.isLive, let sessionId = notice.sessionId, notice.typed == nil else { continue }
         let summary = host.summaries[sessionId]
-        let applies =
+        let applies: Bool =
           switch notice.kind {
           case .permission: (summary?.permissionCount ?? 0) > 0
-          case .turnEnded: summary?.attention == .unread
+          case .turnEnded:
+            if let inboxItemId = notice.inboxItemId {
+              app?.agentInbox.item(hostId: host.id, itemId: inboxItemId)?.item.unread ?? true
+            } else {
+              summary?.attention == .unread
+            }
           case .error: summary?.attention == .error
           case .routineEnded, .routinePaused, .planLimit, .deviceRequest, .deviceJoined: true
           }
@@ -636,14 +655,13 @@ final class NotificationsModel {
     guard case .withdraw(let sessionId) = push.kind else { return false }
     let removedNotice = await removeDelivered(tag: push.tag)
     var clearedActivity = false
-    if let host = host(signedAs: push.host) {
-      if app?.foreground == true, host.isLive {
-        syncLiveActivitiesNow(force: true)
-      } else {
-        // In the background the app's own lists may still have the request, though the host counts as
-        // live. End any active waiting Live Activity matching this withdrawal.
-        clearedActivity = await activities.endWaitingActivityIfWithdrawn(hostId: host.id, sessionId: sessionId)
-      }
+    if let host = host(signedAs: push.host), app?.foreground == true, host.isLive {
+      syncLiveActivitiesNow(force: true)
+    } else if let hostId = appHostId(signedAs: push.host) {
+      // On cold background wake `app` is nil, and while backgrounded the app's own lists may still
+      // have the request even if the host counts as live. End any matching waiting Live Activity
+      // directly from ActivityKit and App Group metadata.
+      clearedActivity = await activities.endWaitingActivityIfWithdrawn(hostId: hostId, sessionId: sessionId)
     }
     activities.cleanupInvalidNow()
     return removedNotice || clearedActivity
@@ -798,6 +816,7 @@ struct TimedOut: Error {}
 /// The work's result, or `TimedOut` once `limit` passes first. The work is cancelled then and not
 /// waited for, since a request to a host may go on for as long as it has no answer.
 func withTimeout<T: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+  try Task.checkCancellation()
   let (results, first) = AsyncThrowingStream<T, any Error>.makeStream()
   let working = Task {
     do {

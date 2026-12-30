@@ -8,7 +8,6 @@ struct SwarmPanelView: View {
   /// Optional hook when an approval needs the member's full session screen (e.g. questions/plan).
   var onOpenMemberSession: ((String) -> Void)?
 
-  @State private var swarm: SwarmSessionModel
   @State private var selectedMessageId: String?
   @State private var openedTaskId: String?
   @State private var panelSettled = false
@@ -17,13 +16,14 @@ struct SwarmPanelView: View {
 
   private static let doneFreezeGraceMs: Double = 2 * SwarmTimeline.minuteMs
 
+  private var swarm: SwarmSessionModel { SwarmSessionModel.of(session) }
+
   init(
     session: SessionModel,
     onOpenMemberSession: ((String) -> Void)? = nil
   ) {
     self.session = session
     self.onOpenMemberSession = onOpenMemberSession
-    _swarm = State(initialValue: SwarmSessionModel.of(session))
   }
 
   private var focusBinding: Binding<String?> {
@@ -76,7 +76,7 @@ struct SwarmPanelView: View {
       subtitle: session.session?.title ?? session.summary?.title,
       gradient: false
     )
-    .task { await swarm.follow() }
+    .task(id: "\(session.host.id)/\(session.id)") { await swarm.follow() }
     .task {
       // Wait for NavigationStack push transition to settle before auto-presenting any popover.
       try? await Task.sleep(for: .milliseconds(450))
@@ -85,6 +85,13 @@ struct SwarmPanelView: View {
     .task(id: swarm.waitingRequestsKey) { await swarm.refreshPendingApprovals() }
     .task(id: session.host.state.isConnected ? swarm.resolvedCoordinatorId : nil) {
       if let id = swarm.resolvedCoordinatorId { await session.host.subSessionDetails.readMenus(session.host, of: id) }
+    }
+    .onChange(of: swarm.loaded) { _, isLoaded in
+      if isLoaded, swarm.effectiveSnapshot == nil,
+        let request = uiState.approvalOpenRequest, request.swarmKey == swarm.swarmKey
+      {
+        uiState.clearApprovalOpen(nonce: request.nonce)
+      }
     }
   }
 
@@ -202,32 +209,25 @@ struct SwarmPanelView: View {
     .onChange(of: lanes.tasks.map { "\($0.id)|\($0.approval?.entryId ?? "")" }) { _, _ in
       consumeApprovalOpenRequest(uiState.approvalOpenRequest, in: lanes)
     }
+    .onChange(of: swarm.loaded) { _, _ in
+      consumeApprovalOpenRequest(uiState.approvalOpenRequest, in: lanes)
+    }
   }
 
   private func consumeApprovalOpenRequest(_ request: SwarmUiState.ApprovalOpenRequest?, in lanes: SwarmLanesResult) {
     guard panelSettled, let request, request.swarmKey == swarm.swarmKey else { return }
-    let exactMatch = lanes.tasks.first { task in
-      task.status == .waiting
-        && task.approval?.sessionId == request.sessionId
-        && (request.entryId == nil || task.approval?.entryId == request.entryId)
-    }
-    let sessionMatch = lanes.tasks.first { task in
-      task.status == .waiting && task.approval?.sessionId == request.sessionId
-    }
-    if let match = exactMatch {
-      openedTaskId = match.id
+    switch resolveSwarmApprovalOpenTarget(
+      tasks: lanes.tasks,
+      requestedSessionId: request.sessionId,
+      requestedEntryId: request.entryId,
+      loaded: swarm.loaded
+    ) {
+    case .open(let taskId):
+      openedTaskId = taskId
       uiState.clearApprovalOpen(nonce: request.nonce)
-    } else if let match = sessionMatch {
-      // Wait for real permission details when only the placeholder entry is loaded so far.
-      if let wanted = request.entryId, wanted != "pending", match.approval?.entryId == "pending" {
-        return
-      }
-      openedTaskId = match.id
-      uiState.clearApprovalOpen(nonce: request.nonce)
-    } else if let fallback = lanes.tasks.first(where: { $0.status == .waiting }) {
-      openedTaskId = fallback.id
-      uiState.clearApprovalOpen(nonce: request.nonce)
-    } else if swarm.loaded {
+    case .wait:
+      break
+    case .clear:
       uiState.clearApprovalOpen(nonce: request.nonce)
     }
   }

@@ -6,13 +6,37 @@ import Synchronization
 import os
 
 /// The signed-in account's id, which every connection's hello names, readable off the main thread.
+/// When backed by `KettuAccount.currentAccountId`, reads reflect sign-out and account switches
+/// synchronously before any status watcher wakes.
 nonisolated final class SignedInAccountId: Sendable {
-  private let id: Mutex<String?>
+  private struct State {
+    var id: String?
+    var override: String??
+  }
 
-  init(_ id: String?) { self.id = Mutex(id) }
+  private let state: Mutex<State>
+  private let live: (@Sendable () -> String?)?
 
-  var value: String? { id.withLock { $0 } }
-  func set(_ value: String?) { id.withLock { $0 = value } }
+  init(_ id: String?, live: (@Sendable () -> String?)? = nil) {
+    self.state = Mutex(State(id: id))
+    self.live = live
+  }
+
+  var value: String? {
+    let snapshot = state.withLock { $0 }
+    if let overridden = snapshot.override { return overridden }
+    if let live { return live() }
+    return snapshot.id
+  }
+
+  func set(_ value: String?) {
+    state.withLock { $0.id = value }
+  }
+
+  func setOverride(_ value: String?) {
+    state.withLock { $0.override = .some(value) }
+  }
+
   var read: @Sendable () -> String? { { [self] in self.value } }
 }
 
@@ -49,7 +73,7 @@ final class SharedAccountRuntime {
       language: { AccountModel.language })
     self.core = core
     self.latestStatus = core.launchStatus
-    let signedInId = SignedInAccountId(core.launchStatus.account?.profile.id)
+    let signedInId = SignedInAccountId(core.launchStatus.account?.profile.id, live: { core.currentAccountId })
     self.signedInId = signedInId
     let initialPreference = RelayPreference(
       rawValue: UserDefaults.standard.string(forKey: AccountModel.preferredRelayKey))
@@ -66,12 +90,18 @@ final class SharedAccountRuntime {
       main: services.relay, token: { await regions.token(refused: $0) }, regions: regions,
       allowed: { UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true })
     self.watching = Task { [weak self] in
+      var lastAccountId = core.launchStatus.account?.profile.id
       for await status in core.statuses() {
         guard let self else { return }
         let changed = status != self.latestStatus
         self.latestStatus = status
+        let nextId = status.account?.profile.id
         if changed {
-          self.signedInId.set(status.account?.profile.id)
+          self.signedInId.set(nextId)
+        }
+        if status != .signingIn && nextId != lastAccountId {
+          lastAccountId = nextId
+          await self.regions.clearRelayToken()
         }
         let relayOn = UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true
         await self.regions.setActive(status.account != nil && relayOn)
@@ -278,7 +308,7 @@ final class AccountModel {
 
     func showGallery(_ account: SignedInAccount?, clients: [AccountClient]) {
       gallery = clients
-      signedInId.set(account?.profile.id)
+      signedInId.setOverride(account?.profile.id)
       status = account.map { .signedIn($0) } ?? .signedOut(reason: nil, failure: nil)
     }
   #endif

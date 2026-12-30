@@ -80,24 +80,60 @@ final class ArtifactViewerModel {
   /// The canvas on screen, laid out: an older canvas's pages, or the shown canvas of a document.
   private(set) var canvas: CanvasLayout?
   private var announced = 0
+  /// Whether `artifacts.watch` is registered for this viewer on the current host connection.
+  private var watchedOnConnection = false
+  /// Set when the viewer leaves so in-flight watch calls immediately unwatch instead of leaking.
+  private var stoppedWatching = false
 
   init(host: HostModel, id: String) {
     self.host = host
     self.id = id
-    handler = ArtifactSchemeHandler(client: host.client, artifactId: id)
+    handler = ArtifactSchemeHandler(client: host.client, artifactId: id, hostId: host.id)
     desktopView = ArtifactDesktopView.isOn(host.id, id)
     handler.runtime = true
     handler.reachable = { [weak host] in host?.state.isConnected ?? false }
     handler.onUnreachable = { [weak self] in self?.waitingForHost = true }
   }
 
-  /// The computer is back: the page's frame there is opened again, and a page that asked while
-  /// it was away loads again to read what it could not.
-  func reconnected() {
-    handler.connectionChanged()
-    guard waitingForHost else { return }
-    waitingForHost = false
-    reloads += 1
+  /// Re-establishes watching and refreshes metadata when the host reconnects so live updates and
+  /// `files`/`sample` consent prompts keep working; reloads waiting pages only after watching is
+  /// registered on the host.
+  func reconnected(resumed: Bool = false) async {
+    if !resumed {
+      handler.connectionChanged()
+      watchedOnConnection = false
+      asks = []
+      answering = nil
+      answerFailure = nil
+    }
+    if !watchedOnConnection {
+      do {
+        try await host.client.watchArtifact(id)
+      } catch let error as HostRequestError where error.code == "not_found" {
+        failure = .notFound
+        return
+      } catch {
+        return
+      }
+      if Task.isCancelled || stoppedWatching {
+        try? await host.client.unwatchArtifact(id)
+        return
+      }
+      watchedOnConnection = true
+    }
+    if !resumed || shown == nil {
+      await refreshSummary(forceRefresh: true)
+      if picked == nil || shown == nil { await read() }
+      await loadVersions()
+      await loadComments()
+      publishes = await ArtifactsModel.publishes(host)
+      if publishes { sharing = try? await host.client.sharingStatus() }
+    }
+    guard !Task.isCancelled, !stoppedWatching else { return }
+    if waitingForHost {
+      waitingForHost = false
+      reloads += 1
+    }
   }
 
   /// The ask to answer now: the first, while the computer is connected and no answer to it is on
@@ -149,52 +185,76 @@ final class ArtifactViewerModel {
 
   /// Opens it and follows the host's changes while the viewer shows.
   func start() async {
+    stoppedWatching = false
+    defer { stop() }
     ArtifactOpens.opened(host.id, id)
-    let events = host.events()
-    if configuration == nil { configuration = await ArtifactWeb.viewerConfiguration(handler) }
-    if configuration == nil { failure = .failed(String(localized: "The page's sandbox could not be set up.")) }
-    try? await host.client.watchArtifact(id)
+    let updates = host.updates()
+    if host.state.isConnected {
+      do {
+        try await host.client.watchArtifact(id)
+        if Task.isCancelled || stoppedWatching {
+          try? await host.client.unwatchArtifact(id)
+          return
+        }
+        watchedOnConnection = true
+      } catch {
+        watchedOnConnection = false
+      }
+    }
     await refreshSummary()
     await read()
     await loadVersions()
     await loadComments()
     publishes = await ArtifactsModel.publishes(host)
     if publishes { sharing = try? await host.client.sharingStatus() }
-    for await json in events {
-      if json["type"]?.stringValue == "artifacts.runtime" {
-        handler.receive(json)
-        continue
+    for await update in updates {
+      switch update {
+      case .connected:
+        await reconnected(resumed: false)
+      case .resumed:
+        await reconnected(resumed: true)
+      case .foreground:
+        break
+      case .event(let json):
+        await handleEvent(json)
       }
-      if let ask = ArtifactConsentAsk(event: json) {
-        if ask.artifactId == id, !asks.contains(where: { $0.requestId == ask.requestId }) { asks.append(ask) }
-        continue
-      }
-      if json["type"]?.stringValue == "artifacts.consentSettled" {
-        asks.removeAll { $0.requestId == json["requestId"]?.stringValue }
-        // The page stopped waiting before the user allowed it, so it loads again to use it.
-        if json["artifactId"]?.stringValue == id, json["reload"]?.boolValue == true { reloads += 1 }
-        continue
-      }
-      if json["type"]?.stringValue == "sharing.changed" {
-        sharing = (try? (json["status"] ?? .null).decode(as: SharingStatus.self)) ?? sharing
-        continue
-      }
-      switch ArtifactEvent(json: json) {
-      case .changed:
-        await refreshSummary()
-        await loadVersions()
-      case .version(let id, let version) where id == self.id:
-        announced = max(announced, version)
-        if picked == nil { await read() }
-        await loadVersions()
-        // A new version moves the threads' anchors.
-        await loadComments()
-      case .activity(let id, _, let sessions) where id == self.id:
-        self.sessions = sessions
-      case .comments(let id) where id == self.id:
-        await loadComments()
-      default: break
-      }
+    }
+  }
+
+  private func handleEvent(_ json: JSONValue) async {
+    if json["type"]?.stringValue == "artifacts.runtime" {
+      handler.receive(json)
+      return
+    }
+    if let ask = ArtifactConsentAsk(event: json) {
+      if ask.artifactId == id, !asks.contains(where: { $0.requestId == ask.requestId }) { asks.append(ask) }
+      return
+    }
+    if json["type"]?.stringValue == "artifacts.consentSettled" {
+      asks.removeAll { $0.requestId == json["requestId"]?.stringValue }
+      // The page stopped waiting before the user allowed it, so it loads again to use it.
+      if json["artifactId"]?.stringValue == id, json["reload"]?.boolValue == true { reloads += 1 }
+      return
+    }
+    if json["type"]?.stringValue == "sharing.changed" {
+      sharing = (try? (json["status"] ?? .null).decode(as: SharingStatus.self)) ?? sharing
+      return
+    }
+    switch ArtifactEvent(json: json) {
+    case .changed:
+      await refreshSummary()
+      await loadVersions()
+    case .version(let id, let version) where id == self.id:
+      announced = max(announced, version)
+      if picked == nil { await read() }
+      await loadVersions()
+      // A new version moves the threads' anchors.
+      await loadComments()
+    case .activity(let id, _, let sessions) where id == self.id:
+      self.sessions = sessions
+    case .comments(let id) where id == self.id:
+      await loadComments()
+    default: break
     }
   }
 
@@ -236,16 +296,36 @@ final class ArtifactViewerModel {
   }
 
   func stop() {
+    stoppedWatching = true
+    let shouldUnwatch = watchedOnConnection
+    watchedOnConnection = false
+    handler.closeFrame()
+    guard shouldUnwatch else { return }
     let client = host.client
     let id = id
-    handler.closeFrame()
     Task { try? await client.unwatchArtifact(id) }
   }
 
   func read() async {
     do {
+      let wasStrict = handler.isStrict
       let content = try await host.client.readArtifact(id, version: picked ?? head)
       handler.remember(content)
+      if handler.isStrict, let configuration {
+        guard await handler.enforceStrict(on: configuration) else {
+          self.configuration = nil
+          shown = nil
+          failure = .failed(String(localized: "The page's sandbox could not be set up."))
+          return
+        }
+        if !wasStrict { reloads += 1 }
+      } else if configuration == nil {
+        configuration = await ArtifactWeb.viewerConfiguration(handler)
+        if configuration == nil {
+          failure = .failed(String(localized: "The page's sandbox could not be set up."))
+          return
+        }
+      }
       shown = Shown(version: content.version, title: content.title, kind: try await kind(of: content))
       applyDesktopView()
       announced = max(announced, picked == nil ? content.version : 0)
@@ -329,7 +409,18 @@ final class ArtifactViewerModel {
   func retry() async {
     failure = nil
     stopped = false
-    if configuration == nil { configuration = await ArtifactWeb.viewerConfiguration(handler) }
+    if !watchedOnConnection, host.state.isConnected {
+      do {
+        try await host.client.watchArtifact(id)
+        if Task.isCancelled || stoppedWatching {
+          try? await host.client.unwatchArtifact(id)
+          return
+        }
+        watchedOnConnection = true
+      } catch {
+        watchedOnConnection = false
+      }
+    }
     await refreshSummary(forceRefresh: true)
     await read()
   }
@@ -548,8 +639,8 @@ struct ArtifactViewer: View {
         .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
       }
     }
-    .onChange(of: host.state.isConnected) { _, connected in
-      if connected { model.reconnected() }
+    .onChange(of: model.canvas) { _, canvas in
+      controls.clamp(to: canvas?.pages.count ?? 0)
     }
     .onChange(of: sheet) { _, next in
       if next != nil { controls.setChromeHidden(false, manual: true) }
@@ -890,7 +981,9 @@ struct ArtifactViewer: View {
     let pages = canvas.pages.map(\.page)
     guard let page = pages.indices.contains(index) ? pages[index] : pages.first, !page.blank else { return nil }
     let name = page.name.map { "\(summary.title) - \($0)" } ?? "\(summary.title) - \(page.number)"
-    return ArtifactPNG(client: host.client, id: model.id, version: shown.version, page: page, title: name)
+    return ArtifactPNG(
+      client: host.client, hostId: host.id, id: model.id, version: shown.version, page: page, title: name,
+      strict: model.handler.isStrict)
   }
 
   private var placeName: String {
@@ -1056,8 +1149,10 @@ struct ArtifactViewer: View {
         exportRow(png, summary, Text("Save as PNG…"), .image)
       }
       exportRow(
-        ArtifactPDF(client: host.client, id: model.id, version: version, title: summary.title), summary,
-        Text("Export as PDF…"), .pdf)
+        ArtifactPDF(
+          client: host.client, hostId: host.id, id: model.id, version: version, title: summary.title,
+          strict: model.handler.isStrict),
+        summary, Text("Export as PDF…"), .pdf)
     }
   }
 
@@ -1342,7 +1437,8 @@ struct ArtifactViewer: View {
 
   /// 底部玻璃控制栏：画布总览与单页聚焦模式均支持实时缩放控制、翻页与模式切换。
   private var canvasBar: some View {
-    let index = controls.focused ?? controls.selected
+    let rawIndex = controls.focused ?? controls.selected
+    let index = controls.count > 0 ? min(max(0, rawIndex), controls.count - 1) : 0
     let percent = Int((controls.displayZoom * 100).rounded())
     return HStack(spacing: 4) {
       PopButton {

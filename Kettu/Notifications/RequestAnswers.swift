@@ -388,6 +388,11 @@ extension NotificationsModel {
     case .planLimit:
       app.openExternalUsage(hostId: host.id)
       return
+    case .turnEnded:
+      if let inboxItemId = notice.inboxItemId, !inboxItemId.isEmpty {
+        app.openExternalInboxItem(hostId: host.id, itemId: inboxItemId, sessionId: notice.sessionId)
+        return
+      }
     default: break
     }
     guard let sessionId = notice.sessionId else {

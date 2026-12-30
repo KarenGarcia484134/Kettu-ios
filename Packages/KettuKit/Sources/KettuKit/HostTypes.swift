@@ -33,6 +33,17 @@ public struct SessionPullRequest: Codable, Hashable, Sendable, Identifiable {
   public var id: String { url }
 }
 
+/// Metadata recorded when the host auto-archived a finished session after posting its Inbox summary.
+public struct SessionAutoArchived: Codable, Hashable, Sendable {
+  public var at: Double
+  public var inboxItemId: String?
+
+  public init(at: Double, inboxItemId: String? = nil) {
+    self.at = at
+    self.inboxItemId = inboxItemId
+  }
+}
+
 public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var agentId: String
@@ -90,6 +101,8 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var stillRunning: StillRunning? = nil
   /// Set when a restart, an update or a crash cut its running turn off; nil once cleared.
   public var interrupted: SessionInterruption? = nil
+  /// Set when the host auto-archived the session after sending its summary to Inbox; nil otherwise.
+  public var autoArchived: SessionAutoArchived? = nil
 
   /// Most recent execution timestamp, including an active or recently ended turn.
   public var lastExecutedAt: Double {
@@ -142,7 +155,7 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
     case id, agentId, home, projectPath, projectOwner, scratch, title, status, attention, permissionCount, createdAt, updatedAt
     case parentId, origin, task, bot, description, missing, branch, pr, prs, acpSessionId, model, provider
     case pinnedAt, pinScope, archivedAt, prepared, plan, turnStartedAt, activity, phase, worktree, lastTurn
-    case cache, swarm, stillRunning, interrupted
+    case cache, swarm, stillRunning, interrupted, autoArchived
   }
 
   public init(from decoder: any Decoder) throws {
@@ -185,6 +198,7 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
     swarm = try container.decodeIfPresent(SwarmBadgeSummary.self, forKey: .swarm)
     stillRunning = try container.decodeIfPresent(StillRunning.self, forKey: .stillRunning)
     interrupted = try container.decodeIfPresent(SessionInterruption.self, forKey: .interrupted)
+    autoArchived = try container.decodeIfPresent(SessionAutoArchived.self, forKey: .autoArchived)
   }
 }
 

@@ -19121,7 +19121,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bots"
+            "value": "Bot"
           }
         }
       }
@@ -28633,7 +28633,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "开发中"
+            "value": "开发经理"
           }
         }
       }
@@ -114082,6 +114082,1074 @@
           "stringUnit": {
             "state": "translated",
             "value": "已按你的要求压缩上下文"
+          }
+        }
+      }
+    },
+    "%@ +%lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ +%lld"
+          }
+        }
+      }
+    },
+    "%@ needs your review": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 等你审阅"
+          }
+        }
+      }
+    },
+    "%@ ready, %lld running": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 好了，%lld 路还在做"
+          }
+        }
+      }
+    },
+    "%@ round %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 改第 %lld 轮"
+          }
+        }
+      }
+    },
+    "%@ sent back: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 退回：%@"
+          }
+        }
+      }
+    },
+    "%lld items need you": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 件等你定"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld item needs you"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld items need you"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld other projects are quiet": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另外 %lld 个项目没有动静"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld other project is quiet"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld other projects are quiet"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld updated. Failed:\n%@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成 %lld 件，以下未能成功：\n%@"
+          }
+        }
+      }
+    },
+    "1 item needs you": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 件等你定"
+          }
+        }
+      }
+    },
+    "1 other project is quiet": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另外 1 个项目没有动静"
+          }
+        }
+      }
+    },
+    "1 sub-session": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 个子会话"
+          }
+        }
+      }
+    },
+    "A sub-session needs you": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有子会话在等你"
+          }
+        }
+      }
+    },
+    "Active sessions, workflows, Bot tasks, and routines appear here as soon as they start.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话、工作流、Bot 和定时任务的活一开始，就会出现在这里。"
+          }
+        }
+      }
+    },
+    "Add a note for “%@”…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "补一句给「%@」这一步…"
+          }
+        }
+      }
+    },
+    "Add a note without interrupting…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "补一句，不打断它…"
+          }
+        }
+      }
+    },
+    "Add a note…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "补一句…"
+          }
+        }
+      }
+    },
+    "Archive %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档 %lld 件"
+          }
+        }
+      }
+    },
+    "Archived %lld items": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已归档 %lld 件"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Archived %lld item"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Archived %lld items"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Archived 1 item": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已归档 1 件"
+          }
+        }
+      }
+    },
+    "Artifact, v%lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "产物，第 %lld 版"
+          }
+        }
+      }
+    },
+    "Choose the outcome for %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选一下「%@」的结果"
+          }
+        }
+      }
+    },
+    "Completed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做完了。"
+          }
+        }
+      }
+    },
+    "Computer is offline": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑已离线"
+          }
+        }
+      }
+    },
+    "Currently running.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在做。"
+          }
+        }
+      }
+    },
+    "Deliverables": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "产出"
+          }
+        }
+      }
+    },
+    "Disconnected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已断开"
+          }
+        }
+      }
+    },
+    "Disconnected while running": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行时断开了"
+          }
+        }
+      }
+    },
+    "Done, changed %lld files": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做完了，改了 %lld 个文件"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Done, changed %lld file"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Done, changed %lld files"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Done, changed 1 file": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做完了，改了 1 个文件"
+          }
+        }
+      }
+    },
+    "Everything done so far is saved. Resume to pick up where it left off.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "做过的都还在，继续以后从停下的地方接着做。"
+          }
+        }
+      }
+    },
+    "Keep going": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续做"
+          }
+        }
+      }
+    },
+    "Needs review": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你审阅"
+          }
+        }
+      }
+    },
+    "Not reached before this workflow was stopped.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止时还没做到这一步。"
+          }
+        }
+      }
+    },
+    "Nothing in this view": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这一类里现在没有活"
+          }
+        }
+      }
+    },
+    "Nothing running or waiting": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在没有在跑的，也没有等你的"
+          }
+        }
+      }
+    },
+    "Open routine": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开定时任务"
+          }
+        }
+      }
+    },
+    "Open step session": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开这一步的会话"
+          }
+        }
+      }
+    },
+    "Open the task to handle this step.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开需求处理这一步。"
+          }
+        }
+      }
+    },
+    "Or tell it to do something else…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "或者告诉它换个做法…"
+          }
+        }
+      }
+    },
+    "Quiet sessions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有动静的会话"
+          }
+        }
+      }
+    },
+    "R%lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld 轮"
+          }
+        }
+      }
+    },
+    "Reply to continue…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回复它，会接着干…"
+          }
+        }
+      }
+    },
+    "Reply to restore and continue…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回复它，会话会恢复…"
+          }
+        }
+      }
+    },
+    "Resumed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已继续执行"
+          }
+        }
+      }
+    },
+    "Resumed “%@”": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已继续「%@」"
+          }
+        }
+      }
+    },
+    "Running steps will stop and cannot be resumed. Step sessions, worktrees, and branches are kept.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在做的步骤会停下，不能再恢复；各步骤的会话、工作树和分支都留着。"
+          }
+        }
+      }
+    },
+    "Say something to continue…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "说一句，接着做…"
+          }
+        }
+      }
+    },
+    "Session archived": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话已归档"
+          }
+        }
+      }
+    },
+    "Some items could not be updated": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分项目未能完成"
+          }
+        }
+      }
+    },
+    "Starts once earlier steps finish, then waits for your review.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等前面的步骤做完就开始，做完要你审阅。"
+          }
+        }
+      }
+    },
+    "Starts once earlier steps finish.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等前面的步骤做完就开始。"
+          }
+        }
+      }
+    },
+    "Stop %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止 %lld 件"
+          }
+        }
+      }
+    },
+    "Stop 1 item?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止这 1 件？"
+          }
+        }
+      }
+    },
+    "Stop these %lld items?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止这 %lld 件？"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Stop this %lld item?"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Stop these %lld items?"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Stop workflow?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止需求？"
+          }
+        }
+      }
+    },
+    "Stop workflow…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止需求…"
+          }
+        }
+      }
+    },
+    "Stop “%@”?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止需求「%@」？"
+          }
+        }
+      }
+    },
+    "Stopped %lld items": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停止 %lld 件"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Stopped %lld item"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Stopped %lld items"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Stopped 1 item": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停止 1 件"
+          }
+        }
+      }
+    },
+    "Stopped at step %lld of %lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停在第 %lld 步，共 %lld 步"
+          }
+        }
+      }
+    },
+    "Stopped sessions can be resumed later, while stopped workflows end permanently. Sessions, worktrees, and branches are kept.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话停下后还能继续，需求停下就结束了；会话、工作树和分支都留着。"
+          }
+        }
+      }
+    },
+    "Stopped with an error.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出错停下了。"
+          }
+        }
+      }
+    },
+    "Summary sent to Inbox · Session archived": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "总结已发到收件箱，会话已归档"
+          }
+        }
+      }
+    },
+    "This removes it from the computer and cannot be undone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会从电脑上删掉，不能恢复。"
+          }
+        }
+      }
+    },
+    "This step is waiting for your answer in its session.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这一步在会话里等你回答。"
+          }
+        }
+      }
+    },
+    "Waiting for you.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在等你。"
+          }
+        }
+      }
+    },
+    "While you were away": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你不在的时候"
+          }
+        }
+      }
+    },
+    "Workflow %@, %lld of %lld done, waiting on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作流 %@，已完成 %lld/%lld 步，正在等 %@"
+          }
+        }
+      }
+    },
+    "Workflow %@, %lld of %lld steps done": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作流 %@，已完成 %lld/%lld 步"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Workflow %1$@, %2$lld of %#@arg3@ done"
+          },
+          "substitutions": {
+            "arg3": {
+              "argNum": 3,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg step"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg steps"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Say why you’re sending it back…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退回要写一句原因…"
+          }
+        }
+      }
+    },
+    "Tap Undo below to cancel": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点下方「撤销」可取消"
+          }
+        }
+      }
+    },
+    "Could not send": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能发出"
+          }
+        }
+      }
+    },
+    "Loading document preview…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取文档预览…"
+          }
+        }
+      }
+    },
+    "Open message": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开消息"
+          }
+        }
+      }
+    },
+    "Read full document": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看全文"
+          }
+        }
+      }
+    },
+    "Sending approval in 5s": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 秒后发出批准"
+          }
+        }
+      }
+    },
+    "Sending back in 5s": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 秒后发出退回"
+          }
+        }
+      }
+    },
+    "Sending “%@” in 5s": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 秒后发出「%@」"
+          }
+        }
+      }
+    },
+    "The app was suspended before the request finished.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App 在请求完成前被系统挂起。"
+          }
+        }
+      }
+    },
+    "These items were returned to Needs you:\n%@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下事项已恢复为「等你处理」：\n%@"
+          }
+        }
+      }
+    },
+    "Waiting %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等了 %@"
+          }
+        }
+      }
+    },
+    "v%lld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld 版"
+          }
+        }
+      }
+    },
+    "Overview status: Interrupted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interrupted"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次中断了"
+          }
+        }
+      }
+    },
+    "Inbox summary: Not done": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not done"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没做的"
+          }
+        }
+      }
+    },
+    "Summary sent to Inbox, session archived": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "总结已发到收件箱，会话已归档"
+          }
+        }
+      }
+    },
+    "This session is archived.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个会话已归档。"
+          }
+        }
+      }
+    },
+    "Say something to restore and keep going…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "说一句就恢复，接着干…"
+          }
+        }
+      }
+    },
+    "This session's project (%@) is archived and no longer takes messages.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此会话所属的项目（%@）已归档，不能再发消息。"
+          }
+        }
+      }
+    },
+    "This session's project is archived.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此会话所属的项目已归档。"
+          }
+        }
+      }
+    },
+    "Restore project": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复项目"
+          }
+        }
+      }
+    },
+    "Session restored, working on it": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话已恢复，正在处理"
+          }
+        }
+      }
+    },
+    "Session restored, %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话已恢复，%@"
           }
         }
       }

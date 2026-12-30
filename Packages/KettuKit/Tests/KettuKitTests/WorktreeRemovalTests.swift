@@ -217,6 +217,47 @@ private let removedSession: JSONObject = [
     await failed.answer()
     #expect(failed.failure != nil && failed.inspected != nil && failed.removed == nil)
   }
+
+  @Test func closesTerminalsOnlyAfterTaskWorktreeRemovalSucceeds() async throws {
+    let taskJSON: JSONValue = [
+      "id": "t1", "projectPath": "/p", "title": "Fix", "workflowId": "w1", "workflowName": "Fix",
+      "status": "ended", "end": "done", "steps": [], "at": 0, "needsYou": false, "error": false,
+      "running": false, "branch": "main", "worktreePath": nil, "agents": [], "pinnedAt": nil,
+      "archivedAt": nil, "unread": false, "createdAt": 1, "updatedAt": 1, "text": "Fix it",
+      "workflow": [
+        "format": 1, "name": "Fix", "description": "", "locales": [:], "sendBackLimit": 3, "steps": [],
+      ],
+      "workflowHash": "h1", "pins": [:], "notes": [], "rounds": [], "waiting": [], "arrows": [], "needs": [],
+    ]
+    let channel = ScriptedChannel([
+      "tasks.inspectWorktree": [.success(.object(state())), .success(.object(state(["uncommitted": 1])))],
+      "tasks.removeWorktree": [
+        conflict,
+        .success(["task": taskJSON, "kept": [], "saved": []]),
+      ],
+    ])
+    let client = HostClient(channel: channel)
+    var events: [String] = []
+    let removal = WorktreeRemoval {
+      try await client.inspectTaskWorktree(taskId: "t1", lane: "l1")
+    } remove: { shown in
+      let result = try await client.removeTaskWorktree(taskId: "t1", lane: "l1", inspected: shown)
+      events.append("removed")
+      let left = result.kept ?? []
+      if left.isEmpty { events.append("endedTerminals") }
+      return WorktreeRemoved(text: "Removed")
+    }
+
+    await removal.read()
+    await removal.answer()
+    // Host refused with conflict: terminals must still be untouched.
+    #expect(removal.changed && removal.removed == nil)
+    #expect(events.isEmpty)
+
+    await removal.answer()
+    #expect(removal.removed != nil)
+    #expect(events == ["removed", "endedTerminals"])
+  }
 }
 
 @Suite struct WorktreeRemovalRequests {

@@ -1,6 +1,12 @@
 import Foundation
 import Synchronization
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
+
 /// Content/metadata fingerprint derived from a host's `MediaFile` descriptor.
 public struct MediaFileFingerprint: Hashable, Sendable {
   public var kind: MediaKind
@@ -201,18 +207,36 @@ public enum MediaReadFailure: Error, Equatable, Sendable {
   }
 }
 
+private struct SharedOperationAbandonedError: Error {}
+
 /// Reference-counted in-flight async operation: multiple waiters share one underlying task, and a
 /// waiter cancelling only cancels the underlying task when zero waiters remain.
 private final class SharedMediaOperation<Value: Sendable>: @unchecked Sendable {
+  private enum Completion {
+    case finished(Result<Value, any Error>)
+    case abandoned
+  }
+
   private struct State {
-    var result: Result<Value, any Error>?
+    var completion: Completion?
     var waiters: [UUID: CheckedContinuation<Value, any Error>] = [:]
     var task: Task<Void, Never>?
   }
 
   private let state = Mutex(State())
+  private let onAbandoned: @Sendable () -> Void
 
-  init(operation: @escaping @Sendable () async throws -> Value) {
+  var isAbandoned: Bool {
+    state.withLock {
+      if case .abandoned = $0.completion { true } else { false }
+    }
+  }
+
+  init(
+    onAbandoned: @escaping @Sendable () -> Void,
+    operation: @escaping @Sendable () async throws -> Value
+  ) {
+    self.onAbandoned = onAbandoned
     let task = Task { [weak self] in
       let outcome: Result<Value, any Error>
       do {
@@ -222,13 +246,20 @@ private final class SharedMediaOperation<Value: Sendable>: @unchecked Sendable {
       }
       self?.finish(with: outcome)
     }
-    state.withLock { $0.task = task }
+    let shouldCancel = state.withLock { s -> Bool in
+      if s.completion != nil { return true }
+      s.task = task
+      return false
+    }
+    if shouldCancel {
+      task.cancel()
+    }
   }
 
   private func finish(with outcome: Result<Value, any Error>) {
     let pending = state.withLock { s -> [CheckedContinuation<Value, any Error>] in
-      guard s.result == nil else { return [] }
-      s.result = outcome
+      guard s.completion == nil else { return [] }
+      s.completion = .finished(outcome)
       s.task = nil
       let list = Array(s.waiters.values)
       s.waiters.removeAll()
@@ -244,27 +275,36 @@ private final class SharedMediaOperation<Value: Sendable>: @unchecked Sendable {
     let waiterId = UUID()
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
-        let immediate: Result<Value, any Error>? = state.withLock { s in
-          if let result = s.result { return result }
-          if Task.isCancelled { return .failure(CancellationError()) }
+        let immediate: Completion? = state.withLock { s in
+          if let completion = s.completion { return completion }
+          if Task.isCancelled { return .finished(.failure(CancellationError())) }
           s.waiters[waiterId] = continuation
           return nil
         }
         if let immediate {
-          continuation.resume(with: immediate)
+          switch immediate {
+          case .finished(let result):
+            continuation.resume(with: result)
+          case .abandoned:
+            continuation.resume(throwing: Task.isCancelled ? CancellationError() : SharedOperationAbandonedError())
+          }
         }
       }
     } onCancel: {
-      let cancelled = state.withLock { s -> (CheckedContinuation<Value, any Error>?, Task<Void, Never>?) in
+      let cancelled = state.withLock {
+        s -> (continuation: CheckedContinuation<Value, any Error>?, task: Task<Void, Never>?, abandoned: Bool) in
         let cont = s.waiters.removeValue(forKey: waiterId)
-        guard s.waiters.isEmpty, s.result == nil else { return (cont, nil) }
-        s.result = .failure(CancellationError())
+        guard s.waiters.isEmpty, s.completion == nil else { return (cont, nil, false) }
+        s.completion = .abandoned
         let task = s.task
         s.task = nil
-        return (cont, task)
+        return (cont, task, true)
       }
-      cancelled.0?.resume(throwing: CancellationError())
-      cancelled.1?.cancel()
+      if cancelled.abandoned {
+        onAbandoned()
+      }
+      cancelled.continuation?.resume(throwing: CancellationError())
+      cancelled.task?.cancel()
     }
   }
 }
@@ -628,26 +668,29 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
     let storageKey = key.storageKey
     while true {
       try Task.checkCancellation()
-      let step: (hit: MediaBytesPayload?, operation: SharedMediaOperation<MediaBytesPayload>?) = state.withLock { s in
+      let step: (hit: MediaBytesPayload?, active: InFlightBytes?) = state.withLock { s in
         if let kept = byteCache.object(forKey: storageKey as NSString) {
           return (
             MediaBytesPayload(data: kept.data, media: kept.media, revision: kept.revision, contentChanged: false), nil
           )
         }
-        if let active = s.inFlightBytes[key] {
-          return (nil, active.operation)
+        if let active = s.inFlightBytes[key], !active.operation.isAbandoned {
+          return (nil, active)
         }
         let opToken = UUID()
-        let op = SharedMediaOperation<MediaBytesPayload> { [weak self] in
-          guard let self else { throw CancellationError() }
-          defer {
-            self.state.withLock { s in
-              if s.inFlightBytes[key]?.token == opToken {
-                s.inFlightBytes.removeValue(forKey: key)
-              }
+        let clearIfCurrent: @Sendable () -> Void = { [weak self] in
+          guard let self else { return }
+          self.state.withLock { s in
+            if s.inFlightBytes[key]?.token == opToken {
+              s.inFlightBytes.removeValue(forKey: key)
             }
           }
+        }
+        let op = SharedMediaOperation<MediaBytesPayload>(onAbandoned: clearIfCurrent) { [weak self] in
+          guard let self else { throw CancellationError() }
+          defer { clearIfCurrent() }
           let data = try await fetch()
+          try Task.checkCancellation()
           return self.state.withLock { s in
             if let existing = self.byteCache.object(forKey: storageKey as NSString) {
               return MediaBytesPayload(
@@ -659,14 +702,22 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
             return MediaBytesPayload(data: data, media: nil, revision: revision, contentChanged: false)
           }
         }
-        s.inFlightBytes[key] = InFlightBytes(token: opToken, requestEpoch: 0, operation: op)
-        return (nil, op)
+        let entry = InFlightBytes(token: opToken, requestEpoch: 0, operation: op)
+        s.inFlightBytes[key] = entry
+        return (nil, entry)
       }
       if let hit = step.hit { return hit }
-      guard let op = step.operation else { continue }
+      guard let active = step.active else { continue }
       do {
-        return try await op.value()
-      } catch is CancellationError where !Task.isCancelled {
+        return try await active.operation.value()
+      } catch is SharedOperationAbandonedError {
+        try Task.checkCancellation()
+        state.withLock { s in
+          if s.inFlightBytes[key]?.token == active.token {
+            s.inFlightBytes.removeValue(forKey: key)
+          }
+        }
+        await Task.yield()
         continue
       }
     }
@@ -684,7 +735,7 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
     let storageKey = key.storageKey
     while true {
       try Task.checkCancellation()
-      let step: (hit: MediaBytesPayload?, operation: SharedMediaOperation<MediaBytesPayload>?) = state.withLock { s in
+      let step: (hit: MediaBytesPayload?, active: InFlightBytes?) = state.withLock { s in
         let now = clock()
         let requiredEpoch = s.effectiveEpoch(for: key)
         let keptBytes = byteCache.object(forKey: storageKey as NSString)
@@ -705,8 +756,8 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
         }
 
         // Deduplicate against an active in-flight request that already covers `requiredEpoch`.
-        if let active = s.inFlightBytes[key], active.requestEpoch >= requiredEpoch {
-          return (nil, active.operation)
+        if let active = s.inFlightBytes[key], active.requestEpoch >= requiredEpoch, !active.operation.isAbandoned {
+          return (nil, active)
         }
 
         let opToken = UUID()
@@ -720,15 +771,17 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
             nil
           }
 
-        let op = SharedMediaOperation<MediaBytesPayload> { [weak self] in
-          guard let self else { throw CancellationError() }
-          defer {
-            self.state.withLock { s in
-              if s.inFlightBytes[key]?.token == opToken {
-                s.inFlightBytes.removeValue(forKey: key)
-              }
+        let clearIfCurrent: @Sendable () -> Void = { [weak self] in
+          guard let self else { return }
+          self.state.withLock { s in
+            if s.inFlightBytes[key]?.token == opToken {
+              s.inFlightBytes.removeValue(forKey: key)
             }
           }
+        }
+        let op = SharedMediaOperation<MediaBytesPayload>(onAbandoned: clearIfCurrent) { [weak self] in
+          guard let self else { throw CancellationError() }
+          defer { clearIfCurrent() }
           return try await self.executeFileBytesLoad(
             key: key,
             storageKey: storageKey,
@@ -739,16 +792,24 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
             probe: probe,
             readFull: readFull)
         }
-        s.inFlightBytes[key] = InFlightBytes(token: opToken, requestEpoch: opEpoch, operation: op)
-        return (nil, op)
+        let entry = InFlightBytes(token: opToken, requestEpoch: opEpoch, operation: op)
+        s.inFlightBytes[key] = entry
+        return (nil, entry)
       }
 
       if let hit = step.hit { return hit }
-      guard let op = step.operation else { continue }
+      guard let active = step.active else { continue }
       do {
-        return try await op.value()
-      } catch is CancellationError where !Task.isCancelled {
-        // Shared op cancelled because its previous sole waiter left; retry for this active caller.
+        return try await active.operation.value()
+      } catch is SharedOperationAbandonedError {
+        // Shared op was abandoned because its previous waiters left; evict stale entry and retry cleanly.
+        try Task.checkCancellation()
+        state.withLock { s in
+          if s.inFlightBytes[key]?.token == active.token {
+            s.inFlightBytes.removeValue(forKey: key)
+          }
+        }
+        await Task.yield()
         continue
       }
     }
@@ -774,11 +835,13 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
       } catch is CancellationError {
         throw CancellationError()
       } catch {
+        try Task.checkCancellation()
         // Transient transport/offline/busy error during revalidation: keep serving cached bytes
         // without advancing `validatedAt`/`validatedEpoch` so the next attempt revalidates.
         return MediaBytesPayload(
           data: cached.data, media: cached.media, revision: cached.revision, contentChanged: false)
       }
+      try Task.checkCancellation()
 
       switch probeRead {
       case .granted(let probedFile, _, _, _):
@@ -820,6 +883,7 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
     } catch is CancellationError {
       throw CancellationError()
     } catch {
+      try Task.checkCancellation()
       if knownChanged {
         // We already confirmed the cached file is stale; evict it and surface the error.
         evictIfNotSuperseded(key, opSequence: opSequence)
@@ -832,6 +896,7 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
       }
       throw error
     }
+    try Task.checkCancellation()
 
     guard case .granted(let file, _, _, let bytes) = fullRead else {
       evictIfNotSuperseded(key, opSequence: opSequence)
@@ -1035,31 +1100,37 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
   ) async throws -> ThumbnailProbeOutcome {
     while true {
       try Task.checkCancellation()
-      let op: SharedMediaOperation<ThumbnailProbeOutcome> = state.withLock { s in
-        if let active = s.inFlightThumbnailProbes[key], active.requestEpoch >= requiredEpoch {
-          return active.operation
+      let active: InFlightThumbnailProbe = state.withLock { s in
+        if let active = s.inFlightThumbnailProbes[key], active.requestEpoch >= requiredEpoch,
+          !active.operation.isAbandoned
+        {
+          return active
         }
         let opToken = UUID()
         let opSequence = s.nextSequence()
         let opEpoch = requiredEpoch
-        let created = SharedMediaOperation<ThumbnailProbeOutcome> { [weak self] in
-          guard let self else { throw CancellationError() }
-          defer {
-            self.state.withLock { s in
-              if s.inFlightThumbnailProbes[key]?.token == opToken {
-                s.inFlightThumbnailProbes.removeValue(forKey: key)
-              }
+        let clearIfCurrent: @Sendable () -> Void = { [weak self] in
+          guard let self else { return }
+          self.state.withLock { s in
+            if s.inFlightThumbnailProbes[key]?.token == opToken {
+              s.inFlightThumbnailProbes.removeValue(forKey: key)
             }
           }
+        }
+        let created = SharedMediaOperation<ThumbnailProbeOutcome>(onAbandoned: clearIfCurrent) { [weak self] in
+          guard let self else { throw CancellationError() }
+          defer { clearIfCurrent() }
           let probeRead: MediaRead
           do {
             probeRead = try await probe()
           } catch is CancellationError {
             throw CancellationError()
           } catch {
+            try Task.checkCancellation()
             // Transient error: keep serving warm thumbnail without refreshing validity timestamp.
             return .unchanged(revision: expectedRevision)
           }
+          try Task.checkCancellation()
           switch probeRead {
           case .granted(let probedFile, _, _, _):
             guard probedFile.size <= maxBytes else {
@@ -1085,13 +1156,20 @@ public final class MediaResourceCache<Thumbnail: AnyObject & Sendable>: @uncheck
             throw MediaReadFailure(probeRead) ?? MediaReadFailure.notMedia
           }
         }
-        s.inFlightThumbnailProbes[key] = InFlightThumbnailProbe(
-          token: opToken, requestEpoch: opEpoch, operation: created)
-        return created
+        let entry = InFlightThumbnailProbe(token: opToken, requestEpoch: opEpoch, operation: created)
+        s.inFlightThumbnailProbes[key] = entry
+        return entry
       }
       do {
-        return try await op.value()
-      } catch is CancellationError where !Task.isCancelled {
+        return try await active.operation.value()
+      } catch is SharedOperationAbandonedError {
+        try Task.checkCancellation()
+        state.withLock { s in
+          if s.inFlightThumbnailProbes[key]?.token == active.token {
+            s.inFlightThumbnailProbes.removeValue(forKey: key)
+          }
+        }
+        await Task.yield()
         continue
       }
     }
@@ -1183,5 +1261,360 @@ public enum MediaThreadMutation {
       }
     }
     return false
+  }
+}
+
+// MARK: - Media Attachment Filename & Temporary Storage Safety
+
+/// Sanitizes untrusted media attachment names so they can never traverse directories, inject path
+/// separators, or resolve to empty/dot path segments.
+public enum MediaFileSafety {
+  /// Maximum UTF-8 byte length accepted for a single filename component on APFS/POSIX.
+  public static let maxFileNameBytes = 255
+
+  /// Returns `raw` trimmed when it is a safe single filename component, or `nil` when it is empty,
+  /// overly long, a dot segment, contains path separators (`/` or `\`), `..`, control characters,
+  /// or percent-encoded equivalents of any of those.
+  public static func sanitizeAttachmentName(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard isSafeSingleComponent(trimmed) else { return nil }
+    if trimmed.contains("%"), let decoded = trimmed.removingPercentEncoding {
+      let decodedTrimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard isSafeSingleComponent(decodedTrimmed) else { return nil }
+    }
+    return trimmed
+  }
+
+  /// Returns a guaranteed-safe single filename component, falling back to `fallback` (or `"file"`
+  /// when `fallback` itself is unsafe).
+  public static func safeFileName(_ raw: String?, fallback: String = "file") -> String {
+    if let valid = sanitizeAttachmentName(raw) { return valid }
+    if let safeFallback = sanitizeAttachmentName(fallback) { return safeFallback }
+    return "file"
+  }
+
+  private static func isSafeSingleComponent(_ value: String) -> Bool {
+    guard !value.isEmpty,
+      value.utf8.count <= maxFileNameBytes,
+      value != ".",
+      value != "..",
+      !value.contains(".."),
+      !value.contains("/"),
+      !value.contains("\\")
+    else { return false }
+    return !value.unicodeScalars.contains { scalar in
+      scalar.value < 0x20 || scalar.value == 0x7F
+    }
+  }
+}
+
+/// A staged temporary media file paired with the dedicated UUID directory created to hold it.
+public struct StagedTempMediaFile: Hashable, Sendable {
+  /// The dedicated per-entry UUID directory directly under the media temporary cache root.
+  public let directory: URL
+  /// The staged file strictly inside `directory`.
+  public let file: URL
+
+  public init(directory: URL, file: URL) {
+    self.directory = directory
+    self.file = file
+  }
+}
+
+/// Errors thrown when staging a temporary media file fails containment validation.
+public enum MediaTempStorageError: Error, Equatable, Sendable {
+  case pathEscapesContainer
+  case fileCreationFailed(Int32)
+}
+
+/// Stages and evicts temporary media files strictly inside a dedicated cache directory without ever
+/// traversing outside that directory or recursively deleting parent directories.
+public enum MediaTempStorage {
+  /// Dedicated subdirectory under `URL.temporaryDirectory` reserved for staged media files.
+  public static var defaultRootDirectory: URL {
+    URL.temporaryDirectory.appending(component: "kettu-media-temp", directoryHint: .isDirectory)
+  }
+
+  /// Resolves symlinks and standardizes `url` into a canonical POSIX path.
+  public static func canonicalPath(for url: URL) -> String {
+    normalizedDirectoryPath(url.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false))
+  }
+
+  /// Returns true iff `candidate` resolves strictly inside `container` (never equal to `container`
+  /// and immune to sibling prefix collisions such as `/tmp/cache` vs `/tmp/cache2`).
+  public static func isStrictlyInside(_ candidate: URL, container: URL) -> Bool {
+    isStrictlyInside(canonicalPath: canonicalPath(for: candidate), containerPath: canonicalPath(for: container))
+  }
+
+  /// Stages `data` in a newly created UUID directory strictly inside `rootDirectory`.
+  public static func write(
+    _ data: Data,
+    name: String?,
+    fallback: String = "file",
+    in rootDirectory: URL = defaultRootDirectory
+  ) throws -> StagedTempMediaFile {
+    let staged = try allocateDestination(name: name, fallback: fallback, in: rootDirectory)
+    do {
+      try data.write(to: staged.file, options: [.withoutOverwriting])
+      guard isVerifiedStagedFile(staged, in: rootDirectory) else {
+        _ = remove(staged, in: rootDirectory)
+        throw MediaTempStorageError.pathEscapesContainer
+      }
+      return staged
+    } catch {
+      _ = remove(staged, in: rootDirectory)
+      throw error
+    }
+  }
+
+  /// Creates an empty regular file strictly inside a fresh UUID directory under `rootDirectory`
+  /// using `O_CREAT | O_EXCL | O_NOFOLLOW` for streaming writes.
+  public static func createEmptyFile(
+    name: String?,
+    fallback: String = "file",
+    in rootDirectory: URL = defaultRootDirectory
+  ) throws -> StagedTempMediaFile {
+    let staged = try allocateDestination(name: name, fallback: fallback, in: rootDirectory)
+    let filePath = staged.file.path(percentEncoded: false)
+    let fd = open(filePath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+    guard fd >= 0 else {
+      let err = errno
+      _ = remove(staged, in: rootDirectory)
+      throw MediaTempStorageError.fileCreationFailed(err)
+    }
+    close(fd)
+    guard isVerifiedStagedFile(staged, in: rootDirectory) else {
+      _ = remove(staged, in: rootDirectory)
+      throw MediaTempStorageError.pathEscapesContainer
+    }
+    return staged
+  }
+
+  /// Removes ONLY the verified staged regular file and its empty UUID directory inside
+  /// `rootDirectory`. Never follows symlinks and never recursively deletes directories.
+  @discardableResult
+  public static func remove(
+    _ staged: StagedTempMediaFile,
+    in rootDirectory: URL = defaultRootDirectory
+  ) -> Bool {
+    guard UUID(uuidString: staged.directory.lastPathComponent) != nil else { return false }
+    return removeValidatedEntry(
+      file: staged.file,
+      directory: staged.directory,
+      in: rootDirectory)
+  }
+
+  /// Safely removes a single regular file and its empty direct-child directory (matching
+  /// `expectedDirectoryPrefix`) inside `rootDirectory` without recursive deletion.
+  @discardableResult
+  public static func removeVerifiedTempFile(
+    _ file: URL,
+    expectedDirectoryPrefix: String,
+    in rootDirectory: URL = URL.temporaryDirectory
+  ) -> Bool {
+    guard !expectedDirectoryPrefix.isEmpty else { return false }
+    let directory = file.deletingLastPathComponent()
+    guard directory.lastPathComponent.hasPrefix(expectedDirectoryPrefix) else { return false }
+    return removeValidatedEntry(file: file, directory: directory, in: rootDirectory)
+  }
+
+  private static func allocateDestination(
+    name: String?,
+    fallback: String,
+    in rootDirectory: URL
+  ) throws -> StagedTempMediaFile {
+    try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+    let canonicalRoot = canonicalPath(for: rootDirectory)
+    let safeName = MediaFileSafety.safeFileName(name, fallback: fallback)
+    let folder = rootDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    let file = folder.appending(component: safeName, directoryHint: .notDirectory)
+
+    let canonicalFolder = canonicalPath(for: folder)
+    let canonicalFolderParent = canonicalPath(for: folder.deletingLastPathComponent())
+    let canonicalFile = canonicalPath(for: file)
+    let canonicalFileParent = canonicalPath(for: file.deletingLastPathComponent())
+
+    guard isNonSymlinkDirectory(at: folder),
+      canonicalFolderParent == canonicalRoot,
+      isStrictlyInside(canonicalPath: canonicalFolder, containerPath: canonicalRoot),
+      canonicalFileParent == canonicalFolder,
+      isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalFolder),
+      isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalRoot)
+    else {
+      _ = rmdir(canonicalFolder)
+      throw MediaTempStorageError.pathEscapesContainer
+    }
+    return StagedTempMediaFile(directory: folder, file: file)
+  }
+
+  private static func isVerifiedStagedFile(_ staged: StagedTempMediaFile, in rootDirectory: URL) -> Bool {
+    guard UUID(uuidString: staged.directory.lastPathComponent) != nil,
+      MediaFileSafety.sanitizeAttachmentName(staged.file.lastPathComponent) != nil,
+      isNonSymlinkDirectory(at: staged.directory),
+      isNonSymlinkRegularFile(at: staged.file)
+    else { return false }
+    let canonicalRoot = canonicalPath(for: rootDirectory)
+    let canonicalDir = canonicalPath(for: staged.directory)
+    let canonicalDirParent = canonicalPath(for: staged.directory.deletingLastPathComponent())
+    let canonicalFile = canonicalPath(for: staged.file)
+    let canonicalFileParent = canonicalPath(for: staged.file.deletingLastPathComponent())
+    return canonicalDirParent == canonicalRoot
+      && isStrictlyInside(canonicalPath: canonicalDir, containerPath: canonicalRoot)
+      && canonicalFileParent == canonicalDir
+      && isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalDir)
+  }
+
+  private static func removeValidatedEntry(
+    file: URL,
+    directory: URL,
+    in rootDirectory: URL
+  ) -> Bool {
+    guard MediaFileSafety.sanitizeAttachmentName(directory.lastPathComponent) != nil,
+      MediaFileSafety.sanitizeAttachmentName(file.lastPathComponent) != nil,
+      isNonSymlinkDirectory(at: directory)
+    else { return false }
+
+    let canonicalRoot = canonicalPath(for: rootDirectory)
+    let canonicalDir = canonicalPath(for: directory)
+    let canonicalDirParent = canonicalPath(for: directory.deletingLastPathComponent())
+    let canonicalFile = canonicalPath(for: file)
+    let canonicalFileParent = canonicalPath(for: file.deletingLastPathComponent())
+
+    guard canonicalDirParent == canonicalRoot,
+      isStrictlyInside(canonicalPath: canonicalDir, containerPath: canonicalRoot),
+      canonicalFileParent == canonicalDir,
+      isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalDir)
+    else { return false }
+
+    let rawFilePath = file.path(percentEncoded: false)
+    if let attrs = try? FileManager.default.attributesOfItem(atPath: rawFilePath) {
+      guard (attrs[.type] as? FileAttributeType) == .typeRegular else { return false }
+      if unlink(canonicalFile) != 0 && errno != ENOENT {
+        return false
+      }
+    }
+    return rmdir(canonicalDir) == 0 || errno == ENOENT
+  }
+
+  private static func isNonSymlinkDirectory(at url: URL) -> Bool {
+    let raw = url.path(percentEncoded: false)
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: raw) else { return false }
+    return (attrs[.type] as? FileAttributeType) == .typeDirectory
+  }
+
+  private static func isNonSymlinkRegularFile(at url: URL) -> Bool {
+    let raw = url.path(percentEncoded: false)
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: raw) else { return false }
+    return (attrs[.type] as? FileAttributeType) == .typeRegular
+  }
+
+  private static func normalizedDirectoryPath(_ path: String) -> String {
+    var result = path
+    while result.count > 1, result.hasSuffix("/") {
+      result.removeLast()
+    }
+    return result
+  }
+
+  private static func isStrictlyInside(canonicalPath candidate: String, containerPath container: String) -> Bool {
+    guard !container.isEmpty, candidate.count > container.count else { return false }
+    let prefix = container == "/" ? "/" : container + "/"
+    return candidate.hasPrefix(prefix)
+  }
+}
+
+// MARK: - Media Audio Session Coordination State Machine
+
+/// Identifies an active foreground media playback owner that requires `.playback` audio output.
+public enum MediaAudioPlaybackOwner: Hashable, Sendable {
+  case voiceClip
+  case video(UUID)
+
+  public var preferredMode: MediaAudioSessionMode {
+    switch self {
+    case .voiceClip: .default
+    case .video: .moviePlayback
+    }
+  }
+}
+
+/// Logical `AVAudioSession` mode requested by active foreground media playback.
+public enum MediaAudioSessionMode: Equatable, Sendable {
+  case `default`
+  case moviePlayback
+}
+
+/// Side effect to apply to `AVAudioSession` after a state transition.
+public enum MediaAudioSessionAction: Equatable, Sendable {
+  case none
+  case activatePlayback(mode: MediaAudioSessionMode)
+  case deactivate
+  case configureAmbient
+}
+
+/// Pure, platform-independent state machine coordinating `AVAudioSession` across voice clips,
+/// video playback, interruptions, and foreground notification cues.
+public struct MediaAudioSessionState: Equatable, Sendable {
+  public private(set) var activeOwners: [MediaAudioPlaybackOwner] = []
+  public private(set) var sessionActive = false
+  public private(set) var activeMode: MediaAudioSessionMode?
+
+  public init() {}
+
+  public var hasActivePlayback: Bool {
+    !activeOwners.isEmpty
+  }
+
+  /// Marks `owner` as actively playing and returns whether `AVAudioSession` must be configured and
+  /// activated for `.playback`.
+  public mutating func beginPlayback(for owner: MediaAudioPlaybackOwner) -> MediaAudioSessionAction {
+    activeOwners.removeAll { $0 == owner }
+    activeOwners.append(owner)
+    let desiredMode = owner.preferredMode
+    if sessionActive, activeMode == desiredMode {
+      return .none
+    }
+    sessionActive = true
+    activeMode = desiredMode
+    return .activatePlayback(mode: desiredMode)
+  }
+
+  /// Marks `owner` as paused, finished, failed, or stopped. Deactivates `AVAudioSession` (with
+  /// `.notifyOthersOnDeactivation`) once no active owner remains and the session was active.
+  public mutating func endPlayback(for owner: MediaAudioPlaybackOwner) -> MediaAudioSessionAction {
+    activeOwners.removeAll { $0 == owner }
+    if let remaining = activeOwners.last {
+      let desiredMode = remaining.preferredMode
+      if !sessionActive || activeMode != desiredMode {
+        sessionActive = true
+        activeMode = desiredMode
+        return .activatePlayback(mode: desiredMode)
+      }
+      return .none
+    }
+    guard sessionActive else {
+      activeMode = nil
+      return .none
+    }
+    sessionActive = false
+    activeMode = nil
+    return .deactivate
+  }
+
+  /// Reconciles state when iOS interrupts the audio session (e.g., incoming call or Siri).
+  public mutating func handleInterruptionBegan() -> MediaAudioSessionAction {
+    activeOwners.removeAll()
+    sessionActive = false
+    activeMode = nil
+    return .none
+  }
+
+  /// Returns `.configureAmbient` when no `.playback` session is active, or `.none` while media is
+  /// playing so foreground notification cues never downgrade an active `.playback` session.
+  public func actionForAmbientCue() -> MediaAudioSessionAction {
+    guard !hasActivePlayback, !sessionActive else { return .none }
+    return .configureAmbient
   }
 }

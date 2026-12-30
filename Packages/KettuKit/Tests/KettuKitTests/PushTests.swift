@@ -267,6 +267,36 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(PushPresentation(content)?.interruptionLevel == .active)
   }
 
+  @Test func carriesInboxItemIdOnAutoArchiveTurnEndedPush() throws {
+    let file = try #require(PushVectors.file)
+    let host = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(base64URL: file.keys.hostSeed)!)
+    let payload = #"""
+      {
+        "v": 1,
+        "host": "\#(file.keys.hostId)",
+        "hostName": "Studio",
+        "at": 1766935920000,
+        "tag": "auto-arch-1",
+        "kind": "turn-ended",
+        "sessionId": "s-arch-1",
+        "inboxItemId": "ib-sum-42",
+        "title": "Login flicker fixed and merged",
+        "body": "Theme is read upfront now.\nNot done: Hero image still jitters."
+      }
+      """#
+    let envelope = try seal(Data(payload.utf8), signer: host, to: file)
+    let content = try #require(file.opener.open(envelope))
+    let shown = try #require(PushPresentation(content))
+    #expect(shown.title == "Login flicker fixed and merged")
+    #expect(shown.body == "Theme is read upfront now.\nNot done: Hero image still jitters.")
+    #expect(shown.notice.kind == .turnEnded)
+    #expect(shown.notice.sessionId == "s-arch-1")
+    #expect(shown.notice.inboxItemId == "ib-sum-42")
+    let roundTripped = try #require(PushNotice(userInfo: shown.notice.userInfo))
+    #expect(roundTripped.inboxItemId == "ib-sum-42")
+    #expect(roundTripped.sessionId == "s-arch-1")
+  }
+
   @Test func downgradesStaleTurnEndedAlertsToPassiveWhileKeepingPermissionsTimeSensitive() throws {
     var content = try #require(PushVectors.file.flatMap { $0.opener.open($0.sealed[0].envelope) })
     let sentAt = Date(timeIntervalSince1970: 1_762_560_000)

@@ -48,7 +48,20 @@ extension DraftAttachments {
       let plan = PendingSharePlanner.plan(
         entry: entry, appliedShareIds: [entry.id], uploadedShareKeys: uploadedShareKeys,
         attachedShareKeys: shareKeys, existingAttachmentCount: items.count)
-      for index in plan.alreadyUploadedFiles { shareStore.markFileCompleted(entry.id, index: index) }
+      if !plan.alreadyUploadedFiles.isEmpty {
+        let shareId = entry.id
+        let expectedKeys = plan.alreadyUploadedFiles.map { ($0, entry.shareKey(for: $0)) }
+        Task { [persistNow] in
+          if let persistNow { await persistNow() }
+          let persisted = await Task.detached(priority: .userInitiated) {
+            DraftStore(folder: DraftStore.defaultFolder).newSessionDraft()?.draft
+          }.value
+          let savedKeys = Set(persisted?.items.compactMap(\.shareKey) ?? [])
+          for (index, key) in expectedKeys where savedKeys.contains(key) {
+            shareStore.markFileCompleted(shareId, index: index)
+          }
+        }
+      }
       addShared((plan.filesToAttach + plan.overflowFiles).map { SharedFile(entry, $0) })
     }
   }
@@ -92,7 +105,7 @@ extension AppModel {
       if case .newSession = share.destination, share.id != newSession?.id || isOpeningNewSession { continue }
       switch share.destination {
       case .session(let hostId, let sessionId):
-        host.session(sessionId).applyShared(entry, from: store)
+        host.session(sessionId).applyShared(entry, from: store, draftFolder: draftStore.folder)
         if PendingSharePlanner.shouldOpenShare(
           entry, isOpeningNewSession: isOpeningNewSession, openedShareIds: openedShareIds)
         {
@@ -108,7 +121,7 @@ extension AppModel {
           botsLoadedLive: host.botsLoadedLive)
         {
         case .chatSession(let chat):
-          host.session(chat).applyShared(entry, from: store)
+          host.session(chat).applyShared(entry, from: store, draftFolder: draftStore.folder)
           if PendingSharePlanner.shouldOpenShare(
             entry, isOpeningNewSession: isOpeningNewSession, openedShareIds: openedShareIds)
           {
@@ -167,25 +180,39 @@ extension AppModel {
 extension SessionModel {
   /// Adds a share to the draft through the composer's own paths, its files once the host is
   /// connected; nothing is sent. Taking the same share again adds nothing twice.
-  func applyShared(_ entry: PendingShareEntry, from store: PendingShareStore) {
+  func applyShared(
+    _ entry: PendingShareEntry, from store: PendingShareStore, draftFolder: URL = DraftStore.defaultFolder
+  ) {
     let plan = PendingSharePlanner.plan(
       entry: entry, appliedShareIds: appliedShares, uploadedShareKeys: attachments.uploadedShareKeys,
       attachedShareKeys: attachments.shareKeys, existingAttachmentCount: attachments.items.count)
+    let shareId = entry.share.id
+    let sessionId = id
+    let hostId = host.id
     if plan.addText {
-      appliedShares.insert(entry.share.id)
+      appliedShares.insert(shareId)
       draft = draft.isEmpty ? entry.share.text : draft + "\n\n" + entry.share.text
-      let shareId = entry.share.id
-      Task {
-        await persistDraftNow()
-        store.markTextPlaced(shareId)
-      }
-    } else if plan.markTextAlreadyPlaced {
-      store.markTextPlaced(entry.share.id)
     }
-    if !plan.alreadyUploadedFiles.isEmpty {
+    let needsTextMark = plan.addText || plan.markTextAlreadyPlaced
+    let uploadedKeys = plan.alreadyUploadedFiles.map { ($0, entry.shareKey(for: $0)) }
+    if needsTextMark || !uploadedKeys.isEmpty {
       Task {
         await persistDraftNow()
-        for index in plan.alreadyUploadedFiles { store.markFileCompleted(entry.id, index: index) }
+        // Read through a fresh store with an empty in-memory queue so we only mark the share placed
+        // after the target draft has actually landed on disk.
+        let persisted = await Task.detached(priority: .userInitiated) {
+          DraftStore(folder: draftFolder).draft(sessionId, on: hostId)
+        }.value
+        guard let persisted else { return }
+        if needsTextMark, persisted.appliedShares?.contains(shareId) == true {
+          store.markTextPlaced(shareId)
+        }
+        if !uploadedKeys.isEmpty {
+          let savedKeys = Set(persisted.items.compactMap(\.shareKey))
+          for (index, key) in uploadedKeys where savedKeys.contains(key) {
+            store.markFileCompleted(shareId, index: index)
+          }
+        }
       }
     }
     attachments.addShared((plan.filesToAttach + plan.overflowFiles).map { SharedFile(entry, $0) })

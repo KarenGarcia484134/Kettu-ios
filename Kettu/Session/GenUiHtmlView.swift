@@ -607,28 +607,23 @@ private struct GenUiWebViewRepresentable: UIViewRepresentable {
 
       switch type {
       case "resize":
-        if let height = (body["height"] as? NSNumber)?.doubleValue, height.isFinite, height > 0 {
+        if let height = GenUiHtmlSandbox.positiveFiniteNumber(body["height"]) {
           parent.onResize(CGFloat(height))
         }
 
       case "setState":
-        guard let rawPatch = body["patch"] as? [String: Any],
-          let data = try? JSONSerialization.data(withJSONObject: rawPatch),
-          let parsed = try? JSONValue(parsing: data),
-          case .object(let obj) = parsed
-        else { return }
-        let patch = GenUiState(genUiJSONObject: obj)
-        if !patch.isEmpty {
-          for (key, value) in patch { lastState[key] = value }
-          parent.onStatePatch(patch)
+        guard let patch = GenUiHtmlSandbox.decodeBridgeState(body["patch"]), !patch.isEmpty else {
+          return
         }
+        for (key, value) in patch { lastState[key] = value }
+        parent.onStatePatch(patch)
 
       case "submit":
         guard let action = body["action"] as? String, !action.isEmpty else { return }
         let label = body["label"] as? String
         let summary = body["summary"] as? String
-        let submittedState = Self.decodeState(body["state"])
-        let submittedPayload = Self.decodeState(body["payload"])
+        let submittedState = GenUiHtmlSandbox.decodeBridgeState(body["state"])
+        let submittedPayload = GenUiHtmlSandbox.decodeBridgeState(body["payload"])
         parent.onSubmit(action, label, summary, submittedState, submittedPayload)
 
       case "dismiss":
@@ -637,15 +632,6 @@ private struct GenUiWebViewRepresentable: UIViewRepresentable {
       default:
         break
       }
-    }
-
-    private static func decodeState(_ raw: Any?) -> GenUiState? {
-      guard let dict = raw as? [String: Any],
-        let data = try? JSONSerialization.data(withJSONObject: dict),
-        let parsed = try? JSONValue(parsing: data),
-        case .object(let obj) = parsed
-      else { return nil }
-      return GenUiState(genUiJSONObject: obj)
     }
   }
 }
