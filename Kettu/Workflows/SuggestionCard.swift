@@ -107,9 +107,12 @@ struct SuggestionCard: View {
   let model: SessionModel
   let cards: SuggestionCards
   @Environment(\.answersInDock) private var inDock
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(AppModel.self) private var app
   @State private var details = false
   @State private var reconsidering = false
+  @State private var confirmingStopTask: TaskSummary?
+  @State private var stoppingTask = false
 
   private var host: HostModel { model.host }
   private var agent: String { host.harnessName(card.agentId) }
@@ -137,6 +140,14 @@ struct SuggestionCard: View {
     }
     .drawer(isPresented: $details) {
       SuggestionDetails(card: card, model: model, cards: cards)
+    }
+    .stopWorkflowAlert(
+      isPresented: Binding(get: { confirmingStopTask != nil }, set: { if !$0 { confirmingStopTask = nil } }),
+      prompt: confirmingStopTask.map { WorkflowStopPrompt(summary: $0, workflow: card.workflow) }
+    ) {
+      guard let target = confirmingStopTask else { return }
+      confirmingStopTask = nil
+      stopStartedTask(target)
     }
   }
 
@@ -334,41 +345,214 @@ struct SuggestionCard: View {
 
   // MARK: Answered
 
-  /// Once its task started: the title, which workflow, and Open task.
-  private func started(_ taskId: String) -> some View {
-    HStack(alignment: .top, spacing: 8) {
-      Image(icon: .checkCircle).font(Typography.icon(17)).foregroundStyle(Palette.success).padding(.top, 2)
-      VStack(alignment: .leading, spacing: 1) {
-        Text("I plan to do it like this").fontWeight(.medium).foregroundStyle(Palette.threadInk)
-        Group {
-          if case .draft = card.source {
-            Text("Started · a workflow \(agent) wrote")
-          } else {
-            Text("Started · \(SuggestionText.name(card))")
+  /// Once its task started: reflects live running, held-by-user, and stopped states in the
+  /// originating conversation; falls back to the compact Open task row once finished or unavailable.
+  @ViewBuilder private func started(_ taskId: String) -> some View {
+    if let task = host.tasks[taskId], task.status == .running || task.status == .cancelled {
+      startedLiveRow(task)
+    } else {
+      HStack(alignment: .top, spacing: 8) {
+        Image(icon: .checkCircle).font(Typography.icon(17)).foregroundStyle(Palette.success).padding(.top, 2)
+        VStack(alignment: .leading, spacing: 1) {
+          Text("I plan to do it like this").fontWeight(.medium).foregroundStyle(Palette.threadInk)
+          Group {
+            if case .draft = card.source {
+              Text("Started · a workflow \(agent) wrote")
+            } else {
+              Text("Started · \(SuggestionText.name(card))")
+            }
+          }
+          .foregroundStyle(Palette.threadText)
+        }
+        .lineLimit(1)
+        Spacer(minLength: 6)
+        Button {
+          app.open(TaskRef(hostId: host.id, taskId: taskId))
+        } label: {
+          HStack(spacing: 2) {
+            Text("Open task")
+            Image(icon: .chevronRight).font(Typography.icon(14))
+          }
+          .threadFont(14, .medium, relativeTo: .subheadline)
+          .foregroundStyle(Palette.control)
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(maxHeight: .infinity)
+      }
+      .threadFont(14.5, relativeTo: .subheadline)
+      .lineSpacing(1)
+      .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  private func startedLiveRow(_ task: TaskSummary) -> some View {
+    let heldIndex = task.status == .running ? task.steps.firstIndex(where: { $0.heldByUser != nil }) : nil
+    let activeIndex =
+      task.steps.firstIndex(where: { $0.state == .running || $0.state == .needsYou || $0.state == .error })
+      ?? task.steps.firstIndex(where: { $0.state == .waiting })
+      ?? task.at.flatMap { $0 > 0 && $0 <= task.steps.count ? $0 - 1 : nil }
+    let titleText: String =
+      task.status == .cancelled
+      ? String(localized: "Workflow stopped")
+      : String(localized: "Workflow")
+    let detailText: String = {
+      if task.status == .cancelled {
+        let finished = task.steps.filter { $0.state == .done }.map { startedStepName($0) }
+        if !finished.isEmpty {
+          return String(
+            localized: LocalizedStringResource(
+              "workflow.origin.finished", defaultValue: "Finished \(TaskWords.list(finished))"))
+        }
+        return String(
+          localized: LocalizedStringResource("workflow.origin.noStepsFinished", defaultValue: "No steps finished"))
+      }
+      if let heldIndex {
+        let name = startedStepName(task.steps[heldIndex])
+        return String(localized: "Step \(heldIndex + 1), \u{201C}\(name)\u{201D}, has stopped")
+      }
+      if let activeIndex, !task.steps.isEmpty {
+        let name = startedStepName(task.steps[activeIndex])
+        return String(localized: "On step \(activeIndex + 1) of \(task.steps.count): \(name)")
+      }
+      return SuggestionText.name(card)
+    }()
+    let bodyTap: () -> Void = {
+      if task.status == .running, let index = heldIndex ?? activeIndex,
+        let stepSessionId = task.steps[index].sessionId
+      {
+        app.open(SessionRef(hostId: host.id, sessionId: stepSessionId), regular: app.usesSplitSelection)
+      } else {
+        app.open(TaskRef(hostId: host.id, taskId: task.id))
+      }
+    }
+    let showsViewChanges =
+      task.status == .cancelled && (task.worktreePath != nil || task.branch != nil || !task.startedSteps.isEmpty)
+    let trailingButton: (title: String, disabled: Bool, action: () -> Void)? =
+      if task.status == .running {
+        (
+          title: String(localized: "Stop workflow"),
+          disabled: !host.state.isConnected || stoppingTask,
+          action: { confirmingStopTask = task }
+        )
+      } else if showsViewChanges {
+        (
+          title: String(
+            localized: LocalizedStringResource("workflow.origin.viewChanges", defaultValue: "View changes")),
+          disabled: false,
+          action: { openStoppedChanges(for: task) }
+        )
+      } else {
+        nil
+      }
+
+    let mainPart = Button(action: bodyTap) {
+      HStack(alignment: .top, spacing: 9) {
+        TaskRing(task: task, size: 16, line: 2.4)
+          .padding(.top, 3)
+        VStack(alignment: .leading, spacing: 1) {
+          Text(verbatim: titleText)
+            .fontWeight(.medium)
+            .foregroundStyle(Palette.threadInk)
+          Text(verbatim: detailText)
+            .foregroundStyle(Palette.threadText)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+
+    return Group {
+      if dynamicTypeSize.isAccessibilitySize {
+        VStack(alignment: .leading, spacing: 2) {
+          mainPart
+          if let trailingButton {
+            Button(action: trailingButton.action) {
+              Text(verbatim: trailingButton.title)
+                .threadFont(14.5, .medium, relativeTo: .subheadline)
+                .foregroundStyle(Palette.primaryInk)
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(trailingButton.disabled)
+            .opacity(trailingButton.disabled ? 0.45 : 1)
+            .padding(.leading, 25)
           }
         }
-        .foregroundStyle(Palette.threadText)
-      }
-      .lineLimit(1)
-      Spacer(minLength: 6)
-      Button {
-        app.open(TaskRef(hostId: host.id, taskId: taskId))
-      } label: {
-        HStack(spacing: 2) {
-          Text("Open task")
-          Image(icon: .chevronRight).font(Typography.icon(14))
+      } else {
+        HStack(alignment: .center, spacing: 8) {
+          mainPart
+          if let trailingButton {
+            Button(action: trailingButton.action) {
+              Text(verbatim: trailingButton.title)
+                .threadFont(14.5, .medium, relativeTo: .subheadline)
+                .foregroundStyle(Palette.primaryInk)
+                .lineLimit(1)
+                .padding(.horizontal, 4)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(trailingButton.disabled)
+            .opacity(trailingButton.disabled ? 0.45 : 1)
+            .fixedSize()
+          }
         }
-        .threadFont(14, .medium, relativeTo: .subheadline)
-        .foregroundStyle(Palette.control)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
-      .frame(maxHeight: .infinity)
     }
     .threadFont(14.5, relativeTo: .subheadline)
-    .lineSpacing(1)
+    .lineSpacing(1.5)
     .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func startedStepName(_ step: TaskStepSummary) -> String {
+    if card.workflow.stepIndex(step.id) != nil {
+      return card.workflow.stepName(step.id, locale: TaskWords.locale)
+    }
+    return step.shownName
+  }
+
+  private func stopStartedTask(_ task: TaskSummary) {
+    guard !stoppingTask else { return }
+    stoppingTask = true
+    Task {
+      defer { stoppingTask = false }
+      do {
+        let updated = try await host.client.cancelTask(task.id)
+        host.applyTaskSummary(updated.summary)
+      } catch {
+        host.actionError = host.words(for: error)
+      }
+    }
+  }
+
+  private func openStoppedChanges(for task: TaskSummary) {
+    if let stepSessionId = task.startedSteps.last?.sessionId {
+      let stepRef = SessionRef(hostId: host.id, sessionId: stepSessionId)
+      if host.session(stepSessionId).folder != nil {
+        app.open(.sessionPanel(stepRef, .changes))
+        return
+      }
+      Task {
+        await host.loadTaskSessions(task.id)
+        if host.session(stepSessionId).folder != nil {
+          app.open(.sessionPanel(stepRef, .changes))
+        } else if task.worktreePath == nil, model.folder != nil {
+          app.open(.sessionPanel(SessionRef(hostId: host.id, sessionId: model.id), .changes))
+        } else {
+          app.open(TaskRef(hostId: host.id, taskId: task.id))
+        }
+      }
+    } else if task.worktreePath == nil, model.folder != nil {
+      app.open(.sessionPanel(SessionRef(hostId: host.id, sessionId: model.id), .changes))
+    } else {
+      app.open(TaskRef(hostId: host.id, taskId: task.id))
+    }
   }
 
   private var declined: some View {
