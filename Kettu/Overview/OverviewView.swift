@@ -1171,7 +1171,9 @@ private struct OverviewWorkRow: View {
         .foregroundStyle(Palette.success)
     } else if let task = item.task {
       TaskRing(
-        states: task.steps.isEmpty ? [item.bucket == .waiting ? .needsYou : .running] : task.steps.map(\.state),
+        states: task.steps.isEmpty
+          ? [item.bucket == .waiting ? .needsYou : .running]
+          : task.ringSteps.map { $0.isSkipped ? .notReached : $0.state },
         ended: task.status != .running,
         size: 20,
         line: 2.4

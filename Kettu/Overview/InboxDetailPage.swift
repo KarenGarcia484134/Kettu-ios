@@ -662,8 +662,7 @@ struct InboxDetailPage: View {
     }
 
     if let task = info.task, !task.steps.isEmpty {
-      let done = task.steps.count { $0.state == .done }
-      return (String(localized: "\(done) of \(task.steps.count) steps"), isFailed)
+      return (String(localized: "\(task.doneCount) of \(task.keptSteps.count) steps"), isFailed)
     }
     if let plan = info.summary?.plan, plan.total > 0 {
       return (String(localized: "\(plan.done) of \(plan.total) steps"), isFailed)

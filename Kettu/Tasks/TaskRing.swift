@@ -31,9 +31,17 @@ extension StepState {
   }
 }
 
+extension TaskSummary {
+  /// The steps its ring has a segment for. One that ended as done is full, so what the user left out
+  /// and, ended early, what was not done has none.
+  var ringSteps: [TaskStepSummary] {
+    status == .done ? keptSteps : steps
+  }
+}
+
 /// A task's progress as a session's plan ring draws a plan: a segment per step of its workflow,
-/// clockwise from the top, in the step's color; a running step breathes. An ended task's steps it
-/// never reached fade further.
+/// clockwise from the top, in the step's color, gray for one the user left out; a running step
+/// breathes. An ended task's steps it never reached fade further.
 struct TaskRing: View {
   let states: [StepState]
   var ended = false
@@ -50,7 +58,7 @@ struct TaskRing: View {
 
   init(task: TaskSummary, size: CGFloat = 18, line: CGFloat = 2.6) {
     self.init(
-      states: task.steps.map { $0.heldByUser != nil ? .waiting : $0.state },
+      states: task.ringSteps.map { $0.isSkipped ? .notReached : $0.heldByUser != nil ? .waiting : $0.state },
       ended: task.status == .dropped || task.status == .cancelled, size: size,
       line: line)
   }

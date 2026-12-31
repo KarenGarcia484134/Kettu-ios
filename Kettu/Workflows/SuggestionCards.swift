@@ -24,10 +24,16 @@ enum SuggestedToolState {
 final class SuggestionCards {
   let host: HostModel
   let sessionId: String
-  private(set) var cards: [String: KettuKit.WorkflowSuggestion] = [:]
-  private(set) var loaded = false
+  private(set) var cards: [String: KettuKit.WorkflowSuggestion] = [:] {
+    didSet { host.workflowCardsChanged(in: sessionId) }
+  }
+  private(set) var loaded = false {
+    didSet { if loaded != oldValue { host.workflowCardsChanged(in: sessionId) } }
+  }
   /// The host keeps no cards, so the thread reads the tool calls themselves.
   private(set) var unsupported = false
+  /// The steps the user takes out of a card before it starts, in the order they did.
+  private var leftOut: [String: [String]] = [:]
   /// What the host keeps of the Marketplace and its servers' sign-ins, read once a card names a
   /// tool, for what each tool still needs.
   private(set) var kept: MarketSettings?
@@ -79,6 +85,28 @@ final class SuggestionCards {
 
   func card(_ id: String) -> KettuKit.WorkflowSuggestion? { cards[id] }
 
+  /// The steps the card starts without. The agent may write the workflow anew while the card waits, so
+  /// one counts only while the workflow has it and it can be left out.
+  func skipped(_ card: KettuKit.WorkflowSuggestion) -> Set<String> {
+    (leftOut[card.id] ?? []).reduce(into: []) { kept, id in
+      if card.workflow.canSkip(id, with: kept) { kept.insert(id) }
+    }
+  }
+
+  /// Takes a step out of a card, or brings it back.
+  func leaveOut(_ stepId: String, of card: KettuKit.WorkflowSuggestion, _ out: Bool) {
+    let kept = skipped(card)
+    var list = (leftOut[card.id] ?? []).filter { kept.contains($0) && $0 != stepId }
+    if out { list.append(stepId) }
+    leftOut[card.id] = list
+  }
+
+  /// Whether the card's steps can be taken out now: before it starts, on a host that takes them.
+  func canLeaveOut(_ card: KettuKit.WorkflowSuggestion) -> Bool {
+    card.purpose == .start && (card.answer.isWaiting || card.answer.isFailed) && host.leavesStepsOut
+      && host.state.isConnected
+  }
+
   /// Keeps the cards current while the calling view shows.
   func follow() async {
     followers += 1
@@ -116,6 +144,8 @@ final class SuggestionCards {
 
   func load() async {
     guard host.state.isConnected, !unsupported else { return }
+    let host = host
+    Task { await StepSkipping.of(host).ask(host) }
     do {
       let list = try await host.client.workflowSuggestions(sessionId)
       cards = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
@@ -192,7 +222,7 @@ final class SuggestionCards {
   }
 
   /// Answers a card. Start goes on as the session does: its values but the mode, which Kettu sets
-  /// for every step.
+  /// for every step. It starts without the steps the user took out.
   func answer(
     _ card: KettuKit.WorkflowSuggestion, _ reply: KettuKit.WorkflowSuggestion.Reply, session: SessionView?
   ) async throws {
@@ -200,7 +230,9 @@ final class SuggestionCards {
     if reply == .start {
       for option in session?.config ?? [] where option.category != .mode { options[option.id] = option.value }
     }
-    let updated = try await host.client.answerWorkflowSuggestion(card.id, reply: reply, options: options)
+    let skipped = reply == .start && host.leavesStepsOut ? skipped(card) : []
+    let updated = try await host.client.answerWorkflowSuggestion(
+      card.id, reply: reply, options: options, skip: card.workflow.steps.map(\.id).filter(skipped.contains))
     let previous = cards[updated.id]
     let shouldLoad =
       reply == .reconsider
@@ -267,6 +299,11 @@ final class SuggestionCards {
       }
     }
     return found
+  }
+
+  /// The workflow of a task a card here started, with its steps' names in every language it has.
+  func workflow(of taskId: String) -> Workflow? {
+    cards.values.first { if case .started(taskId, _) = $0.answer { true } else { false } }?.workflow
   }
 
   /// The task this session started, while it is still running.

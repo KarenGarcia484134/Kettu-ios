@@ -639,6 +639,7 @@ struct SessionScreen: View {
         onConfirmStopWorkflow: confirmStopWorkflow,
         onWindowPresence: { inWindow in
           isActiveScreen = inWindow
+          if !inWindow { model.skippedStep = nil }
           if inWindow {
             app.sessionFocused(screen, ref: ref)
             keyboard.scheduleReconcile()
@@ -1056,7 +1057,8 @@ struct SessionScreen: View {
   private var answersPlace: AnswersPlace {
     AnswersPlace(
       page: "\(model.host.id)/\(model.id)", onScreen: isActiveScreen,
-      live: model.cachedAt == nil && model.host.state.isConnected, writing: model.composing, keyboard: keyboard)
+      live: model.cachedAt == nil && model.host.state.isConnected, writing: model.composing || model.answeringStep,
+      keyboard: keyboard)
   }
 
   /// The answers that stand at the bottom: a request's, or those of a step that waits.
@@ -1235,12 +1237,10 @@ struct SessionScreen: View {
       words: words, current: finder.current == item.entryId, comments: reply ? model.comments.map(\.passage) : [])
   }
 
+  /// Its card further up shows the result.
   private func isHiddenTaskDelivery(_ item: ConversationItem) -> Bool {
     guard case .taskDelivery(let entry) = item else { return false }
-    return entry.isHiddenByStartedSuggestion(
-      suggestions: suggestions.cards.values,
-      hasTaskInHost: model.host.tasks[entry.taskId] != nil
-    )
+    return model.workflowPlaces.hidden.contains(entry.id)
   }
 
   private func insets(_ item: ConversationItem) -> EdgeInsets {
@@ -2047,15 +2047,19 @@ struct SessionScreen: View {
     return items
   }
 
-  /// A step's session goes with its task: no archive or delete of its own, only Stop workflow while
-  /// the workflow still runs. An originating conversation also offers Stop workflow while its task runs.
+  /// A step's session goes with its task: no archive or delete of its own, only what
+  /// leaves it out, ends the workflow as done or stops it while the workflow still runs. An
+  /// originating conversation also offers those while its task runs.
   private func endings(_ summary: SessionSummary) -> [PopItem] {
     if isStep {
       guard let task = step?.summary, task.status == .running else { return [] }
       let prompt =
         step?.view.map { WorkflowStopPrompt(view: $0, preferredStepId: step?.ref?.stepId) }
         ?? WorkflowStopPrompt(summary: task, preferredStepId: step?.ref?.stepId)
-      return [
+      let leaveOut = LeaveOutMenu.items(
+        host: model.host, task: task, workflow: step?.view?.workflow, stepId: step?.ownStepId
+      ) { id in Task { await model.skipStep(id, of: task.id) } }
+      return leaveOut + [
         .row(String(localized: "Stop workflow…"), icon: .stopCircle, danger: true) {
           stoppingWorkflow = StopWorkflowTarget(taskId: task.id, prompt: prompt, fromStep: true)
         }
@@ -2068,6 +2072,10 @@ struct SessionScreen: View {
     }
     if let runningTask = suggestions.runningTask {
       let prompt = WorkflowStopPrompt(summary: runningTask)
+      items += LeaveOutMenu.items(
+        host: model.host, task: runningTask, workflow: suggestions.workflow(of: runningTask.id),
+        stepId: runningTask.stepAtHand?.id
+      ) { id in Task { await model.skipStep(id, of: runningTask.id) } }
       items.append(
         .row(String(localized: "Stop workflow…"), icon: .stopCircle, danger: true) {
           stoppingWorkflow = StopWorkflowTarget(taskId: runningTask.id, prompt: prompt, fromStep: false)
@@ -3182,8 +3190,9 @@ private struct JumpLayer: View {
   let jump: () -> Void
 
   var body: some View {
+    let shown = scroll.farFromEnd && !model.answeringStep
     Group {
-      if scroll.farFromEnd {
+      if shown {
         Group {
           if docksSession, (model.dockRequest != nil || hasWaitingDecision), !model.replyingInstead {
             WaitingBelowChip(agentName: model.agentName) { jump() }
@@ -3196,7 +3205,7 @@ private struct JumpLayer: View {
       }
     }
     // The animation covers the floating button alone, not the whole thread's list.
-    .animation(.easeOut(duration: 0.18), value: scroll.farFromEnd)
+    .animation(.easeOut(duration: 0.18), value: shown)
   }
 }
 

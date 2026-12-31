@@ -226,6 +226,7 @@ extension ImageResource {
     .sidebar: "sidebar",
     .signIn: "sign-in",
     .skip: "skip",
+    .skipStep: "skip-step",
     .slack: "slack",
     .slash: "slash",
     .sliders: "sliders",

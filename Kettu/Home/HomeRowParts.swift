@@ -38,7 +38,7 @@ enum HomeRowEnd: Equatable {
     let waits = rolledUp ? node.needsYou : (node.ownWaits || node.askingSubagent != nil)
     if waits { return .waits }
     if let task = node.task, task.status == .running {
-      return task.error ? .failed(false) : .time(task.at.map { "\($0)/\(task.steps.count)" } ?? "")
+      return task.error ? .failed(false) : .time(task.place.map { "\($0.at)/\($0.total)" } ?? "")
     }
     let runs = rolledUp ? (HomeGroup(node) == .running) : (node.ownRuns || node.allSubagents.contains(where: \.working))
     if runs {

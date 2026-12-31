@@ -1048,6 +1048,9 @@ final class HostModel: Identifiable {
   /// A session's thread when this device already holds it, without reading it.
   func loadedThread(_ id: String) -> ThreadState? { sessionModels[id]?.thread }
 
+  /// The session's workflow cards changed, which its thread draws by.
+  func workflowCardsChanged(in sessionId: String) { sessionModels[sessionId]?.placeWorkflows() }
+
   func session(_ id: String) -> SessionModel {
     if let model = sessionModels[id] { return model }
     let model = SessionModel(host: self, id: id)
