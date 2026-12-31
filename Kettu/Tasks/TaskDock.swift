@@ -13,11 +13,12 @@ struct TaskDock: View {
   @Binding var shown: String?
   /// Folds the dock into the wait pill, on the Flowchart.
   var fold: (() -> Void)?
+  /// Called after the user confirms stopping the workflow from the dock.
+  var onStopped: (() -> Void)? = nil
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   static func needs(_ view: TaskView) -> [TaskNeed] {
-    guard view.status == .running else { return [] }
-    return view.needs.filter { if case .unknown = $0 { false } else { true } }
+    view.actionableNeeds()
   }
 
   static func index(of shown: String?, in needs: [TaskNeed]) -> Int {
@@ -29,7 +30,8 @@ struct TaskDock: View {
     if !needs.isEmpty {
       let at = Self.index(of: shown, in: needs)
       TaskNeedDock(
-        need: needs[at], view: view, model: model, actions: actions, fold: fold, index: at, count: needs.count
+        need: needs[at], view: view, model: model, actions: actions, fold: fold, onStopped: onStopped,
+        index: at, count: needs.count
       ) { step in
         withAnimation(.easeOut(duration: 0.2)) {
           shown = TaskDockWords.key(needs[(at + step + needs.count) % needs.count])
@@ -147,6 +149,7 @@ private struct TaskNeedDock: View {
   let model: TaskPageModel
   let actions: TaskActions
   let fold: (() -> Void)?
+  let onStopped: (() -> Void)?
   let index: Int
   let count: Int
   let turn: (Int) -> Void
@@ -154,6 +157,7 @@ private struct TaskNeedDock: View {
   @State private var comments: Int?
   @State private var typing = false
   @State private var needsSendBackReason = false
+  @State private var confirmingStop = false
   @FocusState private var noteFocused: Bool
 
   private var host: HostModel { model.host }
@@ -193,6 +197,16 @@ private struct TaskNeedDock: View {
     }
     .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
       typing = false
+    }
+    .stopWorkflowAlert(
+      isPresented: $confirmingStop,
+      prompt: WorkflowStopPrompt(view: view, preferredStepId: need.stepId)
+    ) {
+      Task {
+        if await model.cancel() {
+          onStopped?()
+        }
+      }
     }
   }
 
@@ -532,34 +546,72 @@ private struct TaskNeedDock: View {
         }
       } others: {
         if let sessionId = round(roundId)?.sessionId {
-          Button {
-            actions.openSession(sessionId)
-          } label: {
-            Label {
-              Text("Open session")
-            } icon: {
-              Image(icon: .external)
+          pairWithStop {
+            Button {
+              actions.openSession(sessionId)
+            } label: {
+              Label {
+                Text("Open session")
+              } icon: {
+                Image(icon: .external)
+              }
             }
+            .buttonStyle(.dock(.secondary))
           }
-          .buttonStyle(.dock(.secondary))
+        } else {
+          stopWorkflowButton
         }
       }
     case .endMerge(let stepId, _, _):
       DockActions {
         retry(stepId)
       } others: {
-        EmptyView()
+        stopWorkflowButton
       }
     case .paused:
       if let recovery {
         DockActions {
           recoveryButton(recovery).buttonStyle(.dock(.primary))
         } others: {
+          stopWorkflowButton
+        }
+      } else {
+        DockActions {
+          stopWorkflowButton
+        } others: {
           EmptyView()
         }
       }
     case .unknown:
       EmptyView()
+    }
+  }
+
+  private var stopWorkflowButton: some View {
+    Button {
+      confirmingStop = true
+    } label: {
+      Label {
+        Text("Stop workflow")
+      } icon: {
+        Image(icon: .stopCircle)
+      }
+    }
+    .buttonStyle(.dock(.secondary))
+  }
+
+  /// Places a secondary action beside Stop workflow in equal halves when both fit on one line,
+  /// stacking them vertically at larger text sizes so neither label clips.
+  @ViewBuilder private func pairWithStop<First: View>(@ViewBuilder _ first: () -> First) -> some View {
+    ViewThatFits(in: .horizontal) {
+      EqualWidthRowLayout(spacing: 8) {
+        first()
+        stopWorkflowButton
+      }
+      VStack(spacing: 8) {
+        first()
+        stopWorkflowButton
+      }
     }
   }
 
@@ -617,11 +669,21 @@ private struct TaskNeedDock: View {
       DockActions {
         retry(stepId)
       } others: {
-        if pinnable { pin.buttonStyle(.dock(.secondary)) }
+        if pinnable {
+          pairWithStop { pin.buttonStyle(.dock(.secondary)) }
+        } else {
+          stopWorkflowButton
+        }
       }
     } else if pinnable {
       DockActions {
         pin.buttonStyle(.dock(.secondary))
+      } others: {
+        stopWorkflowButton
+      }
+    } else {
+      DockActions {
+        stopWorkflowButton
       } others: {
         EmptyView()
       }

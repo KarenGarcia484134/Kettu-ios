@@ -173,6 +173,7 @@ extension ImageResource {
     .paint: "paint",
     .panel: "panel",
     .pause: "pause",
+    .pauseCircle: "pause-circle",
     .pdf: "pdf",
     .phone: "phone",
     .pin: "pin",

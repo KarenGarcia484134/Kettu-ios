@@ -11,31 +11,43 @@ struct TaskDeliveryBlock: View {
 
   private var host: HostModel { model.host }
 
+  private var hidden: Bool {
+    entry.isHiddenByStartedSuggestion(
+      suggestions: SuggestionCards.of(host, session: model.id).cards.values,
+      hasTaskInHost: host.tasks[entry.taskId] != nil
+    )
+  }
+
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-    VStack(alignment: .leading, spacing: 0) {
-      head
-      TaskDeliverableRows(
-        deliverables: entry.deliverables, branch: host.tasks[entry.taskId]?.branch, host: host, block: true
-      ) { artifactId, _ in
-        app.open(.artifact(hostId: host.id, id: artifactId, sheet: nil))
+    if !hidden {
+      let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+      let branch = host.tasks[entry.taskId]?.branch
+      VStack(alignment: .leading, spacing: 0) {
+        head
+        if !entry.deliverables.isEmpty || branch != nil {
+          TaskDeliverableRows(
+            deliverables: entry.deliverables, branch: branch, host: host, block: true
+          ) { artifactId, _ in
+            app.open(.artifact(hostId: host.id, id: artifactId, sheet: nil))
+          }
+          .padding(.top, 8)
+        }
+        if let written = entry.written {
+          TaskDeliveryWritten(entry: entry, written: written, model: model)
+        }
       }
-      .padding(.top, 8)
-      if let written = entry.written {
-        TaskDeliveryWritten(entry: entry, written: written, model: model)
-      }
+      .padding(.horizontal, 13)
+      .padding(.top, 12)
+      .padding(.bottom, 13)
+      .background(entry.status == .done ? Palette.successTint : Palette.subtle, in: shape)
+      .overlay(shape.strokeBorder(entry.status == .done ? Palette.successEdge : Palette.line, lineWidth: 0.5))
+      .padding(.vertical, 4)
     }
-    .padding(.horizontal, 13)
-    .padding(.top, 12)
-    .padding(.bottom, 13)
-    .background(entry.status == .done ? Palette.successTint : Palette.subtle, in: shape)
-    .overlay(shape.strokeBorder(entry.status == .done ? Palette.successEdge : Palette.line, lineWidth: 0.5))
-    .padding(.vertical, 4)
   }
 
   private var head: some View {
     HStack(spacing: 8) {
-      Image(icon: entry.status == .done ? .checkCircle : entry.status == .dropped ? .minusCircle : .xCircle)
+      Image(icon: entry.status == .done ? .checkCircle : entry.status == .dropped ? .minusCircle : .stopCircle)
         .font(Typography.icon(18))
         .foregroundStyle(entry.status == .done ? Palette.success : Palette.ink3)
       Text("\(Text(ended).fontWeight(.semibold).foregroundStyle(Palette.threadInk)) · \(facts)")
@@ -66,7 +78,7 @@ struct TaskDeliveryBlock: View {
     switch entry.status {
     case .done: "Task done"
     case .dropped: "Task ended as not worth doing"
-    case .cancelled: "Task cancelled"
+    case .cancelled: "Workflow stopped"
     }
   }
 

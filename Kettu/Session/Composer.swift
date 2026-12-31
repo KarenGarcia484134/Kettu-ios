@@ -20,6 +20,10 @@ struct ComposerArea: View {
   var compactHeight: Bool = false
   /// True while the session itself is archived and sending a message restores it atomically.
   var archivedRestore: Bool = false
+  /// Workflow step context for rendering the step-hold / workflow-stopped row tucked above the tray.
+  var step: StepSessionModel? = nil
+  /// Returns to the workflow's originating conversation after stopping or tapping the back button.
+  var onReturnToOrigin: (() -> Void)? = nil
   @State private var focused = false
   @State private var highlighted = 0
   @State private var slashPopover = SlashPopoverState()
@@ -309,6 +313,8 @@ struct ComposerArea: View {
     let slash = activeSlash
     let matches = slash.map { SlashQuery.matching(commands, query: $0.query) } ?? []
     let mention = matches.isEmpty ? self.mention : nil
+    let stepHoldState = step?.holdBarState
+    let showsStepHoldRow = stepHoldState != nil
     return VStack(spacing: 0) {
       if let slash, !matches.isEmpty {
         SlashMenu(
@@ -393,22 +399,41 @@ struct ComposerArea: View {
           .transition(.move(edge: .bottom).combined(with: .opacity))
       } else if !displayedQueue.isEmpty {
         let canTuckUnderTray =
-          model.held.isEmpty && model.unconfirmed.isEmpty
+          model.held.isEmpty && model.unconfirmed.isEmpty && !showsStepHoldRow
         ComposerQueue(
           model: model,
           queue: displayedQueue,
           paused: session.queuePaused,
           running: running,
           open: $queueOpen,
-          composerTopY: trayTop,
+          composerTopY: showsStepHoldRow ? max(0, trayTop - 56) : trayTop,
           keyboardFocused: isKeyboardDocked,
           tuckedUnderTray: canTuckUnderTray
         )
+        .padding(.bottom, canTuckUnderTray ? 0 : 8)
         .zIndex(0)
       }
       if let refusal = externalBot?.externalRefusal(model.attachments) { ComposerRefusal(words: refusal) }
       if !model.held.isEmpty || !model.unconfirmed.isEmpty {
         HeldMessages(model: model).transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+      if let stepHoldState, let step {
+        StepHoldRow(
+          state: stepHoldState,
+          busy: step.isBusy,
+          connected: connected,
+          onKeepGoing: { Task { await step.keepGoing() } },
+          onStopWorkflow: {
+            Task {
+              if await step.stopWorkflow() {
+                onReturnToOrigin?()
+              }
+            }
+          },
+          onReturnToOrigin: { onReturnToOrigin?() }
+        )
+        .zIndex(0)
+        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
       }
       // An external Bot has no project, and its computer is under its name.
       ComposerTray(dimmed: !connected && !reconnecting, folded: isKeyboardDocked || externalBot != nil) {
@@ -458,6 +483,7 @@ struct ComposerArea: View {
     .animation(.easeOut(duration: 0.22), value: model.historyOpen)
     .animation(.easeOut(duration: 0.22), value: session.computer)
     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: session.rewound)
+    .animation(reduceMotion ? .easeOut(duration: 0.15) : .easeOut(duration: 0.22), value: step?.holdBarState)
     .task(id: mentionFolder) {
       guard let folder = mentionFolder else {
         files.forget()
@@ -964,9 +990,10 @@ struct ComposerArea: View {
             model.infoOpen = true
           }
           .layoutPriority(2)
-          if let usage = session.usage, usage.size > 0 || usage.pending == true {
+          if let usage = session.usage, usage.effectiveSize > 0 || usage.pending == true {
             let pending = usage.pending == true
-            let share = !pending && usage.size > 0 ? Double(usage.used) / Double(usage.size) : 0
+            let cap = usage.effectiveSize
+            let share = !pending && cap > 0 ? min(1, Double(usage.used) / Double(cap)) : 0
             let percent = Int((share * 100).rounded())
             Button {
               model.infoOpen = true
@@ -1241,7 +1268,12 @@ struct ComposerArea: View {
     if session.origin == .botMain, let bot = currentBot {
       return "Message \(bot.name)…"
     }
-    if session.origin == .task { return "Reply… the flow moves on when it reports" }
+    if session.origin == .task {
+      if let summary = step?.summary, summary.status != .running || step?.heldByUser != nil {
+        return "Reply…"
+      }
+      return "Reply… the flow moves on when it reports"
+    }
     // A task this session's workflow card started runs on its own.
     if SuggestionCards.of(model.host, session: model.id).runningTask != nil {
       return "Keep chatting; this doesn’t change the task"

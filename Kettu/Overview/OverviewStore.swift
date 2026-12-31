@@ -426,6 +426,9 @@ final class OverviewStore {
         routineId: thread.latest.routineId,
         sessionId: thread.latest.sessionId
       )
+      if case .task(let hostId, let taskId) = key, app.host(hostId)?.tasks[taskId]?.status == .cancelled {
+        continue
+      }
       if handOffByKey[key] == nil {
         handOffOrder.append(key)
         handOffByKey[key] = thread
@@ -535,7 +538,7 @@ final class OverviewStore {
           }
           let taskKey = OverviewWaitingKey.task(hostId: host.id, taskId: task.id)
           let hasHandOff = waitingHandOffKeys.contains(taskKey)
-          let bucket = hasHandOff ? .waiting : taskBucket(task, node: node)
+          let bucket = task.status == .cancelled ? .stopped : (hasHandOff ? .waiting : taskBucket(task, node: node))
           if bucket == .waiting { seenWaitingKeys.insert(taskKey) }
           let isNoProj = task.projectPath.isEmpty
           let projName = isNoProj ? String(localized: "No project") : host.projectName(task.projectPath)

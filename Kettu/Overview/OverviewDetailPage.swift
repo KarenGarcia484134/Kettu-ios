@@ -119,10 +119,10 @@ struct OverviewDetailPage: View {
     let subtitle = workflowSubtitle(host: host, summary: summary)
     let activeStepId = selectedStepId ?? loadedTaskView.flatMap(defaultStepId)
     let activeStepWaits =
-      loadedTaskView?.needs.contains(where: { $0.stepId == activeStepId }) == true
+      loadedTaskView?.actionableNeeds().contains(where: { $0.stepId == activeStepId }) == true
     let activeDocKey: String = {
       guard let view = loadedTaskView, let stepId = activeStepId,
-        let need = view.needs.first(where: { $0.stepId == stepId }),
+        let need = view.actionableNeeds().first(where: { $0.stepId == stepId }),
         case .review(_, let roundId) = need,
         let doc = view.rounds.first(where: { $0.id == roundId })?.document
       else { return "" }
@@ -274,23 +274,20 @@ struct OverviewDetailPage: View {
         .accessibilityLabel("Open task")
       }
     }
-    .alert(
-      String(localized: "Stop \u{201C}\(title)\u{201D}?"),
-      isPresented: $confirmingStopWorkflow
+    .stopWorkflowAlert(
+      isPresented: $confirmingStopWorkflow,
+      prompt: loadedTaskView.map { WorkflowStopPrompt(view: $0) }
+        ?? summary.map { WorkflowStopPrompt(summary: $0) }
+        ?? WorkflowStopPrompt(title: title)
     ) {
-      Button("Keep going", role: .cancel) {}
-      Button("Stop", role: .destructive) {
-        stopWorkflow(host: host, taskId: taskId)
-      }
-    } message: {
-      Text("Running steps will stop and cannot be resumed. Step sessions, worktrees, and branches are kept.")
+      stopWorkflow(host: host, taskId: taskId)
     }
   }
 
   @ViewBuilder
   private func workflowStepPanel(host: HostModel, view: TaskView, stepId: String) -> some View {
     if let facts = TaskStepFacts(view, stepId) {
-      let need = view.needs.first { $0.stepId == stepId }
+      let need = view.actionableNeeds().first { $0.stepId == stepId }
       if facts.state == .needsYou, let need {
         workflowNeedCard(host: host, view: view, facts: facts, need: need)
       } else {

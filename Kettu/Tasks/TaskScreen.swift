@@ -150,14 +150,12 @@ struct TaskScreen: View {
       guard !trimmed.isEmpty, trimmed != model.summary?.title else { return }
       Task { await model.update(title: String(trimmed.prefix(120))) }
     }
-    .alert(Text("Cancel \u{201C}\(model.summary?.title ?? "")\u{201D}?"), isPresented: $cancelling) {
-      Button("Cancel task", role: .destructive) { Task { await model.cancel() } }
-      Button("Keep running", role: .cancel) {}
-    } message: {
-      Text(
-        model.summary?.branch == nil
-          ? "The steps at work stop. Their sessions stay, so you can read what was done."
-          : "The steps at work stop. Their sessions, the task's worktree and its branch stay.")
+    .stopWorkflowAlert(
+      isPresented: $cancelling,
+      prompt: model.view.map { WorkflowStopPrompt(view: $0) }
+        ?? model.summary.map { WorkflowStopPrompt(summary: $0) }
+    ) {
+      Task { await model.cancel() }
     }
     .alert(Text("Delete \u{201C}\(model.summary?.title ?? "")\u{201D}?"), isPresented: $deleting) {
       Button("Delete", role: .destructive) {
@@ -328,8 +326,8 @@ struct TaskScreen: View {
 
   // MARK: The bar
 
-  /// The task's menu under its title: pin, mark unread and rename, then archive, Cancel task while
-  /// it runs and Delete once it ended.
+  /// The task's menu under its title: pin, mark unread and rename, then archive, Stop workflow
+  /// while it runs and Delete once it ended.
   private func titleButton(_ summary: TaskSummary) -> some View {
     PopButton {
       let node = host.homeTree.first(where: { $0.task?.id == summary.id })
@@ -361,7 +359,7 @@ struct TaskScreen: View {
         .line,
         .row(String(localized: "Archive"), icon: .archive) { archive(summary) },
         summary.status == .running
-          ? .row(String(localized: "Cancel task…"), icon: .stopCircle, danger: true) { cancelling = true }
+          ? .row(String(localized: "Stop workflow…"), icon: .stopCircle, danger: true) { cancelling = true }
           : .row(String(localized: "Delete…"), icon: .trash, danger: true) { deleting = true },
       ]
     } label: {

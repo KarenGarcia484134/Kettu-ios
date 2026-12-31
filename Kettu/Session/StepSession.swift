@@ -42,7 +42,79 @@ final class StepSessionModel {
   var stepName: String? {
     guard let ref else { return nil }
     if let view { return TaskWords.step(view, ref.stepId) }
-    return summary?.steps.first { $0.id == ref.stepId }?.name
+    return summary?.steps.first { $0.id == ref.stepId }?.shownName
+  }
+
+  /// The originating conversation this workflow started from, if any.
+  var fromSessionId: String? {
+    view?.from?.sessionId ?? summary?.from?.sessionId
+  }
+
+  /// Non-nil when the user currently holds this step's session (stopped it or spoke into it).
+  var heldByUser: HeldByUser? {
+    guard summary?.status == .running else { return nil }
+    if let view {
+      if let round {
+        guard round.state != .done && round.state != .stopped else { return nil }
+        return round.heldByUser
+      }
+      return view.steps.first { $0.sessionId == session.id }?.heldByUser
+    }
+    guard let summary else { return nil }
+    if let bySession = summary.steps.first(where: { $0.sessionId == session.id }) {
+      return bySession.heldByUser
+    }
+    if let stepId = ref?.stepId, let step = summary.steps.first(where: { $0.id == stepId }), step.sessionId == nil {
+      return step.heldByUser
+    }
+    return nil
+  }
+
+  /// State for the workflow-hold bar tucked above this step session's composer.
+  var holdBarState: StepHoldBarState? {
+    StepHoldBarState.resolve(
+      taskStatus: summary?.status,
+      heldByUser: heldByUser,
+      isActivelyRunning: session.session?.isActivelyRunning == true,
+      stepName: stepName ?? session.summary?.title ?? "",
+      canReturnToOrigin: fromSessionId != nil
+    )
+  }
+
+  var isBusy: Bool { task?.busy == true }
+
+  /// Resumes this held step in its existing session via `tasks.retry`.
+  @discardableResult
+  func keepGoing() async -> Bool {
+    guard let ref else { return false }
+    if let task {
+      return await task.resumeHeld(ref.stepId)
+    }
+    do {
+      let updated = try await host.client.retryStep(taskId: ref.taskId, stepId: ref.stepId, note: nil)
+      host.applyTaskSummary(updated.summary)
+      return true
+    } catch {
+      host.actionError = host.words(for: error)
+      return false
+    }
+  }
+
+  /// Stops the whole workflow via `tasks.cancel`.
+  @discardableResult
+  func stopWorkflow() async -> Bool {
+    guard let taskId = ref?.taskId ?? summary?.id else { return false }
+    if let task {
+      return await task.cancel()
+    }
+    do {
+      let updated = try await host.client.cancelTask(taskId)
+      host.applyTaskSummary(updated.summary)
+      return true
+    } catch {
+      host.actionError = host.words(for: error)
+      return false
+    }
   }
 
   /// Finds the task, then reads and follows it while the page shows.
