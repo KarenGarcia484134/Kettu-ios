@@ -11,13 +11,15 @@ enum SuggestionText {
     card.workflow.text(locale: WorkflowLocale.code).name
   }
 
-  static func steps(_ card: KettuKit.WorkflowSuggestion) -> String {
-    Inflected.text("^[\(card.workflow.steps.count) step](inflect: true)")
+  /// "5 steps", without those the user took out.
+  static func steps(_ card: KettuKit.WorkflowSuggestion, without skipped: Set<String> = []) -> String {
+    Inflected.text("^[\(card.workflow.steps.count { !skipped.contains($0.id) }) step](inflect: true)")
   }
 
-  /// "6 steps, you see Design and Plan, another agent does Code review".
-  static func summary(_ card: KettuKit.WorkflowSuggestion) -> String {
-    let steps = card.workflow.steps
+  /// "6 steps, you see Design and Plan, another agent does Code review", without those the user took
+  /// out.
+  static func summary(_ card: KettuKit.WorkflowSuggestion, without skipped: Set<String> = []) -> String {
+    let steps = card.workflow.steps.filter { !skipped.contains($0.id) }
     let named = { (list: [WorkflowStep]) in TaskWords.list(list.map { card.workflow.shownName($0.id) }) }
     if card.purpose == .save {
       return Inflected.text("^[\(steps.count) step](inflect: true), kept with yours for agents to suggest when it fits")
@@ -26,7 +28,7 @@ enum SuggestionText {
     let yours = steps.filter { $0.by == .you }
     let reviews = steps.filter { !$0.reviewOf.isEmpty }
     let parts = [
-      Self.steps(card),
+      Self.steps(card, without: skipped),
       seen.isEmpty ? nil : String(localized: "you see \(named(seen))"),
       yours.isEmpty ? nil : String(localized: "you do \(named(yours))"),
       reviews.isEmpty ? nil : String(localized: "another agent does \(named(reviews))"),
@@ -98,25 +100,23 @@ extension KettuKit.WorkflowSuggestion.Answer {
 
 // MARK: In the thread
 
-/// The card in the thread: who suggested it, what it plans, the chart, what it costs and needs, and
-/// Details; Start's progress while it starts. Its answers are in the dock; where the session has
-/// none, under the card.
+/// The card in the thread: who suggested it, what it plans, its steps, what it costs and needs, and
+/// Details; Start's progress while it starts, then the workflow it started. Its answers are in the
+/// dock; where the session has none, or asks about it no longer, under the card.
 struct SuggestionCard: View {
   let tool: ToolEntry
   let card: KettuKit.WorkflowSuggestion
   let model: SessionModel
   let cards: SuggestionCards
-  @Environment(\.answersInDock) private var inDock
-  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.answersInDock) private var docks
   @Environment(AppModel.self) private var app
   @State private var details = false
   @State private var reconsidering = false
-  @State private var confirmingStopTask: TaskSummary?
-  @State private var stoppingTask = false
 
   private var host: HostModel { model.host }
   private var agent: String { host.harnessName(card.agentId) }
   private var save: Bool { card.purpose == .save }
+  private var inDock: Bool { docks && model.suggestionsInDock.contains(card.id) }
 
   var body: some View {
     Group {
@@ -141,14 +141,6 @@ struct SuggestionCard: View {
     .drawer(isPresented: $details) {
       SuggestionDetails(card: card, model: model, cards: cards)
     }
-    .stopWorkflowAlert(
-      isPresented: Binding(get: { confirmingStopTask != nil }, set: { if !$0 { confirmingStopTask = nil } }),
-      prompt: confirmingStopTask.map { WorkflowStopPrompt(summary: $0, workflow: card.workflow) }
-    ) {
-      guard let target = confirmingStopTask else { return }
-      confirmingStopTask = nil
-      stopStartedTask(target)
-    }
   }
 
   // MARK: Waiting, starting or stopped
@@ -165,19 +157,21 @@ struct SuggestionCard: View {
           .padding(.horizontal, 14)
           .padding(.top, 13)
         VStack(alignment: .leading, spacing: 0) {
-          Text(verbatim: SuggestionText.summary(card))
+          Text(verbatim: SuggestionText.summary(card, without: cards.skipped(card)))
             .threadFont(14.5, relativeTo: .subheadline)
             .foregroundStyle(Palette.threadText)
             .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
-          WorkflowTiles(workflow: card.workflow, agentId: card.agentId, tools: card.tools)
-            .padding(.top, 8)
-            .padding(.leading, -2)
-            .padding(.trailing, -14)
+            .contentTransition(.numericText())
           if save {
+            WorkflowTiles(workflow: card.workflow, agentId: card.agentId, tools: card.tools)
+              .padding(.top, 8)
+              .padding(.leading, -2)
+              .padding(.trailing, -14)
             saveFacts
-          } else if card.answer.isWaiting {
-            facts
+          } else {
+            SuggestionSteps(card: card, cards: cards).padding(.top, 10)
+            if card.answer.isWaiting { facts }
           }
           switch card.answer {
           case .starting(let items), .failed(let items): SuggestionProgress(items: items)
@@ -227,7 +221,8 @@ struct SuggestionCard: View {
 
   /// How long it took before, how much more it uses, and where it works.
   private var facts: some View {
-    let steps = card.workflow.steps
+    let skipped = cards.skipped(card)
+    let steps = card.workflow.steps.filter { !skipped.contains($0.id) }
     let agents = steps.count { $0.by == .agent }
     let branches = steps.contains { $0.outcomes.contains { $0.to.count > 1 } }
     return WrapLayout(spacing: 12, lineSpacing: 4) {
@@ -345,213 +340,21 @@ struct SuggestionCard: View {
 
   // MARK: Answered
 
-  /// Once its task started: reflects live running, held-by-user, and stopped states in the
-  /// originating conversation; falls back to the compact Open task row once finished or unavailable.
+  /// Once its task started: the workflow itself, from its first step to its result. A task the host no
+  /// longer lists, whose end the thread does not tell either, leaves the way to its page.
   @ViewBuilder private func started(_ taskId: String) -> some View {
-    if let task = host.tasks[taskId], task.status == .running || task.status == .cancelled {
-      startedLiveRow(task)
+    let end = model.workflowPlaces.byTask[taskId]?.end
+    let entry = end.flatMap(model.taskDelivery)
+    let task = host.tasks[taskId]
+    if task != nil || entry != nil {
+      let draft = if case .draft = card.source { true } else { false }
+      WorkflowRunCard(
+        model: model, taskId: taskId, workflow: card.workflow, entry: entry,
+        title: task?.title ?? entry?.title ?? SuggestionText.name(card), written: draft || entry?.written != nil)
     } else {
-      HStack(alignment: .top, spacing: 8) {
-        Image(icon: .checkCircle).font(Typography.icon(17)).foregroundStyle(Palette.success).padding(.top, 2)
-        VStack(alignment: .leading, spacing: 1) {
-          Text("I plan to do it like this").fontWeight(.medium).foregroundStyle(Palette.threadInk)
-          Group {
-            if case .draft = card.source {
-              Text("Started · a workflow \(agent) wrote")
-            } else {
-              Text("Started · \(SuggestionText.name(card))")
-            }
-          }
-          .foregroundStyle(Palette.threadText)
-        }
-        .lineLimit(1)
-        Spacer(minLength: 6)
-        Button {
-          app.open(TaskRef(hostId: host.id, taskId: taskId))
-        } label: {
-          HStack(spacing: 2) {
-            Text("Open task")
-            Image(icon: .chevronRight).font(Typography.icon(14))
-          }
-          .threadFont(14, .medium, relativeTo: .subheadline)
-          .foregroundStyle(Palette.control)
-          .frame(minHeight: 44)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .frame(maxHeight: .infinity)
+      answered(icon: .flow, Text("Started · \(SuggestionText.name(card))"), action: Text("Open task")) {
+        app.open(TaskRef(hostId: host.id, taskId: taskId))
       }
-      .threadFont(14.5, relativeTo: .subheadline)
-      .lineSpacing(1)
-      .fixedSize(horizontal: false, vertical: true)
-    }
-  }
-
-  private func startedLiveRow(_ task: TaskSummary) -> some View {
-    let heldIndex = task.status == .running ? task.steps.firstIndex(where: { $0.heldByUser != nil }) : nil
-    let activeIndex =
-      task.steps.firstIndex(where: { $0.state == .running || $0.state == .needsYou || $0.state == .error })
-      ?? task.steps.firstIndex(where: { $0.state == .waiting })
-      ?? task.at.flatMap { $0 > 0 && $0 <= task.steps.count ? $0 - 1 : nil }
-    let titleText: String =
-      task.status == .cancelled
-      ? String(localized: "Workflow stopped")
-      : String(localized: "Workflow")
-    let detailText: String = {
-      if task.status == .cancelled {
-        let finished = task.steps.filter { $0.state == .done }.map { startedStepName($0) }
-        if !finished.isEmpty {
-          return String(
-            localized: LocalizedStringResource(
-              "workflow.origin.finished", defaultValue: "Finished \(TaskWords.list(finished))"))
-        }
-        return String(
-          localized: LocalizedStringResource("workflow.origin.noStepsFinished", defaultValue: "No steps finished"))
-      }
-      if let heldIndex {
-        let name = startedStepName(task.steps[heldIndex])
-        return String(localized: "Step \(heldIndex + 1), \u{201C}\(name)\u{201D}, has stopped")
-      }
-      if let activeIndex, !task.steps.isEmpty {
-        let name = startedStepName(task.steps[activeIndex])
-        return String(localized: "On step \(activeIndex + 1) of \(task.steps.count): \(name)")
-      }
-      return SuggestionText.name(card)
-    }()
-    let bodyTap: () -> Void = {
-      if task.status == .running, let index = heldIndex ?? activeIndex,
-        let stepSessionId = task.steps[index].sessionId
-      {
-        app.open(SessionRef(hostId: host.id, sessionId: stepSessionId), regular: app.usesSplitSelection)
-      } else {
-        app.open(TaskRef(hostId: host.id, taskId: task.id))
-      }
-    }
-    let showsViewChanges =
-      task.status == .cancelled && (task.worktreePath != nil || task.branch != nil || !task.startedSteps.isEmpty)
-    let trailingButton: (title: String, disabled: Bool, action: () -> Void)? =
-      if task.status == .running {
-        (
-          title: String(localized: "Stop workflow"),
-          disabled: !host.state.isConnected || stoppingTask,
-          action: { confirmingStopTask = task }
-        )
-      } else if showsViewChanges {
-        (
-          title: String(
-            localized: LocalizedStringResource("workflow.origin.viewChanges", defaultValue: "View changes")),
-          disabled: false,
-          action: { openStoppedChanges(for: task) }
-        )
-      } else {
-        nil
-      }
-
-    let mainPart = Button(action: bodyTap) {
-      HStack(alignment: .top, spacing: 9) {
-        TaskRing(task: task, size: 16, line: 2.4)
-          .padding(.top, 3)
-        VStack(alignment: .leading, spacing: 1) {
-          Text(verbatim: titleText)
-            .fontWeight(.medium)
-            .foregroundStyle(Palette.threadInk)
-          Text(verbatim: detailText)
-            .foregroundStyle(Palette.threadText)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .multilineTextAlignment(.leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-
-    return Group {
-      if dynamicTypeSize.isAccessibilitySize {
-        VStack(alignment: .leading, spacing: 2) {
-          mainPart
-          if let trailingButton {
-            Button(action: trailingButton.action) {
-              Text(verbatim: trailingButton.title)
-                .threadFont(14.5, .medium, relativeTo: .subheadline)
-                .foregroundStyle(Palette.primaryInk)
-                .frame(minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(trailingButton.disabled)
-            .opacity(trailingButton.disabled ? 0.45 : 1)
-            .padding(.leading, 25)
-          }
-        }
-      } else {
-        HStack(alignment: .center, spacing: 8) {
-          mainPart
-          if let trailingButton {
-            Button(action: trailingButton.action) {
-              Text(verbatim: trailingButton.title)
-                .threadFont(14.5, .medium, relativeTo: .subheadline)
-                .foregroundStyle(Palette.primaryInk)
-                .lineLimit(1)
-                .padding(.horizontal, 4)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(trailingButton.disabled)
-            .opacity(trailingButton.disabled ? 0.45 : 1)
-            .fixedSize()
-          }
-        }
-      }
-    }
-    .threadFont(14.5, relativeTo: .subheadline)
-    .lineSpacing(1.5)
-    .fixedSize(horizontal: false, vertical: true)
-  }
-
-  private func startedStepName(_ step: TaskStepSummary) -> String {
-    if card.workflow.stepIndex(step.id) != nil {
-      return card.workflow.stepName(step.id, locale: TaskWords.locale)
-    }
-    return step.shownName
-  }
-
-  private func stopStartedTask(_ task: TaskSummary) {
-    guard !stoppingTask else { return }
-    stoppingTask = true
-    Task {
-      defer { stoppingTask = false }
-      do {
-        let updated = try await host.client.cancelTask(task.id)
-        host.applyTaskSummary(updated.summary)
-      } catch {
-        host.actionError = host.words(for: error)
-      }
-    }
-  }
-
-  private func openStoppedChanges(for task: TaskSummary) {
-    if let stepSessionId = task.startedSteps.last?.sessionId {
-      let stepRef = SessionRef(hostId: host.id, sessionId: stepSessionId)
-      if host.session(stepSessionId).folder != nil {
-        app.open(.sessionPanel(stepRef, .changes))
-        return
-      }
-      Task {
-        await host.loadTaskSessions(task.id)
-        if host.session(stepSessionId).folder != nil {
-          app.open(.sessionPanel(stepRef, .changes))
-        } else if task.worktreePath == nil, model.folder != nil {
-          app.open(.sessionPanel(SessionRef(hostId: host.id, sessionId: model.id), .changes))
-        } else {
-          app.open(TaskRef(hostId: host.id, taskId: task.id))
-        }
-      }
-    } else if task.worktreePath == nil, model.folder != nil {
-      app.open(.sessionPanel(SessionRef(hostId: host.id, sessionId: model.id), .changes))
-    } else {
-      app.open(TaskRef(hostId: host.id, taskId: task.id))
     }
   }
 
@@ -775,7 +578,7 @@ struct SuggestionDock: View {
         // A long name gives way before its step count.
         HStack(spacing: 0) {
           Text(verbatim: SuggestionText.name(card)).fontWeight(.medium).foregroundStyle(Palette.ink)
-          Text(verbatim: " · \(SuggestionText.steps(card))").fixedSize()
+          Text(verbatim: " · \(SuggestionText.steps(card, without: cards.skipped(card)))").fixedSize()
         }
       } trail: {
         if !starting {
@@ -820,7 +623,7 @@ private struct SuggestionDetails: View {
     VStack(spacing: 0) {
       DrawerBar(title: Text("Details"))
       VStack(alignment: .leading, spacing: 0) {
-        Text(verbatim: "\(SuggestionText.name(card)) · \(SuggestionText.steps(card))")
+        Text(verbatim: "\(SuggestionText.name(card)) · \(SuggestionText.steps(card, without: cards.skipped(card)))")
           .font(Typography.scaled(16, .semibold, relativeTo: .callout))
           .foregroundStyle(Palette.ink)
           .fixedSize(horizontal: false, vertical: true)

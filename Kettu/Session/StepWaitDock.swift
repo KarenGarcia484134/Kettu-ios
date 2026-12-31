@@ -69,6 +69,7 @@ struct StepWaitDock<Composer: View>: View {
       openDocument: { app.openDocument(of: task, roundId: $0, toReview: view.waitsForReview($0)) },
       openReview: { app.openDocument(of: task, roundId: $0, toReview: true) },
       pick: { _ in app.open(task) },
+      bringBack: nil,
       removeWorktree: { _ in })
   }
 }

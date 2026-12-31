@@ -186,7 +186,7 @@ struct ProjectBotWorkRow: View {
 
 extension SessionActivity? {
   /// "Running pnpm test", with what it works on in the code's font.
-  fileprivate var doing: Text {
+  var doing: Text {
     guard let self else { return Text("Working") }
     guard let detail = self.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty else {
       return self.title.isEmpty ? Text("Working") : Text(verbatim: self.title)
@@ -253,8 +253,8 @@ struct ProjectTaskRow: View {
     let now =
       task.steps.first { $0.state == .needsYou || $0.state == .error }
       ?? task.steps.first { $0.state == .running || $0.state == .waiting }
-    guard let now, let at = task.at else { return Text(verbatim: TaskWords.workflow(nil, task)) }
-    return Text("Workflow · \(now.name), step \(at) of \(task.steps.count)")
+    guard let now, let (at, total) = task.place else { return Text(verbatim: TaskWords.workflow(nil, task)) }
+    return Text("Workflow · \(now.name), step \(at) of \(total)")
   }
 }
 

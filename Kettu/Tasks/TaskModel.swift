@@ -51,6 +51,8 @@ final class TaskPageModel {
 
   func read() async {
     guard host.state.isConnected else { return }
+    let host = host
+    Task { await StepSkipping.of(host).ask(host) }
     do {
       view = try await host.client.task(taskId)
       failure = nil

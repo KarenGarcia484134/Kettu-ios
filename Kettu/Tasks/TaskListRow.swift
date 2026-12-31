@@ -57,11 +57,11 @@ struct TaskLine: Identifiable {
       return pr.state == "merged"
         ? String(localized: "\(workflow) · #\(String(pr.number)) merged") : "\(workflow) · #\(pr.number)"
     case .running, .unknown:
-      guard let at = task.at else { return workflow }
+      guard let (at, total) = task.place else { return workflow }
       let what = task.needsYou ? String(localized: "your look") : current ?? ""
       return what.isEmpty
-        ? String(localized: "\(workflow) · step \(at) of \(task.steps.count)")
-        : String(localized: "\(workflow) · step \(at) of \(task.steps.count), \(what)")
+        ? String(localized: "\(workflow) · step \(at) of \(total)")
+        : String(localized: "\(workflow) · step \(at) of \(total), \(what)")
     }
   }
 

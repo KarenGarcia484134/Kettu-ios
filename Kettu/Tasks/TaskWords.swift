@@ -28,7 +28,7 @@ enum TaskWords {
   /// "2/6" while it runs, else how it ended.
   static func progress(_ task: TaskSummary) -> String? {
     guard task.status == .running else { return ended(task.status) }
-    return task.at.map { "\($0)/\(task.steps.count)" }
+    return task.place.map { "\($0.at)/\($0.total)" }
   }
 
   static func ended(_ status: TaskStatus) -> String {
@@ -107,11 +107,27 @@ enum TaskWords {
   /// How long a round took, "9 min", for a card.
   static func took(_ round: RoundView, now: Date = .now) -> String? {
     guard let started = round.startedAt else { return nil }
-    let end = round.endedAt ?? now.timeIntervalSince1970 * 1000
-    let seconds = max(0, (end - started) / 1000)
+    return time((round.endedAt ?? now.timeIntervalSince1970 * 1000) - started)
+  }
+
+  /// "45 sec", "9 min" or "1 hr, 5 min".
+  static func time(_ ms: Double) -> String {
+    let seconds = max(0, ms / 1000)
     if seconds < 60 { return Duration.seconds(seconds.rounded(.down)).formatted(.units(width: .abbreviated)) }
     return Duration.seconds(seconds).formatted(
       .units(allowed: [.hours, .minutes], width: .abbreviated, maximumUnitCount: 2))
+  }
+
+  /// How long since `from` on this device's clock, once it is a minute, so a time on screen moves by
+  /// whole minutes.
+  static func minutes(since from: Double, now: Date) -> String? {
+    let minutes = ((now.timeIntervalSince1970 * 1000 - from) / 60_000).rounded(.down)
+    return minutes < 1 ? nil : time(minutes * 60_000)
+  }
+
+  /// "“Build” and “Test”".
+  static func quoted(_ names: [String]) -> String {
+    list(names.map { String(localized: "workflow.quoted", defaultValue: "\u{201C}\($0)\u{201D}") })
   }
 
   /// How long, as short as a node of the chart needs: "6m", "2h".

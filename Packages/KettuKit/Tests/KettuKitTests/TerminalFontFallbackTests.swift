@@ -51,8 +51,9 @@ struct TerminalFontFallbackTests {
 
     #if canImport(AppKit)
       let base = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular) as CTFont
-      let bold = NSFont(descriptor: (base as NSFont).fontDescriptor.withSymbolicTraits(.bold), size: 0)! as CTFont
-      let italic = NSFont(descriptor: (base as NSFont).fontDescriptor.withSymbolicTraits(.italic), size: 0)! as CTFont
+      // By Core Text, since AppKit now and then has no such font while other tests run beside this one.
+      let bold = try #require(CTFontCreateCopyWithSymbolicTraits(base, 0, nil, .traitBold, .traitBold))
+      let italic = try #require(CTFontCreateCopyWithSymbolicTraits(base, 0, nil, .traitItalic, .traitItalic))
 
       for variant in [base, bold, italic] {
         let cascaded = TerminalFontFallback.addingNerdFontFallback(to: variant)

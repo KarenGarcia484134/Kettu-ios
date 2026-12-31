@@ -164,10 +164,19 @@ indirect enum ConversationItem: Identifiable, Equatable {
     let allowsClosing = TurnSettlement.allowsClosingItems(in: entries, runState: runState)
     var items: [ConversationItem] = []
     var work: [WorkStep] = []
+    // A workflow's card stands after what else its turn shows, so what the agent says and does stays
+    // above it, while it still writes as much as once it ended.
+    var cards: [ConversationItem] = []
     func flush() {
       if let first = work.first { items.append(.work(id: "work:" + first.id, steps: work)) }
       work = []
     }
+    func settle() {
+      flush()
+      items.append(contentsOf: cards)
+      cards = []
+    }
+    let drafts = draftsBeforeCards(entries)
     for entry in entries {
       switch entry {
       case .tool(let tool):
@@ -178,8 +187,14 @@ indirect enum ConversationItem: Identifiable, Equatable {
           flush()
           items.append(.permission(tool))
         } else if let card = WorkflowCall.of(tool) {
+          // The workflow written for a card is what the card shows.
+          if drafts.contains(tool.id) { continue }
           flush()
-          items.append(card == .suggestion ? .workflowSuggestion(tool) : .workflowCreated(tool))
+          if card == .suggestion {
+            cards.append(.workflowSuggestion(tool))
+          } else {
+            items.append(.workflowCreated(tool))
+          }
         } else if let asked = tool.elicitation {
           flush()
           items.append(.elicitation(tool, asked))
@@ -204,6 +219,8 @@ indirect enum ConversationItem: Identifiable, Equatable {
         continue
       case .plan:
         continue
+      case .turnEnd, .user:
+        settle()
       default:
         flush()
       }
@@ -219,7 +236,7 @@ indirect enum ConversationItem: Identifiable, Equatable {
         items.append(contentsOf: reply(e))
       case .subagent(let e): items.append(.subagent(e))
       // Legacy background-ended markers divide rounds without drawing a notice card.
-      case .notice(let e) where e.backgroundEnded == true: break
+      case .notice(let e) where e.backgroundEnded == true: settle()
       case .notice(let e): items.append(.notice(e))
       case .turnEnd(let e):
         // The latest turn stays open while its background work runs, and can go on with a reply.
@@ -287,8 +304,23 @@ indirect enum ConversationItem: Identifiable, Equatable {
       case .tool, .thought, .plan: break
       }
     }
-    flush()
+    settle()
     return items
+  }
+
+  /// The workflows an agent wrote for a card that came after them in the turn.
+  private static func draftsBeforeCards(_ entries: ArraySlice<ThreadEntry>) -> Set<String> {
+    var drafts: Set<String> = []
+    var open: Set<String> = []
+    for case .tool(let tool) in entries where WorkflowCall.workflowTool(tool.title) != nil {
+      if tool.status == .completed, case .bool(true)? = tool.structured?["draft"] {
+        open.insert(tool.id)
+      } else if SuggestionCards.cardId(of: tool) != nil {
+        drafts.formUnion(open)
+        open = []
+      }
+    }
+    return drafts
   }
 
   /// Closes a turn: the card of what it changed, after the reply that follows its last step and

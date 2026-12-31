@@ -37,6 +37,8 @@ struct ComposerArea: View {
   /// Whether the current model drawer presentation was opened specifically to switch agents.
   @State private var modelSheetStartsOnOthers = false
   @State private var queueOpen = false
+  /// A step is being left out or brought back.
+  @State private var changingStep = false
   /// Stable global top Y of `ComposerTray` so expanding/collapsing the queue above it never
   /// feeds back into its own height calculation.
   @State private var trayTop: CGFloat = 0
@@ -58,6 +60,7 @@ struct ComposerArea: View {
   @AppStorage(ComposerPreferences.cacheExpiryNoticeKey) private var tellsExpiredCache = true
   @AppStorage(ComposerPreferences.cacheDropNoticeKey) private var tellsCacheDrop = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(AppModel.self) private var app
 
   private var running: Bool { session.isActivelyRunning }
   private var turnBusy: Bool {
@@ -313,8 +316,8 @@ struct ComposerArea: View {
     let slash = activeSlash
     let matches = slash.map { SlashQuery.matching(commands, query: $0.query) } ?? []
     let mention = matches.isEmpty ? self.mention : nil
-    let stepHoldState = step?.holdBarState
-    let showsStepHoldRow = stepHoldState != nil
+    let stepRow = model.stepRow(step)
+    let showsStepHoldRow = stepRow != nil
     return VStack(spacing: 0) {
       if let slash, !matches.isEmpty {
         SlashMenu(
@@ -417,23 +420,10 @@ struct ComposerArea: View {
       if !model.held.isEmpty || !model.unconfirmed.isEmpty {
         HeldMessages(model: model).transition(.move(edge: .bottom).combined(with: .opacity))
       }
-      if let stepHoldState, let step {
-        StepHoldRow(
-          state: stepHoldState,
-          busy: step.isBusy,
-          connected: connected,
-          onKeepGoing: { Task { await step.keepGoing() } },
-          onStopWorkflow: {
-            Task {
-              if await step.stopWorkflow() {
-                onReturnToOrigin?()
-              }
-            }
-          },
-          onReturnToOrigin: { onReturnToOrigin?() }
-        )
-        .zIndex(0)
-        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+      if let stepRow {
+        stepHoldRow(stepRow)
+          .zIndex(0)
+          .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
       }
       // An external Bot has no project, and its computer is under its name.
       ComposerTray(dimmed: !connected && !reconnecting, folded: isKeyboardDocked || externalBot != nil) {
@@ -483,7 +473,7 @@ struct ComposerArea: View {
     .animation(.easeOut(duration: 0.22), value: model.historyOpen)
     .animation(.easeOut(duration: 0.22), value: session.computer)
     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: session.rewound)
-    .animation(reduceMotion ? .easeOut(duration: 0.15) : .easeOut(duration: 0.22), value: step?.holdBarState)
+    .animation(reduceMotion ? .easeOut(duration: 0.15) : .easeOut(duration: 0.22), value: stepRow)
     .task(id: mentionFolder) {
       guard let folder = mentionFolder else {
         files.forget()
@@ -1253,6 +1243,50 @@ struct ComposerArea: View {
     model.sendSuggestion(text, runningMode: runningSendMode)
   }
 
+  // MARK: A step left out
+
+  private func stepHoldRow(_ state: StepRowState) -> some View {
+    let skip: (() -> Void)? = step?.canSkip == true ? { skipStep() } : nil
+    return StepHoldRow(
+      state: state,
+      busy: step?.isBusy == true || changingStep,
+      connected: connected,
+      onSkip: skip,
+      onKeepGoing: { Task { await step?.keepGoing() } },
+      onStopWorkflow: {
+        Task {
+          if await step?.stopWorkflow() == true { onReturnToOrigin?() }
+        }
+      },
+      onReturnToOrigin: { onReturnToOrigin?() },
+      onUndo: { changeStep { await model.undoSkip() } },
+      onSee: { seeAfterSkip() })
+  }
+
+  private func skipStep() {
+    guard let taskId = step?.summary?.id, let stepId = step?.ownStepId else { return }
+    changeStep { await model.skipStep(stepId, of: taskId) }
+  }
+
+  private func changeStep(_ change: @escaping () async -> Void) {
+    guard !changingStep else { return }
+    changingStep = true
+    Task {
+      await change()
+      changingStep = false
+    }
+  }
+
+  /// Opens the step the workflow went on to, or its page.
+  private func seeAfterSkip() {
+    guard let next = model.stepAfterSkip(step) else { return }
+    if let sessionId = next.sessionId {
+      app.open(SessionRef(hostId: model.host.id, sessionId: sessionId), regular: app.usesSplitSelection)
+    } else {
+      app.open(TaskRef(hostId: model.host.id, taskId: next.taskId))
+    }
+  }
+
   private var placeholder: LocalizedStringResource {
     if offline { return "You can send when \(model.host.displayName) is back" }
     if let externalLock { return externalLock }
@@ -1269,14 +1303,20 @@ struct ComposerArea: View {
       return "Message \(bot.name)…"
     }
     if session.origin == .task {
-      if let summary = step?.summary, summary.status != .running || step?.heldByUser != nil {
+      if let step, let summary = step.summary,
+        summary.status != .running || step.heldByUser != nil || step.isLeftOut
+      {
         return "Reply…"
       }
       return "Reply… the flow moves on when it reports"
     }
-    // A task this session's workflow card started runs on its own.
+    // A task this session's workflow card started runs on its own. A host that leaves steps out also
+    // gives the agent the means to change the task; an older one's agent only answers.
     if SuggestionCards.of(model.host, session: model.id).runningTask != nil {
-      return "Keep chatting; this doesn’t change the task"
+      return model.host.leavesStepsOut
+        ? LocalizedStringResource(
+          "composer.workflow.talk", defaultValue: "Ask how it goes, change what you need, or say stop")
+        : "Keep chatting; this doesn’t change the task"
     }
     return "Reply…"
   }

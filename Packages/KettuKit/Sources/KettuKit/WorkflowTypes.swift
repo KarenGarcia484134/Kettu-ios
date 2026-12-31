@@ -892,6 +892,19 @@ public struct TaskStepSummary: Codable, Hashable, Sendable, Identifiable {
   public var endedAt: Double?
   /// Non-nil when the user holds this step (stopped it or spoke into it); omitted by older hosts.
   public var heldByUser: HeldByUser? = nil
+  /// What it asked the user and waits for; nil otherwise and from a host before 0.1.103.
+  public var question: String? = nil
+  /// The user left this step out: the task passes through it. Nil otherwise and from older hosts.
+  public var skipped: Bool? = nil
+  /// Its agent was stopped before it handed anything in, as the task ended or the user left the step
+  /// out, so what it changed is still in its folder. Nil otherwise and from older hosts.
+  public var stoppedHalfway: Bool? = nil
+  /// It handed in its work and only waits for what comes after, such as the user's review, so it is
+  /// done where the task ends early. Nil otherwise and from older hosts.
+  public var handedIn: Bool? = nil
+  /// What its latest finished round brought about, in one short line without a period; nil without
+  /// one and from older hosts.
+  public var did: String? = nil
 
   public var shownName: String {
     if let displayName, !displayName.isEmpty { return displayName }
@@ -900,6 +913,41 @@ public struct TaskStepSummary: Codable, Hashable, Sendable, Identifiable {
 
   public var effectiveRoundStartedAt: Double? {
     roundStartedAt ?? startedAt
+  }
+}
+
+extension TaskStepSummary {
+  /// What only adds words to a step reads as nothing when it does not decode, so it never fails the
+  /// task it belongs to.
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    name = try c.decode(String.self, forKey: .name)
+    displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
+    mode = try c.decodeIfPresent(String.self, forKey: .mode)
+    state = try c.decode(StepState.self, forKey: .state)
+    rounds = try c.decode(Int.self, forKey: .rounds)
+    agentId = try c.decodeIfPresent(String.self, forKey: .agentId)
+    sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
+    startedAt = try c.decodeIfPresent(Double.self, forKey: .startedAt)
+    roundStartedAt = try c.decodeIfPresent(Double.self, forKey: .roundStartedAt)
+    endedAt = try c.decodeIfPresent(Double.self, forKey: .endedAt)
+    heldByUser = try c.decodeIfPresent(HeldByUser.self, forKey: .heldByUser)
+    question = c.words(forKey: .question)
+    skipped = try? c.decodeIfPresent(Bool.self, forKey: .skipped)
+    stoppedHalfway = try? c.decodeIfPresent(Bool.self, forKey: .stoppedHalfway)
+    handedIn = try? c.decodeIfPresent(Bool.self, forKey: .handedIn)
+    did = c.words(forKey: .did)
+  }
+}
+
+extension KeyedDecodingContainer {
+  /// Text that is only shown: nil when it is missing, blank or not text.
+  func words(forKey key: Key) -> String? {
+    guard let text = try? decodeIfPresent(String.self, forKey: key),
+      !text.allSatisfy(\.isWhitespace)
+    else { return nil }
+    return text
   }
 }
 
@@ -940,6 +988,10 @@ public struct TaskSummary: Codable, Hashable, Sendable, Identifiable {
   public var updatedAt: Double
   /// When it ended; nil while it runs and from an older host.
   public var endedAt: Double?
+  /// The user ended it as done before its last step; nil otherwise and from older hosts.
+  public var endedEarly: Bool? = nil
+  /// What came out of a task that ended done, in one or two sentences; nil without any.
+  public var result: String? = nil
   /// The session whose suggestion card started it; nil from an older host.
   public var from: TaskView.From?
 
@@ -958,6 +1010,7 @@ public struct TaskSummary: Codable, Hashable, Sendable, Identifiable {
     case id, projectPath, title, workflowId, workflowName, workflowShortName, status, end, steps
     case edges, sendBackLimit, at, needsYou, needKinds, error, running
     case branch, worktreePath, agents, pinnedAt, pinScope, archivedAt, unread, createdAt, updatedAt, endedAt, from
+    case endedEarly, result
   }
 
   public init(from decoder: any Decoder) throws {
@@ -988,6 +1041,8 @@ public struct TaskSummary: Codable, Hashable, Sendable, Identifiable {
     createdAt = try container.decode(Double.self, forKey: .createdAt)
     updatedAt = try container.decode(Double.self, forKey: .updatedAt)
     endedAt = try container.decodeIfPresent(Double.self, forKey: .endedAt)
+    endedEarly = try? container.decodeIfPresent(Bool.self, forKey: .endedEarly)
+    result = container.words(forKey: .result)
     from = try container.decodeIfPresent(TaskView.From.self, forKey: .from)
   }
 }

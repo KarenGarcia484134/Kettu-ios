@@ -247,15 +247,15 @@ struct OverviewMiniFlowchart: View {
   }
 
   private var accessibilitySummary: String {
-    let done = task.steps.count { $0.state == .done }
+    let (done, total) = (task.doneCount, task.keptSteps.count)
     let waiting = task.steps.filter { $0.state == .needsYou }.map(\.shownName)
     if !waiting.isEmpty {
       return String(
         localized:
-          "Workflow \(task.shownWorkflowName), \(done) of \(task.steps.count) done, waiting on \(waiting.joined(separator: ", "))"
+          "Workflow \(task.shownWorkflowName), \(done) of \(total) done, waiting on \(waiting.joined(separator: ", "))"
       )
     }
-    return String(localized: "Workflow \(task.shownWorkflowName), \(done) of \(task.steps.count) steps done")
+    return String(localized: "Workflow \(task.shownWorkflowName), \(done) of \(total) steps done")
   }
 }
 

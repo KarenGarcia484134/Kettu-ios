@@ -7,6 +7,8 @@ import Testing
 // MARK: - In-Memory Multiplexer Helper
 
 private final class LinkedMuxTransport: StreamMuxTransport {
+  // As a real connection does, it hands messages over in the order they were sent.
+  private let wire = DispatchQueue(label: "LinkedMuxTransport")
   private let targetMux = Mutex<StreamMux?>(nil)
   private let sentMessages = Mutex<[DataLaneControlMessage]>([])
 
@@ -22,16 +24,12 @@ private final class LinkedMuxTransport: StreamMuxTransport {
     sentMessages.withLock { $0.append(message) }
     guard let peer = targetMux.withLock({ $0 }) else { throw TransportError.closed }
     let encoded = message.json
-    Task {
-      peer.handleJson(encoded)
-    }
+    wire.async { peer.handleJson(encoded) }
   }
 
   func sendBytes(stream: UInt32, data: Data) throws {
     guard let peer = targetMux.withLock({ $0 }) else { throw TransportError.closed }
-    Task {
-      peer.handleBytes(stream: stream, data: data)
-    }
+    wire.async { peer.handleBytes(stream: stream, data: data) }
   }
 }
 

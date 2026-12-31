@@ -2,9 +2,8 @@ import KettuKit
 import SwiftUI
 
 /// What a task delivered, a row each: its pull requests with their state, its documents, files and
-/// links, then its branch. On the ended task's page in a hairline card; in the delivery block of
-/// the conversation it started from, `block` rows 40 high on the block's tint with its edge above
-/// each.
+/// links, then its branch. On the ended task's page in a hairline card; in its card in the
+/// conversation it started from, `block` rows 40 high with no lines between them.
 struct TaskDeliverableRows: View {
   let deliverables: [TaskDeliveryEntry.Deliverable]
   var branch: String?
@@ -42,9 +41,7 @@ struct TaskDeliverableRows: View {
     }
   }
 
-  private func line(first: Bool) -> Color? {
-    block ? Palette.successEdge : first ? nil : Palette.line
-  }
+  private func line(first: Bool) -> Color? { block || first ? nil : Palette.line }
 
   @ViewBuilder private func row(_ item: TaskDeliveryEntry.Deliverable, first: Bool) -> some View {
     switch item {
