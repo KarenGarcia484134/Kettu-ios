@@ -111,8 +111,11 @@ public struct TaskSkips: Hashable, Sendable {
 }
 
 extension TaskSummary {
-  /// Whether it can end here as done, which takes a finished step: without one it is a stop.
-  public var canFinishEarly: Bool { status == .running && doneCount > 0 }
+  /// Whether it can end here as done, which takes a step that is done or handed in its work: without
+  /// one it is a stop.
+  public var canFinishEarly: Bool {
+    status == .running && steps.contains { !$0.isSkipped && ($0.state == .done || $0.handedIn == true) }
+  }
 
   /// The step it is on and of how many, among those that count; nil before any started.
   public var place: (at: Int, total: Int)? {

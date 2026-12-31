@@ -46,10 +46,11 @@ private func task(_ steps: [JSONValue], status: String = "running", _ more: JSON
   @Test(arguments: [JSONValue.null, 3, "", ["en": "Text"]] as [JSONValue])
   func neverFailsATaskOverThem(_ odd: JSONValue) throws {
     let read = try task(
-      [step("plan", "done", ["did": odd, "skipped": odd, "stoppedHalfway": odd, "question": odd])],
+      [step("plan", "done", ["did": odd, "skipped": odd, "stoppedHalfway": odd, "handedIn": odd, "question": odd])],
       ["endedEarly": odd, "result": odd])
     #expect(read.steps[0].did == nil && !read.steps[0].isSkipped && read.steps[0].question == nil)
-    #expect(read.steps[0].stoppedHalfway == nil && read.endedEarly == nil && read.result == nil)
+    #expect(read.steps[0].stoppedHalfway == nil && read.steps[0].handedIn == nil)
+    #expect(read.endedEarly == nil && read.result == nil)
 
     let end: TaskDeliveryEntry = try JSONValue.object([
       "id": "e", "taskId": "t-1", "title": "Totals", "status": "done", "steps": 1, "durationMs": 1,

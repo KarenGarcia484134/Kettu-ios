@@ -252,6 +252,12 @@ private let flows: [Flow] = [
     let first = try task(["running", "not_reached", "not_reached", "not_reached"], at: 1)
     #expect(first.stepAtHand?.id == "plan")
     #expect(!first.canFinishEarly, "without a step done it is a stop")
+    var review = try task(["needs_you", "not_reached", "not_reached", "not_reached"], at: 1)
+    #expect(!review.canFinishEarly, "an older host refuses it")
+    review.steps[0].handedIn = true
+    #expect(review.canFinishEarly)
+    review.steps[0].skipped = true
+    #expect(!review.canFinishEarly)
     let between = try task(["done", "waiting", "not_reached", "not_reached"], at: 1)
     #expect(between.stepAtHand?.id == "build")
     #expect(try task(["not_reached", "not_reached", "not_reached", "not_reached"]).place == nil)
