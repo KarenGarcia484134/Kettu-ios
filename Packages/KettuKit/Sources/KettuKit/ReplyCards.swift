@@ -224,12 +224,18 @@ public struct ReplyCard: Equatable, Sendable {
   private mutating func readLines(_ lines: [String]) {
     // Whether the header is one the model wrote, rather than one put in for a list.
     var written = false
+    var ruled = false
     for (index, line) in lines.enumerated() {
       let partial = !done && index == lines.count - 1
       if Rule.outerPipe.matches(line)
         || (Rule.innerPipe.matches(line) && (head != nil || !Rule.startsSetting.matches(line)))
       {
-        if partial || Rule.ruleRow.matches(line) { continue }
+        if partial { continue }
+        // Past the rule under the header, an option taken as written may look like one.
+        if Rule.ruleRow.matches(line), !(ruled && isLiteral) {
+          if head != nil { ruled = true }
+          continue
+        }
         let cells = Self.cells(line)
         if head != nil {
           rows.append(cells)
@@ -261,8 +267,16 @@ public struct ReplyCard: Equatable, Sendable {
     }
   }
 
+  /// Whether the options are another service's own words, which stay as they are written.
+  private var isLiteral: Bool { type == "choice" && settings["literal"] == "true" }
+
   /// Brings the usual ways to say one thing to one.
   private mutating func settle() {
+    if isLiteral {
+      settings["title"] = settings["title"] ?? settings["question"]
+      if settings["title"] == "" { settings["title"] = nil }
+      return
+    }
     if type != "gallery", type != "files", rows.count > 1,
       rows.enumerated().allSatisfy({ index, row in
         Rule.number.first(row[0])?[1] == String(index + 1)
