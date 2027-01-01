@@ -96,6 +96,8 @@ struct PlainTextEditor: View {
           Text(placeholder.shown)
             .font(Font(Typography.preferred(style)))
             .lineLimit(lines.lowerBound)
+            // Two lines of text are a hair higher than the field's, which would cut them to one.
+            .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(placeholderColor)
             .allowsHitTesting(false)
             .accessibilityHidden(true)

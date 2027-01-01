@@ -255,4 +255,27 @@ struct ReplyCardTests {
       done: true)
     #expect(parenOrdered.rows == [["Build", "done"], ["Ship", "waiting"]])
   }
+
+  @Test("Keeps the options of a literal choice card as they are written")
+  func literalChoice() {
+    let rows = """
+      | Option |
+      | --- |
+      | Plan A: keep `v1` |
+      | https://two.example |
+      | 方案 B：先关掉 |
+      | 1. First (recommended) |
+      | --- |
+      | A \\| 1 |
+      """
+    let card = ReplyCard(name: "choice", source: "literal: true\n\(rows)", done: true)
+    #expect(
+      card.rows == [
+        ["Plan A: keep `v1`"], ["https://two.example"], ["方案 B：先关掉"], ["1. First (recommended)"], ["---"], ["A | 1"],
+      ])
+    #expect(card.settings["best"] == nil)
+    // Without the setting the usual reading stays.
+    let usual = ReplyCard(name: "choice", source: "| Option | Why |\n|---|---|\n| Plan A: keep v1 | |", done: true)
+    #expect(usual.rows == [["Plan A", "keep v1"]])
+  }
 }

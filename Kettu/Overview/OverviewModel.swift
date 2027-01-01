@@ -179,14 +179,14 @@ struct RunningNowItem: Identifiable {
             if let sid = step.sessionId { seenSessions.insert(SessionRef(hostId: host.id, sessionId: sid)) }
           }
           let group: InboxOrdering.RunningNowGroup = node.needsYou ? .needsYou : .running
-          let stepStates = task.steps.map(\.state)
+          let stepStates = task.ringSteps.map { $0.isSkipped ? .notReached : $0.state }
           let activeAgent =
             task.steps.first { $0.state == .needsYou || $0.state == .running }?.agentId
             ?? task.steps.compactMap(\.agentId).first
           let stepText: String? = {
             guard !task.steps.isEmpty else { return nil }
-            let current = task.at ?? min(task.steps.count, task.steps.count { $0.state == .done } + 1)
-            return "\(current)/\(task.steps.count)"
+            let total = task.keptSteps.count
+            return "\(task.place?.at ?? min(total, task.doneCount + 1))/\(total)"
           }()
           out.append(
             RunningNowItem(

@@ -53,6 +53,13 @@ final class SessionModel {
   private(set) var hasSentMessages = false
   /// The thread has a call of a workflow tool, whose cards the host keeps.
   private(set) var callsWorkflow = false
+  /// Where the results of the workflows started here show.
+  private(set) var workflowPlaces = WorkflowPlaces()
+  /// The workflow cards the dock asks about: a message of the user's moves the conversation on, and one
+  /// before it is answered on the card itself.
+  private(set) var suggestionsInDock: Set<String> = []
+  /// The step the user left out of a workflow from here, until they write or leave.
+  var skippedStep: SkippedStep?
   /// Own user prompt IDs after the latest agent switch that are eligible for Edit from here.
   private(set) var editableOwnPromptIds: Set<String> = []
   /// ID of the latest non-steered user entry in the thread.
@@ -192,6 +199,8 @@ final class SessionModel {
   var stepDock = StepDockChoice()
   /// The composer has the keyboard.
   var composing = false
+  /// The user writes an answer to a workflow's step on its card, which the jump button would cover.
+  var answeringStep = false
   /// Asks the composer to take the keyboard, with the caret at the end; it clears it once done.
   var focusComposer = false
   /// Session info's sheet, opened from the tray's place/status items or the title menu.
@@ -564,6 +573,7 @@ final class SessionModel {
     if hasSentMessages != sent { hasSentMessages = sent }
     let workflow = facts.contains { $0.callsWorkflow }
     if callsWorkflow != workflow { callsWorkflow = workflow }
+    placeWorkflows()
     let editable = Rewind.editableOwnPromptIds(in: entries)
     if editableOwnPromptIds != editable { editableOwnPromptIds = editable }
     let lastUser = Rewind.lastUserEntryId(in: entries)
@@ -591,6 +601,33 @@ final class SessionModel {
         await host?.ensureSshLeasesLoaded(for: sessionId)
       }
     }
+  }
+
+  /// The entry that tells how a workflow started here ended.
+  func taskDelivery(_ id: String) -> TaskDeliveryEntry? {
+    if case .taskDelivery(let entry)? = thread?.byId[id] { entry } else { nil }
+  }
+
+  /// Works out again where the workflow cards are answered and where the results of the workflows
+  /// started here show, after the thread or the host's cards changed.
+  func placeWorkflows() {
+    guard callsWorkflow || turns.turns.contains(where: { $0.facts.endsWorkflow }) else {
+      if workflowPlaces != WorkflowPlaces() { workflowPlaces = WorkflowPlaces() }
+      if !suggestionsInDock.isEmpty { suggestionsInDock = [] }
+      return
+    }
+    let cards = SuggestionCards.of(host, session: id)
+    let asked = Set(cards.waiting(in: turns.entries).map(\.card.id))
+    if suggestionsInDock != asked { suggestionsInDock = asked }
+    let settled = cards.loaded || cards.unsupported || host.isOffline
+    let places = WorkflowPlaces(turns.entries) { tool in
+      guard WorkflowCall.workflowTool(tool.title) != nil else { return nil }
+      guard let id = SuggestionCards.cardId(of: tool) else { return nil }
+      guard let card = cards.card(id) else { return settled ? .nothing : .unread }
+      if case .started(let taskId, _) = card.answer { return .task(taskId) }
+      return .nothing
+    }
+    if workflowPlaces != places { workflowPlaces = places }
   }
 
   /// The session was tapped and its screen is on its way: the host is asked for it now, under a
@@ -1661,6 +1698,7 @@ final class SessionModel {
   func send(runningMode: RunningSendMode? = nil) {
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard canSend, let session else { return }
+    skippedStep = nil
     let isArchivedSession = host.isArchived(id)
     if isArchivedSession {
       guard !restoringArchivedSend else { return }
@@ -2992,6 +3030,8 @@ struct TurnFacts {
   var users = 0
   var sent = false
   var callsWorkflow = false
+  /// It holds the end of a workflow started here.
+  var endsWorkflow = false
   /// Its steps still going, by kind, and its sub-agents' sessions, for the running turn's line.
   var active: [ToolEntry.Kind: Int] = [:]
   var subagents: [String] = []
@@ -3007,6 +3047,7 @@ struct TurnFacts {
         if tool.isActive { active[tool.kind, default: 0] += 1 }
         if !callsWorkflow { callsWorkflow = WorkflowCall.workflowTool(tool.title) != nil }
       case .subagent(let subagent): subagents.append(subagent.sessionId)
+      case .taskDelivery: endsWorkflow = true
       default: break
       }
     }

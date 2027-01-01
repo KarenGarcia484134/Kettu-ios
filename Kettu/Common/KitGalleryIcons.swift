@@ -227,6 +227,7 @@
       ("sidebar", .sidebar),
       ("sign-in", .signIn),
       ("skip", .skip),
+      ("skip-step", .skipStep),
       ("slack", .slack),
       ("slash", .slash),
       ("sliders", .sliders),

@@ -1,9 +1,9 @@
 import KettuKit
 import SwiftUI
 
-/// The task as it went while it runs: where it came from, a card per round of a step and the
-/// notes added, in the order they came, and a line while the next step's agent is picked. Once it
-/// ended, what it delivered and how each step went.
+/// The task as it went while it runs: where it came from, a card per round of a step, a line per step
+/// left out before it ran and the notes added, in the order they came, and a line while the next
+/// step's agent is picked. Once it ended, what it delivered and how each step went.
 struct TaskTimeline: View {
   let view: TaskView
   let model: TaskPageModel
@@ -18,11 +18,14 @@ struct TaskTimeline: View {
 
   private enum Item: Identifiable {
     case round(RoundView)
+    /// A step left out that never ran, where the task passed it.
+    case leftOut(stepId: String, at: Double)
     case note(TaskNote)
 
     var id: String {
       switch self {
       case .round(let round): round.id
+      case .leftOut(let stepId, _): "leftOut:\(stepId)"
       case .note(let note): "note:\(note.at)"
       }
     }
@@ -30,14 +33,28 @@ struct TaskTimeline: View {
     var at: Double {
       switch self {
       case .round(let round): round.startedAt ?? round.queuedAt
+      case .leftOut(_, let at): at
       case .note(let note): note.at
       }
     }
   }
 
   private var items: [Item] {
-    (view.rounds.filter { Self.shown.contains($0.state) }.map(Item.round) + view.notes.map(Item.note))
-      .sorted { $0.at < $1.at }
+    let rounds = view.rounds.filter { Self.shown.contains($0.state) }
+    // The sort keeps the order of what came at one time, so a step passed over is above the round
+    // after it.
+    return (passedOver(rounds) + rounds.map(Item.round) + view.notes.map(Item.note)).sorted { $0.at < $1.at }
+  }
+
+  /// The steps left out that never ran, each before the first round of a later step.
+  private func passedOver(_ rounds: [RoundView]) -> [Item] {
+    view.steps.compactMap { step in
+      guard step.isSkipped, !rounds.contains(where: { $0.stepId == step.id }),
+        let place = view.workflow.stepIndex(step.id)
+      else { return nil }
+      let later = rounds.filter { (view.workflow.stepIndex($0.stepId) ?? -1) > place }
+      return later.map { $0.startedAt ?? $0.queuedAt }.min().map { .leftOut(stepId: step.id, at: $0) }
+    }
   }
 
   var body: some View {
@@ -56,6 +73,11 @@ struct TaskTimeline: View {
               if round.state == .picking {
                 TaskPickingLine().transition(.blurRise(reduceMotion: reduceMotion))
               }
+            case .leftOut(let stepId, _):
+              TaskLeftOutLine(
+                name: TaskWords.step(view, stepId), bringBack: actions.bringBack.map { act in { act(stepId) } }
+              )
+              .transition(.blurRise(reduceMotion: reduceMotion))
             case .note(let note):
               TaskNoteBubble(note: note).transition(.blurRise(reduceMotion: reduceMotion))
             }
@@ -223,6 +245,12 @@ struct TaskRoundCard: View {
 
   private var name: String { TaskWords.step(view, round.stepId) }
 
+  /// The step was left out while this round worked.
+  private var isLeftOut: Bool {
+    view.rounds.last { $0.stepId == round.stepId }?.id == round.id
+      && view.steps.contains { $0.id == round.stepId && $0.isSkipped }
+  }
+
   /// What the person sent this round back with in its review.
   private var reviewedBack: SentBack? {
     view.rounds.first { $0.sentBack?.by == "person" && $0.sentBack?.roundId == round.id }?.sentBack
@@ -237,6 +265,15 @@ struct TaskRoundCard: View {
       }
       .buttonStyle(.plain)
       .disabled(round.sessionId == nil)
+      .overlay(alignment: .topTrailing) {
+        if isLeftOut, let bringBack = actions.bringBack {
+          LeftOutMenu(name: name, bringBack: { bringBack(round.stepId) }) {
+            Image(icon: .more).font(Typography.icon(16)).foregroundStyle(Palette.ink3)
+              .frame(width: 44, height: 44).contentShape(Rectangle())
+          }
+          .offset(x: 10, y: -11)
+        }
+      }
       Group {
         if let reason = round.reason?.noteValue {
           Text("Why: \u{201C}\(reason)\u{201D}")
@@ -328,11 +365,43 @@ struct TaskRoundCard: View {
     } else {
       switch round.state {
       case .done, .picking: Pill(Text(round.outcome ?? String(localized: "Done")), tone: .ok)
+      case .stopped where isLeftOut: Pill(Text(verbatim: LeaveOutWords.leftOut))
       case .stopped: Pill(Text("Stopped"))
       case .stuck: Pill(Text("Stuck"), tone: .bad)
       default: Pill(Text("Running"), tone: .blue)
       }
     }
+  }
+}
+
+/// A step left out before it ran: "~~Code review~~ Left out", whose menu brings it back.
+private struct TaskLeftOutLine: View {
+  let name: String
+  let bringBack: (() -> Void)?
+
+  var body: some View {
+    if let bringBack {
+      LeftOutMenu(name: name, bringBack: bringBack) { line(opens: true) }
+    } else {
+      line(opens: false)
+    }
+  }
+
+  private func line(opens: Bool) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+    return HStack(spacing: 8) {
+      Text(verbatim: name).strikethrough(color: Palette.faint).lineLimit(1)
+      Text(verbatim: LeaveOutWords.leftOut).lineLimit(1).fixedSize()
+      Spacer(minLength: 0)
+      if opens { Image(icon: .more).font(Typography.icon(16)) }
+    }
+    .font(.system(size: 13.5))
+    .foregroundStyle(Palette.ink3)
+    .padding(.horizontal, 14)
+    .frame(minHeight: 44)
+    .overlay(shape.strokeBorder(Palette.lineStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+    .contentShape(shape)
+    .accessibilityElement(children: .combine)
   }
 }
 
@@ -411,15 +480,19 @@ private struct TaskEndedSummary: View {
       ? Duration.seconds(took.rounded(.down)).formatted(.units(width: .narrow))
       : Duration.seconds(took).formatted(.units(allowed: [.hours, .minutes], width: .narrow, maximumUnitCount: 1))
     let session = rounds.last?.sessionId
+    let left = view.steps.contains { $0.id == step.id && $0.isSkipped }
     return Button {
       if let session { actions.openSession(session) }
     } label: {
       HStack(spacing: 10) {
         TaskWhoTile(agentId: rounds.last?.by?.agentId ?? view.pins[step.id]?.agentId, you: step.by == .you)
-        Text(TaskWords.step(view, step.id)).font(.system(size: 15)).foregroundStyle(Palette.ink).lineLimit(1)
+        Text(TaskWords.step(view, step.id)).strikethrough(left, color: Palette.faint)
+          .font(.system(size: 15)).foregroundStyle(left ? Palette.ink3 : Palette.ink).lineLimit(1)
         Spacer(minLength: 8)
         Group {
-          if rounds.isEmpty {
+          if left {
+            Text(verbatim: LeaveOutWords.leftOut)
+          } else if rounds.isEmpty {
             Text("Not started")
           } else if backs > 0 {
             Text(

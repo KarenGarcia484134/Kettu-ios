@@ -261,6 +261,7 @@
   "sidebar": "SidebarLeftIcon",
   "sign-in": "LoginSquare01Icon",
   "skip": "NextIcon",
+  "skip-step": "ArrowRightDoubleIcon",
   "slack": "SlackIcon",
   "slash": "CommandLineIcon",
   "sliders": "SlidersHorizontalIcon",

@@ -8,6 +8,8 @@ struct TaskActions {
   let openDocument: (String) -> Void
   let openReview: (String) -> Void
   let pick: (String) -> Void
+  /// Brings a step left out back, asking first while others would stop; nil when nothing can come back.
+  let bringBack: ((String) -> Void)?
   /// Asks about removing a worktree the ended task left on disk.
   let removeWorktree: (TaskKeptWorktree) -> Void
 }
@@ -23,6 +25,7 @@ struct TaskScreen: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var chart = true
+  @State private var bringingBack: BringBackPrompt?
   /// The dock is open over the Flowchart, rather than folded into its pill.
   @State private var docked = false
   @State private var met = false
@@ -157,6 +160,7 @@ struct TaskScreen: View {
     ) {
       Task { await model.cancel() }
     }
+    .bringBackAlert($bringingBack, running: model.summary?.status == .running) { bringBack($0) }
     .alert(Text("Delete \u{201C}\(model.summary?.title ?? "")\u{201D}?"), isPresented: $deleting) {
       Button("Delete", role: .destructive) {
         Task { if await model.delete() { dismiss() } }
@@ -187,9 +191,22 @@ struct TaskScreen: View {
       openDocument: { app.openDocument(of: taskRef, roundId: $0, toReview: model.view?.waitsForReview($0) == true) },
       openReview: { openReview($0) },
       pick: { picking = PickTarget(stepId: $0) },
+      bringBack: model.summary?.status == .running && host.leavesStepsOut && host.state.isConnected
+        ? { stepId in
+          if let view = model.view, let prompt = BringBackPrompt(stepId, in: view) {
+            bringingBack = prompt
+          } else {
+            bringBack(stepId)
+          }
+        } : nil,
       removeWorktree: { kept in
         removal = model.removal(of: kept) { app.toast = Toast(message: $0, action: String(localized: "OK")) {} }
       })
+  }
+
+  private func bringBack(_ stepId: String) {
+    let (host, taskId) = (host, model.taskId)
+    Task { await host.skipStep(stepId, of: taskId, skip: false) }
   }
 
   /// Opens the dock on this round's review, not on whatever else waits first.
@@ -326,8 +343,8 @@ struct TaskScreen: View {
 
   // MARK: The bar
 
-  /// The task's menu under its title: pin, mark unread and rename, then archive, Stop workflow
-  /// while it runs and Delete once it ended.
+  /// The task's menu under its title: pin, mark unread and rename, then archive, what leaves a step
+  /// out or ends the workflow as done, Stop workflow while it runs and Delete once it ended.
   private func titleButton(_ summary: TaskSummary) -> some View {
     PopButton {
       let node = host.homeTree.first(where: { $0.task?.id == summary.id })
@@ -344,6 +361,9 @@ struct TaskScreen: View {
           computerName: host.displayName
         )
       )
+      let leaveOut = LeaveOutMenu.items(
+        host: host, task: summary, workflow: model.view?.workflow, stepId: summary.stepAtHand?.id
+      ) { id in Task { await host.skipStep(id, of: summary.id, skip: true) } }
       return [
         PinPopMenuItems.item(
           model: pinModel,
@@ -358,9 +378,10 @@ struct TaskScreen: View {
         .row(String(localized: "Rename…"), icon: .edit) { renaming = true },
         .line,
         .row(String(localized: "Archive"), icon: .archive) { archive(summary) },
+      ] + leaveOut + [
         summary.status == .running
           ? .row(String(localized: "Stop workflow…"), icon: .stopCircle, danger: true) { cancelling = true }
-          : .row(String(localized: "Delete…"), icon: .trash, danger: true) { deleting = true },
+          : .row(String(localized: "Delete…"), icon: .trash, danger: true) { deleting = true }
       ]
     } label: {
       VStack(spacing: 1) {
@@ -389,7 +410,7 @@ struct TaskScreen: View {
   private func subtitle(_ summary: TaskSummary) -> String {
     let progress: String? =
       summary.status == .running
-      ? summary.at.map { String(localized: "\($0) of \(summary.steps.count)") } : TaskWords.ended(summary.status)
+      ? summary.place.map { String(localized: "\($0.at) of \($0.total)") } : TaskWords.ended(summary.status)
     return [TaskWords.workflow(model.view, summary), progress].compactMap(\.self).joined(separator: " · ")
   }
 

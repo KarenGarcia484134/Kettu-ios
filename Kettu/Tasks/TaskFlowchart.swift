@@ -5,7 +5,8 @@ import SwiftUI
 /// step a card with who does it, the model and who picked it, and its state; solid arrows where
 /// the task went and quiet ones for the rest, arrows back dashed at the right with how often they
 /// may be taken. A card opens its step's session; a step not started yet that Auto picks for opens
-/// the picker. Out, in and fit sit at the bottom left, with `accessory` at the right.
+/// the picker; one left out keeps its place, dashed, with only its way forward, and its menu brings
+/// it back. Out, in and fit sit at the bottom left, with `accessory` at the right.
 struct TaskFlowchart<Accessory: View>: View {
   let view: TaskView
   let host: HostModel
@@ -29,7 +30,9 @@ struct TaskFlowchart<Accessory: View>: View {
 
   var body: some View {
     let layout = TaskFlowLayout.of(
-      view.workflow,
+      view.workflow.drawn(without: Set(view.steps.filter(\.isSkipped).map(\.id))) { from, outcome in
+        view.arrows.contains { $0.from == from && $0.outcome == outcome && $0.taken > 0 }
+      },
       edgeLabel: { from, outcomes, back in
         let name = outcomes.formatted(.list(type: .or).locale(ShownLanguage.locale))
         guard back else { return name }
@@ -477,6 +480,7 @@ struct TaskStepFacts {
   let seesFirst: Bool
   /// What the step reported, when it sent the work back.
   let reportedBack: String?
+  let isLeftOut: Bool
 
   private static let going: Set<RoundState> = [.queued, .starting, .working, .picking, .reviewing, .person, .stuck]
 
@@ -484,14 +488,16 @@ struct TaskStepFacts {
     guard let index = view.workflow.stepIndex(stepId) else { return nil }
     let step = view.workflow.steps[index]
     self.step = step
-    state = view.steps.first { $0.id == stepId }?.state ?? .notReached
+    let summary = view.steps.first { $0.id == stepId }
+    state = summary?.state ?? .notReached
+    isLeftOut = summary?.isSkipped == true
     let rounds = view.rounds.filter { $0.stepId == stepId }
     round = rounds.last
     waiting = view.waiting.first { $0.stepId == stepId }
     let current = round.flatMap { $0.state == .stopped ? nil : $0 }
     pick = current?.by ?? waiting?.pick?.by ?? view.pins[stepId] ?? round?.by
     live = rounds.contains { Self.going.contains($0.state) }
-    sees = step.youReview && state != .done
+    sees = step.youReview && state != .done && !isLeftOut
     seesFirst = !view.workflow.steps.prefix(index).contains { $0.by == .you || $0.youReview }
     let said = rounds.last?.outcome
     let outcome = step.outcomes.first { $0.name == said }
@@ -501,7 +507,7 @@ struct TaskStepFacts {
 
   /// A round past the first that is still at work or waits.
   var round2: Int? {
-    guard let round, round.n > 1, state != .done else { return nil }
+    guard let round, round.n > 1, state != .done, !isLeftOut else { return nil }
     return round.n
   }
 
@@ -520,7 +526,9 @@ private struct TaskFlowNode: View {
 
   var body: some View {
     if let facts = TaskStepFacts(view, stepId) {
-      if let round = facts.round, round.isNoteOnlyReview {
+      if facts.isLeftOut {
+        leftOut(facts)
+      } else if let round = facts.round, round.isNoteOnlyReview {
         // A note-only round has no document to open, so its review is answered in the dock.
         Button {
           actions.openReview(round.id)
@@ -549,6 +557,48 @@ private struct TaskFlowNode: View {
         card(facts)
       }
     }
+  }
+
+  /// A step left out: its place kept, dashed and gray. A tap opens the ways on from it.
+  @ViewBuilder private func leftOut(_ facts: TaskStepFacts) -> some View {
+    let name = TaskWords.step(view, stepId)
+    let session = facts.round?.sessionId
+    if let bringBack = actions.bringBack {
+      LeftOutMenu(
+        name: name, open: session.map { id in { actions.openSession(id) } }, bringBack: { bringBack(stepId) }
+      ) { leftOutCard(facts, name: name, opens: true) }
+    } else if let session {
+      Button {
+        actions.openSession(session)
+      } label: {
+        leftOutCard(facts, name: name, opens: false)
+      }
+      .buttonStyle(.plain)
+      .accessibilityHint(Text("Opens the step's session"))
+    } else {
+      leftOutCard(facts, name: name, opens: false)
+    }
+  }
+
+  private func leftOutCard(_ facts: TaskStepFacts, name: String, opens: Bool) -> some View {
+    HStack(spacing: 8) {
+      who(facts).grayscale(1).opacity(0.6)
+      Text(verbatim: name)
+        .font(.system(size: 14, weight: .medium))
+        .strikethrough(color: Palette.faint)
+        .foregroundStyle(Palette.ink3)
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      Text(verbatim: LeaveOutWords.leftOut).font(.system(size: 12.5)).foregroundStyle(Palette.ink3).fixedSize()
+      if opens { Image(icon: .more).font(Typography.icon(15)).foregroundStyle(Palette.ink3) }
+    }
+    .padding(.horizontal, 12)
+    .frame(width: width, height: height)
+    // The arrows and the dots do not show through.
+    .background(Palette.app, in: shape)
+    .overlay(shape.strokeBorder(Palette.lineStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+    .contentShape(shape)
+    .accessibilityElement(children: .combine)
   }
 
   private func card(_ facts: TaskStepFacts) -> some View {

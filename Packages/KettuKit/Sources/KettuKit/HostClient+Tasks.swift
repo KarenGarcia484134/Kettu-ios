@@ -52,6 +52,30 @@ extension HostClient {
     try await call("tasks.extendSendBackLimit", ["taskId": .string(taskId), "stepId": .string(stepId)])
   }
 
+  /// Leaves a step out of a running task, or brings it back; the task then goes on from there.
+  public func skipStep(taskId: String, stepId: String, skip: Bool) async throws -> TaskView {
+    try await call("tasks.skipStep", ["taskId": .string(taskId), "stepId": .string(stepId), "skip": .bool(skip)])
+  }
+
+  /// Ends a running task as done with what is there, leaving out the steps after it.
+  public func finishTaskEarly(_ taskId: String) async throws -> TaskView {
+    try await call("tasks.finishEarly", ["taskId": .string(taskId)])
+  }
+
+  /// Whether the host can leave steps out and finish early. It is asked with a request that names no
+  /// step, which changes nothing: a host that has the method refuses it as invalid, and one that does
+  /// not answers `unknown_method`.
+  public func canLeaveStepsOut() async throws -> Bool {
+    do {
+      _ = try await channel.request("tasks.skipStep", [:])
+      return true
+    } catch let error as HostRequestError where error.unknownMethod {
+      return false
+    } catch let error as HostRequestError where error.code == "invalid_params" {
+      return true
+    }
+  }
+
   public func cancelTask(_ taskId: String) async throws -> TaskView {
     try await call("tasks.cancel", ["taskId": .string(taskId)])
   }

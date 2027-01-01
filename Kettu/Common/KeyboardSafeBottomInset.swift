@@ -625,7 +625,8 @@ final class KeyboardInsetObserver {
     else {
       return
     }
-    let inputFrame = inputView.convert(inputView.bounds, to: window)
+    // The buttons that send what is typed show with it.
+    let inputFrame = KeyboardRevealArea.frame(around: inputView, in: window)
     let scrollFrame = scrollView.convert(scrollView.bounds, to: window)
     let keyboardTopY = window.bounds.height - window.safeAreaInsets.bottom - CGFloat(state.bottomInset)
     let scrollVisibleBottomY = scrollFrame.maxY - scrollView.adjustedContentInset.bottom
@@ -1090,6 +1091,60 @@ struct KeyboardDismissUnanimated: ViewModifier {
   func body(content: Content) -> some View {
     content.transaction(value: observer.isVisible) { transaction in
       if !observer.isVisible { transaction.animation = nil }
+    }
+  }
+}
+
+/// Behind a field and what belongs with it, such as its Send: the keyboard and the composer leave all
+/// of it in sight, not the field alone, also as the field grows with what is typed.
+struct KeyboardRevealArea: UIViewRepresentable {
+  private static let areas = NSHashTable<UIView>.weakObjects()
+
+  func makeUIView(context: Context) -> UIView {
+    let view = AreaView()
+    view.isUserInteractionEnabled = false
+    Self.areas.add(view)
+    return view
+  }
+
+  func updateUIView(_ view: UIView, context: Context) {}
+
+  /// The input's frame in the window, or that of the area it is in.
+  static func frame(around input: UIView, in window: UIWindow) -> CGRect {
+    let field = input.convert(input.bounds, to: window)
+    let around = areas.allObjects.lazy.filter { $0.window === window }
+      .map { $0.convert($0.bounds, to: window) }
+      .first { $0.contains(CGPoint(x: field.midX, y: field.midY)) }
+    return around?.union(field) ?? field
+  }
+
+  private final class AreaView: UIView {
+    private var height: CGFloat = 0
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      let grew = height > 0 && bounds.height > height + 1
+      height = bounds.height
+      // The next turn, once the list has its row's new height.
+      if grew { DispatchQueue.main.async { [weak self] in self?.reveal() } }
+    }
+
+    private func reveal() {
+      guard let window, let input = UIResponder.activeTextInputView(in: window) else { return }
+      let field = input.convert(input.bounds, to: self)
+      guard bounds.contains(CGPoint(x: field.midX, y: field.midY)) else { return }
+      var ancestor = superview
+      while let current = ancestor {
+        if let scroll = current as? UIScrollView {
+          let room = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+          let area = convert(bounds, to: scroll).insetBy(dx: 0, dy: -12)
+          // Taller than the room there is, its end matters: the words being typed, and Send.
+          let rest = max(0, area.height - room)
+          scroll.scrollRectToVisible(area.divided(atDistance: rest, from: .minYEdge).remainder, animated: true)
+          return
+        }
+        ancestor = current.superview
+      }
     }
   }
 }

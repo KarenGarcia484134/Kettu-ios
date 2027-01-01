@@ -1,43 +1,62 @@
 import KettuKit
 import SwiftUI
 
+/// What the row above a composer says of a workflow: the user holds the step or the workflow has
+/// stopped, or a step was left out from here just now.
+enum StepRowState: Equatable {
+  case held(StepHoldBarState)
+  /// `next` is what the workflow does since then, nil once it ended; `undoes` while the step can still
+  /// come back.
+  case skipped(step: String, next: String?, undoes: Bool)
+}
+
 /// The row tucked behind `ComposerTray`'s upper edge (matching `ComposerQueue`'s single card)
-/// when a workflow step is held by the user or its workflow has stopped.
+/// when a workflow step is held by the user or its workflow has stopped, or a step was just left out.
 ///
 /// Adapts via `ViewThatFits` without language checks: fits on one horizontal line when room allows,
-/// wraps the buttons onto a second equal-width row when tighter (English, narrow widths, larger text),
-/// and stacks buttons vertically at extreme Dynamic Type sizes so nothing truncates or overlaps.
+/// wraps the buttons onto a second row when tighter (English, narrow widths, larger text), of equal
+/// widths where they fit, and stacks buttons vertically at extreme Dynamic Type sizes so nothing
+/// truncates or overlaps.
 struct StepHoldRow: View {
-  let state: StepHoldBarState
+  let state: StepRowState
   let busy: Bool
   let connected: Bool
+  /// Leaves the held step out; nil when it cannot be.
+  var onSkip: (() -> Void)?
   let onKeepGoing: () -> Void
   let onStopWorkflow: () -> Void
   let onReturnToOrigin: () -> Void
+  var onUndo: () -> Void = {}
+  var onSee: () -> Void = {}
 
   private struct ActionItem: Identifiable {
     let id: String
     let title: String
     let primary: Bool
+    /// Words alone, where the others stand on a button.
+    var quiet = false
     let enabled: Bool
     let run: () -> Void
   }
 
   private var icon: ImageResource {
     switch state {
-    case .stopped, .talking: .pauseCircle
-    case .workflowStopped: .stopCircle
+    case .held(.stopped), .held(.talking): .pauseCircle
+    case .held(.workflowStopped): .stopCircle
+    case .skipped: .skipStep
     }
   }
 
   private var prompt: String {
     switch state {
-    case .stopped:
+    case .held(.stopped):
       String(localized: "Stop the whole workflow too?")
-    case .talking(let stepName):
+    case .held(.talking(let stepName)):
       String(localized: "\u{201C}\(stepName)\u{201D} is waiting for you")
-    case .workflowStopped:
+    case .held(.workflowStopped):
       String(localized: "Workflow stopped")
+    case .skipped(let step, _, _):
+      LeaveOutWords.skipped(step)
     }
   }
 
@@ -47,17 +66,23 @@ struct StepHoldRow: View {
     let stopLabel = String(localized: "Stop workflow")
     let rpcEnabled = connected && !busy
     switch state {
-    case .stopped:
+    case .held(.stopped):
+      let skip = onSkip.map {
+        ActionItem(
+          id: "skip", title: String(localized: "workflow.hold.skip", defaultValue: "Skip this step"), primary: false,
+          quiet: true, enabled: rpcEnabled, run: $0)
+      }
       return [
+        skip,
         ActionItem(id: "go", title: keepGoingLabel, primary: false, enabled: rpcEnabled, run: onKeepGoing),
         ActionItem(id: "stop", title: stopLabel, primary: true, enabled: rpcEnabled, run: onStopWorkflow),
-      ]
-    case .talking:
+      ].compactMap(\.self)
+    case .held(.talking):
       return [
         ActionItem(id: "stop", title: stopLabel, primary: false, enabled: rpcEnabled, run: onStopWorkflow),
         ActionItem(id: "go", title: keepGoingLabel, primary: true, enabled: rpcEnabled, run: onKeepGoing),
       ]
-    case .workflowStopped(let canReturnToOrigin):
+    case .held(.workflowStopped(let canReturnToOrigin)):
       guard canReturnToOrigin else { return [] }
       return [
         ActionItem(
@@ -68,6 +93,15 @@ struct StepHoldRow: View {
           run: onReturnToOrigin
         )
       ]
+    case .skipped(_, let next, let undoes):
+      let undo = ActionItem(
+        id: "undo", title: String(localized: "Undo"), primary: false, enabled: rpcEnabled, run: onUndo)
+      let see = ActionItem(
+        id: "see",
+        title: next.map(LeaveOutWords.see)
+          ?? String(localized: "workflow.skip.seeWorkflow", defaultValue: "Open the workflow"),
+        primary: true, enabled: true, run: onSee)
+      return undoes ? [undo, see] : [see]
     }
   }
 
@@ -179,6 +213,14 @@ struct StepHoldRow: View {
                 .accessibilitySortPriority(Double(items.count - index))
             }
           }
+          if items.count > 2 {
+            HStack(spacing: 6) {
+              ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                blockButton(item, singleLine: true)
+                  .accessibilitySortPriority(Double(items.count - index))
+              }
+            }
+          }
           VStack(spacing: 4) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
               blockButton(item, singleLine: false)
@@ -208,14 +250,14 @@ struct StepHoldRow: View {
         }
       }
       .font(Typography.scaled(14, .medium, relativeTo: .subheadline))
-      .foregroundStyle(item.primary ? Palette.primaryInk : Palette.ink)
+      .foregroundStyle(item.primary ? Palette.primaryInk : item.quiet ? Palette.ink2 : Palette.ink)
       .padding(.horizontal, 10)
       .padding(.vertical, 7)
       .frame(maxWidth: .infinity, minHeight: 34)
       .background {
         if item.primary {
           shape.fill(Palette.primaryBg)
-        } else {
+        } else if !item.quiet {
           Color.clear.raised(.control, in: shape)
         }
       }
